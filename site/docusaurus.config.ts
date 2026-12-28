@@ -9,6 +9,7 @@ import type { Config, Plugin } from '@docusaurus/types';
 
 const lightCodeTheme = themes.github;
 const darkCodeTheme = themes.duotoneDark;
+const agentInstructionFiles = ['AGENTS.md', 'CLAUDE.md'];
 
 /**
  * One instant for the whole build, frozen when this config module is evaluated.
@@ -102,10 +103,7 @@ const config: Config = {
           sidebarCollapsed: false,
           showLastUpdateAuthor: true,
           showLastUpdateTime: true,
-          exclude: [
-            '**/CLAUDE.md', // Exclude Claude Code context files
-            '**/AGENTS.md', // Exclude AI agent instruction files
-          ],
+          exclude: agentInstructionFiles.map((file) => `**/${file}`),
         },
         blog: {
           blogDescription:
@@ -394,72 +392,39 @@ const config: Config = {
         ],
       },
     ],
-    // Define the llms.txt plugin inline similar to the Prisma example
-    async function llmsTxtPlugin(context) {
+    function llmsTxtPlugin({ siteDir, siteConfig }) {
       return {
         name: 'llms-txt-plugin',
-        loadContent: async () => {
-          const { siteDir } = context;
-          const docsDir = join(siteDir, 'docs');
-          const allMdx: string[] = [];
+        postBuild: async ({ routesPaths, outDir }) => {
+          const entries = await fsPromises.readdir(join(siteDir, 'docs'), {
+            recursive: true,
+            withFileTypes: true,
+          });
+          const files = entries
+            .filter(({ name }) => /\.mdx?$/.test(name) && !agentInstructionFiles.includes(name))
+            .filter((entry) => entry.isFile())
+            .map((entry) => join(entry.parentPath, entry.name))
+            .sort();
+          const docs: string[] = [];
+          for (const file of files) {
+            docs.push(await fsPromises.readFile(file, 'utf8'));
+          }
+          await fsPromises.writeFile(join(outDir, 'llms-full.txt'), docs.join('\n\n---\n\n'));
 
-          // Recursive function to get all mdx/md files
-          const getMdFiles = async (dir: string): Promise<void> => {
-            const entries = await fsPromises.readdir(dir, { withFileTypes: true });
-
-            for (const entry of entries) {
-              const fullPath = join(dir, entry.name);
-              if (entry.isDirectory()) {
-                await getMdFiles(fullPath);
-              } else if (entry.name.endsWith('.md') || entry.name.endsWith('.mdx')) {
-                const content = await fsPromises.readFile(fullPath, 'utf8');
-                allMdx.push(content);
-              }
-            }
-          };
-
-          await getMdFiles(docsDir);
-          return { allMdx };
-        },
-        postBuild: async ({ content, routesPaths, outDir }) => {
-          // Type assertion to handle TypeScript type checking
-          const pluginContent = content as { allMdx: string[] };
-          const { allMdx } = pluginContent;
-
-          // Write concatenated MDX content
-          const concatenatedPath = join(outDir, 'llms-full.txt');
-          await fsPromises.writeFile(concatenatedPath, allMdx.join('\n\n---\n\n'));
-
-          // Process routes - use routesPaths which is a string[] of all routes
-          const docsRoutes: string[] = [];
-
-          // Filter for docs paths and generate entries
-          for (const routePath of routesPaths) {
-            if (routePath.startsWith('/docs/')) {
-              // Extract a title from the route path as fallback
-              const pathParts = routePath.split('/').filter(Boolean);
-              const lastPart = pathParts[pathParts.length - 1];
-              const title = lastPart
+          const links = routesPaths
+            .filter((route) => route.startsWith('/docs/'))
+            .map((route) => {
+              const slug = route.split('/').filter(Boolean).pop()!;
+              const title = slug
                 .split('-')
                 .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
                 .join(' ');
-
-              docsRoutes.push(`- [${title}](${routePath})`);
-            }
-          }
-
-          // Build up llms.txt file
-          const llmsTxt = `# ${context.siteConfig.title}\n\n## Docs\n\n${docsRoutes.join('\n')}`;
-
-          // Write llms.txt file
-          const llmsTxtPath = join(outDir, 'llms.txt');
-          try {
-            await fsPromises.writeFile(llmsTxtPath, llmsTxt);
-            console.log('Successfully created llms.txt and llms-full.txt files.');
-          } catch (err) {
-            console.error('Error writing llms.txt file:', err);
-            throw err;
-          }
+              return `- [${title}](${route})`;
+            });
+          await fsPromises.writeFile(
+            join(outDir, 'llms.txt'),
+            `# ${siteConfig.title}\n\n## Docs\n\n${links.join('\n')}`,
+          );
         },
       };
     },

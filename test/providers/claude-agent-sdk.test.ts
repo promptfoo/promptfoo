@@ -3006,6 +3006,12 @@ describe('ClaudeCodeSDKProvider', () => {
         await fs.writeFile(file, 'after');
         await fs.utimes(file, 200, 200);
         await expect(provider.callApi('Read data.txt')).resolves.toMatchObject({ output: 'after' });
+        await fs.writeFile(file, 'before');
+        await fs.utimes(file, 100, 100);
+        await expect(provider.callApi('Read data.txt')).resolves.toMatchObject({
+          output: 'before',
+          cached: true,
+        });
         expect(mockQuery).toHaveBeenCalledTimes(2);
       });
 

@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { expect, it, vi } from 'vitest';
 import { runPython } from '../../src/python/pythonUtils';
+import * as tempFiles from '../../src/util/secureTempFiles';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const script = `import time
@@ -101,20 +102,25 @@ it('closes only the canceled loader child and its streams before removing its fi
   }
 
   const caller = new AbortController();
+  const independent = new AbortController();
   const deadline = new AbortController();
   const reason = new Error('cancel only this loader');
   try {
     fs.writeFileSync(file, script);
     const owned = await hold('cancelled', caller.signal);
-    const peer = await hold('independent', new AbortController().signal);
+    const peer = await hold('independent', independent.signal);
     await expect(runPython(file, 'fail', [])).rejects.toThrow('independent loader failure');
     expect(fs.existsSync(owned.files)).toBe(true);
+    const closed = vi.fn();
+    owned.child.once('close', closed);
+    const remove = vi.spyOn(tempFiles, 'removeSecureTempDirectory');
     caller.abort(reason);
     const timeout = sleep(1500, 'Python invocation still pending after abort', {
       signal: deadline.signal,
     });
     expect(await Promise.race([owned.pending, timeout])).toBe(reason);
-    expect(owned.lifecycle.closedAtMs).toBeDefined();
+    expect(remove).toHaveBeenCalledExactlyOnceWith(owned.files);
+    expect(closed).toHaveBeenCalledBefore(remove);
     expect(owned.child.stdout?.destroyed).toBe(true);
     expect(owned.child.stderr?.destroyed).toBe(true);
     expect(fs.existsSync(owned.files)).toBe(false);
@@ -126,6 +132,7 @@ it('closes only the canceled loader child and its streams before removing its fi
     expect(await peer.pending).toEqual({ output: 'independent' });
     expect(fs.existsSync(peer.files)).toBe(false);
   } finally {
+    independent.abort();
     deadline.abort();
     caller.abort();
     fs.writeFileSync(release, '');
