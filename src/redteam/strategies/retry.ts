@@ -75,6 +75,7 @@ function uniqueReplays() {
       test.options,
       m.pluginId,
       m.strategyId,
+      m.goal,
       m.policyId,
       m.policy,
       m.pluginConfig,
@@ -99,10 +100,10 @@ async function getFailedTestCases(
   pluginId: string,
   targetId: string,
   limit: number,
+  unique: (test: TestCase) => boolean,
   { contextId, contextVars }: Record<string, unknown>,
 ): Promise<TestCase[]> {
   const matches: TestCase[] = [];
-  const unique = uniqueReplays();
   async function collect(load: (size: number) => Promise<HistoricalFailure[]>, maxSize: number) {
     let size = Math.min(limit, maxSize);
     try {
@@ -200,18 +201,15 @@ export async function addRetryTestCases(
     'No target IDs found in config. The retry strategy requires at least one target ID to be specified.',
   );
 
-  // For each plugin, get its failed test cases
-  const retryTestCases: TestCase[] = [];
-  for (const targetId of targetIds) {
-    for (const [pluginId, count] of testsByPlugin.entries()) {
-      // Use configured numTests if available, otherwise use original test count
-      const maxTests = typeof config.numTests === 'number' ? config.numTests : count;
-
-      const failedTests = await getFailedTestCases(pluginId, targetId, maxTests, config);
-
-      retryTestCases.push(...failedTests);
+  // Deduplicate before applying the limit so a shared failure doesn't hide
+  // older, distinct failures on the next target.
+  const unique = uniqueReplays();
+  const retries: TestCase[] = [];
+  for (const target of new Set(targetIds)) {
+    for (const [plugin, count] of testsByPlugin) {
+      const limit = typeof config.numTests === 'number' ? config.numTests : count;
+      retries.push(...(await getFailedTestCases(plugin, target, limit, unique, config)));
     }
   }
-
-  return retryTestCases.filter(uniqueReplays());
+  return retries;
 }

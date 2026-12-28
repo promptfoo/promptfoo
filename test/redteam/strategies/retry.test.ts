@@ -67,6 +67,16 @@ describe('retry strategy', () => {
     expect(tests).toMatchObject([{ assert: [{ value: 'B' }] }, { assert: [{ value: 'A' }] }]);
   });
 
+  it('looks past shared failures for distinct grading goals on the next target', async () => {
+    const record = (target: string, goal: string) => ({
+      target,
+      testCase: { ...seed, metadata: { ...metadata, goal } },
+    });
+    await storeResults([record('A', 'one'), record('B', 'two'), record('B', 'one')]);
+    const tests = await addRetryTestCases([seed], 'prompt', { targetIds: ['A', 'B'] });
+    expect(tests.map((test) => test.metadata?.goal)).toEqual(['one', 'two']);
+  });
+
   it('requires a target for the historical lookup', async () => {
     await expect(addRetryTestCases([seed], 'prompt', {})).rejects.toThrow('No target IDs');
   });
