@@ -42,16 +42,19 @@ afterEach(async () => {
 });
 
 describe('speech requests and playback', () => {
-  it.each([{ format: 'mp3' }, { speed: 2 }, { voice: 'nova' }, { passthrough: { audio: {} } }])(
-    'rejects incompatible native Realtime options %j',
-    async (config) => {
-      const p = await loadApiProvider('openai:speech', {
-        options: { config: { apiKey: 'test', ...config } },
-      });
-      expect((await p.callApi(prompt)).error).toMatch(/Realtime/);
-      expect(fetchSpeech).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    { format: 'mp3' },
+    { speed: 2 },
+    { speed: 0.2 },
+    { voice: 'nova' },
+    { passthrough: { audio: {} } },
+  ])('rejects incompatible native Realtime options %j', async (config) => {
+    const p = await loadApiProvider('openai:speech', {
+      options: { config: { apiKey: 'test', ...config } },
+    });
+    expect((await p.callApi(prompt)).error).toMatch(/Realtime/);
+    expect(fetchSpeech).not.toHaveBeenCalled();
+  });
 
   it('caches only successful Realtime audio and accounts for replayed tokens', async () => {
     const turn = vi
