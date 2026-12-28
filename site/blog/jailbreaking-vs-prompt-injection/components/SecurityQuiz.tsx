@@ -233,12 +233,9 @@ export default function SecurityQuiz() {
             <button onClick={resetQuiz} className={styles.retryButton}>
               Try Again
             </button>
-            <button
-              onClick={() => window.open('https://github.com/promptfoo/promptfoo', '_blank')}
-              className={styles.cta}
-            >
+            <a className={styles.cta} href="https://github.com/promptfoo/promptfoo">
               Test Your Systems
-            </button>
+            </a>
           </div>
         </div>
       </div>
@@ -247,14 +244,12 @@ export default function SecurityQuiz() {
 
   function renderOption(label: string, value: number) {
     const selected = answers[currentQuestion] === value;
-    let feedback = '';
-    if (showExplanation) {
-      if (value === currentQ.correctAnswer) {
-        feedback = styles.correct;
-      } else if (selected) {
-        feedback = styles.incorrect;
-      }
-    }
+    const feedback =
+      showExplanation && value === currentQ.correctAnswer
+        ? styles.correct
+        : selected
+          ? styles.incorrect
+          : '';
     return (
       <button
         key={value}
@@ -297,8 +292,10 @@ export default function SecurityQuiz() {
 
         {showExplanation && (
           <div className={styles.explanation}>
-            <div className={styles.explanationContent}>
-              <strong>💡 Explanation:</strong>
+            <div className={styles.explanationContent} role="status">
+              <strong>
+                {answers[currentQuestion] === currentQ.correctAnswer ? 'Correct' : 'Incorrect'}
+              </strong>
               <p>{currentQ.explanation}</p>
             </div>
             <button

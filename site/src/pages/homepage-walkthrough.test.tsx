@@ -3,7 +3,6 @@ import { renderToString } from 'react-dom/server';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import Home from './index';
-import styles from './index.module.css';
 
 function navigate(hash: string) {
   window.history.replaceState(null, '', `/${hash}`);
@@ -11,10 +10,7 @@ function navigate(hash: string) {
 }
 
 function expectStep(name: string, destination: string) {
-  // Active styling is the only selected state the tab buttons expose.
-  const selected = document.getElementsByClassName(styles.walkthroughTabActive);
-  expect(selected).toHaveLength(1);
-  expect(selected[0]).toHaveAccessibleName(name);
+  expect(screen.getByRole('button', { name, pressed: true })).toBeInTheDocument();
   expect(screen.getByRole('img', { name }).closest('a')).toHaveAttribute('href', destination);
 }
 

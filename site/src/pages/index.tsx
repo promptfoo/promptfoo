@@ -70,7 +70,11 @@ function TrustBar() {
         <div className={styles.marquee} role="region" aria-label="Industries">
           <div className={styles.marqueeTrack}>
             {[...marqueeItems, ...marqueeItems].map((item, idx) => (
-              <span key={idx} className={styles.marqueeItem}>
+              <span
+                key={idx}
+                aria-hidden={idx >= marqueeItems.length}
+                className={styles.marqueeItem}
+              >
                 <span className={styles.marqueeIcon}>{item.icon}</span>
                 <span className={styles.marqueeText}>{item.text}</span>
               </span>
@@ -352,6 +356,7 @@ function HomepageWalkthrough() {
             {steps.map((step) => (
               <button
                 key={step.id}
+                aria-pressed={selectedStep === step.id}
                 className={clsx(
                   styles.walkthroughTab,
                   selectedStep === step.id && styles.walkthroughTabActive,
@@ -692,6 +697,7 @@ function PersonaSection() {
           {personaTabs.map(({ id, title, subtitle }) => (
             <button
               key={id}
+              aria-pressed={activePersona === id}
               className={clsx(styles.personaTab, activePersona === id && styles.personaTabActive)}
               onClick={() => setActivePersona(id)}
             >

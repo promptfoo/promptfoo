@@ -792,18 +792,20 @@ assert:
     # Any positive score passes when pass and threshold are omitted.
 ```
 
-**Solutions**:
+Set a threshold if only a perfect score should pass.
 
 ```yaml
-# ✅ Option A: Add threshold to make score drive PASS/FAIL
 assert:
   - type: llm-rubric
     value: |
       Return a JSON object with a score between 0 and 1.
       Award partial credit for a partly correct response.
-    threshold: 1 # Only pass when score >= 1
+    threshold: 1
+```
 
-# ✅ Option B: Have grader control pass explicitly
+Alternatively, ask the grader to return an explicit verdict.
+
+```yaml
 assert:
   - type: llm-rubric
     value: |

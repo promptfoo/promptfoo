@@ -919,7 +919,7 @@ Or in the config:
 ```yaml
 redteam:
   provider:
-    id: openai:gpt-6-luna
+    id: openai:responses:gpt-6-luna
     # Optional config
     config:
       reasoning: { effort: low }
@@ -1126,7 +1126,7 @@ You can set up the provider in several ways:
    ```yaml
    redteam:
      provider:
-       id: 'openai:gpt-5'
+       id: 'openai:responses:gpt-5'
        config:
          reasoning: { effort: low }
          max_output_tokens: 2048

@@ -40,12 +40,6 @@ html {
   .walkthroughTabActive {
     animation: none !important;
   }
-
-  /* Keep marquee moving, just slower */
-  .marqueeTrack {
-    animation-duration: 120s !important;
-    animation-iteration-count: infinite !important;
-  }
 }
 
 /* Scroll-triggered fade-in animation base */
@@ -904,6 +898,24 @@ html {
 @media (hover: none) and (pointer: coarse) {
   .marqueeTrack {
     animation-duration: 45s;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee {
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+
+  .marqueeTrack {
+    animation: none;
+    flex-wrap: wrap;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .marqueeItem[aria-hidden='true'] {
+    display: none;
   }
 }
 

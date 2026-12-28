@@ -44,12 +44,9 @@ You can reference prompts by version or label using two different syntaxes:
 #### 1. Explicit @ syntax (recommended for clarity)
 
 ```yaml
-# By label
-langfuse://prompt-name@label:type
-
-# Examples
-langfuse://my-prompt@production        # Text prompt with production label
-langfuse://chat-prompt@staging:chat    # Chat prompt with staging label
+prompts:
+  - langfuse://my-prompt@production
+  - langfuse://chat-prompt@staging:chat
 ```
 
 #### 2. Auto-detection with : syntax
