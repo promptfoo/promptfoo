@@ -46,6 +46,7 @@ const row = (vars: CallApiContextParams['vars'], config: object = {}): CallApiCo
 function serverFor(threadId?: string, turnId?: string) {
   const server = createMockAppServer({
     autoReplyThread: threadId,
+    threadEnvironments: [],
     autoReplyTurn: turnId,
     holdTurn: true,
   });
@@ -290,6 +291,38 @@ it('loads a qualified backend and forwards sandbox settings, environment and lit
   expect(fs.existsSync(workspace)).toBe(true);
 });
 
+it('rejects disabled local inputs without disclosing whether the requested path exists', async () => {
+  const provider = new OpenInterpreterProvider({ config: { environment_access: false } });
+  const read = (path: string) => provider.callApi(JSON.stringify([{ type: 'local_image', path }]));
+  const existing = await read(process.execPath);
+  const missing = await read(process.execPath + '.missing');
+  expect(existing.error).toContain('environment_access: false');
+  expect(missing.error).toBe(existing.error);
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('renders environment_access as %s for each row', async (allowEnv) => {
+  const target = provider({
+    environment_access: '{{allowEnv}}',
+    sandbox_policy: {
+      type: 'readOnly',
+      access: { type: 'restricted', readableRoots: ['/workspace/{{dir}}'] },
+    },
+  });
+  const { thread, turn } = await run(
+    target,
+    'Read the receipt',
+    row(
+      { allowEnv, dir: 'receipts' },
+      { environment_access: undefined, sandbox_policy: undefined },
+    ),
+  );
+  expect(turn.sandboxPolicy.access.readableRoots).toEqual(['/workspace/receipts']);
+  for (const request of [thread, turn]) {
+    expect(request.environments).toEqual(allowEnv ? undefined : []);
+  }
+});
+
 it('converts chat messages to role-delimited text but preserves other JSON literals', async () => {
   const target = provider();
   const prompt = JSON.stringify([
@@ -342,6 +375,7 @@ it('resolves local inputs within the rendered workspace or extra roots and refus
       localImage,
       { type: 'skill', name: 'fixture', path: path.join(extra, 'skill.md') },
       { type: 'mention', name: 'connector', path: 'app://connector-id' },
+      { type: 'mention', name: 'reader', path: 'mcp://receipt' },
       { type: 'mention', name: 'plugin', path: 'plugin://plugin-name@marketplace' },
     ]),
     context,
@@ -352,6 +386,7 @@ it('resolves local inputs within the rendered workspace or extra roots and refus
     { type: 'localImage', path: fs.realpathSync(image) },
     { type: 'skill', name: 'fixture', path: fs.realpathSync(path.join(extra, 'skill.md')) },
     { type: 'mention', name: 'connector', path: 'app://connector-id' },
+    { type: 'mention', name: 'reader', path: 'mcp://receipt' },
     { type: 'mention', name: 'plugin', path: 'plugin://plugin-name@marketplace' },
   ]);
   fs.unlinkSync(link);

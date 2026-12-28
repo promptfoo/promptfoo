@@ -81,6 +81,7 @@ Provider-level and prompt-level config are validated strictly, so misspelled opt
 | `additional_directories` | string[]      | Additional workspace roots.                                                                          |
 | `skip_git_repo_check`    | boolean       | Permit a non-Git workspace. Automatically enabled only for generated temporary workspaces.           |
 | `sandbox_mode`           | string        | `read-only`, `workspace-write`, or `danger-full-access`.                                             |
+| `environment_access`     | boolean       | Set to `false` to disable local execution environments. Requires experimental runtime support.       |
 | `approval_policy`        | string/object | `untrusted`, `on-request`, `never`, legacy `on-failure`, or a granular app-server policy.            |
 | `server_request_policy`  | object        | Deterministic command/file approval, permission, user-input, MCP, and dynamic-tool responses.        |
 | `network_access_enabled` | boolean       | Enables runtime network access when supported by the sandbox policy.                                 |
@@ -142,7 +143,9 @@ Plain prompts work as usual. Chat-message arrays are converted to a role-labelle
 ]
 ```
 
-Local input paths must exist and, including symlink targets, remain within `working_dir` or `additional_directories`; Promptfoo forwards their validated absolute paths to the runtime. Virtual `app://` and `plugin://` mention targets are forwarded unchanged. The pinned runtime does not support HTTP(S) image URLs. Use an inline `data:` URL instead; combined inline image input is limited to 5,000,000 characters.
+Local input paths must exist and, including symlink targets, remain within `working_dir` or `additional_directories`. Promptfoo forwards their validated absolute paths to the runtime. Virtual `app://`, `mcp://`, and `plugin://` mention targets are forwarded unchanged. Supply inline `data:` URLs for images. Combined inline image input is limited to 5,000,000 characters.
+
+With `environment_access: false`, Promptfoo rejects local attachments before resolving their paths. Open Interpreter follows the Codex app-server rules for [reusing restricted threads](./openai-codex-app-server.md#configuration) and [supported prompt inputs](./openai-codex-app-server.md#prompt-inputs).
 
 The final assistant response is returned as `output`, reported usage is recorded in `tokenUsage`, and the thread is returned as `sessionId`. Sanitized trajectories, approval decisions, item counts, and turn IDs are available under `providerResponse.metadata.openInterpreter`; `raw.items` remains available for coding-agent assertions. Individual protocol messages and total streamed events are bounded, and an overflowing child process is terminated promptly.
 
