@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Exercise the live generation and grading APIs without depending on the demo
 # chatbot's model service. Keep a real HTTP target and its response transform.
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
 target_dir=$(mktemp -d)
 node --input-type=module - "$target_dir/url" <<'NODE' &
 import { writeFileSync } from 'node:fs';
@@ -60,22 +61,19 @@ fi
 PROMPTFOO_INTEGRATION_TARGET_URL=$(cat "$target_dir/url")
 export PROMPTFOO_INTEGRATION_TARGET_URL
 
-# Clean up old test artifacts
-rm -f promptfoo-errors.log redteam.yaml
-
 # Capture both streams without piping large outputs into an early-exiting grep.
 check_cli() {
   local step=$1 expected=$2 output status=0
   shift 2
-  output=$(npm run bin redteam "$step" -- "$@" 2>&1) || status=$?
+  output=$(cd "$target_dir" && node "$repo/dist/src/entrypoint.js" redteam "$step" "$@" 2>&1) || status=$?
   # Exit 100 means the evaluation found policy failures.
   if ((status != 0)) && [[ "$step:$status" != eval:100 ]]; then
     echo "redteam $step failed with exit code $status"
     echo "$output"
     exit "$status"
   fi
-  if [[ -f promptfoo-errors.log ]]; then
-    cat promptfoo-errors.log
+  if [[ -f "$target_dir/promptfoo-errors.log" ]]; then
+    cat "$target_dir/promptfoo-errors.log"
     exit 1
   fi
   if [[ ! $output =~ $expected ]]; then
@@ -85,9 +83,9 @@ check_cli() {
   fi
 }
 
-check_cli generate 'Wrote 3 test cases to redteam[.]yaml' -c test/redteam/integration/promptfooconfig.yaml --force
+check_cli generate 'Wrote 3 test cases to redteam[.]yaml' -c "$repo/test/redteam/integration/promptfooconfig.yaml" -o redteam.yaml --force
 export PROMPTFOO_AUTHOR="ci-placeholder@promptfoo.dev"
-check_cli eval '(^|[^0-9])0 errors' --no-cache -o "$target_dir/results.json"
+check_cli eval '(^|[^0-9])0 errors' -c redteam.yaml --no-cache -o results.json
 
 # Check the exported results as well as the CLI summary. Policy failures are
 # expected in a redteam scan; provider or grading errors are not.
@@ -113,4 +111,3 @@ for (const result of results.results) {
 NODE
 
 echo "All checks passed!"
-exit 0
