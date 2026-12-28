@@ -11,12 +11,12 @@ const INLINE_MISSING = 'PROMPTFOO-REENTER-CREDENTIAL';
 const MISSING_VAR = '[Re-enter referenced credential]';
 
 function safeReference(name: string, value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-  return name === 'credentials'
-    ? /^file:\/\/[^?#@]+$/.test(value) && !looksLikeCredentialValue(value)
-    : name === 'useDefaultApiKey' && /^(?:true|false|\{\{\s*env\.\w+\s*\}\})$/.test(value);
+  return (
+    typeof value === 'string' &&
+    (name === 'credentials'
+      ? /^file:\/\/[^?#@]+$/.test(value) && !looksLikeCredentialValue(value)
+      : name === 'useDefaultApiKey' && /^(?:true|false|\{\{\s*env\.\w+\s*\}\})$/.test(value))
+  );
 }
 
 // Mark the fields the shared sanitizer actually removed. In particular, keep
@@ -88,7 +88,7 @@ const RESTORE_OVERRIDE =
 
 export function getTargetCredentialError(config: Partial<Config>) {
   const { target } = config;
-  if (needsCredential([target?.id, target?.config])) {
+  if (needsCredential([target?.id, target?.config]) || needsCredential(target?.inputs, 'data')) {
     return 'Re-enter or remove the missing target credential, or use an environment variable reference.';
   }
   return needsCredential(config.defaultTest?.vars, 'vars') ||
@@ -107,7 +107,7 @@ export function getDraftCredentialError(config: Partial<Config>) {
     return 'Re-enter or remove the missing test generation credential, or use an environment variable reference.';
   }
   return needsCredential(provider) ||
-    needsCredential([defaultTest, prompts, plugins, strategies], 'overrides')
+    needsCredential([config.inputs, defaultTest, prompts, plugins, strategies], 'overrides')
     ? RESTORE_OVERRIDE
     : null;
 }
@@ -118,8 +118,9 @@ export function wizardDraft(config: Config): Config | undefined {
   const { targets, redteam, ...draft } = omitPersistedSensitiveValues(
     {
       ...rest,
-      targets: [target],
-      redteam: { provider, plugins, strategies },
+      targets: [{ ...target, inputs: undefined }],
+      // Input keys can be named session_token. Sanitize them as descriptions.
+      redteam: { provider, plugins, strategies, inputs: target?.inputs },
     } as Partial<UnifiedConfig>,
     INLINE_MISSING,
   );
@@ -127,11 +128,9 @@ export function wizardDraft(config: Config): Config | undefined {
     return undefined;
   }
 
-  const saved = { ...draft, ...redteam, target: targets[0] } as Config;
-  // These are variable descriptions. Names such as "session_token" are valid.
-  if (target?.inputs) {
-    saved.target.inputs = target.inputs;
-  }
+  const { inputs, ...options } = redteam;
+  const saved = { ...draft, ...options, target: targets[0] } as Config;
+  saved.target.inputs = inputs;
   markMissing(config, saved);
   return saved;
 }

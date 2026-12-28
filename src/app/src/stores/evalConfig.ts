@@ -756,13 +756,8 @@ const omitReferencedProviderEnv = (
   if (Array.isArray(value)) {
     return value.map((item) => omitReferencedProviderEnv(item, templatePaths, parentKey));
   }
-  if (normalizedParent === 'env' && isRecord(value)) {
-    return Array.from(templatePaths, deserializeCredentialTemplatePath)
-      .filter((path) => path[0] === 'env')
-      .reduce<Record<string, unknown>>(
-        (sanitized, path) => omitNestedPath(sanitized, path.slice(1)),
-        value,
-      );
+  if (normalizedParent === 'env') {
+    return omitReferencedCredentials(value, templatePaths, 'env');
   }
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).map(([key, nestedValue]) => [
@@ -1233,35 +1228,30 @@ const omitNestedPath = (
   return { ...record, [head]: omitNestedPath(record[head], tail) };
 };
 
-const omitReferencedCredentialVars = (vars: unknown, templatePaths: Set<string>): unknown => {
-  if (!isRecord(vars) || templatePaths.size === 0) {
-    return vars;
-  }
-  return Array.from(templatePaths, deserializeCredentialTemplatePath)
-    .filter((path) => path[0] !== 'env')
-    .reduce((sanitized, path) => omitNestedPath(sanitized, path), vars);
-};
-
-const omitReferencedCredentialEnv = (
-  env: Partial<UnifiedConfig>['env'],
+const omitReferencedCredentials = (
+  values: unknown,
   templatePaths: Set<string>,
-): Partial<UnifiedConfig>['env'] => {
-  if (!isRecord(env) || templatePaths.size === 0) {
-    return env;
+  scope: 'env' | 'vars',
+): unknown => {
+  if (!isRecord(values)) {
+    return values;
   }
-  return Array.from(templatePaths, deserializeCredentialTemplatePath)
-    .filter((path) => path[0] === 'env')
-    .reduce(
-      (sanitized, path) => omitNestedPath(sanitized, path.slice(1)),
-      env,
-    ) as Partial<UnifiedConfig>['env'];
+  let sanitized = values;
+  for (const reference of templatePaths) {
+    const path = deserializeCredentialTemplatePath(reference);
+    const isEnv = path[0] === 'env';
+    if (isEnv === (scope === 'env')) {
+      sanitized = omitNestedPath(sanitized, isEnv ? path.slice(1) : path);
+    }
+  }
+  return sanitized;
 };
 
 const omitTestCaseCredentialVars = (testCase: unknown, templatePaths: Set<string>): unknown => {
   if (!isRecord(testCase) || !hasOwn(testCase, 'vars')) {
     return testCase;
   }
-  return { ...testCase, vars: omitReferencedCredentialVars(testCase.vars, templatePaths) };
+  return { ...testCase, vars: omitReferencedCredentials(testCase.vars, templatePaths, 'vars') };
 };
 
 const omitTestsCredentialVars = (tests: unknown, templatePaths: Set<string>): unknown =>
@@ -1295,7 +1285,7 @@ const omitRedteamContextCredentialVars = (
     ...redteam,
     contexts: redteam.contexts.map((context) =>
       isRecord(context) && hasOwn(context, 'vars')
-        ? { ...context, vars: omitReferencedCredentialVars(context.vars, templatePaths) }
+        ? { ...context, vars: omitReferencedCredentials(context.vars, templatePaths, 'vars') }
         : context,
     ),
   };
@@ -1378,7 +1368,7 @@ const buildSanitizedConfig = (
   };
   return {
     ...sanitized,
-    env: omitReferencedCredentialEnv(sanitized.env, templatePaths),
+    env: omitReferencedCredentials(sanitized.env, templatePaths, 'env') as UnifiedConfig['env'],
     defaultTest: omitTestCaseCredentialVars(
       sanitized.defaultTest,
       templatePaths,

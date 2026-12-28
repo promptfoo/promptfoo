@@ -373,6 +373,14 @@ describe('useRedTeamConfig', () => {
     expect(readStoredConfig()).toEqual(saved);
   });
 
+  it('keeps input names without restoring signed URLs in their descriptions', () => {
+    const inputs = { session_token: 'Identifier', file: 'az://container/file?sig=input-secret' };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', inputs });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('input-secret');
+    expect(readStoredConfig().target.inputs?.session_token).toBe('Identifier');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/target credential/);
+  });
+
   it('blocks a restored labeled prompt whose inline URL was scrubbed', () => {
     const { setFullConfig, config } = useRedTeamConfig.getState();
     const prompts = [{ label: 'reference', raw: 'az://container/file?sig=prompt-secret' }];
