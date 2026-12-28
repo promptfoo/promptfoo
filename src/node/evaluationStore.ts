@@ -52,7 +52,7 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
   }
 
   readErrorIndexRows() {
-    return EvalResult.getErrorIndexRows(this.id);
+    return EvalResult.getErrorIndexRows(this.id, true);
   }
 
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {
