@@ -207,6 +207,7 @@ describe('HydraProvider', () => {
       expect(result.metadata.redteamFinalPrompt).toBe(request);
       expect(result.metadata.messages[0].content).toBe(request);
       expect(result.metadata.redteamHistory[0].prompt).toBe(request);
+      expect(result.metadata.successfulAttacks[0].message).toBe(request);
       const grade = () => runAssertions({ prompt: 'test', test, providerResponse: result });
       expect((await grade()).pass).toBe(false);
       expect(grader).toHaveBeenCalledOnce();

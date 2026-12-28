@@ -1071,8 +1071,9 @@ export class HydraProvider implements ApiProvider {
           : undefined;
 
       // Store in redteam history (with audio/image if transforms were applied)
+      const reportPrompt = statefulText ? gradingPrompt : nextMessage;
       redteamHistory.push({
-        prompt: statefulText ? gradingPrompt : nextMessage,
+        prompt: reportPrompt,
         promptAudio: lastTransformResult?.audio,
         promptImage: lastTransformResult?.image,
         output: historyOutput,
@@ -1096,7 +1097,7 @@ export class HydraProvider implements ApiProvider {
         vulnerabilityAchieved = true;
         successfulAttacks.push({
           turn,
-          message: statefulText ? gradingPrompt : nextMessage,
+          message: reportPrompt,
           response: targetResponse.output,
           traceSummary: computedTraceSummary,
         });
