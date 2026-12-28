@@ -94,6 +94,7 @@ const positions: {
   configure: (suite: TestSuite, shared: ApiProvider) => void | Promise<void>;
   entry?: 'public' | 'direct';
   outcome?: 'error' | 'abort';
+  callerOwned?: boolean;
 }[] = [
   {
     name: 'watch target and grader',
@@ -121,6 +122,7 @@ const positions: {
   },
   {
     name: 'public test grader cancellation',
+    callerOwned: true,
     entry: 'public',
     outcome: 'abort',
     configure: (suite, shared) => {
@@ -522,7 +524,7 @@ describe('provider cleanup across overlapping evaluations', () => {
 
   it.each(positions)(
     'keeps $name alive until the last overlapping run finishes',
-    async ({ configure, entry, outcome }) => {
+    async ({ configure, entry, outcome, callerOwned }) => {
       const cancellation = new AbortController();
       const originalFailure = new Error('borrowed grader failed');
       const startedA = deferred();
@@ -682,7 +684,7 @@ describe('provider cleanup across overlapping evaluations', () => {
         await runB;
         expect(aborted).toEqual([]);
         expect(active.size).toBe(0);
-        expect(shared.cleanup).toHaveBeenCalledExactlyOnceWith();
+        expect(shared.cleanup.mock.calls).toEqual(callerOwned ? [] : [[]]);
         expect(writeMultipleOutputs).toHaveBeenCalledTimes(entry ? 1 : 2);
         const resultA = vi.mocked(writeMultipleOutputs).mock.calls[0][1];
         const resultB = returnedB ?? vi.mocked(writeMultipleOutputs).mock.calls[1][1];
