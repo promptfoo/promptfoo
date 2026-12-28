@@ -3,7 +3,7 @@ import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
-import { isNonNegativeFiniteNumber } from '../billing';
+import { isSafeCost, isSafeTokenCount } from '../billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { assertChatHasNoResponseHistory } from '../openai/routing';
 import { serializeProvider } from '../serialization';
@@ -673,9 +673,9 @@ export function calculateXAICost(
   },
 ): number | undefined {
   if (
-    !isNonNegativeFiniteNumber(promptTokens) ||
-    (completionTokens !== undefined && !isNonNegativeFiniteNumber(completionTokens)) ||
-    (reasoningTokens !== undefined && !isNonNegativeFiniteNumber(reasoningTokens))
+    !isSafeTokenCount(promptTokens) ||
+    (completionTokens !== undefined && !isSafeTokenCount(completionTokens)) ||
+    (reasoningTokens !== undefined && !isSafeTokenCount(reasoningTokens))
   ) {
     return undefined;
   }
@@ -690,7 +690,7 @@ export function calculateXAICost(
       ? completion
       : (reasoningTokens ?? 0);
   if (
-    !Number.isFinite(billableOutputTokens) ||
+    !isSafeTokenCount(billableOutputTokens) ||
     (promptTokens === 0 && billableOutputTokens === 0)
   ) {
     return undefined;
@@ -727,9 +727,9 @@ export function calculateXAICost(
   const billableCachedTokens = clampCachedTokens(cachedTokens, promptTokens);
   const uncachedPromptTokens = promptTokens - billableCachedTokens;
   if (
-    (uncachedPromptTokens > 0 && inputCost === undefined) ||
-    (billableCachedTokens > 0 && cacheReadCost === undefined) ||
-    (billableOutputTokens > 0 && outputCost === undefined)
+    (uncachedPromptTokens > 0 && !isSafeCost(inputCost)) ||
+    (billableCachedTokens > 0 && !isSafeCost(cacheReadCost)) ||
+    (billableOutputTokens > 0 && !isSafeCost(outputCost))
   ) {
     return undefined;
   }
@@ -749,7 +749,7 @@ export function calculateXAICost(
   );
 
   const total = inputCostTotal + outputCostTotal;
-  return isNonNegativeFiniteNumber(total) ? total : undefined;
+  return isSafeCost(total) ? total : undefined;
 }
 
 export function calculateXAIUsageCost(
@@ -782,7 +782,7 @@ export function calculateXAIUsageCost(
 export function getXAICostInUsd(usage?: { cost_in_usd_ticks?: number }): number | undefined {
   if (
     typeof usage?.cost_in_usd_ticks !== 'number' ||
-    !Number.isFinite(usage.cost_in_usd_ticks) ||
+    !Number.isSafeInteger(usage.cost_in_usd_ticks) ||
     usage.cost_in_usd_ticks < 0
   ) {
     return undefined;

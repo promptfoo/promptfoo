@@ -125,7 +125,7 @@ it.each([
   );
 });
 
-it.each([undefined, -1, Number.NaN, Infinity, -Infinity])(
+it.each([undefined, -1, 0.5, 1_000_000_001, Number.NaN, Infinity, -Infinity])(
   'rejects missing or invalid token counts (%s)',
   (tokens) => {
     expect(calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, tokens, 500)).toBeUndefined();

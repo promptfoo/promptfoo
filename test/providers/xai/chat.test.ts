@@ -3,6 +3,7 @@ import {
   calculateXAICost,
   createXAIProvider,
   GROK_3_MINI_MODELS,
+  getXAICostInUsd,
 } from '../../../src/providers/xai/chat';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -715,7 +716,7 @@ describe('xAI chat errors', () => {
   );
 });
 
-it.each([-1, Number.NaN, Infinity, -Infinity])(
+it.each([-1, 0.5, 1_000_000_001, Number.NaN, Infinity, -Infinity])(
   'rejects invalid prompt, completion, and reasoning counts (%s)',
   (tokens) => {
     for (const reasoningBilledSeparately of [false, true]) {
@@ -733,4 +734,9 @@ it('rejects an overflowed sum of completion and separately billed reasoning toke
       reasoningBilledSeparately: true,
     }),
   ).toBeUndefined();
+});
+
+it('rejects fractional ticks and negative component rates even when total cost is positive', () => {
+  expect(getXAICostInUsd({ cost_in_usd_ticks: 1.5 })).toBeUndefined();
+  expect(calculateXAICost('grok-4.5', { inputCost: -1, outputCost: 10 }, 10, 10)).toBeUndefined();
 });

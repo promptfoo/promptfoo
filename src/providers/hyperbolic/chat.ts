@@ -1,5 +1,5 @@
 import invariant from '../../util/invariant';
-import { isNonNegativeFiniteNumber } from '../billing';
+import { isSafeCost, isSafeTokenCount } from '../billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
 
@@ -188,12 +188,12 @@ export function calculateHyperbolicCost(
   const model = HYPERBOLIC_CHAT_MODELS.find(
     ({ id, aliases }) => id === modelName || aliases.includes(modelName),
   );
-  if (!model || promptTokens == null || completionTokens == null) {
+  if (!model || !isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
     return undefined;
   }
   const input = config.inputCost ?? config.cost ?? model.cost.input;
   const output = config.outputCost ?? config.cost ?? model.cost.output;
-  if (![promptTokens, completionTokens, input, output].every(isNonNegativeFiniteNumber)) {
+  if (!isSafeCost(input) || !isSafeCost(output)) {
     return undefined;
   }
   // Completion tokens already include reasoning tokens.

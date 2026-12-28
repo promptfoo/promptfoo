@@ -1,3 +1,5 @@
-export function isNonNegativeFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
+export {
+  isSafeCost,
+  isSafeCost as isNonNegativeFiniteNumber,
+  isSafeTokenCount,
+} from '../util/numeric';
