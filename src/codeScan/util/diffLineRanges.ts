@@ -54,7 +54,7 @@ export interface ClampedLines {
 export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
   const ranges: FileLineRanges = new Map();
 
-  const lines = unifiedDiff.split('\n');
+  const lines = unifiedDiff.split(/\r?\n/);
   let file: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
