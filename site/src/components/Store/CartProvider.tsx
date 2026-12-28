@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
 import { useHistory } from '@docusaurus/router';
+import { storage } from './storage';
 import { useCart } from './useFourthwall';
 
 import type { FourthwallCart, FourthwallCartItem, FourthwallCatalogItem } from './types';
@@ -57,31 +58,20 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [selectedProduct, setSelectedProduct] = useState<FourthwallCatalogItem | null>(null);
   const [couponCode, setCouponCode] = useState<string | null>(null);
 
-  // Stored coupons remain a fallback when StrictMode replays effects after URL cleanup.
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(COUPON_STORAGE_KEY);
-      if (stored) {
-        setCouponCode((current) => current ?? stored);
-      }
-    } catch {
-      // Private browsing
+    const stored = storage.getItem(COUPON_STORAGE_KEY);
+    if (stored) {
+      setCouponCode((current) => current ?? stored);
     }
-  }, []);
-
-  useEffect(() => {
     const applyCoupon = (location: typeof history.location) => {
-      const urlCoupon = new URLSearchParams(location.search).getAll('coupon').find(Boolean);
-      if (!urlCoupon || history.location !== location) {
+      const coupons = new URLSearchParams(location.search).getAll('coupon');
+      const value = coupons.find((coupon) => coupon.trim()) ?? coupons[0];
+      if (!value || history.location !== location) {
         return;
       }
-      const code = urlCoupon.trim().toUpperCase();
+      const code = value.trim().toUpperCase();
       setCouponCode(code);
-      try {
-        localStorage.setItem(COUPON_STORAGE_KEY, code);
-      } catch {
-        // Storage may be unavailable.
-      }
+      storage.setItem(COUPON_STORAGE_KEY, code);
       // Keep the encoded pathname, browser entry metadata and PUSH action that
       // Docusaurus uses to reset focus. Router v4 shares this location with listeners.
       const url = new URL(window.location.href);
@@ -102,11 +92,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const clearCoupon = useCallback(() => {
     setCouponCode(null);
-    try {
-      localStorage.removeItem(COUPON_STORAGE_KEY);
-    } catch {
-      // Private browsing
-    }
+    storage.removeItem(COUPON_STORAGE_KEY);
   }, []);
 
   const openCart = useCallback(() => setIsCartOpen(true), []);

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { storage } from './storage';
+
 import type {
   FourthwallAttributeValue,
   FourthwallCart,
@@ -19,33 +21,6 @@ const CHECKOUT_DOMAIN = 'https://promptfoo-shop.fourthwall.com';
 // Maximum pages to fetch (safety limit for pagination)
 const MAX_PAGES = 50;
 const PAGE_SIZE = 10;
-
-// Safe localStorage wrapper (handles private browsing mode)
-function safeLocalStorage() {
-  return {
-    getItem(key: string): string | null {
-      try {
-        return localStorage.getItem(key);
-      } catch {
-        return null;
-      }
-    },
-    setItem(key: string, value: string): void {
-      try {
-        localStorage.setItem(key, value);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-    removeItem(key: string): void {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-  };
-}
 
 // Input validation helpers
 function validateVariantId(variantId: string): void {
@@ -135,7 +110,6 @@ export function useProducts(collectionSlug: string = 'all') {
 
 // Cart operations
 const CART_STORAGE_KEY = 'promptfoo_cart_id';
-const storage = safeLocalStorage();
 
 export function useCart() {
   const [cart, setCart] = useState<FourthwallCart | null>(null);
