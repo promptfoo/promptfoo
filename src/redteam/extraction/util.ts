@@ -7,7 +7,7 @@ import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import invariant from '../../util/invariant';
-import { getErrorTokenUsage, getHttpRateLimitErrorDetails } from '../../util/tokenUsageUtils';
+import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { normalizeMcpToolCall, stringifyMcpToolCall } from '../mcpToolCall';
 import {
@@ -177,8 +177,7 @@ export async function materializeMcpToolCallRemote(
     const materializationError = new Error(`Remote MCP materialization failed: ${String(err)}`, {
       cause: err,
     });
-    const failedTokenUsage =
-      tokenUsage ?? getErrorTokenUsage(err) ?? getHttpRateLimitErrorDetails(err)?.tokenUsage;
+    const failedTokenUsage = tokenUsage ?? getErrorTokenUsage(err);
     if (failedTokenUsage) {
       Object.assign(materializationError, { tokenUsage: failedTokenUsage });
     }

@@ -1,11 +1,11 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
+import { isHttpRateLimitError } from '../util/fetch/errors';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
   getErrorTokenUsage,
-  getHttpRateLimitErrorDetails,
 } from '../util/tokenUsageUtils';
 import { materializeMcpToolCallRemote } from './extraction/util';
 import { materializeMcpValue } from './mcpMaterialization';
@@ -148,20 +148,15 @@ class RedteamMcpTargetProvider implements ApiProvider {
             jsonOnly: true,
           });
           signal?.throwIfAborted();
-          const trackedMaterializerProvider = Object.create(materializerProvider) as ApiProvider;
-          trackedMaterializerProvider.callApi = async (...args) => {
-            try {
-              const response = await materializerProvider.callApi(...args);
-              materializationUsage = response;
-              return response;
-            } catch (error) {
-              materializationUsage = { tokenUsage: getErrorTokenUsage(error) };
-              throw error;
-            }
-          };
           materializedPrompt = await materializeMcpValue({
             intentValue,
-            provider: trackedMaterializerProvider,
+            provider: {
+              async callApi(...args) {
+                const response = await materializerProvider.callApi(...args);
+                materializationUsage = response;
+                return response;
+              },
+            },
             purpose,
             tools,
             value: prompt,
@@ -191,22 +186,24 @@ class RedteamMcpTargetProvider implements ApiProvider {
           error instanceof Error ? error.message : String(error)
         }`,
       };
-      if (!targetWasCalled) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      const tokenUsage = getErrorTokenUsage(error) ?? getErrorTokenUsage(cause);
+      if (targetWasCalled) {
+        errorResponse.tokenUsage = tokenUsage;
+      } else {
         errorResponse.tokenUsage = { numRequests: 0 };
-        materializationUsage ??= { tokenUsage: getErrorTokenUsage(error) };
+        materializationUsage ??= { tokenUsage };
         if (materializationUsage.tokenUsage) {
-          // Retrying the entire target call would hide the materializer's bill.
+          // A retry of the entire target call would hide the materializer's bill.
           errorResponse.metadata = { rateLimitRetryable: false };
-        } else if (error instanceof Error) {
-          const rateLimit = getHttpRateLimitErrorDetails(error.cause);
-          if (rateLimit) {
-            errorResponse.metadata = {
-              rateLimitKind: rateLimit.kind,
-              ...(rateLimit.retryAfterMs !== undefined && {
-                headers: { 'retry-after-ms': String(Math.ceil(rateLimit.retryAfterMs)) },
-              }),
-            };
-          }
+        } else if (isHttpRateLimitError(cause)) {
+          const delay =
+            cause.retryAfterMs ??
+            (cause.resetAt === undefined ? undefined : Math.max(0, cause.resetAt - Date.now()));
+          errorResponse.metadata = {
+            rateLimitKind: cause.kind,
+            ...(delay !== undefined && { headers: { 'retry-after-ms': String(Math.ceil(delay)) } }),
+          };
         }
       }
       return mergeMaterializationTokenUsage(errorResponse, materializationUsage, targetWasCalled);

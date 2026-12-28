@@ -5,6 +5,7 @@ import { MCPProvider } from '../../src/providers/mcp';
 import { materializeMcpToolCallRemote } from '../../src/redteam/extraction/util';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
+import { HttpRateLimitError } from '../../src/util/fetch/errors';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -288,11 +289,12 @@ describe('MCP usage accounting', () => {
     expect(response.tokenUsage).not.toHaveProperty('incurredTokenUsage');
   });
 
-  it('charges only the attempted local repair when inference throws with usage', async () => {
+  it.each(['direct', 'rate-limited'])('charges only the failed %s local repair', async (kind) => {
+    const body = { tokenUsage: { total: 10, prompt: 7, completion: 3 } };
     local({}).callApi.mockRejectedValue(
-      Object.assign(new Error('Repair failed'), {
-        tokenUsage: { total: 10, prompt: 7, completion: 3 },
-      }),
+      kind === 'direct'
+        ? Object.assign(new Error('Repair failed'), body)
+        : new HttpRateLimitError({ status: 429, body }),
     );
     const { wrapped, target } = fixture();
     const response = await wrapped.callApi(intent);

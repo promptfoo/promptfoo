@@ -13,6 +13,9 @@ import { isSafeTokenCount } from './numeric';
  */
 export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
   try {
+    if (isHttpRateLimitError(error) && !('tokenUsage' in error)) {
+      error = error.body;
+    }
     if (!error || typeof error !== 'object' || !('tokenUsage' in error)) {
       return undefined;
     }
@@ -37,21 +40,6 @@ export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** Collect the accounting and retry details carried by a terminal HTTP rate limit. */
-export function getHttpRateLimitErrorDetails(error: unknown) {
-  if (!isHttpRateLimitError(error)) {
-    return undefined;
-  }
-
-  const { kind, retryAfterMs, resetAt, body } = error;
-  return {
-    kind,
-    retryAfterMs:
-      retryAfterMs ?? (resetAt === undefined ? undefined : Math.max(0, resetAt - Date.now())),
-    tokenUsage: getErrorTokenUsage(body),
-  };
 }
 
 /**
