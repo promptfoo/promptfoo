@@ -3612,7 +3612,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     for (let index = 0; index < gradingResults.length; index++) {
-      await this.applySelectBestGradingResult({
+      await this.applyComparisonGradingResult({
+        type: 'select-best',
         gradingResult: gradingResults[index],
         metrics: prompts[resultsToCompare[index].promptIdx]?.metrics,
         result: resultsToCompare[index],
@@ -3729,7 +3730,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
 
     for (let index = 0; index < resultsToCompare.length; index++) {
-      await this.applyMaxScoreGradingResult({
+      await this.applyComparisonGradingResult({
+        type: 'max-score',
         gradingResult: {
           ...maxScoreGradingResults[index],
           assertion: maxScoreAssertion,
@@ -3870,35 +3872,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     return true;
   }
 
-  private async applySelectBestGradingResult({
+  private async applyComparisonGradingResult({
+    type,
     gradingResult,
     metrics,
     result,
   }: {
-    gradingResult: GradingResult;
-    metrics: CompletedPrompt['metrics'] | undefined;
-    result: TResult;
-  }) {
-    if (!this.restoreComparisonResult(result, metrics)) {
-      return;
-    }
-    const wasSuccess = result.success;
-    const wasScore = result.score;
-    mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
-    await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
-  }
-
-  private async applyMaxScoreGradingResult({
-    gradingResult,
-    metrics,
-    result,
-  }: {
+    type: 'select-best' | 'max-score';
     gradingResult: GradingResult;
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
   }) {
     // A failed select-best grader must remain an error until that grader succeeds.
     if (
+      type === 'max-score' &&
       result.failureReason === ResultFailureReason.ERROR &&
       !result.error?.startsWith(ABORTED_GRADING_PREFIX)
     ) {
@@ -3909,7 +3896,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const wasSuccess = result.success;
     const wasScore = result.score;
-    mergeMaxScoreGradingResult(result, gradingResult, metrics);
+    if (type === 'select-best') {
+      mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
+    } else {
+      mergeMaxScoreGradingResult(result, gradingResult, metrics);
+    }
     await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
   }
 
