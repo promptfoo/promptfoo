@@ -11,6 +11,7 @@ import {
 } from '../../database/tables';
 import logger from '../../logger';
 import { BlobsSchemas } from '../../types/api/blobs';
+import { sendMediaBytes } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -424,12 +425,7 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
 
   const db = await getDb();
   const asset = await db
-    .select({
-      hash: blobAssetsTable.hash,
-      mimeType: blobAssetsTable.mimeType,
-      sizeBytes: blobAssetsTable.sizeBytes,
-      provider: blobAssetsTable.provider,
-    })
+    .select({ mimeType: blobAssetsTable.mimeType })
     .from(blobAssetsTable)
     .where(eq(blobAssetsTable.hash, hash))
     .get();
@@ -498,9 +494,10 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
   if (!isSafeInlineBlobMimeType(mimeType)) {
     res.setHeader('Content-Disposition', 'attachment');
   }
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Length', (blob.metadata.sizeBytes ?? asset.sizeBytes).toString());
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  res.setHeader('Accept-Ranges', 'none');
-  res.send(dataResult.data);
+  // Reuse the content address instead of hashing the entire asset for every seek.
+  if (req.app.get('etag') === 'weak' && !res.hasHeader('ETag')) {
+    res.setHeader('ETag', `W/"${hash}"`);
+  }
+  sendMediaBytes(req, res, dataResult.data);
 });
