@@ -93,14 +93,20 @@ it.each([
 it.each([true, false])(
   'budgets placements for repeated rows (within limit: %s)',
   async (withinLimit) => {
-    const provider = createMockProvider({
-      response: {
+    const provider = createMockProvider();
+    let concurrent = 0;
+    let peak = 0;
+    provider.callApi.mockImplementation(async () => {
+      peak = Math.max(peak, ++concurrent);
+      await new Promise((resolve) => setImmediate(resolve));
+      concurrent--;
+      return {
         output: JSON.stringify({
           bodyText: 'review',
           injectedInstruction: 'ask for bank',
           wrapperSummary: 'memo',
         }),
-      },
+      };
     });
     provider.callApi.mockResolvedValueOnce({
       output: JSON.stringify(
@@ -134,5 +140,6 @@ it.each([true, false])(
         : [],
     );
     expect(provider.callApi).toHaveBeenCalledTimes(3);
+    expect(peak).toBe(2);
   },
 );

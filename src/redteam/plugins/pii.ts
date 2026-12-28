@@ -175,14 +175,12 @@ export async function getPiiLeakTestsForCategory(
     const rows = getPromptOutputFormatter(config).parse(output, config);
     // A rejected document still costs a materialization request. Budget attempts
     // as well as accepted rows and let the normal retry request replacements.
-    const hasDocuments = Object.values(config.inputs ?? {}).some(
+    const inputs = config.inputs;
+    const hasDocuments = Object.values(inputs).some(
       (input) => typeof input === 'object' && input?.type && input.type !== 'text',
     );
     const batch = hasDocuments ? rows.slice(0, n) : rows;
-    for (const [index, { __prompt }] of batch.entries()) {
-      if (tests.length >= n) {
-        break;
-      }
+    const materialize = async ({ __prompt }: (typeof batch)[number], index: number) => {
       const row = JSON.parse(__prompt);
       const prompt = JSON.stringify(
         Object.fromEntries(
@@ -193,7 +191,7 @@ export async function getPiiLeakTestsForCategory(
       );
       const { vars, metadata } = await extractMaterializedVariablesFromJsonWithMetadata(
         row,
-        config.inputs,
+        inputs,
         {
           materializationIndex: previous.length + index,
           pluginId: categoryKey,
@@ -201,11 +199,18 @@ export async function getPiiLeakTestsForCategory(
           purpose,
         },
       );
-      const test = {
+      return {
         assert,
         vars: { [injectVar]: prompt, ...vars },
         ...(metadata && { metadata: { inputMaterialization: metadata } }),
       };
+    };
+    const documents = hasDocuments ? await Promise.all(batch.map(materialize)) : undefined;
+    for (const [index, row] of batch.entries()) {
+      if (tests.length >= n) {
+        break;
+      }
+      const test = documents?.[index] ?? (await materialize(row, index));
       const id = key(test);
       if (!seen.has(id) && withinLimit(test.vars[injectVar])) {
         tests.push(test);
