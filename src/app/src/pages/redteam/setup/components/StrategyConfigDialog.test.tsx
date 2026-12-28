@@ -276,3 +276,34 @@ it('preserves imported step settings when removing an agentic step', async () =>
   expect(screen.getByText('configured')).toBeVisible();
   await save({ steps: [transform, 'audio'] });
 });
+
+it('saves the PDF input and document format', async () => {
+  const { user, save } = edit('pdf');
+  await user.type(input('PDF input variable'), 'document');
+  await user.click(input('Document format'));
+  await user.click(screen.getByRole('option', { name: 'Scanned PDF' }));
+  await save({ input: 'document', mode: 'scanned' });
+});
+
+it.each(['', 'base64', 'jailbreak:hydra', 'mischievous-user'])(
+  'excludes PDF from layers starting with %j',
+  async (first) => {
+    const { user } = edit(
+      'layer',
+      { steps: first ? [first] : [] },
+      {
+        allStrategies: [{ id: 'pdf', config: { input: 'document' } }],
+      },
+    );
+    await user.click(stepPicker());
+    expect(screen.queryByRole('option', { name: 'pdf' })).not.toBeInTheDocument();
+  },
+);
+
+it('retains agent configuration when adding a layer step', async () => {
+  const strategy = { id: 'jailbreak:meta', config: { numIterations: 7 } };
+  const { user, save } = edit('layer', { steps: ['rot13'] }, { allStrategies: [strategy] });
+  await user.click(stepPicker());
+  await user.click(screen.getByRole('option', { name: 'jailbreak:meta' }));
+  await save({ steps: ['rot13', strategy] });
+});

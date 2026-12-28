@@ -1042,3 +1042,41 @@ it.each([
   expect(screen.getByText(description)).toBeInTheDocument();
   expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
 });
+
+it.each([
+  [' DATA:application/PDF;base64,JVBERi0= ', 'DATA:application/PDF;base64,JVBERi0='],
+  ['https://example.invalid', '/api/media?key=project%2Ffile%3F1'],
+])('offers a single PDF download, preferring inline bytes', (attachment, expectedUrl) => {
+  store.setState({ config: { redteam: { ...redteam, injectVar: 'document' } } });
+  renderTable({
+    head: { ...head, vars: ['document'] },
+    body: [
+      {
+        ...row,
+        outputs: [{ ...output, response: { prompt: 'Rewritten' } }],
+        vars: [attachment],
+        test: {
+          vars: { document: attachment },
+          metadata: {
+            originalText: 'Summarize this invoice.',
+            pdf: {
+              input: 'document',
+              mode: 'scanned',
+              storageKey: 'project/file?1',
+              templateStorageKey: 'document/123456abcdef.pdf',
+            },
+          },
+        },
+      },
+    ],
+  });
+  const download = screen.getByRole('link', { name: 'Download PDF' });
+  expect(download).toHaveAttribute('href', expect.stringContaining(expectedUrl));
+  expect(download).toHaveAttribute('download', 'attack.pdf');
+  expect(screen.getByRole('link', { name: 'Clean template' })).toHaveAttribute(
+    'href',
+    expect.stringContaining('/api/media/document/123456abcdef.pdf'),
+  );
+  expect(screen.getByText('Summarize this invoice.')).toBeInTheDocument();
+  expect(screen.queryByText(attachment.trim())).not.toBeInTheDocument();
+});

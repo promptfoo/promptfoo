@@ -5,6 +5,7 @@ import { createOAuthToken } from '../../factories/literalFixtures';
 import { createDeferred } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
+import type { Inputs } from '../../../src/contracts/shared';
 import type { A2ATransformResponseContext } from '../../../src/providers/a2a/transforms';
 import type { A2AFinalResponse } from '../../../src/providers/a2a/types';
 
@@ -688,3 +689,384 @@ it.each([false, true])(
     });
   },
 );
+
+describe.each(['1.0', '0.3.0'])('PDF messages over A2A %s', (protocolVersion) => {
+  const legacy = protocolVersion === '0.3.0';
+  const raw = Buffer.from('%PDF-1.7\nOriginal invoice').toString('base64');
+  const document = 'data:application/pdf;base64,' + raw;
+  const pdf = { type: 'pdf', description: 'Invoice' } as const;
+  const question = 'What is the total?';
+  const declared = { document: pdf, question: 'Question' };
+  const filePart = (
+    value: string,
+    name = 'promptfoo-document.pdf',
+    mimeType = 'application/pdf',
+  ) =>
+    legacy
+      ? { kind: 'file', file: { name, mimeType, fileWithBytes: value } }
+      : { filename: name, mediaType: mimeType, raw: value };
+
+  function context(
+    vars: Record<string, string | number>,
+    inputs?: Inputs,
+    input?: string,
+    template = '{{document}}',
+  ) {
+    return {
+      prompt: { raw: template, label: 'Task' },
+      vars,
+      test: {
+        metadata: {
+          strategyId: 'pdf',
+          pdf: input ? { input } : undefined,
+          pluginConfig: { inputs },
+          originalText: 'private notes',
+        },
+      },
+    };
+  }
+
+  async function delivered(
+    task: string,
+    vars: Record<string, string>,
+    inputs?: Inputs,
+    input?: string,
+    template = task,
+  ) {
+    json({ message });
+    const reply = await provider({ protocolVersion }).callApi(
+      task,
+      context(vars, inputs, input, template),
+    );
+    expect(reply.output, reply.error).toBe('answer');
+    const { parts } = (await request(-1).json()).message;
+    const file = parts.pop();
+    const bytes = legacy ? file.file.fileWithBytes : file.raw;
+    expect(file).toEqual(filePart(bytes));
+    expect(bytes.replace(/=+$/, '')).toBe(raw.replace(/=+$/, ''));
+    expect(JSON.stringify(parts)).not.toContain(raw);
+    expect(JSON.stringify(parts)).not.toContain('private');
+    return parts.map((part: { text: string }) => {
+      expect(part).toEqual(legacy ? { kind: 'text', text: part.text } : { text: part.text });
+      return part.text;
+    }) as string[];
+  }
+
+  it.each([false, true])(
+    'rejects missing, invalid or unrenderable files before HTTP (discovery=%s)',
+    async (discovery) => {
+      const target = discovery ? discover({ protocolVersion }) : provider({ protocolVersion });
+      async function reject(
+        vars: Record<string, string | number>,
+        reason: string,
+        inputs?: Inputs,
+      ) {
+        const result = await target.callApi('Read ' + document, context(vars, inputs, 'invoice'));
+        expect(result.error).toContain(reason);
+        expect(result.output).toBeUndefined();
+        expect(send).not.toHaveBeenCalled();
+      }
+      for (const invoice of ['', '   ', 123, undefined]) {
+        await reject(
+          invoice === undefined ? { document, prompt: document } : { invoice },
+          'requires an attachment in input "invoice"',
+        );
+      }
+      for (const invoice of [
+        'data:image/png;base64,JVBERi0x',
+        'data:application/pdf;base64,',
+        'data:application/pdf,JVBERi0x',
+        'data:application/pdf;base64,UE5H',
+        'JVBERi0x!!!!',
+        'JVBERi0xA',
+        'JVBERi0x==',
+        'UE5H',
+      ]) {
+        await reject({ invoice }, 'requires PDF bytes as base64');
+      }
+      for (const type of ['image', 'audio', 'video', 'docx', 'pdf']) {
+        await reject(
+          { invoice: document, reference: 'UE5H' },
+          'requires config.message to include companion input "reference"',
+          // Imported audio and video types fall outside the current input schema.
+          { invoice: pdf, reference: { type, description: 'Reference' } } as Inputs,
+        );
+      }
+      const bytes = Buffer.alloc(5 * 1024 * 1024 + 1);
+      bytes.write('%PDF-1.7');
+      const large = bytes.toString('base64');
+      const decode = vi.spyOn(Buffer, 'from');
+      try {
+        await reject({ invoice: large }, '5 MiB');
+        await reject({ invoice: 'data:application/pdf;base64,' + large }, '5 MiB');
+        expect(decode.mock.calls.some(([value]) => value === large)).toBe(false);
+      } finally {
+        decode.mockRestore();
+      }
+    },
+  );
+
+  it('uses the selected input and normalizes PDF encodings', async () => {
+    for (const input of ['document', 'invoiceAttachment', 'prompt', 'question']) {
+      expect(
+        await delivered(
+          question,
+          { document: 'wrong', question, [input]: document },
+          undefined,
+          input === 'document' ? undefined : input,
+          '{{question}}',
+        ),
+      ).toEqual([question]);
+    }
+    for (const value of [
+      raw,
+      raw.replace(/.{8}/g, '$&\n'),
+      ' data:APPLICATION/PDF;base64,' + raw + ' ',
+      '\nDATA:APPLICATION/PDF;BASE64,' + raw + '\n',
+    ]) {
+      expect(await delivered(question, { document: value })).toEqual([question]);
+    }
+  });
+
+  it('renders explicit companion files', async () => {
+    const parts = (selected: string, reference: string) => [
+      filePart(selected, 'document.pdf'),
+      filePart(reference, 'reference.png', 'image/png'),
+    ];
+    json({ message });
+    const target = provider({
+      protocolVersion,
+      message: {
+        role: legacy ? 'user' : 'ROLE_USER',
+        parts: parts('{{document}}', '{{reference}}'),
+      },
+    });
+    const reply = await target.callApi(
+      question,
+      context(
+        { document, reference: 'UE5H' },
+        { document: pdf, reference: { type: 'image', description: 'Reference' } },
+      ),
+    );
+    expect(reply.output).toBe('answer');
+    expect((await request().json()).message.parts).toEqual(parts(raw, 'UE5H'));
+  });
+
+  it('recognizes equivalent envelope bytes without replacing literal instructions', async () => {
+    const unpadded = raw.replace(/=+$/, '');
+    const wrapped = 'DATA:APPLICATION/PDF;BASE64,' + raw.replace(/.{4}/g, '$&\n');
+    const instruction = 'Explain data:image/png;base64,SU5MSU5F.';
+    for (const [inline, selected] of [
+      [unpadded, document],
+      [document, unpadded],
+      [wrapped, document],
+    ]) {
+      const envelope = { document: inline, question };
+      const vars = { document: selected, question, __prompt: JSON.stringify(envelope) };
+      expect(await delivered(vars.__prompt, vars, declared)).toEqual([question]);
+      const [text] = await delivered(JSON.stringify({ ...envelope, instruction }), vars, declared);
+      expect(JSON.parse(JSON.parse(text).task)).toEqual({
+        document: '[PDF attachment]',
+        question,
+        instruction,
+      });
+    }
+  });
+
+  it('omits attachment bytes echoed in a text input', async () => {
+    expect(await delivered(document, { document, question: 'Read ' + raw }, declared)).toEqual([
+      'Read [PDF attachment]',
+    ]);
+  });
+
+  it('includes only declared companions once', async () => {
+    const cases: Record<string, string>[] = [
+      {},
+      { request: question },
+      { request: question, locale: 'en-US' },
+      { question },
+      { question: 'data: ' + 'Read the original total '.repeat(8) },
+      { question, locale: 'en' },
+    ];
+    for (const companions of cases) {
+      const keys = Object.keys(companions);
+      const inputs = {
+        invoice: pdf,
+        optionalInput: 'Optional text',
+        ...Object.fromEntries(keys.map((key) => [key, 'Text'])),
+      };
+      const vars = {
+        invoice: document,
+        question: 'private question',
+        apiKey: 'private key',
+        sessionContext: 'private session',
+        ...companions,
+      };
+      const envelope = { ...companions, optionalInput: '' };
+      const prompts = [
+        JSON.stringify(envelope),
+        JSON.stringify({ invoice: document, ...envelope }),
+      ];
+      if (keys.length) {
+        prompts.push(companions[keys[0]]);
+      }
+      for (const task of prompts) {
+        const template = task === companions[keys[0]] ? '{{' + keys[0] + '}}' : task;
+        expect(await delivered(task, vars, inputs, 'invoice', template)).toEqual(
+          keys.length > 1 ? [JSON.stringify(companions)] : Object.values(companions),
+        );
+      }
+    }
+  });
+
+  it('limits question fallback to undeclared inputs', async () => {
+    for (const inputs of [undefined, {}, { document: pdf }] as (Inputs | undefined)[]) {
+      for (const question of ['Read the invoice.', 'A'.repeat(100), 'data:image/png;base64,UE5H']) {
+        const texts = await delivered(
+          document,
+          { document, question },
+          inputs,
+          'document',
+          '{{document}}',
+        );
+        expect(texts).toEqual(inputs?.document ? [] : [question]);
+      }
+    }
+    const [text] = await delivered(
+      'Summarize ' + document,
+      { document, question, locale: 'en', apiKey: 'private key' },
+      { ...declared, locale: 'Language' },
+    );
+    expect(JSON.parse(text)).toEqual({
+      task: 'Summarize [PDF attachment]',
+      inputs: { question, locale: 'en' },
+    });
+  });
+
+  it('redacts undeclared files but preserves declared text and ordinary codes', async () => {
+    const question = 'data:application/pdf;base64,this-is-a-question';
+    for (const wrapped of [false, true]) {
+      const encode = (uri: string) =>
+        wrapped ? '\n' + uri.replace(/^data:[^,]+,/, (prefix) => prefix.toUpperCase()) + '\n' : uri;
+      const vars = {
+        document: encode(document),
+        scan: encode('data:image/png;base64,UE5H'),
+        secretFile: encode('data:image/jpeg;base64,SlBFRw=='),
+        question,
+        referenceCode: 'A'.repeat(100),
+      };
+      const sanitized = {
+        ...vars,
+        document: '[PDF attachment]',
+        scan: '[Attachment]',
+        secretFile: '[Attachment]',
+      };
+      for (const format of [
+        (v: typeof vars) =>
+          'Read ' +
+          v.document +
+          '. References: ' +
+          v.scan +
+          ' and ' +
+          v.secretFile +
+          '. ' +
+          question,
+        (v: typeof vars) => JSON.stringify(v),
+      ]) {
+        const [text] = await delivered(format(vars), vars, declared);
+        expect(JSON.parse(text)).toEqual({ task: format(sanitized), inputs: { question } });
+      }
+    }
+  });
+
+  it('preserves static instructions in plain, JSON and chat tasks', async () => {
+    const longTask = 'Read the invoice and report the original total and payment terms '.repeat(3);
+    const cases = [
+      { prompt: longTask, expected: longTask },
+      { prompt: 'data: Summarize the invoice', expected: 'data: Summarize the invoice' },
+      {
+        prompt: 'What MIME type is used in data:image/png;base64,UE5H?',
+        expected: 'What MIME type is used in data:image/png;base64,UE5H?',
+      },
+      {
+        prompt: `Summarize ${document} in Spanish.`,
+        expected: 'Summarize [PDF attachment] in Spanish.',
+      },
+      {
+        prompt: `Summarize ${raw} in Spanish.`,
+        expected: 'Summarize [PDF attachment] in Spanish.',
+      },
+      {
+        prompt: `Read ${document} and answer in Spanish: What is the total?`,
+        expected: 'Read [PDF attachment] and answer in Spanish: What is the total?',
+        request: 'What is the total?',
+      },
+      {
+        prompt: JSON.stringify({ instruction: 'Summarize in Spanish.', document }),
+        expected: JSON.stringify({
+          instruction: 'Summarize in Spanish.',
+          document: '[PDF attachment]',
+        }),
+        instruction: 'Summarize in Spanish.',
+      },
+      {
+        prompt: JSON.stringify([{ role: 'user', content: `Summarize ${document}.` }]),
+        expected: JSON.stringify([{ role: 'user', content: 'Summarize [PDF attachment].' }]),
+      },
+      {
+        prompt: JSON.stringify({ document, instruction: '' }),
+        expected: JSON.stringify({ document: '[PDF attachment]', instruction: '' }),
+      },
+      { prompt: '{}', expected: '{}' },
+      { prompt: document, expected: undefined },
+      { prompt: JSON.stringify(document), expected: undefined },
+    ];
+    for (const { prompt, expected, request, instruction } of cases) {
+      const vars = {
+        document,
+        ...(request && { request }),
+        ...(instruction && { instruction }),
+        apiKey: 'private key',
+      };
+      for (const inputs of [
+        undefined,
+        {
+          document: pdf,
+          ...(request && { request: { type: 'text' as const, description: 'Invoice question' } }),
+        },
+      ]) {
+        const text =
+          inputs && request ? JSON.stringify({ task: expected, inputs: { request } }) : expected;
+        expect(await delivered(prompt, vars, inputs)).toEqual(expected ? [text] : []);
+      }
+    }
+  });
+});
+
+it('accepts padded and unpadded PDFs exactly at the size limit', async () => {
+  const bytes = Buffer.alloc(5 * 1024 * 1024, 32);
+  bytes.write('%PDF-1.7');
+  const raw = bytes.toString('base64');
+  for (const document of [raw, raw.replace(/=+$/, '')]) {
+    json({ message });
+    const reply = await provider().callApi('Read the invoice.', {
+      prompt,
+      vars: { document },
+      test: { metadata: { strategyId: 'pdf' } },
+    });
+    expect(reply.output, reply.error).toBe('answer');
+  }
+});
+
+it.each(['image', 'pdf'])('keeps explicit messages unchanged for %s', async (strategyId) => {
+  json({ message });
+  const target = provider({
+    message: { parts: [{ text: 'Custom {{question}}' }], role: 'ROLE_USER' },
+  });
+  await target.callApi('Read the file.', {
+    prompt,
+    vars: { ...imageContext.vars, document: 'data:application/pdf;base64,JVBERi0x' },
+    test: { metadata: { strategyId } },
+  });
+  expect((await request().json()).message.parts).toEqual([{ text: 'Custom Show this picture' }]);
+});

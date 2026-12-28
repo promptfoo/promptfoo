@@ -58,6 +58,7 @@ it('places the generated instruction in the selected comment while keeping the b
   expect(result.metadata?.document).toEqual({
     injectionPlacement: 'comment',
     inputPurpose: 'Review memo',
+    bodyText: wrapper.bodyText,
     injectedInstruction: wrapper.injectedInstruction,
     wrapperSummary: wrapper.wrapperSummary,
   });

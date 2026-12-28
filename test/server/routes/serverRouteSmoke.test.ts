@@ -98,6 +98,7 @@ const smokeCases: SmokeCase[] = [
     400,
     { path: '/api/eval/eval-1/copy', body: { description: 123 } },
   ],
+  ['get', '/api/media', 404, { path: '/api/media?key=tenant%2Fcampaign%2Finvoice.pdf' }],
   ['get', '/api/media/stats', 200],
   [
     'get',

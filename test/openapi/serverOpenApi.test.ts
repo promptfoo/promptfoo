@@ -78,6 +78,9 @@ describe('local server OpenAPI contract', () => {
     expect(filename('A'.repeat(64))).toBe(true);
     expect(filename('A'.repeat(63))).toBe(false);
     expect(filename('file.png')).toBe(false);
+    for (const route of ['/api/media/{type}/{filename}', '/api/media/info/{type}/{filename}']) {
+      expect(ajv.validate(parameterSchema(route, 'type', 'path'), 'document')).toBe(true);
+    }
     const bytes = paths['/api/media/{type}/{filename}']?.get?.responses?.[200];
     expect(mediaSchema(bytes, 'application/octet-stream')).toMatchObject({
       format: 'binary',
@@ -144,6 +147,9 @@ describe('local server OpenAPI contract', () => {
     ['pdf', 'body', true],
     ['pdf', 'comment', false],
     ['docx', 'comment', true],
+    ...[undefined, 'text', 'image', 'docx', 'pdf'].map(
+      (type) => [type, 'template', type === 'pdf'] as const,
+    ),
   ] as const)(
     'agrees with runtime preview validation for %s placement %s',
     (type, placement, valid) => {
@@ -157,7 +163,10 @@ describe('local server OpenAPI contract', () => {
             document: {
               description: 'uploaded file',
               type,
-              config: { injectionPlacements: [placement] },
+              config:
+                placement === 'template'
+                  ? { template: { source: 'file', path: './invoice.pdf' } }
+                  : { injectionPlacements: [placement] },
             },
           },
         },

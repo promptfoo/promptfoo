@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTransform';
 
 import type { Strategy } from '../../../src/redteam/strategies/types';
@@ -108,3 +108,18 @@ describe('per-turn layer transforms', () => {
     });
   });
 });
+
+it.each(['pdf', 'pdf:scanned', { id: 'layer', config: { steps: ['base64', { id: 'pdf' }] } }])(
+  'rejects PDF variants in runtime layers: %j',
+  async (layer) => {
+    const action = vi.fn();
+    const result = await applyRuntimeTransforms(
+      'attack',
+      'input',
+      [layer],
+      [{ id: 'pdf', action }],
+    );
+    expect(result.error).toContain('single-turn generation only');
+    expect(action).not.toHaveBeenCalled();
+  },
+);

@@ -209,3 +209,11 @@ it.each([
   expect(payload.plugin).toEqual({ ...expected, isStatic: true });
   expect(payload.strategy).toEqual({ ...strategy, isStatic: false });
 });
+
+it('allows PDF selection but disables its text-only preview', async () => {
+  const { user } = setup();
+  await user.click(advanced());
+  expect(button(/Test case generation is not available for PDF/)).toBeDisabled();
+  await user.click(button('PDF'));
+  expect(button('PDF')).toHaveAttribute('aria-pressed', 'true');
+});

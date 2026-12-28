@@ -41,7 +41,7 @@ it.each([root, info])('validates %s paths before accessing storage', async (base
   const sign = vi.spyOn(storage, 'getUrl');
   const read = vi.spyOn(storage, 'retrieve');
   for (const [key, field] of [
-    ['document/abcdef123456.pdf', 'type'],
+    ['unknown/abcdef123456.pdf', 'type'],
     ['audio/..%2Fimage%2Fabcdef123456.png', 'filename'],
     ['audio/..%2F..%2Fetc%2Fpasswd', 'filename'],
     ['audio/abcdef12345.mp3', 'filename'],
@@ -70,7 +70,7 @@ it('reads the exact mixed-case legacy file and denies both endpoints after delet
     .expect(200)
     .expect('Content-Type', 'audio/wav')
     .expect('Content-Length', '3')
-    .expect('Cache-Control', 'public, max-age=31536000, immutable');
+    .expect('Cache-Control', 'private, no-cache');
   expect(res.body).toEqual(data);
   await rm(path.join(directory, audio));
   for (const base of [root, info]) {
@@ -103,6 +103,7 @@ it('supports providers without stats and hides private provider errors', async (
   };
   const links = new Map([
     ['video/abc123def456.mp4', '/signed/clip'],
+    ['document/abc123def456.pdf', '/signed/invoice'],
     ['image/abc123def456.png', '/signed/photo'],
   ]);
   const remote = {
@@ -124,4 +125,113 @@ it('supports providers without stats and hides private provider errors', async (
   setMediaStorage(failing);
   await api.get(info + audio).expect(500, { error: 'Failed to get media info' });
   await get('stats').expect(500, { error: 'Failed to get storage stats' });
+});
+
+const byKey = (key: unknown) => api.get('/api/media').query({ key });
+const pdf = Buffer.from('%PDF-1.7');
+const privateCache = 'private, no-cache';
+
+it('serves local PDF bytes by key or path without exposing private metadata', async () => {
+  const { ref } = await storage.store(pdf, {
+    mediaType: 'document',
+    contentType: 'application/pdf',
+    originalText: 'Private notes',
+  });
+  for (const key of ['hash-index.json', ref.key + '.meta.json']) {
+    await byKey(key).expect(404, { error: 'Media not found' });
+  }
+  for (const request of [byKey(ref.key), get(ref.key)]) {
+    const response = await request
+      .expect(200)
+      .expect('Content-Type', 'application/pdf')
+      .expect('Cache-Control', privateCache);
+    expect(response.body).toEqual(pdf);
+  }
+});
+
+it('validates query keys before touching storage', async () => {
+  const exists = vi.spyOn(storage, 'exists');
+  for (const key of [
+    undefined,
+    '',
+    'file\0.pdf',
+    'a'.repeat(2049),
+    ['a', 'b'],
+    '../private.pdf',
+    '/private.pdf',
+    'document/./private.pdf',
+    'document\\..\\private.pdf',
+    'prefix\u2028/../../private.pdf',
+    'prefix\u2029/../../private.pdf',
+  ]) {
+    await byKey(key).expect(400);
+  }
+  expect(exists).not.toHaveBeenCalled();
+});
+
+it('preserves opted-in opaque keys and respects metadata without disclosing provider errors', async () => {
+  const retrieve = vi.fn().mockResolvedValue(pdf);
+  const remote = {
+    providerId: 'custom',
+    allowOpaqueMediaKeys: true,
+    exists: vi.fn().mockResolvedValue(true),
+    retrieve,
+    getUrl: vi.fn(),
+    store: vi.fn(),
+    delete: vi.fn(),
+    findByHash: vi.fn(),
+  };
+  setMediaStorage(remote);
+  for (const key of [
+    'tenant/campaign/invoice.pdf',
+    'document/' + 'a'.repeat(64) + '.pdf',
+    'document/abcdef123456.pdf',
+    'tenant/invoice ?#&%2F.pdf',
+    'opaque',
+  ]) {
+    const response = await byKey(key)
+      .expect(200)
+      .expect('Content-Type', 'application/pdf')
+      .expect('Cache-Control', privateCache)
+      .expect('X-Content-Type-Options', 'nosniff');
+    expect(response.body).toEqual(pdf);
+    expect(retrieve).toHaveBeenLastCalledWith(key);
+  }
+  retrieve.mockRejectedValue(new Error('Private provider error'));
+  await byKey('tenant/invoice').expect(500, { error: 'Failed to serve media' });
+  remote.exists.mockResolvedValueOnce(false);
+  await byKey('tenant/missing').expect(404);
+  setMediaStorage({
+    ...remote,
+    hasImmutableKeys: true,
+    retrieveWithMetadata: async () => ({ data, contentType: 'image/png' }),
+  });
+  await byKey('tenant/opaque')
+    .expect(200)
+    .expect('Content-Type', 'image/png')
+    .expect('Cache-Control', privateCache);
+  await get('image/abcdef123456.png')
+    .expect(200)
+    .expect('Cache-Control', 'public, max-age=31536000, immutable');
+});
+
+it.each([
+  ['document/abcdef123456.pdf', '%PDF-1.7'],
+  ['image/abcdef123456.png', '%PDF-1.7'],
+  ['image/abcdef123456.png', 'PNG'],
+  [audio, 'RIFF'],
+])('revalidates mutable keys resembling hashes: %s (%s)', async (key, prefix) => {
+  await writeLegacy(key);
+  const first = await get(key).expect(200).expect('Cache-Control', privateCache);
+  const replacement = Buffer.from(prefix + ' replacement');
+  await writeFile(path.join(directory, key), replacement);
+  const second = await get(key)
+    .set('If-None-Match', first.headers.etag)
+    .expect(200)
+    .expect('Cache-Control', privateCache);
+  expect(second.body).toEqual(replacement);
+  expect(second.headers.etag).not.toBe(first.headers.etag);
+  if (prefix === '%PDF-1.7') {
+    expect(second.headers['content-type']).toBe('application/pdf');
+  }
 });

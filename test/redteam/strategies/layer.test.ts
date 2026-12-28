@@ -137,3 +137,13 @@ describe('layer', () => {
     },
   );
 });
+
+it.each([
+  ['pdf'],
+  ['pdf', 'base64'],
+  ['jailbreak:hydra', 'pdf:scanned'],
+  ['rot13', { id: 'pdf', config: { mode: 'scanned' } }],
+  [{ id: 'layer', config: { steps: ['base64', { id: 'pdf' }] } }],
+])('rejects PDF layer composition %j', async (...steps) => {
+  await expect(applyLayer({ steps })).rejects.toThrow('PDF is a standalone strategy');
+});
