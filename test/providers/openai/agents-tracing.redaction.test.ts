@@ -16,22 +16,13 @@ vi.mock('../../../src/util/fetch/index', () => ({
 
 function getAttributes(span: any): Record<string, unknown> {
   return Object.fromEntries(
-    span.attributes.map((attribute: any) => {
-      const value = attribute.value;
-      if (value.stringValue !== undefined) {
-        return [attribute.key, value.stringValue];
-      }
-      if (value.intValue !== undefined) {
-        return [attribute.key, Number(value.intValue)];
-      }
-      if (value.boolValue !== undefined) {
-        return [attribute.key, value.boolValue];
-      }
-      if (value.doubleValue !== undefined) {
-        return [attribute.key, value.doubleValue];
-      }
-      return [attribute.key, value];
-    }),
+    span.attributes.map(({ key, value }: { key: string; value: Record<string, unknown> }) => [
+      key,
+      value.stringValue ??
+        value.boolValue ??
+        value.doubleValue ??
+        (value.intValue === undefined ? value : Number(value.intValue)),
+    ]),
   );
 }
 
@@ -90,7 +81,8 @@ describe('OTLPTracingExporter', () => {
     // Synthetic spans deliberately include malformed fields the SDK types forbid.
     await new OTLPTracingExporter().export(spans as unknown as Span<SpanData>[]);
     expect(mockFetchWithProxy).toHaveBeenCalledOnce();
-    const body = mockFetchWithProxy.mock.calls[0][1].body;
+    const { body, headers } = mockFetchWithProxy.mock.calls[0][1];
+    expect(headers['x-promptfoo-silent']).toBe('true');
     const payload =
       format === 'protobuf' ? await decodeExportTraceServiceRequest(body) : JSON.parse(body);
     // All fixtures reserve 'opaque' for credentials. Check the complete decoded wire payload.
@@ -487,7 +479,9 @@ describe('OTLPTracingExporter', () => {
 
   it('preserves long dotted names without an assignment', async () => {
     const path = '"name".'.repeat(6000) + '"item"';
-    const { attributes } = await exportCustomData('json', { path });
+    const malformed = '"note:' + ' '.repeat(50000) + '\n!';
+    const { attributes } = await exportCustomData('json', { path, malformed });
+    expect(attributes.malformed).toBe(malformed);
     expect(attributes.path).toBe(path);
   });
 
@@ -1115,6 +1109,7 @@ describe('OTLPTracingExporter', () => {
       text: command,
       nested: { command: 'cmdkey.exe /generic:host', args: cmd.slice(2) },
       wrapped: 'cmd.exe /c cmdkey /pass:opaque',
+      split: { command: 'cmd.exe /c cmdkey.exe', args: cmd.slice(1) },
       quoted: 'cmd.exe /c "cmdkey /pass:opaque"',
       empty: 'cmdkey /pass: /generic:host',
       publicPath: 'cat /pass:public-report',
@@ -1134,11 +1129,22 @@ describe('OTLPTracingExporter', () => {
   });
 
   it.each(formats)('checks environment maps and multiline dumps in %s', async (format) => {
+    let reads = 0;
     const env = { DBPWD: 'opaque', VENDOR_CERTKEY: 'opaque', KEY: 'opaque', MAX_TOKENS: '128' };
     const { attributes } = await exportCustomData(format, {
       env,
       nested: JSON.stringify({ environment: env }),
       'process.env.DBPWD': 'opaque',
+      cmd: ['env', 'DBPWD=opaque', 'curl', 'https://example.com'],
+      command: 'env DBPWD=opaque curl https://example.com',
+      script: "${password} = 'opaque/value'",
+      expanded: 'ghp_x '.repeat(10000),
+      details: {
+        get name() {
+          return reads++ ? 'label' : 'password';
+        },
+        value: 'opaque',
+      },
       'environmentVariables._DBPWD': 'opaque',
       environment: [{ name: 'APP_ENCRYPTIONKEY', value: 'opaque' }],
       'process.env': 'HOME=/tmp\nDBPWD=opaque\nKEY=opaque',
@@ -1149,6 +1155,8 @@ describe('OTLPTracingExporter', () => {
       ],
       key: 'item',
     });
+    expect(reads).toBe(1);
+    expect(attributes.expanded).toBe('<redacted>');
     expect(JSON.parse(attributes.env as string).MAX_TOKENS).toBe('128');
     expect(attributes.envVars).toEqual(
       wireStrings('<redacted>', '<redacted>', 'REGION=west\nMAX_TOKENS=128'),
@@ -2785,5 +2793,4 @@ describe('OTLPTracingExporter', () => {
       }
     },
   );
-
 });

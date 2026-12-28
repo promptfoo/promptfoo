@@ -76,6 +76,7 @@ export class OTLPTracingExporter implements TracingExporter {
           const response = await fetchWithProxy(url, {
             method: 'POST',
             headers: {
+              'x-promptfoo-silent': 'true',
               'Content-Type': format === 'protobuf' ? 'application/x-protobuf' : 'application/json',
             },
             body,
@@ -577,6 +578,9 @@ type Container = ReturnType<typeof credentialContainer>;
 type CommandMode = 'curl' | 'cmdkey' | 'operands';
 type AttributeContext = Container | CommandMode | 'omit';
 
+const boundedText = (text: string) =>
+  Buffer.byteLength(text) <= MAX_STRUCTURED_ATTRIBUTE_BYTES ? text : '<redacted>';
+
 function sanitizeSerializedAttribute(
   value: unknown,
   context?: AttributeContext,
@@ -601,7 +605,7 @@ function sanitizeSerializedAttribute(
       const parsed = parseStructuredJson(trimmed);
       if (typeof parsed === 'string') {
         const clean = sanitizeSerializedAttribute(parsed, context, parent, depth + 1);
-        return clean === parsed ? value : JSON.stringify(clean);
+        return clean === parsed ? value : boundedText(JSON.stringify(clean));
       }
       if (isRecord(parsed) || Array.isArray(parsed)) {
         // Parsing can discard earlier duplicate fields that still contain secrets in the source.
@@ -755,8 +759,23 @@ function sanitizeCredentialText(
   if (context === 'env' || context === 'headers') {
     for (const match of value.matchAll(/(?<![\w.-])([\w.-]+)["']?\s*[:=][ \t]*/g)) {
       if (isCredentialAttributeKey(match[1], context)) {
-        return context === 'headers' && match.index === 0 ? match[0] + '<redacted>' : '<redacted>';
+        return context === 'headers' && match.index === 0
+          ? boundedText(match[0] + '<redacted>')
+          : '<redacted>';
       }
+    }
+  }
+
+  // Braced PowerShell variables and assignments preceding commands can contain
+  // credential names specific to environment variables, including vendor aliases.
+  for (const [, braced, bare] of value.matchAll(
+    /\$\{(?:\w+:)?([\w.-]+)\}\s*[+]?=|(?:^|[\s;"'])(\w+)=/g,
+  )) {
+    if (
+      (braced || (bare !== 'key' && !isCredentialAttributeKey(bare))) &&
+      isCredentialAttributeKey(braced ?? bare, 'env')
+    ) {
+      return '<redacted>';
     }
   }
 
@@ -842,7 +861,7 @@ function sanitizeCredentialText(
   );
   // The format-specific rules can consume an outer assignment while missing
   // an inner unquoted credential. Never export a surviving bare assignment.
-  return /[:=]/.test(clean) ? checkCredentialAssignments(clean) : clean;
+  return boundedText(/[:=]/.test(clean) ? checkCredentialAssignments(clean) : clean);
 }
 
 // Inspect escaped delimiters and ANSI colors without putting decoded text into a trace.
@@ -1612,7 +1631,7 @@ function maskAssignedLiterals(value: string, requireMaskedScalars = false): stri
 function redactQuotedCredentials(value: string): string {
   return value
     .replace(
-      /(["'])([A-Za-z_][\w.-]*)([ \t]*:[ \t]*)(?:\\.|(?!\1)[^\\\r\n])*(?:\1|$)/gi,
+      /(["'])([A-Za-z_][\w.-]*)([ \t]*:[ \t]*)(?![ \t])(?:\\.|(?!\1)[^\\\r\n])*(?:\1|$)/gi,
       (match, quote: string, key: string, separator: string) =>
         isCredentialAttributeKey(key) ? `${quote}${key}${separator}<redacted>${quote}` : match,
     )
@@ -1720,6 +1739,7 @@ function siblingCommandMode(word: string, isArgv: boolean): CommandMode | undefi
   if (containsCurl(word)) {
     return 'curl';
   }
+  if (!isArgv && /\bcmdkey(?:\.exe)?\b/i.test(word)) return 'cmdkey';
   const executable = isArgv ? word : (word.matchAll(COMMAND_WORDS).next().value?.[0] ?? word);
   const mode = classifyExecutable(executable);
   if (mode === 'cmdkey' || mode === 'operands') {
@@ -1866,8 +1886,7 @@ function sanitizeStructuredAttribute(
     if (
       context === 'omit' ||
       depth > MAX_STRUCTURED_ATTRIBUTE_DEPTH ||
-      typeof (source as Record<string, unknown>).toJSON === 'function' ||
-      isJwe(source, budget)
+      typeof (source as Record<string, unknown>).toJSON === 'function'
     ) {
       return '<redacted>';
     }
@@ -1879,14 +1898,18 @@ function sanitizeStructuredAttribute(
       context === 'env' || context === 'headers' || context === 'params' ? context : undefined;
     const redactArgument = array ? argumentRedactor(context).argument : undefined;
     const prefix = parent && !array ? parent + '.' : '';
-    for (const [key, value] of structuredAttributeEntries(source)) {
-      // Keep the immediate qualifier across arrays and serialized objects.
-      // Account for repeated prefixes in the same inspection budget.
-      charge(1, prefix.length + key.length, value);
+    // Read each sibling once so classification and export use the same label.
+    const fields: StructuredValue = array ? [] : Object.create(null);
+    for (const [key, entry] of structuredAttributeEntries(source, true)) {
+      charge(1, prefix.length + key.length, entry);
+      Object.defineProperty(fields, key, { value: entry, enumerable: true });
+    }
+    if (isJwe(fields, budget)) return '<redacted>';
+    for (const [key, value] of Object.entries(fields)) {
       const entry = redactArgument?.(value) ?? value;
-      const nested = attributeContext(key, array ? undefined : source) ?? inherited;
+      const nested = attributeContext(key, Array.isArray(fields) ? undefined : fields) ?? inherited;
       const sensitive =
-        nested === 'omit' || isCredentialEntry(source, key, entry, prefix, inherited);
+        nested === 'omit' || isCredentialEntry(fields, key, entry, prefix, inherited);
       const qualifier = array ? parent : key;
       Object.defineProperty(target, sanitizeSerializedAttribute(key), {
         configurable: true,
@@ -1928,12 +1951,14 @@ function* flattenedAttributes(
 
 function* structuredAttributeEntries(
   value: Record<string, unknown> | unknown[],
+  nested = false,
 ): Generator<[string, unknown]> {
   for (const key in value) {
     if (Object.prototype.hasOwnProperty.call(value, key)) {
       try {
         yield [key, Reflect.get(value, key)];
-      } catch {
+      } catch (error) {
+        if (nested && !isCredentialAttributeKey(key)) throw error;
         yield [key, '<redacted>'];
       }
     }
