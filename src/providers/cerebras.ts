@@ -53,8 +53,12 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
     if (!data.usage) {
       return undefined;
     }
-    const { prompt_tokens: input, completion_tokens: output } = data.usage;
-    if ([input, output].some((n) => typeof n === 'number' && (!Number.isSafeInteger(n) || n < 0))) {
+    const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = data.usage;
+    if (
+      [input, output, total].some(
+        (n) => typeof n === 'number' && (!Number.isSafeInteger(n) || n < 0),
+      )
+    ) {
       return undefined;
     }
     const rates = { ...config.passthrough, ...config };
