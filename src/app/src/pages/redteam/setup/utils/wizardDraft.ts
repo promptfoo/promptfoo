@@ -53,43 +53,34 @@ function markMissing(original: unknown, saved: unknown, providerId?: unknown, in
   }
 }
 
-// Check prompt and assertion overrides without treating their free-form
-// text or expected outputs as credentials.
+// Prompt text and expected outputs can contain the human-readable markers.
+// The URL-safe marker is reserved everywhere, including map keys and raw prompts.
+const OVERRIDE_FIELDS = new Set(['config', 'provider', 'providers', 'options', 'metadata']);
 function needsCredential(
   value: unknown,
-  scope?: 'overrides' | 'vars',
+  scope?: 'overrides' | 'data' | 'vars',
   seen = new WeakSet<object>(),
 ): boolean {
   if (typeof value === 'string') {
-    if (scope) {
-      return value.includes(INLINE_MISSING) || (scope === 'vars' && value === MISSING_VAR);
-    }
     return (
-      value === MISSING ||
-      value === MISSING_VAR ||
       value.includes(INLINE_MISSING) ||
-      value === '[Re-enter API key]'
+      (value === MISSING_VAR && (!scope || scope === 'vars')) ||
+      (!scope && (value === MISSING || value === '[Re-enter API key]'))
     );
   }
   if (!value || typeof value !== 'object' || seen.has(value)) {
     return false;
   }
   seen.add(value);
-  if (scope === 'overrides' && !Array.isArray(value)) {
-    const fields = value as Record<string, unknown>;
-    return (
-      Object.keys(fields).some((key) => key.includes(INLINE_MISSING)) ||
-      (typeof fields.value === 'string' && fields.value.includes(INLINE_MISSING)) ||
-      ['config', 'provider', 'providers', 'options', 'metadata'].some((key) =>
-        needsCredential(fields[key]),
-      ) ||
-      needsCredential(fields.assert, scope, seen)
-    );
-  }
-  return Object.entries(value).some(
-    ([key, child]) =>
-      (scope === undefined && key.includes(INLINE_MISSING)) || needsCredential(child, scope, seen),
-  );
+  return Object.entries(value).some(([key, child]) => {
+    if (key.includes(INLINE_MISSING)) {
+      return true;
+    }
+    if (scope === 'overrides' && !Array.isArray(value) && key !== 'assert') {
+      return needsCredential(child, OVERRIDE_FIELDS.has(key) ? undefined : 'data');
+    }
+    return needsCredential(child, scope, seen);
+  });
 }
 
 const RESTORE_OVERRIDE =

@@ -373,6 +373,14 @@ describe('useRedTeamConfig', () => {
     expect(readStoredConfig()).toEqual(saved);
   });
 
+  it('blocks a restored labeled prompt whose inline URL was scrubbed', () => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    const prompts = [{ label: 'reference', raw: 'az://container/file?sig=prompt-secret' }];
+    setFullConfig({ ...config, prompts } as unknown as Config);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('prompt-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
   it('requires re-entry for a signed URL used as a nested provider map key', () => {
     const { setFullConfig, config } = useRedTeamConfig.getState();
     const provider = {
