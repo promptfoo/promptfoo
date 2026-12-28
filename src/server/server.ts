@@ -552,7 +552,7 @@ export async function startServer(
           return;
         }
         resolve();
-      });
+      }).catch(reject);
     };
 
     const handleStartupError = (error: NodeJS.ErrnoException) => {
@@ -565,7 +565,7 @@ export async function startServer(
       const runtimeError = handleServerError(error, port, 'runtime');
       removeShutdownHandlers();
       httpServer.removeListener('error', handleRuntimeError);
-      closeRunningServer(() => reject(runtimeError));
+      closeRunningServer(() => reject(runtimeError)).catch(reject);
     };
 
     httpServer.once('error', handleStartupError);
