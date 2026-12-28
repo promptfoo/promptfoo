@@ -5,7 +5,7 @@ description: 'Send a rendered Promptfoo prompt and optional configuration to a t
 
 # Generic Webhook
 
-The webhook provider sends the rendered prompt to the configured URL. If you include provider `config`, the entire object is sent in the JSON body; it is not local-only configuration. Use a trusted endpoint and synthetic inputs when testing. The provider does not add authentication headers, reject redirects, or validate an HTTP success status before accepting a string `output`. Its error diagnostics can include the response body or raw transport error.
+The webhook provider sends the rendered prompt to the configured URL. If you include provider `config`, the entire object is sent in the JSON body. Use a trusted endpoint and synthetic inputs when testing. The provider does not add authentication headers or reject redirects. It checks the final HTTP status before accepting `output`. Its error diagnostics can include the response body or raw transport error.
 
 For a local fixture listening on loopback:
 
@@ -50,4 +50,4 @@ The webhook receives both fields:
 { "prompt": "hello", "config": { "mode": "synthetic" } }
 ```
 
-Do not put credentials or private local settings in this object unless the webhook is explicitly authorized to receive them. For authenticated requests and explicit status validation, use the [HTTP provider](/docs/providers/http) and verify its transport settings.
+Do not put credentials or private local settings in this object unless the webhook is explicitly authorized to receive them. For authenticated requests, use the [HTTP provider](/docs/providers/http) and verify its transport settings.

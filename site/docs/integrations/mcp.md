@@ -119,26 +119,8 @@ providers:
 
 - Use the `servers:` array (not just `server:`) to specify multiple MCP servers.
 - Each entry can be a local launch or a remote URL (if supported).
-- All tools from all servers will be available to the provider.
-- You can specify different headers for each server when using URL connections.
-- You can also connect to the same server multiple times if needed:
-
-```yaml
-providers:
-  - id: anthropic:claude-sonnet-5
-    config:
-      mcp:
-        enabled: true
-        servers:
-          - command: npx
-            args: ['--no-install', 'mcp-server-memory']
-            name: memory
-          - command: npx
-            args: ['--no-install', 'mcp-server-memory']
-            name: second-memory
-```
-
-This starts two instances of the reviewed memory server. Distinct names alone do not guarantee separate backing storage; configure and verify state isolation independently.
+- Choose servers with distinct tool names. The client routes each call to the first connected server offering that tool. Server names do not disambiguate duplicate tool names.
+- Each remote server can have its own headers.
 
 ## Using Multiple MCP Servers
 
