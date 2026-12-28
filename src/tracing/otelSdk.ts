@@ -117,10 +117,10 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
   // An embedding application may already own the global SDK. Do not create
   // exporters or modify its context/propagation configuration in that case.
   const globalProvider = trace.getTracerProvider();
-  if (
-    !(globalProvider instanceof ProxyTracerProvider) ||
-    globalProvider.getDelegate() !== noopProvider
-  ) {
+  // Another API copy may leave our proxy pointing at its old delegate
+  // after the host removes its own global registration.
+  const delegate = globalProvider instanceof ProxyTracerProvider && globalProvider.getDelegate();
+  if (delegate !== noopProvider && delegate !== lifecycleProvider) {
     logger.debug('[OtelSdk] Using an externally registered tracer provider');
     return;
   }
@@ -165,29 +165,9 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
   instance = { provider, unregister, leases: 0, hostOwned, config: { ...config } };
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
-  // Set up graceful shutdown
-  /**
-   * Set up handlers for graceful shutdown on process signals.
-   * Uses once() listeners and tracks registration globally to avoid duplicates
-   * across module resets (important for tests).
-   */
   const handlers = getHandlers();
+  if (handlers.registered) return;
 
-  // Skip if handlers are already registered
-  if (handlers.registered) {
-    return;
-  }
-
-  const shutdown = async (signal: string) => {
-    logger.debug(`[OtelSdk] Received ${signal}, shutting down`);
-    await shutdownOtel();
-  };
-
-  // Create handler functions so we can remove them later if needed
-  // Note: Signal handlers are synchronous, but we use void to suppress
-  // the unhandled promise warning while still allowing async completion.
-  // The shutdown will complete before process exit because we're not
-  // calling process.exit() - we let Node.js exit naturally after async work.
   // SIGTERM only flushes. The CLI shuts tracing down after its own SIGTERM cleanup, and the
   // evaluator does when a run ends, so spans that end during that cleanup are still exported.
   handlers.sigTermHandler = () => {
@@ -195,11 +175,9 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
     void flushOtel();
   };
   handlers.sigIntHandler = () => {
-    void shutdown('SIGINT');
+    void shutdownOtel();
   };
-  handlers.beforeExitHandler = async () => {
-    await flushOtel();
-  };
+  handlers.beforeExitHandler = flushOtel;
 
   // Handle common termination signals
   process.once('SIGTERM', handlers.sigTermHandler);
@@ -216,9 +194,14 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
  * Only the final lease can shut down an SDK created by evaluations; explicitly
  * initialized or externally registered SDKs remain owned by their caller.
  */
-export async function acquireOtel(config: OtelConfig): Promise<() => Promise<void>> {
+export async function acquireOtel(
+  config: OtelConfig,
+  signal?: AbortSignal,
+): Promise<() => Promise<void>> {
+  signal?.throwIfAborted();
   while (shutdownPromise) {
     await shutdownPromise;
+    signal?.throwIfAborted();
   }
 
   if (!config.enabled) {

@@ -55,15 +55,19 @@ describe('Node evaluation tracing lifecycle', () => {
 
   it('passes the complete suite to receiver policy and environment config to SDK acquisition', async () => {
     const lifecycle = createNodeTracingLifecycle(suite, 'evaluation-id');
-    await lifecycle.start();
+    const { signal } = new AbortController();
+    await lifecycle.start(signal);
     expect(startOtlpReceiverIfNeeded).toHaveBeenCalledWith(suite, 'evaluation-id');
-    expect(acquireOtel).toHaveBeenCalledWith({
-      enabled: true,
-      endpoint: 'http://127.0.0.1:4319/v1/traces',
-      serviceName: 'local-test-service',
-      localExport: false,
-      debug: false,
-    });
+    expect(acquireOtel).toHaveBeenCalledWith(
+      {
+        enabled: true,
+        endpoint: 'http://127.0.0.1:4319/v1/traces',
+        serviceName: 'local-test-service',
+        localExport: false,
+        debug: false,
+      },
+      signal,
+    );
     const closed = lifecycle.close();
     await vi.runAllTimersAsync();
     await closed;

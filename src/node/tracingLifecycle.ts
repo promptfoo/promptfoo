@@ -27,7 +27,7 @@ export function createNodeTracingLifecycle(
         signal?.throwIfAborted();
         receiverAcquired = await startOtlpReceiverIfNeeded(testSuite, evaluationId);
         signal?.throwIfAborted();
-        releaseSdk = await acquireOtel(getDefaultOtelConfig());
+        releaseSdk = await acquireOtel(getDefaultOtelConfig(), signal);
       })();
       return startPromise;
     },

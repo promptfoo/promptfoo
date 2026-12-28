@@ -385,6 +385,10 @@ describe('otelSdk', () => {
       const firstRelease = releaseFirst();
       await shutdownStarted;
 
+      const cancelled = new AbortController();
+      const aborted = acquireOtel({ ...defaultConfig, serviceName: 'aborted' }, cancelled.signal);
+      cancelled.abort();
+      const rejection = expect(aborted).rejects.toBe(cancelled.signal.reason);
       let acquiredSecond = false;
       const secondAcquisition = acquireOtel(defaultConfig).then((release) => {
         acquiredSecond = true;
@@ -395,6 +399,7 @@ describe('otelSdk', () => {
       expect(mockRegister).toHaveBeenCalledTimes(1);
 
       finishShutdown();
+      await rejection;
       await firstRelease;
       const releaseSecond = await secondAcquisition;
       expect(mockRegister).toHaveBeenCalledTimes(2);
