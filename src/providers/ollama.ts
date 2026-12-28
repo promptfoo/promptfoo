@@ -481,13 +481,47 @@ function applyOllamaThinking(output: unknown, thinking: string, showThinking?: b
   return output ? `Thinking: ${thinking}\n\n${output}` : `Thinking: ${thinking}`;
 }
 
-async function fetchOllamaGeneration(
-  endpoint: 'generate' | 'chat',
+type OllamaChunkByEndpoint = {
+  generate: OllamaCompletionJsonL;
+  chat: OllamaChatJsonL;
+};
+
+function parseOllamaGeneration<T extends keyof OllamaChunkByEndpoint>(
+  data: string,
+): { lines: OllamaChunkByEndpoint[T][] } | { error: string } {
+  const lines: OllamaChunkByEndpoint[T][] = [];
+  for (const line of data.split('\n')) {
+    if (!line.trim()) {
+      continue;
+    }
+    let chunk: unknown;
+    try {
+      chunk = JSON.parse(line);
+    } catch {
+      return { error: 'Ollama API response error: invalid JSON' };
+    }
+    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) {
+      return { error: 'Ollama API response error: expected a JSON object' };
+    }
+    lines.push(chunk as OllamaChunkByEndpoint[T]);
+  }
+  if (!lines.length) {
+    return { error: 'Ollama API response error: empty response' };
+  }
+  // Compatible endpoints may omit done entirely. Explicit partials need a final frame.
+  if (lines.at(-1)?.done !== true && lines.some((line) => line.done === false)) {
+    return { error: 'Ollama API response error: stream ended before done: true' };
+  }
+  return { lines };
+}
+
+async function fetchOllamaGeneration<T extends keyof OllamaChunkByEndpoint>(
+  endpoint: T,
   params: Record<string, unknown>,
   env?: EnvOverrides,
   context?: CallApiContextParams,
   signal?: AbortSignal,
-): Promise<FetchWithCacheResult<string> | { error: string }> {
+): Promise<{ lines: OllamaChunkByEndpoint[T][]; cached: boolean } | { error: string }> {
   const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
   let response: FetchWithCacheResult<string>;
   try {
@@ -517,12 +551,13 @@ async function fetchOllamaGeneration(
   });
 
   const error = getOllamaResponseError(response);
-  if (error && response.deleteFromCache) {
-    // fetchWithCache only detects error keys in JSON, so evict HTTP 200 text errors.
+  const result = error ? { error } : parseOllamaGeneration<T>(response.data);
+  if ('error' in result && response.deleteFromCache) {
+    // The text cache cannot distinguish a complete generation from a partial HTTP 200 body.
     await waitForPromiseWithAbort(response.deleteFromCache(), signal);
   }
   throwIfAborted(signal);
-  return error ? { error } : response;
+  return 'error' in result ? result : { ...result, cached: response.cached };
 }
 
 export class OllamaCompletionProvider implements ApiProvider {
@@ -608,10 +643,7 @@ export class OllamaCompletionProvider implements ApiProvider {
     }
 
     try {
-      const lines = response.data
-        .split('\n')
-        .filter((line: string) => line.trim() !== '')
-        .map((line: string) => JSON.parse(line) as OllamaCompletionJsonL);
+      const { lines } = response;
 
       let output = lines
         .map((parsed: OllamaCompletionJsonL) => {
@@ -647,7 +679,7 @@ export class OllamaCompletionProvider implements ApiProvider {
       );
     } catch (err) {
       return {
-        error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        error: `Ollama API response error: ${String(err)}`,
       };
     }
   }
@@ -747,10 +779,7 @@ export class OllamaChatProvider implements ApiProvider {
     }
 
     try {
-      const lines = response.data
-        .split('\n')
-        .filter((line: string) => line.trim() !== '')
-        .map((line: string) => JSON.parse(line) as OllamaChatJsonL);
+      const { lines } = response;
 
       // Find the final chunk (with done: true)
       const finalChunk = lines.find((chunk: OllamaChatJsonL) => chunk.done);
@@ -809,7 +838,7 @@ export class OllamaChatProvider implements ApiProvider {
       );
     } catch (err) {
       return {
-        error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        error: `Ollama API response error: ${String(err)}`,
       };
     }
   }

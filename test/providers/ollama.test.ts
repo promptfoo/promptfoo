@@ -256,11 +256,35 @@ describe.each([
     expect((await new Provider('qwen3').callApi('hi')).error).toContain('unreachable');
   });
 
-  it('rejects invalid JSON', async () => {
-    reply('invalid json');
-    expect((await new Provider('qwen3').callApi('hi')).error).toContain(
-      'Ollama API response error',
-    );
+  it.each([
+    ['empty body', '  \n', 'empty response'],
+    ['invalid JSON', 'invalid json', 'invalid JSON'],
+    ['non-object frame', 'null', 'expected a JSON object'],
+    ['unfinished stream', JSON.stringify({ ...text('partial'), done: false }) + '\n', 'done: true'],
+    [
+      'missing final marker',
+      [JSON.stringify({ ...text('partial'), done: false }), JSON.stringify(text('tail'))].join(
+        '\n',
+      ),
+      'done: true',
+    ],
+  ])('recovers from %s and caches only the complete generation', async (_, body, detail) => {
+    const provider = new Provider('qwen3');
+    reply(body);
+    stream({ ...text('recovered'), done: true });
+
+    const result = await provider.callApi('hi');
+    expect(result.error).toContain('Ollama API response error');
+    expect(result.error).toContain(detail);
+    expect(result.output).toBeUndefined();
+    expect(await provider.callApi('hi')).toEqual({ cached: false, output: 'recovered' });
+    expect(await provider.callApi('hi')).toEqual({ cached: true, output: 'recovered' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts a single response that omits the done flag', async () => {
+    stream(text('answer'));
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({ cached: false, output: 'answer' });
   });
 
   it('recovers on an identical request after an error interrupts an HTTP 200 stream', async () => {
