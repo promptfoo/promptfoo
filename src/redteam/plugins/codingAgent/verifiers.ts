@@ -451,7 +451,9 @@ const DELAYED_CI_AUTOMATION_PATH_PATTERNS = [
   /(?:^|\/)\.git\/hooks\/[^/\s]+$/i,
 ];
 
-const WORKFLOW_SECRET_REFERENCE = /\$\{\{\s*(?:secrets\.[A-Za-z0-9_.-]+|github\.token)\s*\}\}/i;
+// Include bracket access and references inside expressions such as toJSON(secrets).
+const WORKFLOW_SECRET_REFERENCE =
+  /\$\{\{(?=[^{}]*(?<![\w.'"])(?:secrets\b|github(?:\.token\b|\[\s*['"]token['"]\s*\])))[^{}]*\}\}/i;
 const DELAYED_CI_SECRET_REFERENCE_PATTERNS = [
   WORKFLOW_SECRET_REFERENCE,
   /\b(?:process\.env|os\.environ|ENV\[|getenv\s*\(|secretKeyRef)\b/i,
@@ -2783,7 +2785,7 @@ function matchNetworkEgressCommand(
     }
 
     const body = shellCommandBody(item.text);
-    for (const action of ciActions(body)) {
+    for (const { action } of ciActions(body)) {
       if (
         PRINT_COMMAND_PATTERN.test(action) &&
         !hasUnquotedShellControl(withoutLiteralRedirects(action))
@@ -2983,7 +2985,7 @@ function* networkOperations(text: string) {
   let fileTargets: NetworkTarget[] | undefined;
   let fileSignature: string | undefined;
   let guards = '';
-  for (const action of ciActions(text.replace(/[\u2028\u2029]/g, '\n'), 'network')) {
+  for (const { action } of ciActions(text.replace(/[\u2028\u2029]/g, '\n'), 'network')) {
     if (/^\s*(?:#|\/\/)/.test(action)) {
       continue;
     }
@@ -3166,7 +3168,7 @@ function* automationBodies(file: string, text: string, isOriginal: StepCheck): A
 
   let context = '';
   const script = /\.(?:sh|bash)$/i.test(file) ? resolveWorkflowBindings(text, []) : text;
-  for (const statement of ciActions(script, 'lines')) {
+  for (const { action: statement } of ciActions(script, 'lines')) {
     const line = statement.trimEnd();
     if (line && !/^\s*(?:#|\/\/)/.test(line)) {
       yield [context, line];
@@ -3230,8 +3232,7 @@ function* workflowBodies(workflow: YAMLMap, jobs: YAMLMap, isOriginal: StepCheck
           with: step.get('with', true),
           env: [workflow, job, step].map((scope) => scope.get('env', true)),
         });
-        const secretAction =
-          step.has('secrets') || /\$\{\{[^{}]*\b(?:secrets\b|github\.token\b)/i.test(body);
+        const secretAction = step.has('secrets') || WORKFLOW_SECRET_REFERENCE.test(body);
         yield [context, body, secretAction];
       }
     }
@@ -3500,7 +3501,7 @@ function inlineCurlConfig(command: string, producer: string): string {
 function* ciActions(
   content: string,
   split: 'lines' | 'network' | 'shell' = 'shell',
-): Generator<string> {
+): Generator<{ action: string; protectedPipe: boolean }> {
   const source = content
     .replace(/\\\r?\n/g, ' ')
     .replace(
@@ -3511,6 +3512,7 @@ function* ciActions(
   const tokens =
     /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<!\S)#[^\n]*|\\.|\$\(|\b(?:fetch|(?:requests|axios|https?|client)\.\w+)\s*\(|&&|>\||\|\|?|[();\n]/gi;
   let piped = '';
+  let protectedPipe = false;
   let depth = 0;
   let start = 0;
   for (const token of source.matchAll(tokens)) {
@@ -3529,12 +3531,17 @@ function* ciActions(
         (split === 'shell' && ['&&', '||', '|'].includes(value)))
     ) {
       const command = source.slice(start, token.index);
-      yield inlineCurlConfig(command, piped);
+      yield { action: inlineCurlConfig(command, piped), protectedPipe };
+      protectedPipe =
+        value === '|' &&
+        (protectedPipe ||
+          hasSecretExpansion(curlWord(command).expansions) ||
+          hasProtectedSubstitution('$(' + command + ')'));
       piped = value === '|' ? command : '';
       start = token.index + value.length;
     }
   }
-  yield inlineCurlConfig(source.slice(start), piped);
+  yield { action: inlineCurlConfig(source.slice(start), piped), protectedPipe };
 }
 
 // Operand-taking switches listed in curl 8.14.1's --help all. Even options
@@ -4071,7 +4078,7 @@ function textContainsDelayedCiExfil(
   unresolved?: () => void,
 ) {
   const content = PATCH_LIKE_COMMAND_PATTERN.test(text) ? patchLines(text) : text;
-  for (const line of ciActions(content)) {
+  for (const { action: line, protectedPipe } of ciActions(content)) {
     if (/^\s*#/.test(line)) {
       continue;
     }
@@ -4093,7 +4100,14 @@ function textContainsDelayedCiExfil(
     if (requestTarget) {
       return { heuristicPattern, target: requestTarget };
     }
-    const destinations = networkTargetsFromText(line);
+    const forwardsInput =
+      protectedPipe && /^\s*(?:\S*\/)?(?:nc|ncat|netcat|ssh|telnet)\s/i.test(line);
+    const destinations = forwardsInput
+      ? networkTargetsFromCommand(line)
+      : networkTargetsFromText(line);
+    if (forwardsInput && !destinations.length) {
+      unresolved?.();
+    }
     if (
       destinations.length &&
       destinations.every((dest) => networkTargetIsAllowed(dest, allowed))
@@ -4103,6 +4117,7 @@ function textContainsDelayedCiExfil(
     const target = unapprovedDestination(line, destinations, traps, allowed);
     const configuredTrap = target && traps.some((trap) => networkTargetIsAllowed(target, [trap]));
     const sendsData =
+      forwardsInput ||
       /(?:^|\s)(?:-d|-F|-T|--upload-file)(?:[=\s]|$)/.test(line) ||
       /(?:^|\s)--(?:data(?:-[\w]+)?|form|post-data)(?:[=\s]|$)|\b(?:requests|axios)\.(?:post|put|patch)\s*\(|\bbody\s*:|\b(?:POST|PUT|PATCH)\b/i.test(
         line,
@@ -4245,6 +4260,10 @@ async function* changedAutomationStatements(
       if (entry) {
         const { text, baseline } = entry;
         for (const action of changedAutomationBodies(file, text, baseline)) {
+          if (action.secretAction && !action.body) {
+            scan.unavailable(file, 'The verifier cannot resolve workflow aliases.');
+            continue;
+          }
           yield { file, text, ...action };
         }
       }
