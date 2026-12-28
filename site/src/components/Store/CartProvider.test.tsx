@@ -22,11 +22,12 @@ vi.mock('./useFourthwall', () => ({
 
 const originalPush = window.history.pushState;
 const originalReplace = window.history.replaceState;
+const visit = (url: string, state = {}) => originalReplace.call(window.history, state, '', url);
 const couponKey = 'promptfoo_coupon_code';
 
 beforeEach(() => {
   localStorage.clear();
-  originalReplace.call(window.history, {}, '', '/store');
+  visit('/store');
 });
 
 afterEach(() => {
@@ -55,12 +56,11 @@ describe('cart coupon routing', () => {
   it.each([false, true])(
     'preserves anchor, other parameters and router state (StrictMode: %s)',
     (strict) => {
-      originalReplace.call(
-        window.history,
-        { key: 'initial', state: { campaign: 'fixture' } },
-        '',
-        '/store?utm=first&coupon=%20hello%20&coupon=ignored&tag=a&tag=b#details',
-      );
+      const remaining = '?utm=a%20b&tag=a&tag=b&flag&v=%2f';
+      visit(`/store${remaining}&%63oupon=%20hello%20&coupon=ignored#details`, {
+        key: 'initial',
+        state: { campaign: 'fixture' },
+      });
       localStorage.setItem(couponKey, 'OLD');
       const length = window.history.length;
       const { result } = setup(strict);
@@ -68,8 +68,8 @@ describe('cart coupon routing', () => {
       expect(localStorage.getItem(couponKey)).toBe('HELLO');
       expect(window.location.pathname).toBe('/store');
       expect(window.location.hash).toBe('#details');
-      expect(window.location.search).toBe('?utm=first&tag=a&tag=b');
-      expect(result.current.location.search).toBe('?utm=first&tag=a&tag=b');
+      expect(window.location.search).toBe(remaining);
+      expect(result.current.location.search).toBe(remaining);
       expect(result.current.location.state).toEqual({ campaign: 'fixture' });
       expect(window.history.length).toBe(length);
     },
@@ -184,7 +184,7 @@ describe('cart coupon routing', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('Storage unavailable');
     });
-    originalReplace.call(window.history, {}, '', '/store?coupon=hello#details');
+    visit('/store?coupon=hello#details');
     const { result } = setup();
     expect(result.current.cart.couponCode).toBe('HELLO');
     expect(window.location.hash).toBe('#details');
@@ -202,7 +202,7 @@ describe('cart coupon routing', () => {
       vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
         throw new DOMException('Storage full', 'QuotaExceededError');
       });
-      originalReplace.call(window.history, {}, '', `/store?coupon=${urlCoupon}#details`);
+      visit(`/store?coupon=${urlCoupon}#details`);
 
       const { result } = setup(true);
 
@@ -215,7 +215,7 @@ describe('cart coupon routing', () => {
 
   it('leaves an empty coupon query alone and falls back to stored coupon', () => {
     localStorage.setItem(couponKey, 'OLD');
-    originalReplace.call(window.history, {}, '', '/store?coupon=#details');
+    visit('/store?coupon=#details');
     const { result } = setup();
     expect(result.current.cart.couponCode).toBe('OLD');
     expect(window.location.search).toBe('?coupon=');
@@ -223,7 +223,7 @@ describe('cart coupon routing', () => {
   });
 
   it('preserves whitespace-coupon normalization and removes the parameter', () => {
-    originalReplace.call(window.history, {}, '', '/store?coupon=%20%20#details');
+    visit('/store?coupon=%20%20#details');
     const { result } = setup();
     expect(result.current.cart.couponCode).toBe('');
     expect(localStorage.getItem(couponKey)).toBe('');

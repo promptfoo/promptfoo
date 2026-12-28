@@ -71,8 +71,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const applyCoupon = (location: typeof history.location) => {
-      const params = new URLSearchParams(location.search);
-      const urlCoupon = params.get('coupon');
+      const urlCoupon = new URLSearchParams(location.search).get('coupon');
       if (!urlCoupon || history.location !== location) {
         return;
       }
@@ -86,15 +85,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       // Keep the encoded pathname, browser entry metadata and PUSH action that
       // Docusaurus uses to reset focus. Router v4 shares this location with listeners.
       const url = new URL(window.location.href);
-      url.searchParams.delete('coupon');
+      // URLSearchParams.delete re-encodes unrelated values and bare flags.
+      const fields = url.search
+        .slice(1)
+        .split('&')
+        .filter((field) => !new URLSearchParams(`?${field}`).has('coupon'));
+      url.search = fields.length ? `?${fields.join('&')}` : '';
       window.history.replaceState(window.history.state, '', url.href);
       location.search = url.search;
     };
 
     // Observe each transition, including destinations React batches out of the render.
-    const unlisten = history.listen(applyCoupon);
     applyCoupon(history.location);
-    return unlisten;
+    return history.listen(applyCoupon);
   }, [history]);
 
   const clearCoupon = useCallback(() => {
