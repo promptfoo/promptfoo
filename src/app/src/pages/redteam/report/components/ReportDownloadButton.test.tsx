@@ -170,7 +170,7 @@ describe('ReportDownloadButton', () => {
     const download = async (format: 'CSV' | 'JSON') => {
       await user.click(screen.getByRole('button', { name: 'download report' }));
       await user.click(screen.getByRole('menuitem', { name: format }));
-      return downloads.at(-1)!.blob!.text();
+      return downloads[downloads.length - 1].blob!.text();
     };
 
     const rows = parse<Record<string, string>>(await download('CSV'), { columns: true });
