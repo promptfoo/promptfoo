@@ -72,7 +72,9 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   // Legacy result payloads do not have a persisted prefix, so all columns are sorted.
   const additionalVars = [...varsForHeader].slice(persistedVars.length).sort();
   const orderedVars = [...persistedVars, ...additionalVars];
-  const rows = buildTableRows(results.results, orderedVars, eval_.prompts.length, varValuesForRow);
+  const rows = buildTableRows(results.results, orderedVars, eval_.prompts.length, {
+    display: varValuesForRow,
+  });
   return {
     head: { prompts: eval_.prompts, vars: orderedVars },
     body: [...rows.values()].sort((left, right) => left.testIdx - right.testIdx),

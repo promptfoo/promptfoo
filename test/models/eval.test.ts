@@ -941,6 +941,14 @@ describe('evaluator', () => {
       },
     );
 
+    it('keeps sparse pending columns on the rows that contain them', async () => {
+      const evaluation = await storedRows([{ promptIdx: 2 }, { promptIdx: 0 }]);
+      const { body } = await evaluation.getTablePage({});
+      expect(body[0].outputs[1]).toBeUndefined();
+      expect(body[0].outputs[2]).toBeDefined();
+      expect(body[1].outputs).toHaveLength(1);
+    });
+
     it('rejects an oversized stored index even while prompt headers are incomplete', async () => {
       const evaluation = await storedRows([{ promptIdx: 1000000000 }]);
       await expect(evaluation.getTablePage({})).rejects.toThrow('Invalid prompt index');

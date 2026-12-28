@@ -1395,15 +1395,7 @@ export default class Eval {
       vars.push('sessionId');
     }
 
-    // A running eval can persist cells before its completed prompt headers.
-    // Count distinct new columns so a corrupt sparse index cannot set the array size.
-    const pending = new Set<number>();
-    for (const { promptIdx } of allResults) {
-      if (promptIdx >= this.prompts.length) {
-        pending.add(promptIdx);
-      }
-    }
-    const rows = buildTableRows(allResults, vars, this.prompts.length + pending.size);
+    const rows = buildTableRows(allResults, vars, this.prompts.length, { pendingHeaders: true });
     for (const testIdx of testIndices) {
       const row = rows.get(testIdx);
       if (row) {

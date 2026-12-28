@@ -99,8 +99,11 @@ export function buildTableRows(
   results: (Omit<EvaluateResult, 'vars' | 'description'> & { description?: string | null })[],
   vars: string[],
   promptCount: number,
-  display?: Map<number, Vars>,
+  { display, pendingHeaders }: { display?: Map<number, Vars>; pendingHeaders?: boolean } = {},
 ): Map<number, EvaluateTableRow> {
+  // Stored pages can arrive out of order before headers. Grow only the affected
+  // row and cap undeclared columns at the spreadsheet limit (16,384).
+  const limit = pendingHeaders ? Math.max(promptCount, 16_384) : promptCount;
   const rows = new Map<number, EvaluateTableRow>();
   for (const result of results) {
     let row = rows.get(result.testIdx);
@@ -114,12 +117,8 @@ export function buildTableRows(
       };
       rows.set(result.testIdx, row);
     }
-    if (
-      !Number.isInteger(result.promptIdx) ||
-      result.promptIdx < 0 ||
-      result.promptIdx >= promptCount
-    ) {
-      throw new Error(`Invalid prompt index ${result.promptIdx} for ${promptCount} columns`);
+    if (!Number.isInteger(result.promptIdx) || result.promptIdx < 0 || result.promptIdx >= limit) {
+      throw new Error(`Invalid prompt index ${result.promptIdx} for ${limit} columns`);
     }
     row.outputs[result.promptIdx] = tableCell(result);
   }
