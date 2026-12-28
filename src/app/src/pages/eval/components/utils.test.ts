@@ -22,6 +22,7 @@ it('writes and reads one-based row and prompt links', () => {
     rowIndex: 16,
     promptIndex: 1,
   });
+  expect(parseEvalOutputPromptHash('#details-row-9007199254740993-prompt-1')).toBeNull();
   expect(parseEvalOutputPromptHash('#details-row-0-prompt-1')).toBeNull();
   expect(parseEvalOutputPromptHash('#details-row-1-prompt-0')).toBeNull();
   expect(parseEvalOutputPromptHash('#details-row-1-prompt-2-extra')).toBeNull();

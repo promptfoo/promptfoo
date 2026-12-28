@@ -210,24 +210,20 @@ export function operatorsFor(type: ResultsFilterType): readonly ResultsFilterOpe
   return filterOperators[type];
 }
 
+const linkFilters = filterSchema
+  .transform((filter): FilterInput => {
+    // Older metric links used the value as the metric name.
+    if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
+      return { ...filter, operator: 'is_defined', field: filter.value, value: '' };
+    }
+    return filter;
+  })
+  .refine(({ type, operator }) => operatorsFor(type).includes(operator))
+  .array();
+
 export function parseFiltersParam(param: string | null): FilterInput[] | null {
-  if (!param) {
-    return [];
-  }
   try {
-    const filters = filterSchema
-      .array()
-      .parse(JSON.parse(param))
-      .map((filter) => {
-        // Older metric links used the value as the metric name.
-        if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
-          return { ...filter, operator: 'is_defined' as const, field: filter.value, value: '' };
-        }
-        return filter;
-      });
-    return filters.every((filter) => operatorsFor(filter.type).includes(filter.operator))
-      ? filters
-      : null;
+    return param ? linkFilters.parse(JSON.parse(param)) : [];
   } catch {
     return null;
   }

@@ -28,17 +28,11 @@ export function parseEvalOutputPromptHash(hash: string): EvalOutputPromptHashTar
     return null;
   }
 
-  const rowNumber = Number.parseInt(match[1], 10);
-  const promptNumber = Number.parseInt(match[2], 10);
-
-  if (rowNumber < 1 || promptNumber < 1) {
-    return null;
-  }
-
-  return {
-    rowIndex: rowNumber - 1,
-    promptIndex: promptNumber - 1,
-  };
+  const row = Number(match[1]);
+  const prompt = Number(match[2]);
+  return [row, prompt].every((n) => Number.isSafeInteger(n) && n > 0)
+    ? { rowIndex: row - 1, promptIndex: prompt - 1 }
+    : null;
 }
 
 type EvalResultParam = 'filter' | 'search' | 'view';
