@@ -26,7 +26,7 @@ vi.mock('../../../src/matchers/llmGrading', () => ({
 vi.mock('../../../src/redteam/providers/shared', () => ({
   redteamProviderManager: {
     getProvider: vi.fn(),
-    getGradingProvider: vi.fn().mockResolvedValue({}),
+    getGradingProvider: vi.fn(async () => ({})),
     getMultilingualProvider: vi.fn(),
     setProvider: vi.fn(),
     setGradingProvider: vi.fn(),
