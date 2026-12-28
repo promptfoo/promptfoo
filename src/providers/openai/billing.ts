@@ -1,7 +1,6 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
-import { getBedrockGpt6BaseModel } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model } from './gpt6';
+import { getGpt6Variant, isGpt6Model, normalizeGpt6DaybreakAlias } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -743,7 +742,7 @@ export function getBedrockGptInferenceProfile(modelId: string, region?: string) 
   ) {
     return null;
   }
-  return { scope, model: getBedrockGpt6BaseModel(model), region: region ?? arnRegion };
+  return { scope, model: normalizeGpt6DaybreakAlias(model), region: region ?? arnRegion };
 }
 
 function applyOpenAIProcessingRates(
@@ -963,7 +962,7 @@ function getBedrockTextRates(
       : null;
   const model =
     runtimeProfile?.model ??
-    getBedrockGpt6BaseModel(
+    normalizeGpt6DaybreakAlias(
       endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId,
     );
   // No Bedrock rates are published for GPT-6.3 Astra.

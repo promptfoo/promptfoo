@@ -24,13 +24,6 @@ export const BEDROCK_OPENAI_MANTLE_REGIONS = new Map<string, readonly string[]>(
   ['openai.gpt-5.4', ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1']],
 ]);
 
-// Only these Daybreak variants share the base model's profiles, capabilities and prices.
-// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
-// Normalize for lookups, never for requests.
-export function getBedrockGpt6BaseModel(id: string): string {
-  return id.replace(/(^|\.)gpt-daybreak-blue-6-(sol|luna)$/, '$1gpt-6-$2');
-}
-
 export function getBedrockCapabilityModelName(model: string): string {
   return model === 'openai.gpt-daybreak-blue-5.6-sol'
     ? 'gpt-5.6-sol'
