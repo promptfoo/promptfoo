@@ -200,13 +200,11 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
+The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
-image:
-  tag: v0.54.0 # Pin to a specific version
-
 persistentVolumeClaims:
   - name: promptfoo
     size: 10Gi # Increase storage size
@@ -243,7 +241,6 @@ Or use `--set` for quick changes:
 ```bash
 # Ensure you are in the root of the cloned promptfoo repository
 helm install my-promptfoo ./helm/chart/promptfoo \
-  --set image.tag=0.109.1 \
   --set service.type=NodePort
 ```
 
@@ -272,6 +269,14 @@ docker build -t promptfoo:custom .
 
 # Or build for a specific platform like linux/amd64
 # docker build --platform linux/amd64 -t promptfoo:custom .
+```
+
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
@@ -371,6 +376,8 @@ When configured correctly, your self-hosted server handles requests like:
 
 - **API Endpoint**: `http://your-server:3000/api/eval`
 - **Web UI Link**: `http://your-server:3000/eval/{evalId}`
+
+For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config`, `results: []`, and `prompts` containing complete metrics for each prompt. Then append scored rows with `POST /api/eval/{id}/results`. Send complete rows, such as the `results.results` entries of a JSON export: the endpoint accepts rows without `prompt`, `testCase`, and `provider`, but the eval then fails to load. Appending rows preserves the stored prompt metrics. Summaries of legacy v3 evals omit appended rows.
 
 ## Advanced Configuration
 
@@ -529,7 +536,7 @@ providers:
 - **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
 - **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
