@@ -105,7 +105,6 @@ export default {
       description: 'Hosted sandbox command',
       providers: ['Hosted Agents API'],
       assert: [
-        { type: 'trajectory:tool-used', value: 'command_execution' },
         {
           type: 'trajectory:tool-args-match',
           value: { name: 'command_execution', args: { cwd: '/workspace' } },
@@ -136,7 +135,7 @@ export default {
               item.type === 'mcpToolCall' && item.server === 'receipt' && item.tool === 'read_receipt'
             );
             const pass = calls.length > 0 && calls.every(call =>
-              call.status === 'completed' && call.error == null
+              call.status === 'completed' && call.error == null && call.result?.isError !== true
             );
             return {
               pass,

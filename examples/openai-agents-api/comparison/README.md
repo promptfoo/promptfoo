@@ -12,8 +12,6 @@ The answer check remains independent of the action checks. A recorded tool invoc
 
 The SDK exports spans over OTLP. The HTTP receiver can show observed spans while collection is still incomplete, so the Codex zero-error check uses the app-server's completed turn items. The MCP spans are available in **Traces** for inspection.
 
-In a live run on commit `204cf8f2`, all three answers passed. The hosted trace lacked its command span, and the app-server trace marked the successful MCP read as an error because the protocol returned `error: null`. Only the SDK passed every check. With native hosted trace import and the MCP status fix, all three passed. The hosted command was `cat receipt.txt` in `/workspace`, and the app-server MCP span ended with OpenTelemetry status `OK`.
-
 ## Run
 
 To test unreleased changes, use the Promptfoo checkout that contains them. The local CLI runs the provider code from that checkout. Put a Codex CLI with GPT-6 Astra support on your PATH. Set `OPENAI_API_KEY` for a project with Agents API and Responses API permissions. Your OpenAI organization must enable native trace export for the hosted action check. See the [Codex app-server prerequisites](https://www.promptfoo.dev/docs/providers/openai-codex-app-server/) and [OpenAI trace export permissions](https://developers.openai.com/api/docs/guides/agents-api/tracing#export-session-traces).
@@ -29,13 +27,6 @@ npm run local -- eval -c examples/openai-agents-api/promptfooconfig.compare.mjs 
 The example keeps Codex settings in `receipt-comparison-codex` inside the Promptfoo configuration directory (by default `~/.promptfoo`). This directory stays available for `--resume` and `--retry-errors`. The app-server keeps its API key in memory for the lifetime of the process.
 
 On a proxy-only network, the hosted and SDK rows can pass while Codex reports a DNS or connection error. The app-server starts with a minimal process environment. Add the proxy address and CA certificate path it needs to its existing `cli_env` alongside `CODEX_HOME`. Use a proxy URL without embedded credentials because provider configuration is included in eval exports. [Codex app-server configuration](https://www.promptfoo.dev/docs/providers/openai-codex-app-server/#configuration)
-
-If you downloaded the example separately, run these commands in its `openai-agents-api` directory:
-
-```sh
-npm install promptfoo @openai/agents@^0.14.1 @modelcontextprotocol/sdk@^1.32.1 zod@^4
-npx promptfoo eval -c promptfooconfig.compare.mjs --no-cache -o receipt-results.json
-```
 
 Open the result details in your local Promptfoo UI to inspect each row's assertions and trace tree. You can also read the individual grades from the export:
 

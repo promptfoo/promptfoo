@@ -4,11 +4,10 @@ Each row starts a fresh Agents API session. Start with ticket intake to check yo
 
 ## Setup
 
-Use an OpenAI project key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions. Set `OPENAI_API_KEY` in your terminal, or pass `--env-file .env` to the eval if your key is in that file. Keep the key outside the agent's sandbox.
-
-Run these commands from the root of a checkout containing the examples, with dependencies installed. Published releases may include only the arithmetic config.
+Use an OpenAI project key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions. Set `OPENAI_API_KEY` in your terminal, or pass `--env-file .env` to the eval if your key is in that file. Keep the key outside the agent's sandbox. Run the commands from the root of a source checkout containing these examples. A published CLI may lack their trace and artifact support.
 
 ```sh
+npm ci
 npm run local -- eval -c examples/openai-agents-api/promptfooconfig.intake.yaml --no-cache -o intake.json
 ```
 
