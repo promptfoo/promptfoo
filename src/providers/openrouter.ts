@@ -674,7 +674,7 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
       !instructions.trim() ||
       names.length < 2 ||
       new Set(names).size !== names.length ||
-      names.some((name) => typeof name !== 'string')
+      names.some((name) => typeof name !== 'string' || !name.trim())
     ) {
       return { error: 'Set classifier instructions and at least two distinct labels.' };
     }
@@ -707,10 +707,9 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     const model = this.modelName;
     const parsed = requestSchema.safeParse({ model, ...input, provider, session_id, user, trace });
     if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      return {
-        error: `Invalid OpenRouter Decisions request at ${issue.path.join('.')}: ${issue.message}`,
-      };
+      // Nested keys and validator messages can contain private labels or asset URLs.
+      const { code, path } = parsed.error.issues[0];
+      return { error: `Invalid OpenRouter Decisions ${String(path[0] ?? 'request')} (${code}).` };
     }
     const requiresKey = this.config.apiKeyRequired !== false;
     const apiKey = resolveProviderApiKey(

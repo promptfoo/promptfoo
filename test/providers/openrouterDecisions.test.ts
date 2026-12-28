@@ -212,6 +212,13 @@ describe('OpenRouter Decisions', () => {
     },
   );
 
+  it('omits user-defined keys from validation errors', async () => {
+    const questions = { 'private-id': { type: 'invalid' } };
+    const { error } = await provider({ questions }).callApi('ticket');
+    expect(error).toContain('questions');
+    expect(error).not.toContain('private-id');
+  });
+
   it.each([{ labels: ['a', 'a'] }, { instructions: ' ' }])(
     'rejects invalid classifier config',
     async (invalid) => {
