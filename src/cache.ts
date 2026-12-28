@@ -96,6 +96,8 @@ function createCacheState() {
     abortSignalIds: new WeakMap<AbortSignal, number>(),
     nextAbortSignalId: 0,
     nextGeneration: 0,
+    // Explicit API overrides apply across package entry points.
+    enabled: undefined as boolean | undefined,
   };
 }
 
@@ -106,9 +108,6 @@ const host = globalThis as typeof globalThis & {
 const shared = (host[CACHE_STATE] ??= createCacheState());
 const { cacheBackends, storeOwners, cacheEnabledStorage, cacheNamespaceStorage, abortSignalIds } =
   shared;
-
-// Explicit API overrides remain process-wide; environment defaults are invocation-scoped.
-let enabled: boolean | undefined;
 
 /** Default cache TTL: 14 days in seconds */
 const DEFAULT_CACHE_TTL_SECONDS = 60 * 60 * 24 * 14;
@@ -538,7 +537,7 @@ export function withCacheEnabled<T>(enabledOverride: boolean | undefined, fn: ()
 function getEffectiveCacheEnabled() {
   return (
     cacheEnabledStorage.getStore()?.enabled ??
-    enabled ??
+    shared.enabled ??
     getEnvBool('PROMPTFOO_CACHE_ENABLED', true)
   );
 }
@@ -1449,7 +1448,7 @@ export async function fetchWithCache<T = unknown>(
  * ```
  */
 export function enableCache() {
-  enabled = true;
+  shared.enabled = true;
 }
 
 /**
@@ -1467,7 +1466,7 @@ export function enableCache() {
  * ```
  */
 export function disableCache() {
-  enabled = false;
+  shared.enabled = false;
 }
 
 /**
