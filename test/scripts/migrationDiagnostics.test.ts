@@ -79,6 +79,7 @@ describe('installed migration diagnostics', () => {
     const result = diagnostics.selectCrashEvents(
       [
         { ...event, ProcessId: '43' },
+        { ...event, ProcessId: '4.2e1' },
         { ...event, time: '2026-12-04T15:52:35.999Z' },
         { ...event, time: '2026-12-04T15:52:40.001Z' },
         { ...event, time: 'invalid' },
@@ -201,31 +202,20 @@ describe('installed migration diagnostics', () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  const changedEvent = (from: string, to: string) =>
+    `<Events>${applicationError.replace(from, to)}</Events>`;
+
   it.each([
     ['no event', '<Events/>', 'no-match'],
-    [
-      'another process',
-      '<Events>' + applicationError.replace('0x2a', '99') + '</Events>',
-      'no-match',
-    ],
-    [
-      'another source',
-      '<Events>' + applicationError.replace('Application Error', 'Other') + '</Events>',
-      'no-match',
-    ],
-    [
-      'another event',
-      '<Events>' + applicationError.replace('1000</EventID>', '1001</EventID>') + '</Events>',
-      'no-match',
-    ],
+    ['another process', changedEvent('0x2a', '99'), 'no-match'],
+    ['another source', changedEvent('Application Error', 'Other'), 'no-match'],
+    ['another event', changedEvent('1000</EventID>', '1001</EventID>'), 'no-match'],
     ['query error', '<Error>secret-canary</Error>', 'unavailable'],
     ['malformed XML', '<Events><Event></Events>', 'unavailable'],
     ['doctype', '<!DOCTYPE Events><Events/>', 'unavailable'],
     [
       'conflicting identities',
-      '<Events>' +
-        applicationError.replace('<System>', '<System><Provider Name="Other"/>') +
-        '</Events>',
+      changedEvent('<System>', '<System><Provider Name="Other"/>'),
       'unavailable',
     ],
   ])('keeps %s distinct from a matched native crash', (_name, response, expected) => {

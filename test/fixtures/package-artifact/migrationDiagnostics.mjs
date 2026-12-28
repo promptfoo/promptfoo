@@ -281,33 +281,39 @@ function boundedField(value, pattern) {
     : undefined;
 }
 
-// Filter again in JS so a malformed or unrelated event cannot enter the diagnostic journal.
-export function selectCrashEvents(
-  events,
-  { pid, startedAt, finishedAt, executable, consumerRoot },
-) {
-  const start = Date.parse(startedAt);
-  const finish = Date.parse(finishedAt);
+// Apply identical identity and time bounds to the native query and its results.
+function crashWindow(request) {
+  const start = Date.parse(request?.startedAt);
+  const finish = Date.parse(request?.finishedAt);
   if (
-    !Number.isInteger(pid) ||
-    pid <= 0 ||
+    !Number.isInteger(request?.pid) ||
+    request.pid <= 0 ||
     !Number.isFinite(start) ||
     !Number.isFinite(finish) ||
     finish < start ||
-    typeof executable !== 'string'
+    finish - start > 120_000 ||
+    typeof request?.executable !== 'string' ||
+    !path.win32.isAbsolute(request.executable)
   ) {
+    return undefined;
+  }
+  return { start, end: finish + EVENT_GRACE_MS };
+}
+
+export function selectCrashEvents(events, request) {
+  const window = crashWindow(request);
+  if (!window) {
     return [];
   }
+  const { pid, executable, consumerRoot } = request;
   return (Array.isArray(events) ? events : []).slice(0, MAX_EVENTS).flatMap((event) => {
     const eventTime = Date.parse(event?.time);
-    const eventPid = /^0x[0-9a-f]+$/i.test(event?.ProcessId ?? '')
-      ? Number.parseInt(event.ProcessId.slice(2), 16)
-      : Number(event?.ProcessId);
     if (
-      eventPid !== pid ||
+      !/^(?:0x[0-9a-f]+|\d+)$/i.test(event?.ProcessId) ||
+      Number(event.ProcessId) !== pid ||
       !Number.isFinite(eventTime) ||
-      eventTime < start ||
-      eventTime > finish + EVENT_GRACE_MS ||
+      eventTime < window.start ||
+      eventTime > window.end ||
       typeof event?.AppPath !== 'string' ||
       path.win32.normalize(event.AppPath).toLowerCase() !==
         path.win32.normalize(executable).toLowerCase()
@@ -442,18 +448,8 @@ export function collectCrashEvents(
   if (platform !== 'win32') {
     return { status: 'not-windows' };
   }
-  const start = Date.parse(request?.startedAt);
-  const finish = Date.parse(request?.finishedAt);
-  if (
-    !Number.isInteger(request?.pid) ||
-    request.pid <= 0 ||
-    !Number.isFinite(start) ||
-    !Number.isFinite(finish) ||
-    finish < start ||
-    finish - start > 120_000 ||
-    typeof request?.executable !== 'string' ||
-    !path.win32.isAbsolute(request.executable)
-  ) {
+  const window = crashWindow(request);
+  if (!window) {
     return { status: 'unavailable', reason: 'CHILD_IDENTITY' };
   }
   if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
@@ -465,8 +461,8 @@ export function collectCrashEvents(
   try {
     // Query the local log directly to keep PowerShell startup out of the replay budget.
     // Only normalized timestamps enter XPath. Match the PID and executable in this process.
-    const from = new Date(start).toISOString();
-    const until = new Date(finish + EVENT_GRACE_MS).toISOString();
+    const from = new Date(window.start).toISOString();
+    const until = new Date(window.end).toISOString();
     const filter = `*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '${from}' and @SystemTime <= '${until}']]]`;
     const systemDir = path.win32.join(systemRoot, 'System32');
     const output = execute(
