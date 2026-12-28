@@ -1701,9 +1701,6 @@ abstract class SageMakerGenericProvider {
     this.runtimeGeneration++;
     if (!context) {
       this.#retainedCredentials = undefined;
-      this.runtimeDefaultsStates.clear();
-      this.runtimeRetryStates.clear();
-      this.runtimeClockOffsets.clear();
     }
     for (const controller of this.activeRequests) {
       controller.abort(new Error('SageMaker provider was shut down during the request'));
@@ -1711,9 +1708,18 @@ abstract class SageMakerGenericProvider {
     const clients = [...this.runtimeClients];
     this.runtimeClients.clear();
     this.#runtimeInitializations.length = 0;
-    // Active clients can share an adaptive budget. Evict only at idle, oldest signer first.
-    while (this.runtimeRetryStates.size > 256) {
-      this.runtimeRetryStates.delete(this.runtimeRetryStates.keys().next().value!);
+    // Bound idle deployment and signer state together. Active clients can share budgets.
+    for (const states of [
+      this.runtimeRetryStates,
+      this.runtimeDefaultsStates,
+      this.runtimeClockOffsets,
+    ]) {
+      if (!context) {
+        states.clear();
+      }
+      while (states.size > 256) {
+        states.delete(states.keys().next().value!);
+      }
     }
     if (clients.includes(this.sagemakerRuntime)) {
       this.sagemakerRuntime = undefined;
