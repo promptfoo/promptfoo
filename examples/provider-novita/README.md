@@ -1,6 +1,6 @@
 # provider-novita (Novita Provider)
 
-This example shows how to use Novita through Promptfoo's OpenAI-compatible provider surface.
+Use Novita through Promptfoo's OpenAI-compatible provider surface.
 
 ## Setup
 
