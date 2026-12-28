@@ -11,6 +11,7 @@ import { ResultFailureReason } from '../types/index';
 import type { PromptMetrics } from '../types/index';
 
 export interface FilteredMetricsOptions {
+  deepUsage?: Map<string, string>;
   evalId: string;
   numPrompts: number;
   /** SQL fragment for WHERE clause (not a raw string - prevents SQL injection) */
@@ -242,6 +243,10 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
 
   // ===== QUERY 1: Basic metrics + token usage (ALL PROMPTS) =====
   // Materialize only usage fields so SQLite validates each source once and never copies outputs.
+  const deepUsage = opts.deepUsage?.size
+    ? sql`(SELECT value FROM json_each(${JSON.stringify(Object.fromEntries(opts.deepUsage))})
+        WHERE key = eval_results.id AND json_valid(value))`
+    : sql`NULL`;
   const basicMetricsQuery = sql`
     WITH usage AS MATERIALIZED (
       SELECT prompt_idx, success, failure_reason, score, latency_ms, cost,
@@ -249,7 +254,7 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
           'tokenUsage',json_extract(response,'$.tokenUsage'),
           'cached',json_extract(response,'$.cached'),
           'incurredCost',json_extract(response,'$.incurredCost')
-        ) END AS response,
+        ) ELSE ${deepUsage} END AS response,
         CASE WHEN json_valid(grading_result) THEN json_object(
           'tokensUsed',json_extract(grading_result,'$.tokensUsed'),
           'metadata',json_object('cachedResponse',json_extract(grading_result,'$.metadata.cachedResponse'))

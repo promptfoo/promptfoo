@@ -84,7 +84,10 @@ describe('table search and filtered metrics', () => {
       Array.from({ length: 19 }, () => ({ response: { output: 'deep-result' } })),
     );
     const nested = '['.repeat(1010) + '0' + ']'.repeat(1010);
-    const readable = '{"output":"deep-result","extra":' + nested + '}';
+    const readable =
+      '{"output":"deep-result","cached":true,"incurredCost":0,"tokenUsage":{"total":42},"extra":' +
+      nested +
+      '}';
     const db = await getDb();
     await db.run(sql`UPDATE eval_results SET response =
       CASE WHEN test_idx < 17 THEN ${readable} ELSE ${readable.slice(0, -1)} END
@@ -97,7 +100,10 @@ describe('table search and filtered metrics', () => {
     expect(page.body[0].outputs[0].text).toBe('deep-result');
     const next = await record.getTablePage({ ...search, offset: 16 });
     expect(next.body.map((row) => row.testIdx)).toEqual([16, 18]);
-    expect((await record.getFilteredMetrics(search))[0].testPassCount).toBe(18);
+    expect((await record.getFilteredMetrics(search))[0]).toMatchObject({
+      testPassCount: 18,
+      testCacheHitCount: 17,
+    });
   });
 
   it.each(fieldCases)(

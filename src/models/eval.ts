@@ -44,7 +44,6 @@ import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eva
 import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
 import invariant from '../util/invariant';
-import { isValidJson } from '../util/json';
 import {
   sanitizeConfigForOutput,
   sanitizeRuntimeOptions,
@@ -959,27 +958,49 @@ export default class Eval {
 
   // SQLite rejects valid JSON beyond its nesting limit. Check only text matches
   // it cannot parse, in batches, so search agrees with JS table hydration.
-  private async findDeepResponseMatches(pattern: string): Promise<string[]> {
+  private async findDeepResponseMatches(
+    pattern: string,
+    usage?: Map<string, string>,
+  ): Promise<string[]> {
     const db = await getDb();
     const ids: string[] = [];
     const batchSize = 16;
     let after: string | undefined;
     for (;;) {
-      const rows = await db.all<{ id: string; response: string }>(sql`
-        SELECT id, response FROM eval_results
-        WHERE eval_id = ${this.id}
-          AND response LIKE ${pattern}
+      const rows = await db.all<{ id: string; response: string; matched: number }>(sql`
+        SELECT id, response, response LIKE ${pattern} AS matched FROM eval_results
+        WHERE eval_id = ${this.id} AND length(CAST(response AS BLOB)) > 2000
+          ${usage ? sql`` : sql`AND matched`}
           AND NOT json_valid(response)
           ${after === undefined ? sql`` : sql`AND id > ${after}`}
         ORDER BY id LIMIT ${batchSize}
       `);
-      for (const { id, response } of rows) {
-        if (
-          typeof response === 'string' &&
-          response.trimStart().startsWith('{') &&
-          isValidJson(response)
-        ) {
-          ids.push(id);
+      for (const { id, response, matched } of rows) {
+        if (typeof response !== 'string' || !response.trimStart().startsWith('{')) {
+          continue;
+        }
+        try {
+          const { tokenUsage, cached, incurredCost } = JSON.parse(response);
+          if (matched) {
+            ids.push(id);
+          }
+          usage?.set(
+            id,
+            JSON.stringify({ tokenUsage, cached, incurredCost }, [
+              'tokenUsage',
+              'cached',
+              'incurredCost',
+              'incurredTokenUsage',
+              'attacker',
+              'assertions',
+              'total',
+              'prompt',
+              'completion',
+              'numRequests',
+            ]),
+          );
+        } catch {
+          // Ignore unreadable legacy responses.
         }
       }
       if (rows.length < batchSize) {
@@ -990,11 +1011,14 @@ export default class Eval {
   }
 
   /** Shared parameterized predicate for table rows, counts, and filtered metrics. */
-  private async buildFilterWhereSql(opts: {
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  }): Promise<SQL<unknown>> {
+  private async buildFilterWhereSql(
+    opts: {
+      filterMode?: EvalResultsFilterMode;
+      searchQuery?: string;
+      filters?: string[];
+    },
+    deepUsage?: Map<string, string>,
+  ): Promise<SQL<unknown>> {
     const mode: EvalResultsFilterMode = opts.filterMode ?? 'all';
 
     // Build filter conditions as SQL fragments
@@ -1223,9 +1247,12 @@ export default class Eval {
     }
 
     // Add search condition if searchQuery is provided
-    if (opts.searchQuery && opts.searchQuery.trim() !== '') {
-      const searchPattern = `%${opts.searchQuery}%`;
-
+    const searchPattern = opts.searchQuery?.trim() ? `%${opts.searchQuery}%` : '';
+    const deepMatches =
+      searchPattern || deepUsage
+        ? await this.findDeepResponseMatches(searchPattern, deepUsage)
+        : [];
+    if (searchPattern) {
       // Match hydration: malformed or non-object artifacts are absent, not search hits.
       const objectJson = (column: SQL) =>
         sql`CASE WHEN json_valid(${column}) AND json_type(${column}) = 'object' THEN ${column} END`;
@@ -1244,7 +1271,6 @@ export default class Eval {
         sql`json_extract(json_remove(${testCase}, ${`$.metadata.${PROMPTFOO_METADATA_KEY}`}), '$.metadata') LIKE ${searchPattern}`,
       ];
 
-      const deepMatches = await this.findDeepResponseMatches(searchPattern);
       if (deepMatches.length) {
         searchConditions.push(
           sql`eval_results.id IN (SELECT value FROM json_each(${JSON.stringify(deepMatches)}))`,
@@ -1309,9 +1335,11 @@ export default class Eval {
     searchQuery?: string;
     filters?: string[];
   }): Promise<import('../types').PromptMetrics[]> {
-    const whereSql = await this.buildFilterWhereSql(opts);
+    const deepUsage = new Map<string, string>();
+    const whereSql = await this.buildFilterWhereSql(opts, deepUsage);
 
     return calculateFilteredMetrics({
+      deepUsage,
       evalId: this.id,
       numPrompts: this.prompts.length,
       whereSql,
