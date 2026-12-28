@@ -220,6 +220,18 @@ function assertionValueKey(value: unknown, seen = new Set<object>()): string {
   }
 }
 
+// Assertion keys by assertion object, for string values: every
+// descendant of a group inherits the same assertion, and a script
+// value can be kilobytes, so serializing it per descendant made
+// recording quadratic in memory and time for a small result. The
+// cached entry validates type, value, and rendered value, so a
+// mutated assertion recomputes. Non-string values are not cached,
+// since an object value can change in place.
+const assertionKeyCache = new WeakMap<
+  object,
+  { type: unknown; value: string; rendered: string | undefined; key: string }
+>();
+
 function effectiveAssertionKey(
   assertion: GradingResult['assertion'],
   renderedAssertionValue?: unknown,
@@ -227,6 +239,29 @@ function effectiveAssertionKey(
   const rendered = typeof renderedAssertionValue === 'string' ? renderedAssertionValue : undefined;
   if (!assertion && rendered === undefined) {
     return '';
+  }
+  if (assertion && typeof assertion.value === 'string') {
+    const cached = assertionKeyCache.get(assertion);
+    if (
+      cached &&
+      cached.type === assertion.type &&
+      cached.value === assertion.value &&
+      cached.rendered === rendered
+    ) {
+      return cached.key;
+    }
+    const key = JSON.stringify([
+      assertion.type ?? null,
+      assertionValueKey(assertion.value),
+      rendered ?? null,
+    ]);
+    assertionKeyCache.set(assertion, {
+      type: assertion.type,
+      value: assertion.value,
+      rendered,
+      key,
+    });
+    return key;
   }
   let valueKey: string;
   try {
@@ -3735,20 +3770,46 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       const claimed = new Map<string, number>();
       const visited = new Set<GradingResult>();
       const returned: GradingResult[] = [];
-      const walk = [...returnedRoots].reverse();
+      // Entries beneath a flattened copy claim their allowance
+      // after entries elsewhere: a scorer that moves an original
+      // group under its flattened copy and returns the copy
+      // beside the original would otherwise spend the original
+      // allowance on the clone beneath the copy, leaving the
+      // root original raw and unable to support skipping the
+      // copy. The copy itself claims in place, and a supporting
+      // entry occurring only beneath a copy still claims once
+      // the entries elsewhere have had their turn.
+      const underCopy = new Set<GradingResult>();
+      const isCopyNode = (node: GradingResult): boolean => {
+        if (flattenedCopyOriginals.has(node)) {
+          return true;
+        }
+        const id = provenanceId(node);
+        const entry = id === undefined ? undefined : issued.get(id);
+        return entry !== undefined && flattenedCopyOriginals.has(entry);
+      };
+      const walk = [...returnedRoots].reverse().map((node) => ({ node, under: false }));
       while (walk.length > 0) {
-        const node = walk.pop()!;
+        const { node, under } = walk.pop()!;
         if (!node || typeof node !== 'object' || visited.has(node)) {
           continue;
         }
         visited.add(node);
         returned.push(node);
+        if (under) {
+          underCopy.add(node);
+        }
         if (Array.isArray(node.componentResults)) {
+          const childUnder = under || isCopyNode(node);
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
-            walk.push(node.componentResults[index]);
+            walk.push({ node: node.componentResults[index], under: childUnder });
           }
         }
       }
+      const claimOrder = [
+        ...returned.filter((node) => !underCopy.has(node)),
+        ...returned.filter((node) => underCopy.has(node)),
+      ];
       // A returned list that repeats a whole received list, entry
       // for entry in order, duplicates that list as a unit: the
       // genuine evaluations in it count once per repeat and the
@@ -3779,24 +3840,40 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       // leave both entries marked as copies. Whole-list repeats
       // resolve next, past the allowance. Only the allowance left
       // over goes to the remaining clones, in returned order.
-      for (const phase of ['retained', 'wholeListRepeat', 'clone'] as const) {
-        for (const node of returned) {
-          const retained = stamped.has(node);
-          if (
-            (phase === 'retained') !== retained ||
-            (phase === 'wholeListRepeat') !== (!retained && wholeListRepeatEntries.has(node))
-          ) {
-            continue;
+      // Clones beneath a flattened copy claim after clones
+      // elsewhere in both clone phases, whole-list repeats
+      // included: the list beneath a copy can match a received
+      // list, and resolving it past the allowance there would
+      // still spend the claim the root original needs.
+      const claim = (node: GradingResult, pastAllowance: boolean): void => {
+        const id = provenanceId(node);
+        if (id === undefined) {
+          return;
+        }
+        const claims = claimed.get(id) ?? 0;
+        if (pastAllowance || claims < (occurrences.get(issued.get(id)!) ?? 1)) {
+          claimed.set(id, claims + 1);
+          if (!stamped.has(node)) {
+            clones.set(node, issued.get(id)!);
           }
-          const id = provenanceId(node);
-          if (id !== undefined) {
-            const claims = claimed.get(id) ?? 0;
-            if (phase === 'wholeListRepeat' || claims < (occurrences.get(issued.get(id)!) ?? 1)) {
-              claimed.set(id, claims + 1);
-              if (!retained) {
-                clones.set(node, issued.get(id)!);
-              }
+        }
+      };
+      for (const node of claimOrder) {
+        if (stamped.has(node)) {
+          claim(node, false);
+        }
+      }
+      for (const under of [false, true]) {
+        for (const phase of ['wholeListRepeat', 'clone'] as const) {
+          for (const node of claimOrder) {
+            if (
+              stamped.has(node) ||
+              underCopy.has(node) !== under ||
+              (phase === 'wholeListRepeat') !== wholeListRepeatEntries.has(node)
+            ) {
+              continue;
             }
+            claim(node, phase === 'wholeListRepeat');
           }
         }
       }

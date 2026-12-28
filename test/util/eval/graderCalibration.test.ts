@@ -5500,6 +5500,86 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5070453209 resolves serialized support before occurrence claims', async () => {
+      // A scorer that moves the original inner group under its
+      // flattened group copy and returns the copy beside the
+      // original: the clone beneath the copy must not spend the
+      // original allowance and leave the root original raw, or
+      // the copy scores beside its own original.
+      for (const serialized of [false, true]) {
+        const result = await aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'outer ok',
+              componentResults: [
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'inner ok',
+                  componentResults: [classifier('cat')],
+                },
+              ],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = serialized
+              ? (JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[])
+              : context!.componentResults!;
+            const original = received[0].componentResults![0];
+            const copy = received[1];
+            const bad = received[2];
+            copy.componentResults = [original];
+            const returned = [copy, original, bad];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              // A serialized scorer return duplicates the shared
+              // original into two clones, one beneath the copy
+              // and one at the root.
+              componentResults: serialized
+                ? (JSON.parse(JSON.stringify(returned)) as GradingResult[])
+                : returned,
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(2);
+          expect(summary!.accuracy).toBeCloseTo(0.5);
+        }
+      }
+    });
+
+    it('5070453213 reuses assertion keys across inherited descendants', async () => {
+      // Every leaf inherits the group assertion, whose script
+      // value is large: keying each descendant by serializing the
+      // whole script made aggregation quadratic in memory and
+      // time for a small result.
+      const leaves: GradingResult[] = Array.from({ length: 5000 }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+      }));
+      const started = Date.now();
+      const result = await aggregate([
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          assertion: { type: 'javascript', value: 'x'.repeat(10000) },
+          componentResults: [
+            { pass: true, score: 1, reason: 'inner ok', componentResults: leaves },
+          ],
+        } as GradingResult,
+      ]);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(result.pass).toBe(true);
+    }, 30000);
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {
