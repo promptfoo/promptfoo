@@ -56,9 +56,15 @@ const imageAliases = new Map([
 ]);
 
 function imageType(base64: string): string {
-  if (base64.startsWith('iVBORw0KGgo')) return 'png';
-  if (base64.startsWith('UklGR')) return 'webp';
-  if (base64.startsWith('R0lGOD')) return 'gif';
+  if (base64.startsWith('iVBORw0KGgo')) {
+    return 'png';
+  }
+  if (base64.startsWith('UklGR')) {
+    return 'webp';
+  }
+  if (base64.startsWith('R0lGOD')) {
+    return 'gif';
+  }
   return 'jpeg';
 }
 
