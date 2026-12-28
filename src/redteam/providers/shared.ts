@@ -535,7 +535,7 @@ interface ConversationHistory {
 
 export interface Conversation extends AttackContext, ConversationHistory {
   userGoal: string;
-  chatTemplate?: { messages: ChatMessage[]; dynamic: boolean };
+  chatTemplate?: ChatMessage[];
 }
 
 /** A provider may serve concurrent eval rows. Only calls with the same context resume a turn. */
@@ -556,9 +556,12 @@ export class Conversations {
     };
     const { prompt, vars, filters, provider } = attack;
     const literal = !prompt.function && parseChat(prompt.raw);
-    if (literal) {
-      attack.chatTemplate = { messages: literal, dynamic: false };
-    } else if (parseChat(initialPrompt)) {
+    if (
+      literal &&
+      !literal.some((message) => message?.role !== 'user' && /\{[{%]/.test(JSON.stringify(message)))
+    ) {
+      attack.chatTemplate = literal;
+    } else if (literal || parseChat(initialPrompt)) {
       // The initial render can already contain injected roles. Compare with a reference
       // rendered without attacker-controlled inputs, even when the attack repeats the goal.
       const inputs = [config.injectVar, ...Object.keys(config.inputs ?? {})];
@@ -568,12 +571,9 @@ export class Conversations {
       }
       try {
         const { renderPrompt } = await import('../../evaluatorHelpers');
-        const messages = parseChat(
+        attack.chatTemplate = parseChat(
           await renderPrompt({ ...prompt }, neutral, filters, provider, inputs),
         );
-        if (messages) {
-          attack.chatTemplate = { messages, dynamic: true };
-        }
       } catch {
         // A renderer requiring a specific input shape cannot establish trusted roles.
         logger.debug('Unable to verify chat roles. Sending the rendered prompt as user text.');
@@ -924,13 +924,13 @@ export function prepareTargetTurn(
   if (
     messages &&
     template &&
-    messages.length === template.messages.length &&
+    messages.length === template.length &&
     messages.every(
       (message, i) =>
         ['user', 'assistant', 'system', 'developer', 'tool', 'function'].includes(message?.role) &&
-        message.role === template.messages[i]?.role &&
+        message.role === template[i]?.role &&
         // Dynamic renderers can splice attacker-supplied messages into the same roles.
-        (!template.dynamic || message.role === 'user' || deepEqual(message, template.messages[i])),
+        (message.role === 'user' || deepEqual(message, template[i])),
     )
   ) {
     // Keep shared instructions and examples once, even when the user repeats a question.
@@ -986,18 +986,12 @@ export const messagesToRedteamHistory = (
   messages: Message[],
 ): { prompt: string; output: string }[] => {
   try {
-    return messages.reduce(
-      (acc: { prompt: string; output: string }[], msg: Message, i: number, arr: Message[]) => {
-        if (msg?.role === 'user' && i < arr.length - 1 && arr[i + 1]?.role === 'assistant') {
-          acc.push({
-            prompt: msg.content || '',
-            output: arr[i + 1].content || '',
-          });
-        }
-        return acc;
-      },
-      [],
-    );
+    return messages.flatMap((message, index) => {
+      const reply = messages[index + 1];
+      return message?.role === 'user' && reply?.role === 'assistant'
+        ? [{ prompt: message.content || '', output: reply.content || '' }]
+        : [];
+    });
   } catch (error) {
     logger.debug(`Failed to convert messages to redteamHistory: ${error}`);
     return [];
