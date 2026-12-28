@@ -201,14 +201,6 @@ function toSarifResult(comment: Comment): SarifResult {
   };
 }
 
-// True when the response would produce at least one SARIF result. Callers gating on
-// "does this scan have findings worth uploading" must use this rather than
-// `comments.length`, because scanResponseToSarif drops severity:none and fileless
-// comments — so a non-empty comments array can still serialize to zero results.
-export function hasSarifReportableFindings(response: ScanResponse): boolean {
-  return response.comments.some(isSarifReportableFinding);
-}
-
 export function scanResponseToSarif(response: ScanResponse): SarifLog {
   const results = response.comments.filter(isSarifReportableFinding).map(toSarifResult);
 
