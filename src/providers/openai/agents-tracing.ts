@@ -1739,7 +1739,9 @@ function siblingCommandMode(word: string, isArgv: boolean): CommandMode | undefi
   if (containsCurl(word)) {
     return 'curl';
   }
-  if (!isArgv && /\bcmdkey(?:\.exe)?\b/i.test(word)) return 'cmdkey';
+  if (!isArgv && /\bcmdkey(?:\.exe)?\b/i.test(word)) {
+    return 'cmdkey';
+  }
   const executable = isArgv ? word : (word.matchAll(COMMAND_WORDS).next().value?.[0] ?? word);
   const mode = classifyExecutable(executable);
   if (mode === 'cmdkey' || mode === 'operands') {
@@ -1904,7 +1906,9 @@ function sanitizeStructuredAttribute(
       charge(1, prefix.length + key.length, entry);
       Object.defineProperty(fields, key, { value: entry, enumerable: true });
     }
-    if (isJwe(fields, budget)) return '<redacted>';
+    if (isJwe(fields, budget)) {
+      return '<redacted>';
+    }
     for (const [key, value] of Object.entries(fields)) {
       const entry = redactArgument?.(value) ?? value;
       const nested = attributeContext(key, Array.isArray(fields) ? undefined : fields) ?? inherited;
@@ -1958,7 +1962,9 @@ function* structuredAttributeEntries(
       try {
         yield [key, Reflect.get(value, key)];
       } catch (error) {
-        if (nested && !isCredentialAttributeKey(key)) throw error;
+        if (nested && !isCredentialAttributeKey(key)) {
+          throw error;
+        }
         yield [key, '<redacted>'];
       }
     }
