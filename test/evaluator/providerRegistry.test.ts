@@ -20,45 +20,42 @@ function deferred() {
   return { promise, resolve };
 }
 
-it.each([false, true])(
-  'leaves a shared provider open when an overlapping evaluation borrows it (borrowerFinishesFirst=%s)',
-  async (borrowerFinishesFirst) => {
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  'reserves shared resources with borrower first %s and reversed completion %s',
+  async (borrowerFirst, reverse) => {
     const registry = new ProviderRegistry(false);
     const provider = {
       id: () => 'shared',
       callApi: async () => ({ output: 'ok' }),
       cleanup: vi.fn(),
+      shutdown: vi.fn(async () => {}),
     };
-    const finishOwner = deferred();
-    const finishBorrower = deferred();
-    const owned = deferred();
-    const borrowed = deferred();
-    const owner = registry.withEvaluation(async () => {
-      registry.ownProvider(provider);
-      owned.resolve();
-      await finishOwner.promise;
-    });
-    await owned.promise;
-    const borrower = registry.withEvaluation(async () => {
-      registry.borrowProvider(provider);
-      borrowed.resolve();
-      await finishBorrower.promise;
-      await registry.useProvider(provider);
-    });
+    registry.register(provider);
+    const start = (borrow: boolean) => {
+      const done = deferred();
+      const evaluation = registry.withEvaluation(async () => {
+        if (borrow) registry.borrowProvider(provider);
+        else registry.ownProvider(provider);
+        await done.promise;
+        await registry.useProvider(provider);
+      });
+      return () => {
+        done.resolve();
+        return evaluation;
+      };
+    };
+    const first = start(borrowerFirst);
+    const second = start(!borrowerFirst);
     try {
-      await borrowed.promise;
-      if (borrowerFinishesFirst) {
-        finishBorrower.resolve();
-        await borrower;
-      } else {
-        finishOwner.resolve();
-        await owner;
-      }
-      expect(provider.cleanup).not.toHaveBeenCalled();
+      await (reverse ? second : first)();
+      expect(provider.shutdown).not.toHaveBeenCalled();
     } finally {
-      finishOwner.resolve();
-      finishBorrower.resolve();
-      await Promise.all([owner, borrower]);
+      await (reverse ? first : second)();
     }
     expect(provider.cleanup).not.toHaveBeenCalled();
   },

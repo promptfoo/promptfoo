@@ -206,7 +206,7 @@ export class ProviderRegistry {
     }
     const state = this.getProvider(provider);
     if (state.callerOwned) {
-      return;
+      return this.borrowProvider(provider);
     }
     state.cleanupRequested = true;
     this.ownedProviders.add(state);
