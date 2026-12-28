@@ -43,7 +43,13 @@ export const DEFAULT_BEDROCK_OPENAI_REGION = 'us-east-2';
 /** Default region for standard mantle Responses models such as GPT OSS. */
 export const DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION = 'us-east-1';
 
-function getDefaultBedrockOpenAiRegion(modelName: string): string {
+function getDefaultResponsesRegion(modelName: string): string {
+  if (isBedrockGrokModel(modelName)) {
+    return DEFAULT_BEDROCK_GROK_REGION;
+  }
+  if (isBedrockGptOssResponsesModel(modelName) || isBedrockGemma4Model(modelName)) {
+    return DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION;
+  }
   const regions = BEDROCK_OPENAI_MANTLE_REGIONS.get(modelName);
   return !regions || regions.includes(DEFAULT_BEDROCK_OPENAI_REGION)
     ? DEFAULT_BEDROCK_OPENAI_REGION
@@ -120,15 +126,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     const config = providerOptions.config ?? {};
     const region =
       providerOptions.bedrockRegion ??
-      resolveBedrockMantleRegion(
-        config,
-        providerOptions.env,
-        isBedrockGrokModel(modelName)
-          ? DEFAULT_BEDROCK_GROK_REGION
-          : isBedrockGptOssResponsesModel(modelName) || isBedrockGemma4Model(modelName)
-            ? DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION
-            : getDefaultBedrockOpenAiRegion(modelName),
-      );
+      resolveBedrockMantleRegion(config, providerOptions.env, getDefaultResponsesRegion(modelName));
     this.bedrockRegion = region;
     this.hasExplicitApiBaseUrl = Boolean(config.apiBaseUrl);
     // Keep requests isolated from ambient OpenAI endpoints.
