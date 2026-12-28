@@ -101,37 +101,21 @@ function createMetadataFilter(metadata: FilterOptions['metadata']) {
     parsedFilters.push({ key, values });
   }
 
-  logger.debug(
-    `Filtering for metadata conditions (AND across filters, OR within each filter): ${metadataFilters.join('; ')}`,
-  );
-
-  return (test: TestCase) => {
-    if (!test.metadata) {
-      logger.debug(`Test has no metadata: ${test.description || 'unnamed test'}`);
-      return false;
-    }
-
-    // Every filter must match, including separate filters for the same key.
-    for (const { key, values } of parsedFilters) {
-      if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+  return ({ metadata }: TestCase) =>
+    !!metadata &&
+    parsedFilters.every(({ key, values }) => {
+      if (!Object.hasOwn(metadata, key)) {
         return false;
       }
-      const testValue = test.metadata[key];
-      const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
-      const matches = values.some((value) =>
-        metadataValues.some((entry) => entry?.toString().includes(value)),
-      );
-
-      if (!matches) {
-        logger.debug(
-          `Test "${test.description || 'unnamed test'}" metadata doesn't match. Expected ${key} to include one of [${values.join(', ')}], got ${JSON.stringify(test.metadata)}`,
-        );
-        return false;
-      }
-    }
-
-    return true;
-  };
+      const value = metadata[key];
+      return (Array.isArray(value) ? value : [value]).some((entry) => {
+        if (entry == null || typeof entry.toString !== 'function') {
+          return false;
+        }
+        const text = String(entry);
+        return values.some((expected) => text.includes(expected));
+      });
+    });
 }
 
 function parseCount(name: 'firstN' | 'sample', value: number | string) {
