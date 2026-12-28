@@ -766,7 +766,6 @@ export const useTableStore = create<TableState>()(
 
       try {
         const resp = await requestMetadata(id, controller.signal);
-        clearTimeout(timeout);
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
         }
@@ -777,7 +776,6 @@ export const useTableStore = create<TableState>()(
         }
         return keys;
       } catch (error) {
-        clearTimeout(timeout);
         const failed = (error as Error)?.name !== 'AbortError';
         if (failed) {
           console.error('Error fetching metadata keys:', error);
@@ -786,6 +784,8 @@ export const useTableStore = create<TableState>()(
           set({ metadataKeysError: failed, currentMetadataKeysRequest: null });
         }
         return [];
+      } finally {
+        clearTimeout(timeout);
       }
     },
 
