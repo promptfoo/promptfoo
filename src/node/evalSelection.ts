@@ -111,29 +111,27 @@ export function applyTestSelection(
     ? testSuite.tests?.map((test) => forReplay(testsBySource.get(test)!))
     : testConfigs;
   // Resolve grading with the complete lookup. Only generation targets become columns.
-  const generationProviders = new Set(testSuite.providers);
-  const used = new Set(generationProviders);
+  const used = new Set(testSuite.providers);
   const resolvedSuite = resolveGraders(testSuite, originalProviders, used);
   // Replay expands each retained file in full, including unselected siblings.
   const selectedSources = new Set(sources.filter((_, index) => used.has(originalProviders[index])));
   const savedProviders = originalProviders.filter((_, index) =>
     selectedSources.has(sources[index]),
   );
-  const generationProviderIndices =
-    savedProviders.length === generationProviders.size
-      ? undefined
-      : savedProviders.flatMap((provider, index) =>
-          generationProviders.has(provider) ? [index] : [],
-        );
-  let promptIndices: number[] | undefined;
-  if (testSuite.prompts !== originalPrompts) {
-    const originalIndices = new Map(originalPrompts.map((prompt, index) => [prompt, index]));
-    promptIndices = testSuite.prompts.map((prompt) => {
-      const index = originalIndices.get(prompt);
-      invariant(index !== undefined, 'Could not preserve the selected prompt configuration.');
+  // Preserve the requested column order as well as subsets on replay.
+  function positions<T>(source: T[], selected: T[]) {
+    if (source.length === selected.length && source.every((item, i) => item === selected[i])) {
+      return undefined;
+    }
+    const indices = new Map(source.map((item, index) => [item, index]));
+    return selected.map((item) => {
+      const index = indices.get(item);
+      invariant(index !== undefined, 'Could not preserve the selected evaluation inputs.');
       return index;
     });
   }
+  const generationProviderIndices = positions(savedProviders, testSuite.providers);
+  const promptIndices = positions(originalPrompts, testSuite.prompts);
   config = {
     ...config,
     providers: configs.filter((_, index) => selectedSources.has(index)),
