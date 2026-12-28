@@ -29,13 +29,17 @@ describe('Responses MCP tools', () => {
     );
     const assertion = config.defaultTest.assert[0];
     const provider = responses({ tools: [{ ...mcp, server_label }] });
-    const call = { ...lookup, server_label, output: 'Page 42', status: 'completed' };
+    const name = config.providers[0].config.tools[0].allowed_tools[0];
+    const call = { ...lookup, server_label, name, output: 'Page 42', status: 'completed' };
     const passes = async (...calls: object[]) => {
       reply({ output: [...calls, createResponseMessage('MCP Tool Result (lookup): Page 42')] });
       const providerResponse = await provider.callApi('Question');
       return (await runAssertion({ assertion, provider, providerResponse, test: {} })).pass;
     };
     expect(await passes(call)).toBe(true);
+    if (server_label === 'stripe') {
+      expect(await passes({ ...call, name: 'create_payment_link' })).toBe(false);
+    }
     expect(await passes()).toBe(false);
     expect(await passes(call, { ...call, error: 'Failed' })).toBe(false);
     expect(await passes({ ...call, status: 'in_progress' })).toBe(false);

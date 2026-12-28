@@ -57,7 +57,7 @@ Demonstrates basic MCP integration using the public DeepWiki MCP server to searc
 
 ### Authenticated MCP (`promptfooconfig.authenticated.yaml`)
 
-Shows how to use MCP servers that require authentication, using Stripe as an example.
+Use a read-only Stripe sandbox key and replace the three example IDs with sandbox customers. Verify that your server exposes the listed read tools. The eval sends customer data to OpenAI and records tool responses.
 
 ### Approval Workflows (`promptfooconfig.approval.yaml`)
 
@@ -82,8 +82,9 @@ tools:
   - type: mcp
     server_label: stripe
     server_url: https://mcp.stripe.com
+    allowed_tools: ['list_customers', 'list_payment_methods', 'list_subscriptions']
     headers:
-      Authorization: 'Bearer ${STRIPE_API_KEY}'
+      Authorization: 'Bearer {{ env.STRIPE_API_KEY }}'
     require_approval: never
 ```
 
