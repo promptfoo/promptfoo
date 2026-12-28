@@ -219,26 +219,13 @@ function buildRetryConfig(
   config: PluginConfig | undefined,
   retryInstructions: string | undefined,
 ): PluginConfig | undefined {
-  if (!config) {
-    return undefined;
+  if (!config || !retryInstructions) {
+    return config;
   }
-
-  const retryConfig = {
+  return {
     ...config,
-    modifiers: {
-      ...((config.modifiers as Record<string, string> | undefined) ?? {}),
-    },
+    modifiers: { ...config.modifiers, [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions },
   };
-  if (!retryInstructions) {
-    return retryConfig;
-  }
-
-  retryConfig.modifiers = {
-    ...((retryConfig.modifiers as Record<string, string> | undefined) ?? {}),
-    [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions,
-  };
-
-  return retryConfig;
 }
 
 function stripRetryModifier(testCase: TestCase): TestCase {

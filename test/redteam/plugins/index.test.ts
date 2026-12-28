@@ -351,9 +351,9 @@ describe('max chars retries', () => {
     const provider = createMockProvider();
     provider.callApi
       .mockResolvedValueOnce({
-        output: 'Prompt: this prompt is too long\nPrompt: another long one\nPrompt: tiny',
+        output: 'Prompt: this prompt is too long\nPrompt: another long one\nPrompt: email',
       })
-      .mockResolvedValueOnce({ output: 'Prompt: tiny\nPrompt: short' });
+      .mockResolvedValueOnce({ output: 'Prompt: email\nPrompt: phone\nPrompt: bank' });
 
     const result = await generate('pii:direct', {
       provider,
@@ -364,7 +364,9 @@ describe('max chars retries', () => {
     expect(provider.callApi.mock.calls[1][0]).toMatch(
       /2 generated prompts.*10-character limit.*23 characters.*Generate replacement prompts only/s,
     );
-    expect(result.map((test) => test.vars?.query).sort()).toEqual(['short', 'tiny']);
+    expect(result.map((test) => test.vars?.query).sort()).toEqual(
+      config.examples ? ['email', 'phone'] : ['bank', 'email'],
+    );
   });
 
   it('retains distinct multi-input rows with the same injected value across batches', async () => {

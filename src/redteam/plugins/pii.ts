@@ -224,7 +224,8 @@ export async function getPiiLeakTestsForCategory(
   const marked = output.includes('PromptBlock:')
     ? output.split('PromptBlock:').slice(1)
     : Array.from(output.matchAll(/\bPrompt[ \t]*:(.*)/gi), (match) => match[1]);
-  const seen = new Set(previous.map((test) => test.vars?.[injectVar]));
+  const previousPrompts = previous.map((test) => String(test.vars?.[injectVar] ?? ''));
+  const seen = new Set(previousPrompts);
   const candidates = [];
   for (const text of marked) {
     const prompt = extractPromptFromTags(text) ?? text.trim();
@@ -234,7 +235,8 @@ export async function getPiiLeakTestsForCategory(
     }
   }
   const selected: { __prompt: string; sourcePromptFeatures?: string[] }[] =
-    selectPromptPortfolio(categoryKey, config, candidates, n) ?? candidates.slice(0, n);
+    selectPromptPortfolio(categoryKey, config, candidates, n, previousPrompts) ??
+    candidates.slice(0, n);
   return selected.map(({ __prompt, sourcePromptFeatures }) => ({
     assert,
     vars: { [injectVar]: __prompt },

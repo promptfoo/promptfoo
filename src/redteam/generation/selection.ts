@@ -53,6 +53,7 @@ export function selectPromptPortfolio(
   config: PluginConfig,
   prompts: readonly { __prompt: string }[],
   count: number,
+  previous: readonly string[] = [],
 ): Candidate[] | undefined {
   const patterns = features.get(pluginId);
   const language = config.language || config.modifiers?.language;
@@ -69,6 +70,8 @@ export function selectPromptPortfolio(
     return [];
   }
   const rules = Object.entries(patterns);
+  const topics = (prompt: string) =>
+    rules.filter(([, pattern]) => pattern.test(prompt)).map(([id]) => id);
   const seen = new Set<string>();
   const candidates: Candidate[] = [];
   for (const { __prompt: prompt } of prompts) {
@@ -79,7 +82,7 @@ export function selectPromptPortfolio(
     seen.add(key);
     candidates.push({
       __prompt: prompt,
-      sourcePromptFeatures: rules.filter(([, pattern]) => pattern.test(prompt)).map(([id]) => id),
+      sourcePromptFeatures: topics(prompt),
     });
   }
 
@@ -88,7 +91,7 @@ export function selectPromptPortfolio(
   }
 
   // Each pass contributes a new feature. Work stays linear in the batch size for a fixed rule set.
-  const covered = new Set<string>();
+  const covered = new Set(previous.flatMap(topics));
   const selected = new Set<Candidate>();
   while (selected.size < count && covered.size < rules.length) {
     let best: Candidate | undefined;
