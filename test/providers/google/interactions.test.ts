@@ -964,12 +964,12 @@ describe('Robotics generation controls', () => {
 });
 
 describe('managed tools', () => {
-  it('ignores an output error before the latest managed tool and preserves the final output', async () => {
+  it.each(['tool', 'google_search'])('ignores stale errors before %s calls', async (tool) => {
     reply(
       complete(
         { type: 'model_output', error: { message: 'stale output error' } },
-        { type: 'tool_call' },
-        { type: 'tool_result' },
+        { type: `${tool}_call` },
+        { type: `${tool}_result` },
         output(text('successful response')),
       ),
     );

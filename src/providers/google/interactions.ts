@@ -571,16 +571,17 @@ function getInteractionModalityTokenCount(
     .reduce((total, detail) => total + Math.max(detail.tokens ?? 0, 0), 0);
 }
 
-function getModelOutputContent(data: InteractionResponse): InteractionContent[] {
-  const steps = data.steps || [];
-  const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
-  const latestToolStep = steps
-    .map((step) => step.type?.endsWith('_call') || step.type?.endsWith('_result'))
-    .lastIndexOf(true);
-  return steps
-    .slice(Math.max(latestUserInput, latestToolStep) + 1)
-    .filter((step) => step.type === 'model_output')
-    .flatMap((step) => step.content || []);
+function getModelOutputSteps(data: InteractionResponse) {
+  const steps = data.steps ?? [];
+  let start = steps.length;
+  while (start > 0) {
+    const { type } = steps[start - 1];
+    if (type === 'user_input' || type?.endsWith('_call') || type?.endsWith('_result')) {
+      break;
+    }
+    start--;
+  }
+  return steps.slice(start).filter((step) => step.type === 'model_output');
 }
 
 function getInteractionAnnotationExcerpt(
@@ -1425,24 +1426,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
       return { error: `Gemini interaction did not complete (status: ${data.status})`, raw: data };
     }
 
-    const steps = data.steps || [];
-    const latestUserInput = steps.map((step) => step.type).lastIndexOf('user_input');
-    const latestManagedToolStep = steps
-      .map((step) => step.type)
-      .reduce(
-        (latest, type, index) => (type === 'tool_call' || type === 'tool_result' ? index : latest),
-        -1,
-      );
-    const latestRelevantStep = Math.max(latestUserInput, latestManagedToolStep);
-    const latestOutputError = steps
-      .slice(latestRelevantStep + 1)
-      .filter((step) => step.type === 'model_output')
-      .find((step) => step.error?.message)?.error?.message;
+    const outputs = getModelOutputSteps(data);
+    const latestOutputError = outputs.find((step) => step.error?.message)?.error?.message;
     if (latestOutputError) {
       return { error: `Gemini Interactions API error: ${latestOutputError}`, raw: data };
     }
 
-    const outputContent = getModelOutputContent(data);
+    const outputContent = outputs.flatMap((step) => step.content ?? []);
     const groundingMetadata = getInteractionGroundingMetadata(data, outputContent);
     const lastTextIndex = outputContent.map((part) => part.type === 'text').lastIndexOf(true);
     const lastNonTextIndex = outputContent
