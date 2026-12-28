@@ -199,6 +199,33 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.bins[7].count).toBe(1);
   });
 
+  it('5070790703 does not treat a rendered script as the expected class', () => {
+    // A templated JavaScript assertion returning a classifier
+    // result keeps the classifier assertion, while the rendered
+    // JavaScript source lands in renderedAssertionValue. That
+    // script is not the expected label.
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            {
+              assertion: { type: 'classifier', value: 'cat' },
+              metadata: {
+                classification: { cat: 0.8, dog: 0.2 },
+                renderedAssertionValue: 'return { pass: true };',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.labels).toEqual(['cat']);
+    expect(summary!.accuracy).toBeCloseTo(1);
+    expect(summary!.brierScore).toBeCloseTo(0.08);
+  });
+
   it('scores a classifier nested in an assert-set exactly once', async () => {
     // AssertionsResult.testResult() flattens nested component results, so the
     // parent's component list holds both the assert-set node (whose own
@@ -5829,6 +5856,57 @@ describe('calculateGraderCalibration', () => {
           expect(summary!.scoredAssertions).toBe(3);
           expect(summary!.accuracy).toBeCloseTo(2 / 3);
         }
+      }
+    });
+
+    it('5070790690 matches shared child copies to their originating occurrences', async () => {
+      // Two groups reuse the same correct classifier result, so
+      // flattening emits two distinct child copies. Dropping the
+      // first group while retaining both copies leaves the copy
+      // from the dropped group as a genuine occurrence beside
+      // the surviving group occurrence and the incorrect
+      // sibling, three at 2 / 3.
+      const shared = classifier('cat');
+      const result = await aggregate(
+        [
+          { pass: true, score: 1, reason: 'first group ok', componentResults: [shared] },
+          { pass: true, score: 1, reason: 'second group ok', componentResults: [shared] },
+          classifier('dog'),
+        ],
+        async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: context!.componentResults!.slice(1),
+        }),
+      );
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5070790698 stamps cross realm plain metadata before provenance', async () => {
+      // A grader result built in another realm carries plain
+      // metadata whose prototype is not this realm Object
+      // prototype. It still stamps, so a serialized scorer
+      // returning the received list unchanged does not turn the
+      // flattened copy into a fresh evaluation.
+      const { runInNewContext } = await import('node:vm');
+      const crossRealm = runInNewContext(
+        `({ pass: true, score: 1, reason: 'group ok', componentResults: [{ pass: true, score: 1, reason: 'pass', assertion: { type: 'classifier', value: 'cat' }, metadata: { classification: { cat: 0.8, dog: 0.2 } } }] })`,
+      ) as GradingResult;
+      const result = await aggregate([crossRealm, classifier('dog')], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[],
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
       }
     });
 

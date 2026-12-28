@@ -662,10 +662,15 @@ async function runAssertionInternal({
 
     // Store rendered assertion value in metadata if it differs from the original template
     // This allows the UI to display substituted variable values instead of raw templates
+    // A script handler can return a result carrying a different
+    // assertion, such as a classifier result from JavaScript.
+    // The rendered script source is not that assertion rendered
+    // value, and recording it there would read as its label.
     if (
       renderedValue !== undefined &&
       renderedValue !== assertion.value &&
-      typeof renderedValue === 'string'
+      typeof renderedValue === 'string' &&
+      (!result.assertion?.type || result.assertion.type === assertion.type)
     ) {
       result.metadata = result.metadata || {};
       result.metadata.renderedAssertionValue = renderedValue;

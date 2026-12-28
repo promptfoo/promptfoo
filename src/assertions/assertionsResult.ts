@@ -126,6 +126,13 @@ function cloneAssertionTokenUsage(
 // retaining results.
 const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 
+// The retained group each flattened copy was emitted beside. Two
+// groups reusing one child emit two distinct copies of that child,
+// and support from the surviving group occurrence settles only
+// the copy originating there; the copy from a dropped group is
+// the surviving occurrence of that alias.
+const flattenedCopyOriginParents = new WeakMap<GradingResult, GradingResult>();
+
 // Returned lists a scorer repeated as a whole received list, entry
 // for entry in order, marked while provenance stamps resolve. Only
 // those lists share one copy allowance across their repeats: two
@@ -1986,6 +1993,100 @@ function retainedCopyEntryIndexes(
     }
     return cached;
   }
+  // Genuine ancestors of an identity occurrences, computed once
+  // per identity when several candidates share the identity but
+  // originate from different groups. One surviving alias must
+  // not suppress every emitted copy of a shared child: support
+  // settles only the copy whose originating group still holds
+  // the occurrence under a genuine root.
+  const genuineAncestorsCache = new Map<
+    OccurrenceIdentity,
+    { ancestors: Set<GradingResult>; candidateRoots: Set<number> }
+  >();
+  function genuineAncestorsFor(identity: OccurrenceIdentity): {
+    ancestors: Set<GradingResult>;
+    candidateRoots: Set<number>;
+  } {
+    let cached = genuineAncestorsCache.get(identity);
+    if (cached) {
+      return cached;
+    }
+    const children = new Map<OccurrenceContext, OccurrenceContext[]>();
+    const visited = new Set<OccurrenceContext>();
+    const stack: OccurrenceContext[] = [];
+    for (const occurrence of occurrenceNodes.get(identity) ?? []) {
+      if (!candidateEntries.has(occurrence.resolved) && !visited.has(occurrence)) {
+        visited.add(occurrence);
+        stack.push(occurrence);
+      }
+    }
+    const candidateRoots = new Set<number>();
+    const genuine = new Set<OccurrenceContext>();
+    const queue: OccurrenceContext[] = [];
+    const seed = (node: OccurrenceContext): void => {
+      if (!genuine.has(node)) {
+        genuine.add(node);
+        queue.push(node);
+      }
+    };
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (genuineReachable.has(node)) {
+        seed(node);
+      }
+      for (const index of rootIndexes.get(node) ?? []) {
+        if (repeatIndexes.has(index)) {
+          continue;
+        }
+        if (candidateSet.has(index)) {
+          candidateRoots.add(index);
+        } else {
+          seed(node);
+        }
+      }
+      for (const parent of parents.get(node) ?? []) {
+        let list = children.get(parent);
+        if (!list) {
+          list = [];
+          children.set(parent, list);
+        }
+        list.push(node);
+        if (!visited.has(parent)) {
+          visited.add(parent);
+          stack.push(parent);
+        }
+      }
+    }
+    while (queue.length > 0) {
+      const node = queue.pop()!;
+      for (const child of children.get(node) ?? []) {
+        seed(child);
+      }
+    }
+    cached = {
+      ancestors: new Set([...genuine].map((node) => node.resolved)),
+      candidateRoots,
+    };
+    genuineAncestorsCache.set(identity, cached);
+    return cached;
+  }
+  const identityOrigins = new Map<OccurrenceIdentity, Set<GradingResult>>();
+  for (const index of candidateIndexes) {
+    const origin = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
+    if (origin === undefined) {
+      continue;
+    }
+    const identity = identityFor(
+      canonicalOf(components[index]),
+      occurrenceAssertionKey(components[index], undefined),
+    );
+    let origins = identityOrigins.get(identity);
+    if (!origins) {
+      origins = new Set();
+      identityOrigins.set(identity, origins);
+    }
+    origins.add(origin);
+  }
   const undecidedRoots = new Map<number, Set<number>>();
   const dependents = new Map<number, number[]>();
   const decisionQueue: { index: number; skipped: boolean }[] = [];
@@ -2003,12 +2104,22 @@ function retainedCopyEntryIndexes(
       decisionQueue.push({ index, skipped: true });
       continue;
     }
-    const cached = cachedOccurrenceRoots(
-      identityFor(
-        canonicalOf(components[index]),
-        occurrenceAssertionKey(components[index], undefined),
-      ),
+    const identity = identityFor(
+      canonicalOf(components[index]),
+      occurrenceAssertionKey(components[index], undefined),
     );
+    const originParent = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
+    const sharedIdentity =
+      originParent !== undefined && (identityOrigins.get(identity)?.size ?? 0) > 1;
+    const cached = sharedIdentity
+      ? (() => {
+          const support = genuineAncestorsFor(identity);
+          return {
+            candidateRoots: support.candidateRoots,
+            hasGenuineRoot: support.ancestors.has(originParent),
+          };
+        })()
+      : cachedOccurrenceRoots(identity);
     if (cached.hasGenuineRoot) {
       // An occurrence under a genuine entry settles this copy as
       // redundant whatever the other copies decide. Settle it before
@@ -3481,8 +3592,15 @@ function hasStampableMetadata(node: GradingResult): boolean {
   if (typeof node.metadata !== 'object' || Array.isArray(node.metadata)) {
     return false;
   }
+  // A grader can build its result in another realm, for example
+  // with vm.runInNewContext, so plain metadata there carries that
+  // realm Object prototype. Class instances and built in
+  // containers inherit from a prototype that has one of its own.
+  if (Symbol.toStringTag in node.metadata) {
+    return false;
+  }
   const prototype = Object.getPrototypeOf(node.metadata);
-  return prototype === Object.prototype || prototype === null;
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
 function setProvenanceStampValue(node: GradingResult, ids: Set<string>): void {
@@ -4376,6 +4494,7 @@ export class AssertionsResult {
             };
             flattenedCopyOrigins.set(copy, { parent: result, original: subResult });
             flattenedCopyOriginals.set(copy, subResult);
+            flattenedCopyOriginParents.set(copy, result);
             return copy;
           }),
         ];
