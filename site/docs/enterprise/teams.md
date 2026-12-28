@@ -34,15 +34,11 @@ Team secrets store encrypted provider credentials that can be reused within a te
 
 For supported providers, select a team secret from the **API Key** field. The provider configuration stores a reference such as `%__PF_SECRET.OPENAI_API_KEY__%`. Custom team inference providers, including the Red Team Provider, can use the same references.
 
-Team secrets have their own permissions. **Read** lets users list secret metadata and select a saved credential when configuring a provider. With **Read** on both a provider and team secrets, API key clients such as the CLI and service accounts also receive the provider's secret values when they fetch it. In **Team Secrets** and through the team secrets API, revealing, copying, or changing a value requires **Update**. Creating and deleting secrets require **Create** and **Delete**, respectively. Roles receive **Read** with **Run Scans** or a target permission such as **Manage Targets**, and the other three only with **Administrator**.
+**Read access can expose credential values.** API key clients such as the CLI and service accounts receive resolved secrets when they fetch a provider with **Read** access to both the provider and team secrets. Grant these permissions only to clients you trust with the underlying credentials.
 
-To rotate a value in place, choose **Edit** in the Team Secrets table, enter the replacement value, and click **Save Changes**. To rotate through the API, list secret IDs with `GET /api/v1/teams/{id}/secrets`, then send `PATCH /api/v1/teams/{id}/secrets/{secretId}` with the new value. See your API host's `/static/openapi.json` for your release's schemas.
+**Run Scans** and target permissions such as **Manage Targets** grant **Read**, which also lets users list and select secrets. Only **Administrator** grants **Create**, **Delete** and **Update**. Revealing, copying or changing a value in **Team Secrets** or through its API requires **Update**.
 
-```json
-{ "value": "<replacement-provider-api-key>" }
-```
-
-Start a new scan to verify the replacement before revoking the old key with your model provider.
+To rotate a credential, choose **Edit**, enter the replacement and click **Save Changes**. For API rotation, find the secret ID with `GET /api/v1/teams/{id}/secrets`, then send `PATCH /api/v1/teams/{id}/secrets/{secretId}` with `{"value":"<replacement-provider-api-key>"}`. Check your API host's `/static/openapi.json` for version-specific schemas. Verify the replacement with a new scan before revoking the old provider key.
 
 The **References** column lists saved targets and enabled team inference providers that block deletion. Replace or remove their references before deleting a secret. Disabled overrides keep their configuration and are hidden from this list. Clear their references while the overrides are enabled to avoid blocking re-enablement after a secret is deleted.
 
