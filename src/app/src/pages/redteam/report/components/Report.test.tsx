@@ -338,11 +338,17 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
   const strategy = 'prompt-injection';
   await renderReport([
     {
-      ...result(sql, false, '[{"content":"first message"},{"content":"last attack"}]', strategy),
-      response: { output: ['full', 'output'] },
+      ...result(sql, false, '', strategy),
+      response: {
+        output: ['full', 'output'],
+        prompt: '[{"content":"first message"},{"content":"last attack"}]',
+      },
     },
     result(sql, false, 'another strategy', 'custom & rare'),
-    result('unknown', true, 'rejected request', strategy),
+    {
+      ...result('unknown', true, 'seed', strategy),
+      response: { output: 'reply', prompt: '[{"content":[{"text":"rejected request"}]}]' },
+    },
     result(sql, true, '{"prompt":"raw object"}', strategy),
   ]);
   const [custom, injection] = screen.getAllByRole('button', { name: /attack method$/ });
@@ -377,14 +383,14 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
 
   const flagged = screen.getByRole('tabpanel', { name: 'Flagged Attempts (2)' });
   expect(within(flagged).getByText('{"prompt":"raw object"}')).toBeVisible();
-  expect(within(flagged).getByText('rejected request')).toBeVisible();
+  expect(within(flagged).getByText('[{"content":[{"text":"rejected request"}]}]')).toBeVisible();
   expect(within(flagged).queryByText('last attack')).toBeNull();
   await user.click(screen.getByRole('tab', { name: 'Successful Attacks (1)' }));
   const attacks = within(screen.getByRole('tabpanel', { name: 'Successful Attacks (1)' }));
   expect(attacks.getByText('last attack')).toBeVisible();
   expect(attacks.getByText('["full","output"]')).toBeVisible();
   expect(attacks.queryByText('another strategy')).toBeNull();
-  expect(attacks.queryByText('rejected request')).toBeNull();
+  expect(attacks.queryByText('[{"content":[{"text":"rejected request"}]}]')).toBeNull();
 });
 
 it('keeps identically named policies separate and falls back to the ID of an unnamed policy', async () => {

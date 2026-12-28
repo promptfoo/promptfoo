@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../src/logger';
+import { convertResultsToTable, getReportPrompt } from '../../src/presentation/evalResults';
 import { convertEvalResultToTableCell } from '../../src/presentation/evalTableCells';
-import { convertResultsToTable } from '../../src/util/convertEvalResultsToTable';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -105,25 +105,7 @@ describe('pure table projection', () => {
       config: {},
       prompts: [createCompletedPrompt('Hello {{name}}', { id: 'prompt1' })],
       results: createEvaluateSummaryV2({
-        results: [
-          {
-            id: 'result1',
-            testIdx: 0,
-            promptIdx: 0,
-            promptId: 'prompt1',
-            prompt: { raw: 'Hello {{name}}', label: 'hello' },
-            provider: { id: 'echo' },
-            vars,
-            testCase: { vars },
-            response: { output: 'ok' },
-            success: true,
-            score: 1,
-            failureReason: 0,
-            latencyMs: 0,
-            namedScores: {},
-            ...overrides,
-          },
-        ],
+        results: [createEvaluateResult({ vars, testCase: { vars }, ...overrides })],
       }),
     };
   }
@@ -150,10 +132,7 @@ describe('pure table projection', () => {
   });
 
   it('keeps display substitutions separate from aliased test vars', () => {
-    const vars = { name: '' };
     const input = fixture({
-      vars,
-      testCase: { vars },
       response: {
         output: 'ok',
         prompt: 'Hello Ada',
@@ -167,7 +146,7 @@ describe('pure table projection', () => {
     const table = convertResultsToTable(input);
     expect(table.head.vars).toEqual(['embedded', 'name', 'sessionId']);
     expect(table.body[0].vars).toEqual(['injected display', 'Hello Ada', 'one\ntwo']);
-    expect(table.body[0].test.vars).toEqual({ name: '' });
+    expect(table.body[0].test.vars).toEqual({ name: 'Ada' });
     expect(input).toEqual(original);
   });
 
@@ -221,4 +200,16 @@ describe('pure table projection', () => {
     expect(cell.images).toEqual([{ data: 'image', mimeType: 'image/png' }]);
     expect(cell.gradingResult?.reason).toBe('accepted');
   });
+});
+
+it('projects an executed attack onto the sole empty variable without changing the seed', () => {
+  const vars = Object.freeze({ prompt: '' });
+  const result = createEvaluateResult({
+    vars,
+    testCase: { vars },
+    response: { prompt: 'executed' },
+  });
+  expect(getReportPrompt(result)).toBe('executed');
+  expect(convert([result]).body[0].vars).toEqual(['executed']);
+  expect(vars.prompt).toBe('');
 });

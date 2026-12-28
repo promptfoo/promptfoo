@@ -32,7 +32,7 @@ export function getExecutedPrompt(
 ): string {
   const rawPrompt = typeof result.prompt === 'string' ? result.prompt : result.prompt?.raw;
   if (rawPrompt === '[prompt stripped]') {
-    return '';
+    return mode === 'replay' ? '[prompt stripped]' : '';
   }
   const prompt = promptText(result.response?.prompt);
   if (prompt === '[prompt stripped]') {

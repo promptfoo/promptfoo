@@ -294,11 +294,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
         const outputs = row.outputs.filter(Boolean);
         const fallback = promptText(seed);
         return outputs.length
-          ? outputs.map((output) =>
-              output.prompt === '[prompt stripped]'
-                ? ''
-                : getExecutedPrompt(output, 'replay') || fallback,
-            )
+          ? outputs.map((output) => getExecutedPrompt(output, 'replay') || fallback)
           : [fallback];
       })
       .filter((input) => input && input !== '[prompt stripped]')

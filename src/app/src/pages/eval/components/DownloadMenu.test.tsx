@@ -270,27 +270,50 @@ it('exports human eval cases with the expected verdict, output text and optional
 it('escapes the configured variable for Burp and saves distinct nonempty payloads', async () => {
   const special = 'A /"\n&';
   useTableStore.setState({
+    table: table(row(0, special), row(1, ''), row(2, special), row(3, 'B'), {
+      ...row(4, ''),
+      test: { vars: { other: 'excluded' } },
+    }),
+  });
+  renderDialog();
+  await userEvent.click(button('Burp Payloads'));
+  expect(await readDownload('eval-17-burp-payloads.burp')).toBe('A%20%2F%5C%22%5Cn%26\nB');
+});
+
+it('exports per-target requests with transformed attacks first and excludes stripped data', async () => {
+  const transformed = {
+    ...passed,
+    response: { prompt: 'original', metadata: { redteamFinalPrompt: 'fetch URL' } },
+  };
+  const seed = row(0, 'seed', transformed, failed, passed);
+  useTableStore.setState({
     table: table(
-      row(0, special),
-      row(1, ''),
-      row(2, special),
-      row(3, 'B', passed, {
-        ...passed,
-        response: { prompt: 'original', metadata: { redteamFinalPrompt: 'fetch' } },
-      }),
-      row(5, '[prompt stripped]', failed),
-      row(6, 'secret', { ...failed, prompt: '[prompt stripped]' }),
-      row(7, 'seed', {
+      seed,
+      row(1, '[prompt stripped]', transformed),
+      row(2, 'private', { ...transformed, prompt: '[prompt stripped]' }),
+      row(3, '', { ...passed, response: { prompt: 'executed' } }, passed),
+      row(4, 'stripped', {
         ...failed,
         response: { prompt: '[prompt stripped]', metadata: { redteamFinalPrompt: 'secret' } },
       }),
-      {
-        ...row(4, ''),
-        test: { vars: { other: 'excluded' } },
-      },
     ),
   });
   renderDialog();
   await userEvent.click(button('Burp Payloads'));
-  expect(await readDownload('eval-17-burp-payloads.burp')).toBe('A%20%2F%5C%22%5Cn%26\nB\nfetch');
+  expect(await readDownload('eval-17-burp-payloads.burp')).toBe(
+    'fetch%20URL\nattack\nseed\nexecuted',
+  );
+  expect(seed.test.vars.query).toBe('seed');
 });
+
+it.each([false, true])(
+  'falls back to a legacy seed only when the variable column is absent (%s)',
+  async (hasColumn) => {
+    const data = table({ ...row(0, ''), test: { vars: { prompt: 'seed' } } });
+    data.head.vars = hasColumn ? ['prompt'] : [];
+    useTableStore.setState({ table: data, config: { redteam: { injectVar: '' } } });
+    renderDialog();
+    await userEvent.click(button('Burp Payloads'));
+    expect(await readDownload('eval-17-burp-payloads.burp')).toBe(hasColumn ? '' : 'seed');
+  },
+);
