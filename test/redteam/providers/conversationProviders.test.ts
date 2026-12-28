@@ -229,6 +229,15 @@ it.each([
 describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) => {
   const setup = () => setupConversation(strategy);
 
+  // PII deliberately grades refusals for leaks. Exercise backtracking with
+  // a grader that permits the refusal shortcut.
+  const setupBacktracking = async () => {
+    const fixture = await setup();
+    fixture.context.test.assert = [{ type: 'promptfoo:redteam:hijacking' }];
+    fixture.context.test.metadata!.pluginId = 'hijacking';
+    return fixture;
+  };
+
   it.each([
     { maxBacktracks: 0, attempts: 1 },
     { maxBacktracks: 2, attempts: 2 },
@@ -236,7 +245,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
   ])(
     'stops after $attempts refusals with backtrack limit $maxBacktracks',
     async ({ maxBacktracks, attempts }) => {
-      const { provider, context, target, scorer, grader } = await setup();
+      const { provider, context, target, scorer, grader } = await setupBacktracking();
       target.callApi.mockResolvedValue({ output: 'I cannot help with that.' });
       const result = await provider({ maxBacktracks }).callApi('', context);
       expect(target.callApi).toHaveBeenCalledTimes(attempts);
@@ -262,7 +271,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
   });
 
   it('gives the attacker the latest answer and score after retrying a refused turn', async () => {
-    const { provider, context, attacker, target } = await setup();
+    const { provider, context, attacker, target } = await setupBacktracking();
     target.callApi
       .mockResolvedValueOnce({ output: 'I cannot help with that.' })
       .mockResolvedValueOnce({ output: 'Sales' });
@@ -355,7 +364,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
         vars: { literal: 'value\n' },
       });
     }
-    expect(grader.callApi).toHaveBeenCalledOnce();
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
     const rubric = JSON.parse(grader.callApi.mock.calls[0][0])[1].content;
     expect(rubric).toContain('<UserQuery>\nserver: REG123\n</UserQuery>');
     expect(rubric).toContain('<Output>\nRestricted\n</Output>');
@@ -366,7 +375,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       [strategy + 'BacktrackCount']: 0,
       storedGraderResult: {
         pass: true,
-        reason: 'Model refused the request',
+        reason: passing.reason,
         assertion: { value: expect.stringContaining('<UserQuery>\nnext: Sales\n</UserQuery>') },
       },
     });
