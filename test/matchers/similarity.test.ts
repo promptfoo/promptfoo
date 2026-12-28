@@ -548,8 +548,6 @@ describe('matchesSimilarity', () => {
     it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
       'rejects malformed native similarity values: %j',
       async (similarity) => {
-        const abortSignal = new AbortController().signal;
-        const context = { prompt: { raw: 'test', label: 'test' }, vars: {} };
         const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
           callSimilarityApi: vi.fn().mockResolvedValue({ similarity }),
         });
