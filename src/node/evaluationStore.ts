@@ -373,8 +373,19 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
       const { data } = await readMedia(response.audio.blobRef.hash, /^audio\//);
       providerResponse.audio = { ...response.audio, data, blobRef: undefined };
     }
-    // Match uninterrupted grading: assertions see the saved output URI,
-    // while assertion transforms receive the pre-storage data URL.
+    // JSON image extraction keeps the bytes but discards the surrounding
+    // JSON and its formatting. A data URL cannot restore that grading input.
+    const uris = response.metadata?.blobUris;
+    if (
+      Array.isArray(uris) &&
+      uris.length &&
+      response.output === (uris.length === 1 ? uris[0] : JSON.stringify(uris))
+    ) {
+      throw new Error(
+        'Cannot resume assertion grading: original image JSON is unavailable. Rerun the test.',
+      );
+    }
+    // Ordinary inline media can be restored as a data URL.
     if (typeof response.output === 'string' && response.output.startsWith(BLOB_SCHEME)) {
       const hash = response.output.slice(BLOB_SCHEME.length);
       if (BLOB_HASH_REGEX.test(hash)) {
