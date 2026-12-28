@@ -89,9 +89,9 @@ Copy the hosted eval URL from your browser. A private eval URL only works for si
 
 **Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Only organization administrators using personal credentials can create or revoke invitations. Other callers with update permission, including service accounts and users of team-scoped API tokens, get an ordinary eval URL.
 
-:::warning
+:::warning Invitations grant team administrator access
 
-Anyone who joins through the invitation becomes an organization member with the **Administrator** permission on the default team. This gives them access to view and modify other private evals on that team. These organizations disable team role changes.
+Joining adds the recipient to the organization as an **Administrator** on the default team. They can view and modify other private evals there. Team roles cannot be changed in these organizations. To share with an existing member, [copy the eval URL](#share-an-existing-eval).
 
 :::
 
