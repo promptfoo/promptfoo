@@ -43,7 +43,7 @@ export default class MuseVideo {
     try {
       const args = { model, prompt, duration: 4, resolution: '720p' };
       let job = await (await request(endpoint, args)).json();
-      if (typeof job.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(job.id)) {
+      if (typeof job.id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(job.id)) {
         throw new Error('Invalid job ID');
       }
       id = job.id;
@@ -54,7 +54,7 @@ export default class MuseVideo {
         job = await (await request(url)).json();
         if (job.id !== id) throw new Error('Unexpected job ID');
       }
-      if (job.status !== 'completed') throw new Error(`Video job status: ${job.status}`);
+      if (job.status !== 'completed') throw new Error('Video job did not complete');
       const usage = job.usage;
       if (!usage?.is_byok && Number.isFinite(usage?.cost) && usage.cost >= 0) cost = usage.cost;
       const content = `${url}/content?index=0`;
@@ -76,7 +76,7 @@ export default class MuseVideo {
     } catch (error) {
       return {
         cost,
-        error: `${error.message}. Check OpenRouter job ${id ?? 'history'} before resubmitting.`,
+        error: `${error instanceof SyntaxError ? 'Invalid job response' : error.message}. Check OpenRouter job ${id ?? 'history'} before resubmitting.`,
       };
     }
   }

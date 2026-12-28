@@ -57,6 +57,9 @@ export async function capture(interactions, prompt, abortSignal) {
         if (e.event_type !== 'step.delta' || e.delta?.type !== 'video') continue;
         frames++;
         if (frames !== 1 && frames !== 72) continue;
+        if (typeof e.delta.data !== 'string' || e.delta.data.length > 16 * 1024 * 1024) {
+          throw new Error('Invalid or oversized Genie frame');
+        }
         const image = Buffer.from(e.delta.data, 'base64');
         if (
           image.length < 4 ||
@@ -76,20 +79,20 @@ export async function capture(interactions, prompt, abortSignal) {
     await Promise.race([collect(), stopped]);
     if (!completed || samples.length !== 2) throw new Error('Incomplete Genie session');
   } finally {
-    if (!completed) {
-      // The bounded HTTP request confirms cancellation. Never wait for a stalled socket.
-      const bestEffort = (close) =>
-        Promise.resolve()
-          .then(close)
-          .catch(() => {});
-      void bestEffort(() => session?.cancel());
-      try {
+    // HTTP confirms cancellation. Socket operations must never delay cleanup.
+    const socket = (method) =>
+      Promise.resolve()
+        .then(() => session?.[method]())
+        .catch(() => {});
+    try {
+      if (!completed) {
+        void socket('cancel');
         await interactions.cancel(id, {}, options);
-      } catch {
-        throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
-      } finally {
-        void bestEffort(() => session?.detach());
       }
+    } catch {
+      throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
+    } finally {
+      void socket('detach');
     }
   }
 

@@ -168,6 +168,7 @@ describe('custom video examples', () => {
     const session = {
       send: vi.fn(),
       complete: vi.fn(),
+      detach: vi.fn(),
       cancel: vi.fn().mockResolvedValue(undefined),
       async *receive() {
         for (let i = 0; i < 72; i++) {
@@ -198,5 +199,6 @@ describe('custom video examples', () => {
       input: 'key_w',
     });
     expect(session.complete).toHaveBeenCalledOnce();
+    expect(session.detach).toHaveBeenCalledOnce();
   });
 });
