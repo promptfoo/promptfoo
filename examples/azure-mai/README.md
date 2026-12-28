@@ -37,37 +37,13 @@ promptfoo eval --no-cache
 promptfoo view
 ```
 
-## What's in this Example
+## Grade the images
 
-- `promptfooconfig.yaml` — generates images with `MAI-Image-2.6` through the Microsoft `azure:image` provider, reporting per-image token usage
-- `promptfooconfig.vision-judge.yaml` — uses a vision LLM as a judge on the generated images (see below)
-
-## Providers
-
-### Image generation (`azure:image`)
-
-```yaml
-providers:
-  - id: azure:image:mai-image-2-6
-    config:
-      model: MAI-Image-2.6 # underlying model for cost reporting
-      width: 1024 # min 768; width * height <= 1,048,576
-      height: 1024
-```
-
-The image is returned as a base64 PNG. promptfoo stores large base64 media as a blob reference (`promptfoo://blob/...`), so assertions should accept either the blob ref or an inline `data:image/...` URL.
-
-## LLM-as-judge on images (vision grading)
-
-`promptfooconfig.vision-judge.yaml` grades each generated image with a vision-capable LLM. It uses a custom `rubricPrompt` that passes the image to the grader as an `image_url` block, so the judge evaluates the actual picture rather than a text description.
-
-Run it with inline media so `{{output}}` is a base64 data URL the grader can read:
+The default eval checks for an inline image or a stored blob reference. To check what the images depict, set `OPENAI_API_KEY` and run the vision example. Its `llm-rubric` assertions send each generated image to OpenAI for grading. Keep media inline so the grader can read large images. Both providers charge for these requests.
 
 ```bash
-PROMPTFOO_INLINE_MEDIA=true promptfoo eval -c promptfooconfig.vision-judge.yaml --no-cache
+PROMPTFOO_INLINE_MEDIA=true promptfoo eval -c promptfooconfig.vision-judge.yaml --no-cache --no-share
 ```
-
-> **Why inline media?** With promptfoo's default media handling, an image output is stored as a `promptfoo://blob/...` reference, which a hosted grader's API can't fetch. `PROMPTFOO_INLINE_MEDIA=true` keeps the output as an inline data URL the vision model can read directly.
 
 ## Notes
 
