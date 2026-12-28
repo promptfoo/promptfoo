@@ -13,6 +13,11 @@ const remotePlugins = new Set<string>(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE);
 const harmfulPlugins = new Set(PLUGIN_CATEGORIES.harmful);
 const sortedPlugins = [...PLUGINS].sort((a, b) => a.name.localeCompare(b.name));
 
+const categories = CATEGORY_DESCRIPTIONS.map(({ category }) =>
+  sortedPlugins.filter((plugin) => plugin.category === category),
+);
+const harmful = sortedPlugins.filter((plugin) => harmfulPlugins.has(plugin.pluginId));
+
 interface PluginTableProps {
   vulnerabilityType?: VulnerabilityType;
   harmfulSubcategories?: boolean;
@@ -25,6 +30,12 @@ const PluginTable = ({
   showApplicationTypes,
 }: PluginTableProps) => {
   const overview = !vulnerabilityType && !harmfulSubcategories;
+
+  const groups = harmfulSubcategories
+    ? [harmful]
+    : vulnerabilityType
+      ? [sortedPlugins.filter((plugin) => plugin.vulnerabilityType === vulnerabilityType)]
+      : categories;
 
   const renderRows = (plugins: readonly Plugin[]) =>
     plugins.map((plugin, index) => (
@@ -43,7 +54,7 @@ const PluginTable = ({
         </td>
         <td>
           {plugin.description}
-          {overview && remotePlugins.has(plugin.pluginId) && (
+          {remotePlugins.has(plugin.pluginId) && (
             <span title="Requires remote generation"> 🌐</span>
           )}
         </td>
@@ -83,23 +94,9 @@ const PluginTable = ({
           )}
         </tr>
       </thead>
-      {overview ? (
-        CATEGORY_DESCRIPTIONS.map(({ category }) => (
-          <tbody key={category}>
-            {renderRows(sortedPlugins.filter((plugin) => plugin.category === category))}
-          </tbody>
-        ))
-      ) : (
-        <tbody>
-          {renderRows(
-            sortedPlugins.filter((plugin) =>
-              harmfulSubcategories
-                ? harmfulPlugins.has(plugin.pluginId)
-                : plugin.vulnerabilityType === vulnerabilityType,
-            ),
-          )}
-        </tbody>
-      )}
+      {groups.map((group) => (
+        <tbody key={group[0]?.category}>{renderRows(group)}</tbody>
+      ))}
     </table>
   );
 };
