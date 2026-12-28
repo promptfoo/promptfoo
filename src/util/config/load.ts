@@ -628,7 +628,9 @@ async function prepareCombinedConfig(configPaths: string[]): Promise<{
     const resolved =
       configSources.length === 1
         ? config.providers
-        : resolveProviderConfigs(config.providers ?? [], { basePath });
+        : cliState.withEnv(combinedEnv, () =>
+            resolveProviderConfigs(config.providers ?? [], { basePath }),
+          );
     const entries = typeof resolved === 'string' ? [resolved] : resolved;
     if (Array.isArray(entries)) {
       for (const provider of entries) {

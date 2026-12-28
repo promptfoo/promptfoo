@@ -249,8 +249,14 @@ it.each(['inline', 'file'])(
     };
     const provider = { id: 'http', config: { url: origin, multipart, basePath: '..' } };
     const dir = configDirectory({
-      'b/providers.json': JSON.stringify([provider]),
-      'a/config.json': JSON.stringify({ prompts: ['hello'] }),
+      'b/providers.json': JSON.stringify([
+        { ...provider, config: { ...provider.config, multipart: 'file://{{env.UPLOAD_CONFIG}}' } },
+      ]),
+      'b/upload.json': JSON.stringify(multipart),
+      'a/config.json': JSON.stringify({
+        prompts: ['hello'],
+        env: { UPLOAD_CONFIG: 'upload.json' },
+      }),
       'b/config.json': JSON.stringify({
         providers: kind === 'inline' ? [provider] : 'file://providers.json',
       }),
