@@ -164,11 +164,11 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
     (regular: Config['plugins']) => {
       const included = new Set(regular.map(pluginId));
       const custom = ['policy', 'intent'].flatMap((id) =>
-        included.has(id) ? [] : config.plugins.filter((p) => typeof p === 'object' && p.id === id),
+        included.has(id) ? [] : (entries[id] ?? []).filter((p) => typeof p === 'object'),
       );
       updateConfig('plugins', [...regular, ...custom]);
     },
-    [config.plugins, updateConfig],
+    [entries, updateConfig],
   );
 
   const handlePluginToggle = useCallback(
@@ -215,11 +215,8 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const hasSelection =
     selectedPlugins.size > 0 ||
     customIntentsCount > 0 ||
-    config.plugins.some((entry) => {
-      if (typeof entry !== 'object' || entry.id !== 'policy') {
-        return false;
-      }
-      const policy = entry.config?.policy;
+    entries.policy?.some((entry) => {
+      const policy = typeof entry === 'object' ? entry.config?.policy : undefined;
       const text = typeof policy === 'object' ? policy?.text : policy;
       return typeof text === 'string' && text.trim().length > 0;
     });
