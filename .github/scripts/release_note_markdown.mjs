@@ -9,6 +9,7 @@ const root = await parsers.markdown.parse(readFileSync(0, 'utf8'));
 const urls = [];
 const html = [];
 const text = [];
+let inAnchor = false;
 const used = new Set();
 const definitions = new Map();
 
@@ -23,7 +24,10 @@ function visit(node, inLink = false) {
     definitions.set(node.identifier, node.url);
   } else if (node.type === 'html') {
     html.push(node.value);
-  } else if (node.type === 'text' && !inLink) {
+    // Markdown emits the tags and the visible label of an inline anchor separately.
+    if (/^<a\s[^>]*>$/i.test(node.value)) inAnchor = true;
+    if (/^<\/a\s*>$/i.test(node.value)) inAnchor = false;
+  } else if (node.type === 'text' && !inLink && !inAnchor) {
     text.push(node.value);
   }
   node.children?.forEach((child) => visit(child, inLink));

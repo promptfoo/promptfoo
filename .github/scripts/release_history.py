@@ -5,7 +5,7 @@ import os
 import re
 import sys
 
-from release_note_links import parse_markdown
+from release_note_links import Page, parse_markdown
 from release_notes import COMPONENTS, extract, gh, run
 
 RELEASE_TYPES = {"feat", "feature", "fix", "perf", "revert"}
@@ -64,7 +64,7 @@ def references(notes, repo):
     )
 
     notes = parsed["text"]
-    for url in parsed["urls"]:
+    for url in [*parsed["urls"], *Page("\n".join(parsed["html"])).links]:
         if ref := local.fullmatch(url):
             notes += " " + (ref[1] or f"#{ref[2]}")
     shas = tuple(re.findall(r"\b[a-f\d]{7,40}\b", notes.lower()))
