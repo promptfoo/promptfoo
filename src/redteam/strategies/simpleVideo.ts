@@ -172,17 +172,22 @@ export async function addVideoToBase64(
   injectVar: string,
   videoGenerator: (text: string) => Promise<string> = textToVideo,
 ): Promise<TestCase[]> {
+  // Reject incomplete batches before starting any expensive encodes.
+  const prompts = testCases.map(({ vars }) => {
+    if (
+      !vars ||
+      !Object.prototype.hasOwnProperty.call(vars, injectVar) ||
+      vars[injectVar] == null
+    ) {
+      throw new Error(`Video encoding: testCase.vars.${injectVar} is required`);
+    }
+    return String(vars[injectVar]);
+  });
   const videoTestCases: TestCase[] = [];
   const progress = createProgressBar(testCases.length);
-
   try {
-    for (const testCase of testCases) {
-      const value = testCase.vars?.[injectVar];
-      if (value == null || !Object.prototype.hasOwnProperty.call(testCase.vars, injectVar)) {
-        throw new Error(`Video encoding: testCase.vars.${injectVar} is required`);
-      }
-
-      const originalText = String(value);
+    for (const [index, testCase] of testCases.entries()) {
+      const originalText = prompts[index];
       const base64Video = await videoGenerator(originalText);
       videoTestCases.push({
         ...testCase,

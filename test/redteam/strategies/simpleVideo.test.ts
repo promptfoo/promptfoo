@@ -109,7 +109,7 @@ describe('video generation', () => {
   it('rejects a missing injection variable before encoding', async () => {
     const generate = vi.fn();
     for (const input of [{}, { vars: { unrelated: 'text' } }]) {
-      await expect(encode([input], 'query', generate)).rejects.toThrow('query');
+      await expect(encode([seed, input], 'query', generate)).rejects.toThrow('query');
     }
     expect(generate).not.toHaveBeenCalled();
   });
