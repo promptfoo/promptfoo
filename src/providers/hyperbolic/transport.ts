@@ -5,7 +5,11 @@ import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 import type { CallApiContextParams } from '../../types/providers';
 
 export function parseHyperbolicUrl(baseUrl: string, path = ''): URL {
-  const url = new URL(baseUrl);
+  const url = URL.parse(baseUrl);
+  // Fetch can include the entire URL, including its password, in transport errors.
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('Set apiBaseUrl to an HTTP(S) endpoint without embedded credentials.');
+  }
   const base = url.pathname;
   let end = base.length;
   while (end > 0 && base[end - 1] === '/') {

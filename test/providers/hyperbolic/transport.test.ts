@@ -178,3 +178,16 @@ it.each([
     expect(fetchWithCache).not.toHaveBeenCalled();
   },
 );
+
+it.each(['https://user:private@custom.example/v1', 'data:text/plain,private'])(
+  'rejects unsupported custom URLs without exposing them to the transport',
+  async (apiBaseUrl) => {
+    const provider = new HyperbolicAudioProvider('model', {
+      config: { apiBaseUrl, apiKey: 'test' },
+    });
+    await expect(provider.callApi('hello')).rejects.toThrow(
+      /^Set apiBaseUrl to an HTTP\(S\) endpoint without embedded credentials\.$/,
+    );
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  },
+);
