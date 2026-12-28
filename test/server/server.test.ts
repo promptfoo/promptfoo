@@ -382,7 +382,9 @@ it.each([false, true])(
     const { server, done, socket } = await serve();
     socket.disconnect();
     const error = new Error('adapter unavailable');
-    vi.spyOn(SocketServer.prototype, 'close').mockRejectedValueOnce(error);
+    vi.spyOn(SocketServer.prototype, 'close').mockImplementationOnce(() => {
+      throw error;
+    });
     let release: (() => void) | undefined;
     const close = server.close.bind(server);
     vi.spyOn(server, 'close').mockImplementationOnce((callback) => {

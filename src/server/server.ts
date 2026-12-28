@@ -488,7 +488,7 @@ export async function startServer(
       }
     };
 
-    const closeRunningServer = (onClose: (error?: NodeJS.ErrnoException) => void) => {
+    const closeRunningServer = async (onClose: (error?: NodeJS.ErrnoException) => void) => {
       safeCloseWatcher();
       const fail = (message: string, cause: unknown) => {
         shutdownError = Object.assign(new Error(message, { cause }), { code: 'ESHUTDOWN' });
@@ -525,13 +525,15 @@ export async function startServer(
           finish();
         }
       };
-      io.close(drain).catch((error) => {
+      try {
+        await io.close(drain);
+      } catch (error) {
         if (!settled) {
           logger.warn('Error closing Socket.IO server', { error });
           fail('Socket.IO shutdown failed', error);
           drain();
         }
-      });
+      }
     };
 
     // Register shutdown handlers to gracefully close the server
