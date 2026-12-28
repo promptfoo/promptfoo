@@ -80,17 +80,16 @@ export function getBedrockModelRouteError(
     return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra|cyber)|daybreak-blue-5\.6-sol|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
-      profileModel,
-    )?.[1];
+  if (/[:/]/.test(profileModel)) return undefined; // Opaque selectors have no catalog ID.
+  const model = `openai.${profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1)}`;
   const supportedGptProfile =
-    ['us', 'global'].some((scope) => profileModel === `${scope}.openai.${knownGpt}`) ||
+    profileModel === `us.${model}` ||
+    profileModel === `global.${model}` ||
     /^us-gov\.openai\.gpt-(?:5\.4|5\.6-cyber)$/.test(profileModel) ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
-    (knownGpt && (isFoundationModelArn || !supportedGptProfile))
+    (BEDROCK_OPENAI_MANTLE_REGIONS.has(model) && (isFoundationModelArn || !supportedGptProfile))
   ) {
     return 'Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol.';
   }
