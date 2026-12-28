@@ -178,16 +178,17 @@ Manage the rendered resources with `kubectl`. Retain the values and overlay for 
 
 Compare the Promptfoo and FusionAuth image references shown by Compose or Kubernetes to the supplied digests. Stop if either digest is missing or differs.
 
-Query the Promptfoo server. Replace the default local Compose URL below with your server URL.
+Check the Enterprise API host with Bash, curl and jq. Replace the local Compose URL as needed.
 
 ```bash
-curl -fsS http://localhost:3000/health
-curl -fsSi http://localhost:3000/version
+set -o pipefail
+curl -fsS -w '\n%{http_code}' http://localhost:3000/version |
+  jq -ers 'select(length == 2 and .[1] == 200) | .[0].releaseVersion | select(. == "125" or . == "dev")'
 ```
 
-Require HTTP 200 and a JSON object from `/version`. Check that `releaseVersion` matches the intended release (`"125"` for this guide). If it is `"dev"`, verify the release using the matching image digests. Stop on any other value.
+Stop if the command fails or prints nothing. `dev` means only the image digests establish the release. The open-source server uses a different route, `/api/version`.
 
-`/health` returns HTTP 200 with `{"status":"OK"}` when the HTTP handler is available. Verify sign-in and [run a server scan](#verify-a-server-scan) to check FusionAuth, inference, and target connectivity.
+The Enterprise `/health` endpoint checks the HTTP handler. Verify sign-in and [run a server scan](#verify-a-server-scan) to check authentication, inference and target connectivity.
 
 ## Team secret encryption
 
@@ -208,17 +209,15 @@ Recreate the Promptfoo container with both files:
 docker compose -f docker-compose.yml -f docker-compose.override.yml --env-file .env up -d promptfoo
 ```
 
-For an external database, substitute `docker-compose.external-db.yml` for the first file. Keep including the override when you recreate the service; `install.sh` explicitly selects the base file and does not include it. If you use a deployment-level `OPENAI_API_KEY`, pass it through the same service environment mapping.
+For an external database, substitute `docker-compose.external-db.yml` for the first file. Keep including the override when you recreate the service. `install.sh` explicitly selects the base file and does not include it. If you use a deployment-level `OPENAI_API_KEY`, pass it through the same service environment mapping.
 
 For the Kubernetes reference overlay above, include `TEAM_SECRET_ENCRYPTION_KEY` in `promptfoo-server-env`, then restart the Promptfoo Deployment. Preserve the other required entries in that Secret.
 
-Back up this key securely with the configuration required to restore the database. Losing or replacing it makes existing team secrets unreadable; changing the environment value does not re-encrypt stored secrets. Rotate individual provider credentials through the team secrets API instead of replacing this deployment key.
+Back up this key securely with the configuration required to restore the database. Losing or replacing it makes existing team secrets unreadable. Changing the environment value does not re-encrypt stored secrets. Rotate individual provider credentials through the team secrets API instead of replacing this deployment key.
 
 ## API reference
 
-Request the OpenAPI specification matching your installed Enterprise release from your Promptfoo contact. The [interactive API reference](/docs/api-reference/) uses the [public OpenAPI specification](https://api.promptfoo.app/static/openapi.json), which may differ from your release.
-
-Global provider configuration is documented under **Server Settings**; see **Get an on-prem server setting** and **Update an on-prem server setting** for the supported keys and value schemas.
+Ask your Promptfoo contact for the OpenAPI specification for your Enterprise release. Under **Server Settings**, the get and update operations list the provider keys and value schemas. The [online API reference](/docs/api-reference/) can cover a different release. For the open-source server, use its [local API specification](/docs/local-server-api-reference/).
 
 ## Upgrades and recovery
 
