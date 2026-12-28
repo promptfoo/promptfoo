@@ -26,11 +26,11 @@ Never print or log the value of `GETAPI_API_KEY` when debugging CI workflows; co
 
 ## Base URL Rules
 
-| Protocol in Promptfoo | `apiBaseUrl` | Notes |
-| --- | --- | --- |
-| `openai:chat:<model>` | `https://api.getapi.pro/v1` | Standard OpenAI Chat Completions endpoint |
-| `openai:responses:<model>` | `https://api.getapi.pro/v1` | Preserves `30m`/`12h` prompt caching |
-| `anthropic:messages:<model>` | `https://api.getapi.pro` | Do **not** append `/v1` |
+| Protocol in Promptfoo        | `apiBaseUrl`                | Notes                                     |
+| ---------------------------- | --------------------------- | ----------------------------------------- |
+| `openai:chat:<model>`        | `https://api.getapi.pro/v1` | Standard OpenAI Chat Completions endpoint |
+| `openai:responses:<model>`   | `https://api.getapi.pro/v1` | Preserves `30m`/`12h` prompt caching      |
+| `anthropic:messages:<model>` | `https://api.getapi.pro`    | Do **not** append `/v1`                   |
 
 Sending a Claude model (Anthropic-only on GetAPI) to `/v1/chat/completions` returns HTTP `400` rather than silently translating protocols. Check each model's supported `protocols` array in the keyless public catalog at [getapi.pro/api/public/catalog](https://getapi.pro/api/public/catalog).
 
@@ -68,15 +68,15 @@ providers:
 
 You can also inspect example model IDs and context limits from the live catalog before running an eval suite:
 
-| Canonical Model ID | Context (tokens) | Promptfoo Provider |
-| --- | ---: | --- |
-| `openai/gpt-6-luna` | 922,000 | `openai:chat:` or `openai:responses:` |
-| `openai/gpt-6.3-astra` | 922,000 | `openai:chat:` or `openai:responses:` |
-| `deepseek/deepseek-v4.1-flash-1214` | 1,000,000 | `openai:chat:` |
-| `moonshotai/kimi-k3.1-pro` | 1,000,000 | `openai:chat:`, `openai:responses:`, or `anthropic:messages:` |
-| `minimax/minimax-m4` | 1,000,000 | `openai:chat:`, `openai:responses:`, or `anthropic:messages:` |
-| `anthropic/claude-sonnet-5.6` | 1,000,000 | `anthropic:messages:` |
-| `anthropic/claude-opus-5.6` | 1,000,000 | `anthropic:messages:` |
+| Canonical Model ID                  | Context (tokens) | Promptfoo Provider                                            |
+| ----------------------------------- | ---------------: | ------------------------------------------------------------- |
+| `openai/gpt-6-luna`                 |          922,000 | `openai:chat:` or `openai:responses:`                         |
+| `openai/gpt-6.3-astra`              |          922,000 | `openai:chat:` or `openai:responses:`                         |
+| `deepseek/deepseek-v4.1-flash-1214` |        1,000,000 | `openai:chat:`                                                |
+| `moonshotai/kimi-k3.1-pro`          |        1,000,000 | `openai:chat:`, `openai:responses:`, or `anthropic:messages:` |
+| `minimax/minimax-m4`                |        1,000,000 | `openai:chat:`, `openai:responses:`, or `anthropic:messages:` |
+| `anthropic/claude-sonnet-5.6`       |        1,000,000 | `anthropic:messages:`                                         |
+| `anthropic/claude-opus-5.6`         |        1,000,000 | `anthropic:messages:`                                         |
 
 Always check [getapi.pro/api/public/catalog](https://getapi.pro/api/public/catalog) for the current list of published model IDs, context windows, and protocol flags.
 
