@@ -52,6 +52,11 @@ const INLINE_CREDENTIAL_MATERIAL_NAMES = new Set([
   'pfx_content',
 ]);
 
+// Without this override, the SDK sends ambient headers to the draft's endpoint.
+// The wizard marks removed fields for re-entry. The eval editor needs an empty mask.
+const redactEnvField = (key: string, marker?: string) =>
+  key === 'ANTHROPIC_CUSTOM_HEADERS' && !marker ? [[key, '']] : [];
+
 // Bare auth-carrier header names that escape the main regex. Only consulted
 // when the parent key is the `headers` bag.
 const HEADER_CREDENTIAL_NAMES = new Set([
@@ -646,7 +651,9 @@ const walkValue = (
     const secretField = (key: string, field: unknown) =>
       field === '' || field === null || preserveCredentialTemplate(field, templatePaths)
         ? [[key, field]]
-        : missing(key, field);
+        : normalizedParent === 'env' && !isHttpBody
+          ? redactEnvField(key, templatePaths?.marker)
+          : missing(key, field);
 
     // HTTP multipart values are request-body content; credential field names
     // remove their value, while neutral fields still get body-string scrubbing.
@@ -1190,16 +1197,19 @@ const omitCommandLineOptionsCredentials = (
   };
 };
 
-const omitSensitiveEnv = (env: Partial<UnifiedConfig>['env']): Partial<UnifiedConfig>['env'] => {
+const omitSensitiveEnv = (
+  env: Partial<UnifiedConfig>['env'],
+  marker?: string,
+): Partial<UnifiedConfig>['env'] => {
   if (!env || typeof env !== 'object') {
     return env;
   }
   const filtered = Object.fromEntries(
-    Object.entries(env).filter(
-      ([key, value]) =>
-        value === '' ||
-        (!looksLikeCredential(key) &&
-          !(typeof value === 'string' && looksLikeCredentialValue(value))),
+    Object.entries(env).flatMap(([key, value]) =>
+      value === '' ||
+      (!looksLikeCredential(key) && !(typeof value === 'string' && looksLikeCredentialValue(value)))
+        ? [[key, value]]
+        : redactEnvField(key, marker),
     ),
   );
   return filtered as Partial<UnifiedConfig>['env'];
@@ -1303,7 +1313,7 @@ const buildSanitizedConfig = (
   };
   const sanitized = {
     ...configWithoutAzureSas,
-    env: omitSensitiveEnv(configWithoutAzureSas.env),
+    env: omitSensitiveEnv(configWithoutAzureSas.env, marker),
     providers: omitConfiguredProvidersCredentials(
       configWithoutAzureSas.providers,
       templatePaths,

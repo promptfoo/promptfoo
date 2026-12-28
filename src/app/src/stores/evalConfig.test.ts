@@ -184,6 +184,24 @@ describe('evalConfig store', () => {
       expect(localStorage.getItem('promptfoo')).not.toContain('old-');
     });
 
+    it('masks ambient Anthropic headers on custom endpoints after draft reload', async () => {
+      const provider = {
+        id: 'anthropic:messages:example',
+        config: { apiBaseUrl: 'https://proxy.test' },
+      };
+      const draft = {
+        env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy: suite-secret' },
+        providers: [{ ...provider, env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy: target-secret' } }],
+      };
+      const mask = { ANTHROPIC_CUSTOM_HEADERS: '' };
+      const restored = { env: mask, providers: [{ ...provider, env: mask }] };
+      expectSaved(draft, restored);
+      await useStore.persist.rehydrate();
+      expect(useStore.getState().getTestSuite()).toMatchObject(restored);
+      await rehydrateLegacy(draft);
+      expect(useStore.getState().getTestSuite()).toMatchObject(restored);
+    });
+
     it('strips credential keys and recognizable secrets under neutral environment names', () => {
       const env = {
         API_BASE_URL: 'https://api.example.com',
