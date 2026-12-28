@@ -800,10 +800,10 @@ function sanitizeCredentialText(
   // Mask field values before token prefixes, since names like sk_org_token can match both.
   const clean = redactStripeAndSlackTokens(
     redactQuotedCredentials(value)
-      .replace(/\b(?:gh[opsur]_|github_pat_|glpat-)[A-Za-z0-9_-]+/g, '<redacted>')
-      .replace(/\b(?:sk|pk|key)-[a-zA-Z0-9_-]{20,}\b/g, '<REDACTED_API_KEY>')
-      .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED_AWS_KEY>')
-      .replace(/\bAIza[a-zA-Z0-9_-]{35}\b/g, '<redacted>')
+      .replace(/(?<![a-zA-Z0-9])(?:gh[opsur]_|github_pat_|glpat-)[A-Za-z0-9_-]+/g, '<redacted>')
+      .replace(/(?<![a-zA-Z0-9])(?:sk|pk|key)-[a-zA-Z0-9_-]{20,}/g, '<REDACTED_API_KEY>')
+      .replace(/(?<![a-zA-Z0-9])AKIA[A-Z0-9]{16}(?![a-zA-Z0-9])/g, '<REDACTED_AWS_KEY>')
+      .replace(/(?<![a-zA-Z0-9])AIza[a-zA-Z0-9_-]{35}(?![a-zA-Z0-9])/g, '<redacted>')
       .replace(
         /^([ \t]*)([A-Za-z_][A-Za-z\d_.-]*)([ \t]+)(?![ \t:=])([^\r\n]+)/gm,
         (match, prefix: string, key: string, separator: string) =>

@@ -191,6 +191,22 @@ describe('OTLPTracingExporter', () => {
     },
   );
 
+  it.each(formats)('masks emphasized tokens in tool output and errors in %s', async (format) => {
+    const suffix = 'X'.repeat(35);
+    const text = `rejected _sk-proj-${suffix}_ _ghp_${suffix}_ _AKIA${suffix.slice(0, 16)}_ _AIza${suffix}_`;
+    const payload = await exportSpans(format, [
+      {
+        spanData: { type: 'function', name: 'lookup', output: text },
+        error: new Error(text),
+      },
+    ]);
+    const span = payload.resourceSpans[0].scopeSpans[0].spans[0];
+    for (const field of [getAttributes(span)['tool.output'], span.status.message]) {
+      expect(field).toContain('rejected');
+      expect(field).not.toContain(suffix.slice(0, 16));
+    }
+  });
+
   it.each(formats)('redacts formatted and organization Stripe keys in %s', async (format) => {
     const suffix = 'opaque'.repeat(4);
     const payload = await exportSpans(format, [
