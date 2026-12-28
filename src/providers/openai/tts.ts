@@ -320,42 +320,28 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
         typeof value === 'string' &&
         value.trim().length > 0,
     );
-    let sendsToOpenAiApi = false;
-    let hasSensitiveUrlCredentials = false;
-    let hasSensitiveUrlPath = false;
+    let cacheableUrl = false;
     try {
-      const parsedUrl = new URL(url);
-      sendsToOpenAiApi = parsedUrl.hostname.toLowerCase() === 'api.openai.com';
-      const normalizedUrl = parsedUrl.toString();
-      hasSensitiveUrlCredentials = sanitizeUrl(normalizedUrl) !== normalizedUrl;
-      hasSensitiveUrlPath = hasSensitiveOpenAiCachePath(decodeURIComponent(parsedUrl.pathname));
+      const parsed = new URL(url);
+      cacheableUrl =
+        sanitizeUrl(parsed.href) === parsed.href &&
+        !hasSensitiveOpenAiCachePath(decodeURIComponent(parsed.pathname)) &&
+        (parsed.origin === 'https://api.openai.com' ||
+          !Object.keys(requestHeaders).some(isSensitiveCacheHeader));
     } catch {
-      // Treat a malformed URL as non-OpenAI and sensitive; the request path validates it.
-      hasSensitiveUrlCredentials = true;
-      hasSensitiveUrlPath = true;
+      // Malformed URLs and percent escapes must never be cached.
     }
-    const usesAuthenticatedCustomEndpoint =
-      !sendsToOpenAiApi &&
-      (hasSensitiveUrlCredentials || Object.keys(requestHeaders).some(isSensitiveCacheHeader));
-    const cacheEnabled =
+    const useCache =
       isCacheEnabled() &&
+      cacheableUrl &&
       !hasSensitiveBody &&
       !hasSensitiveHeaderValue &&
-      !hasSensitiveUrlPath &&
-      !usesAuthenticatedCustomEndpoint &&
-      !(typeof body.voice === 'object' && body.voice !== null && !hasTenantDiscriminator);
-    const cacheKey = `openai:tts:${sha256(
-      JSON.stringify(
-        canonicalizeCacheValue({
-          url: hasSensitiveUrlPath ? '[sensitive]' : sanitizeUrl(url),
-          body: hasSensitiveBody ? '[sensitive]' : body,
-          headers: cacheHeaders,
-        }),
-      ),
-    )}`;
-
-    const useCache = cacheEnabled && !this.shouldBustCache(context);
-    if (useCache) {
+      !(typeof body.voice === 'object' && body.voice !== null && !hasTenantDiscriminator) &&
+      !this.shouldBustCache(context);
+    const cacheKey = useCache
+      ? `openai:tts:${sha256(JSON.stringify(canonicalizeCacheValue({ url: sanitizeUrl(url), body, headers: cacheHeaders })))}`
+      : undefined;
+    if (cacheKey) {
       const cachedResponse = await getCachedResponse(cacheKey, startedAt);
       if (cachedResponse) {
         return cachedResponse;
@@ -417,7 +403,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
         }
         result.cached = false;
         result.latencyMs = Date.now() - startedAt;
-        if (useCache) {
+        if (cacheKey) {
           await cacheResponse(cacheKey, result);
         }
 
@@ -446,7 +432,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
       }
     };
 
-    return useCache
+    return cacheKey
       ? coalesceRequest(
           getAbortSignalScopedKey(getScopedCacheKey(cacheKey), abortSignal),
           requestSpeech,

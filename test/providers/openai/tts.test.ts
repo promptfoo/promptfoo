@@ -347,6 +347,7 @@ describe('speech caching', () => {
     [{ voice, organization: 'shared-org' }],
     [{ passthrough: { voice } }],
     [{ apiBaseUrl: gateway }],
+    [{ apiBaseUrl: 'https://api.openai.com:8443/v1' }],
     [{ headers: { 'X-Tenant-Id': key } }],
     [{}, 'Read this link: https://files.example/report?access_token=tenant-a'],
     [{}, `Read this key: ${key}`],
