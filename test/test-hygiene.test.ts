@@ -127,6 +127,13 @@ const allowedSkippedTests: AllowedSkip[] = [
       'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
   },
   {
+    file: 'util/functions/loadFunction.test.ts',
+    kind: 'skipIf',
+    linePattern: /^describe\.skipIf\(process\.platform === 'win32'\)\('loadCallbackFromFileUrl'/,
+    reason:
+      'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
+  },
+  {
     file: 'smoke/extension-hooks.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!PYTHON_PATH\)\($/,

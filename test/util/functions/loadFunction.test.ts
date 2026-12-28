@@ -94,7 +94,7 @@ describe('loadFunction', () => {
   });
 });
 
-describe('loadCallbackFromFileUrl', () => {
+describe.skipIf(process.platform === 'win32')('loadCallbackFromFileUrl', () => {
   const files = setupTempFiles();
   const filename = 'callbacks.cjs:backup:live.cjs';
 
@@ -102,39 +102,30 @@ describe('loadCallbackFromFileUrl', () => {
     vi.restoreAllMocks();
   });
 
-  it.skipIf(process.platform === 'win32')(
-    'loads a complete callback filename containing colons with an explicit base path',
-    async () => {
-      files.write(filename, "module.exports = () => 'explicit';");
-      const callback = await loadCallbackFromFileUrl(`file://${filename}`, {
-        basePath: files.directory,
-      });
-      expect(callback()).toBe('explicit');
-    },
-  );
+  it('loads a complete callback filename containing colons with an explicit base path', async () => {
+    files.write(filename, "module.exports = () => 'explicit';");
+    const callback = await loadCallbackFromFileUrl(`file://${filename}`, {
+      basePath: files.directory,
+    });
+    expect(callback()).toBe('explicit');
+  });
 
-  it.skipIf(process.platform === 'win32')(
-    'disambiguates a callback filename using cliState.basePath',
-    async () => {
-      files.write(filename, "module.exports = () => 'state';");
-      await cliState.withBasePath(files.directory, async () => {
-        const callback = await loadCallbackFromFileUrl(`file://${filename}`);
-        expect(callback()).toBe('state');
-      });
-    },
-  );
+  it('disambiguates a callback filename using cliState.basePath', async () => {
+    files.write(filename, "module.exports = () => 'state';");
+    await cliState.withBasePath(files.directory, async () => {
+      const callback = await loadCallbackFromFileUrl(`file://${filename}`);
+      expect(callback()).toBe('state');
+    });
+  });
 
-  it.skipIf(process.platform === 'win32')(
-    'disambiguates a callback filename using the process cwd fallback',
-    async () => {
-      files.write(filename, "module.exports = () => 'cwd';");
-      vi.spyOn(process, 'cwd').mockReturnValue(files.directory);
-      await cliState.withBasePath(undefined, async () => {
-        const callback = await loadCallbackFromFileUrl(`file://${filename}`);
-        expect(callback()).toBe('cwd');
-      });
-    },
-  );
+  it('disambiguates a callback filename using the process cwd fallback', async () => {
+    files.write(filename, "module.exports = () => 'cwd';");
+    vi.spyOn(process, 'cwd').mockReturnValue(files.directory);
+    await cliState.withBasePath(undefined, async () => {
+      const callback = await loadCallbackFromFileUrl(`file://${filename}`);
+      expect(callback()).toBe('cwd');
+    });
+  });
 });
 
 describe('parseFileUrl', () => {
