@@ -548,6 +548,8 @@ describe('matchesSimilarity', () => {
     it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
       'rejects malformed native similarity values: %j',
       async (similarity) => {
+        const abortSignal = new AbortController().signal;
+        const context = { prompt: { raw: 'test', label: 'test' }, vars: {} };
         const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
           callSimilarityApi: vi.fn().mockResolvedValue({ similarity }),
         });
@@ -563,6 +565,8 @@ describe('matchesSimilarity', () => {
     );
 
     it('records native similarity providers beneath the grading trace', async () => {
+      const abortSignal = new AbortController().signal;
+      const context = { prompt: { raw: 'test', label: 'test' }, vars: {} };
       const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
         callSimilarityApi: vi.fn().mockResolvedValue({ similarity: 0.9 }),
       });
@@ -576,9 +580,14 @@ describe('matchesSimilarity', () => {
           withGraderSpan: async (_options, invoke) => invoke(),
           withProviderSpan: providerSpan,
         },
-        () => matchesSimilarity('expected', 'output', 0.8, false, { provider }),
+        () =>
+          withProviderCallExecutionContext({ abortSignal }, () =>
+            matchesSimilarity('expected', 'output', 0.8, false, { provider }, 'cosine', context),
+          ),
       );
-
+      expect(provider.callSimilarityApi).toHaveBeenCalledWith('expected', 'output', context, {
+        abortSignal,
+      });
       expect(providerSpan).toHaveBeenCalledWith(
         expect.objectContaining({ provider, role: 'grader', promptLabel: 'similarity' }),
         expect.any(Function),

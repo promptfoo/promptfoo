@@ -178,10 +178,10 @@ export type ProviderCapability = keyof ProviderOperations;
 const inheritedProviderCapabilities = Symbol.for('promptfoo.inheritedProviderCapabilities');
 
 /** Mark only the built-in declaration as inherited; a subclass assignment remains explicit. */
-export function inheritProviderCapabilities<T extends readonly ProviderCapability[]>(
-  declared: T,
-): T {
-  const inherited = [...declared] as unknown as T;
+export function inheritProviderCapabilities(
+  declared: readonly ProviderCapability[],
+): readonly ProviderCapability[] {
+  const inherited = [...declared];
   Object.defineProperty(inherited, inheritedProviderCapabilities, { value: true });
   return inherited;
 }
@@ -191,16 +191,18 @@ export function hasProviderCapability<K extends ProviderCapability>(
   provider: unknown,
   capability: K,
 ): provider is ProviderIdentity & { [P in K]: Pick<ProviderOperations, P> }[K] {
-  if (
-    typeof provider !== 'object' ||
-    provider === null ||
-    !('id' in provider) ||
-    typeof provider.id !== 'function' ||
-    typeof Reflect.get(provider, capability) !== 'function'
-  ) {
-    return false;
-  }
+  return (
+    typeof provider === 'object' &&
+    provider !== null &&
+    'id' in provider &&
+    typeof provider.id === 'function' &&
+    allowsOperation(provider, capability) &&
+    typeof Reflect.get(provider, capability) === 'function'
+  );
+}
 
+// Resolve exclusions first. A provider can have throwing getters for unsupported operations.
+function allowsOperation(provider: object, capability: ProviderCapability): boolean {
   const capabilities =
     'promptfooCapabilities' in provider ? provider.promptfooCapabilities : undefined;
   if (capabilities === undefined) {
