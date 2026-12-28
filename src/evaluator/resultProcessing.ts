@@ -891,13 +891,17 @@ export function persistTraceMetadata(
 export function stripTraceLinkageFromMetadata<T extends Record<string, unknown> | null | undefined>(
   metadata: T,
 ): T {
+  return stripLinkage(metadata, TRACE_LINKAGE_KEY);
+}
+
+function stripLinkage<T>(metadata: T, key: string): T {
   const metadataRecord = asRecord(metadata);
   const promptfooMetadata = asRecord(metadataRecord?.[PROMPTFOO_METADATA_KEY]);
-  if (!metadataRecord || !promptfooMetadata || !(TRACE_LINKAGE_KEY in promptfooMetadata)) {
+  if (!metadataRecord || !promptfooMetadata || !(key in promptfooMetadata)) {
     return metadata;
   }
 
-  const { [TRACE_LINKAGE_KEY]: _traceLinkage, ...remainingPromptfooMetadata } = promptfooMetadata;
+  const { [key]: _linkage, ...remainingPromptfooMetadata } = promptfooMetadata;
   const strippedMetadata = { ...metadataRecord };
   delete strippedMetadata[PROMPTFOO_METADATA_KEY];
   if (Object.keys(remainingPromptfooMetadata).length > 0) {
@@ -941,20 +945,7 @@ export function persistRepeatMetadata(
 export function stripRepeatLinkageFromMetadata<
   T extends Record<string, unknown> | null | undefined,
 >(metadata: T): T {
-  const metadataRecord = asRecord(metadata);
-  const promptfooMetadata = asRecord(metadataRecord?.[PROMPTFOO_METADATA_KEY]);
-  if (!metadataRecord || !promptfooMetadata || !(REPEAT_LINKAGE_KEY in promptfooMetadata)) {
-    return metadata;
-  }
-
-  const { [REPEAT_LINKAGE_KEY]: _repeatLinkage, ...remainingPromptfooMetadata } = promptfooMetadata;
-  const strippedMetadata = { ...metadataRecord };
-  delete strippedMetadata[PROMPTFOO_METADATA_KEY];
-  if (Object.keys(remainingPromptfooMetadata).length > 0) {
-    strippedMetadata[PROMPTFOO_METADATA_KEY] = remainingPromptfooMetadata;
-  }
-
-  return strippedMetadata as T;
+  return stripLinkage(metadata, REPEAT_LINKAGE_KEY);
 }
 
 export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null | undefined): {
