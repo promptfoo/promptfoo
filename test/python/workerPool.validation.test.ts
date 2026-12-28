@@ -693,6 +693,7 @@ it.each(['succeeds', 'fails'])(
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
       const stopping = worker.shutdown();
+      expect(child.stdin.writableEnded).toBe(false);
       expect(taskkill).toHaveBeenCalledWith(
         'taskkill',
         ['/pid', String(child.pid), '/t', '/f'],

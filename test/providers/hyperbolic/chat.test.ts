@@ -1,6 +1,9 @@
 import { aroundEach, expect, it } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
-import { HYPERBOLIC_CHAT_MODELS } from '../../../src/providers/hyperbolic/chat';
+import {
+  calculateHyperbolicCost,
+  HYPERBOLIC_CHAT_MODELS,
+} from '../../../src/providers/hyperbolic/chat';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
@@ -96,6 +99,8 @@ it.each([
 it.each([
   ['unknown-model', usage],
   [deepseek, { completion_tokens: 500 }],
+  [deepseek, { prompt_tokens: 1 }],
+  [deepseek, { total_tokens: 1 }],
 ] as const)('returns the answer without a price for %s with usage %j', async (model, reported) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage: reported }));
   const result = await (await load(model)).callApi('explain');
@@ -107,4 +112,60 @@ it('returns the transport error to the caller', async () => {
   send.mockRejectedValueOnce(new Error('backend unavailable'));
   const result = await (await load(deepseek, { maxRetries: 0 })).callApi('explain');
   expect(result.error).toContain('backend unavailable');
+});
+
+it.each([
+  { prompt: 1000, completion: 0, cost: 0.0005 },
+  { prompt: 0, completion: 500, cost: 0.00109 },
+  { prompt: 0, completion: 0, cost: 0 },
+])('bills zero-valued token categories (%j)', ({ prompt, completion, cost }) => {
+  expect(calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, prompt, completion)).toBeCloseTo(
+    cost,
+    10,
+  );
+});
+
+it.each([undefined, -1, Number.NaN, Infinity, -Infinity])(
+  'rejects missing or invalid token counts (%s)',
+  (tokens) => {
+    expect(calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, tokens, 500)).toBeUndefined();
+    expect(calculateHyperbolicCost('deepseek-ai/DeepSeek-R1', {}, 1000, tokens)).toBeUndefined();
+  },
+);
+
+const gateway = 'https://gateway.example/v1';
+const overrides = { apiKey: 'custom', apiBaseUrl: gateway, temperature: 0, cost: 0.001 };
+it.each([
+  overrides,
+  { config: overrides },
+  { apiKey: 'old', apiHost: 'old.example', temperature: 1, config: overrides },
+  { ...overrides, config: { apiBaseUrl: '' } },
+])('keeps endpoint aliases and credentials together (%#)', async (config) => {
+  send.mockResolvedValueOnce(Response.json({ choices, usage }));
+  const result = await (await load(deepseek, config)).callApi('explain');
+  expect(result.cost).toBeCloseTo(1.5);
+  const [request] = send.mock.calls[0];
+  expect(request.url).toBe(gateway + '/chat/completions');
+  expect(request.headers.get('authorization')).toBe('Bearer custom');
+  expect(await request.json()).toMatchObject({ temperature: 0 });
+});
+it.each([
+  { apiBaseUrl: gateway, config: { apiKey: 'private-key' } },
+  { apiKey: 'private-key', config: { apiHost: 'gateway.example' } },
+  { apiHost: 'gateway.example', config: { headers: { Authorization: 'private-key' } } },
+])('rejects credentials split across endpoint layers (%#)', async (config) => {
+  await expect(load(deepseek, config)).rejects.toThrow('same config layer');
+});
+it.each([
+  { apiBaseUrl: '' },
+  { config: { apiBaseUrl: '' } },
+  { apiBaseUrl: '', config: { apiBaseUrl: '' } },
+])('uses the vendor endpoint for empty URL overrides (%#)', async (config) => {
+  send.mockResolvedValueOnce(Response.json({ choices, usage }));
+  await (await load(deepseek, config)).callApi('explain');
+  expect(send.mock.calls[0][0].url).toBe('https://api.hyperbolic.xyz/v1/chat/completions');
+});
+
+it.each([-1, Infinity, NaN, Number.MAX_VALUE])('omits invalid or overflowing price %s', (cost) => {
+  expect(calculateHyperbolicCost('DeepSeek-R1', { cost }, 2, 1)).toBeUndefined();
 });

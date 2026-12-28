@@ -3,6 +3,7 @@ import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
+import { isNonNegativeFiniteNumber } from '../billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { assertChatHasNoResponseHistory } from '../openai/routing';
 import { serializeProvider } from '../serialization';
@@ -671,6 +672,14 @@ export function calculateXAICost(
     serviceTier?: XAIServiceTier;
   },
 ): number | undefined {
+  if (
+    !isNonNegativeFiniteNumber(promptTokens) ||
+    (completionTokens !== undefined && !isNonNegativeFiniteNumber(completionTokens)) ||
+    (reasoningTokens !== undefined && !isNonNegativeFiniteNumber(reasoningTokens))
+  ) {
+    return undefined;
+  }
+
   const completion = completionTokens ?? 0;
   // Default (Responses API / OpenAI convention): completion tokens already include
   // reasoning tokens; bill completion at the output rate and fall back to reasoning
@@ -681,9 +690,8 @@ export function calculateXAICost(
       ? completion
       : (reasoningTokens ?? 0);
   if (
-    promptTokens == null ||
-    billableOutputTokens < 0 ||
-    (promptTokens <= 0 && billableOutputTokens === 0)
+    !Number.isFinite(billableOutputTokens) ||
+    (promptTokens === 0 && billableOutputTokens === 0)
   ) {
     return undefined;
   }
@@ -740,7 +748,8 @@ export function calculateXAICost(
       `inputCost=${inputCostTotal}, outputCost=${outputCostTotal}`,
   );
 
-  return inputCostTotal + outputCostTotal;
+  const total = inputCostTotal + outputCostTotal;
+  return isNonNegativeFiniteNumber(total) ? total : undefined;
 }
 
 export function calculateXAIUsageCost(

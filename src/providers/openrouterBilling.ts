@@ -1,3 +1,5 @@
+import { isNonNegativeFiniteNumber } from './billing';
+
 type OpenRouterCostConfig = {
   cost?: number;
   inputCost?: number;
@@ -23,10 +25,6 @@ export function isOpenRouterEndpoint(apiUrl: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isNonNegativeFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 export function calculateOpenRouterResponseCost(

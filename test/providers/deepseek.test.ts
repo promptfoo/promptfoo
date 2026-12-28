@@ -489,7 +489,7 @@ describe('completed model callback billing', () => {
     });
     const result = await zero.run('tool error');
     expect(result.tokenUsage?.total).toBe(0);
-    expectCost(result.cost, item.route.startsWith('hyperbolic:') ? undefined : 0);
+    expectCost(result.cost, 0);
 
     const missing = await setup(item, { usage: null });
     expect((await missing.run('tool error')).cost).toBeUndefined();
@@ -506,7 +506,7 @@ describe('completed model callback billing', () => {
       config: { cost: 99e-6, inputCost: 1e-6, outputCost: 4e-6 },
       promptConfig: { inputCost: 0, outputCost: 0 },
     });
-    expectCost((await run('tool error')).cost, item.route.startsWith('hyperbolic:') ? 14e-6 : 0);
+    expectCost((await run('tool error')).cost, 0);
   });
 
   it.each(cases)(

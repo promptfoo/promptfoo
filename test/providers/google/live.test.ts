@@ -2318,6 +2318,22 @@ describe('GoogleLiveProvider', () => {
       }
     });
 
+    it.each(['constructor', '__proto__', 'toString', 'valueOf', 'lookup'])(
+      'only calls an own %s callback',
+      async (name) => {
+        const callback = vi.fn().mockResolvedValue('ok');
+        const getter = vi.fn(() => callback);
+        const inherited = Object.create(Object.defineProperty({}, name, { get: getter }));
+        for (const functionToolCallbacks of [inherited, { [name]: callback }]) {
+          provider = legacyProvider({ functionToolCallbacks });
+          ws.respond(toolCall({ ...call, name }), text('Done.'), turnComplete);
+          await provider.callApi('Find it');
+        }
+        expect(getter).not.toHaveBeenCalled();
+        expect(callback).toHaveBeenCalledOnce();
+      },
+    );
+
     it('keeps the drive letter when resolving a Windows callback and named export', async () => {
       cliState.basePath = 'C:/';
       const external = vi.fn().mockResolvedValue('found');

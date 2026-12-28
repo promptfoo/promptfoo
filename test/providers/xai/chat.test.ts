@@ -1,5 +1,9 @@
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
-import { createXAIProvider, GROK_3_MINI_MODELS } from '../../../src/providers/xai/chat';
+import {
+  calculateXAICost,
+  createXAIProvider,
+  GROK_3_MINI_MODELS,
+} from '../../../src/providers/xai/chat';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache, withoutCache } from '../openai/shared';
@@ -709,4 +713,24 @@ describe('xAI chat errors', () => {
       });
     },
   );
+});
+
+it.each([-1, Number.NaN, Infinity, -Infinity])(
+  'rejects invalid prompt, completion, and reasoning counts (%s)',
+  (tokens) => {
+    for (const reasoningBilledSeparately of [false, true]) {
+      const options = { reasoningBilledSeparately };
+      expect(calculateXAICost('grok-4.5', {}, tokens, 500, 20, 0, options)).toBeUndefined();
+      expect(calculateXAICost('grok-4.5', {}, 1000, tokens, 20, 0, options)).toBeUndefined();
+      expect(calculateXAICost('grok-4.5', {}, 1000, 500, tokens, 0, options)).toBeUndefined();
+    }
+  },
+);
+
+it('rejects an overflowed sum of completion and separately billed reasoning tokens', () => {
+  expect(
+    calculateXAICost('grok-4.5', {}, 1000, Number.MAX_VALUE, Number.MAX_VALUE, 0, {
+      reasoningBilledSeparately: true,
+    }),
+  ).toBeUndefined();
 });

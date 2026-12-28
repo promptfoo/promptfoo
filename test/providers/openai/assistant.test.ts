@@ -224,3 +224,105 @@ describe('Assistants API', () => {
     },
   );
 });
+
+function requireTools(...names: string[]) {
+  reply({
+    ...run,
+    status: 'requires_action',
+    required_action: {
+      type: 'submit_tool_outputs',
+      submit_tool_outputs: { tool_calls: names.map((name) => call(name, name)) },
+    },
+  });
+}
+it.each(['constructor', '__proto__', 'toString', 'valueOf'])(
+  'only dispatches an own %s callback',
+  async (name) => {
+    const callback = vi.fn(() => 'ok');
+    const getter = vi.fn(() => callback);
+    const callbacks = Object.create(Object.defineProperty({}, 'inherited', { get: getter }));
+    Object.defineProperty(callbacks, name, { value: callback });
+    begin();
+    requireTools('inherited', name);
+    reply({ ...run, status: 'in_progress' });
+    reply(completed);
+    reply({ data: [] });
+    await assistant({ functionToolCallbacks: callbacks }).callApi('Question');
+    expect(getter).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledOnce();
+    expect(await http.mock.calls[2][0].json()).toMatchObject({
+      tool_outputs: [{ tool_call_id: name, output: 'ok' }],
+    });
+  },
+);
+
+it.each(['before', 'create', 'poll', 'delay', 'callback', 'submit', 'steps', 'message'])(
+  'propagates cancellation during %s and cleans up a known active run',
+  async (stage) => {
+    const controller = new AbortController();
+    const abortSignal = controller.signal;
+    const reason = new Error('Stop the run');
+    const abort = () => controller.abort(reason);
+    const interrupt = () =>
+      http.mockImplementationOnce(async (request) => {
+        abort();
+        expect(request.signal.aborted).toBe(true);
+        throw reason;
+      });
+    const lookup = vi.fn(() => {
+      if (stage === 'callback') {
+        abort();
+        return new Promise<string>(() => {});
+      }
+      return 'ok';
+    });
+    if (stage === 'before') {
+      abort();
+    } else if (stage === 'create') {
+      interrupt();
+    } else {
+      begin();
+      if (stage === 'poll') {
+        interrupt();
+      } else if (stage === 'delay') {
+        http.mockImplementationOnce(async () => {
+          setTimeout(abort, 10);
+          return Response.json({ ...run, status: 'in_progress' });
+        });
+      } else if (stage === 'callback' || stage === 'submit') {
+        requireTools('lookup');
+        if (stage === 'submit') {
+          interrupt();
+        }
+      } else {
+        reply(completed);
+        if (stage === 'message') {
+          reply({ data: [messageStep] });
+        }
+        interrupt();
+      }
+    }
+    const active = ['poll', 'delay', 'callback', 'submit'].includes(stage);
+    if (active) {
+      reply({ ...run, status: 'cancelled' });
+    }
+    const provider = assistant({ functionToolCallbacks: { lookup } });
+    await expect(provider.callApi('Question', undefined, { abortSignal })).rejects.toThrow();
+    expect(abortSignal.aborted).toBe(true);
+    const cleanup = paths().filter((path) => path.endsWith('/cancel'));
+    expect(cleanup).toEqual(active ? ['POST ' + job + '/cancel'] : []);
+    if (active) {
+      expect(http.mock.lastCall![0].signal.aborted).toBe(false);
+    }
+    if (stage === 'before') {
+      expect(http).not.toHaveBeenCalled();
+    }
+    if (stage === 'callback') {
+      expect(lookup).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ abortSignal }),
+      );
+      expect(paths()).not.toContain('POST ' + job + '/submit_tool_outputs');
+    }
+  },
+);
