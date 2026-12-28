@@ -15,6 +15,7 @@ import {
   messagesToRedteamHistory,
   redteamProviderManager,
   resetRedteamProviderLoader,
+  selectGraderAssertion,
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
@@ -538,3 +539,17 @@ describe('shared redteam provider utilities', () => {
     expect(getGraderAssertionValue(undefined)).toBeUndefined();
   });
 });
+
+it.each(['pii:social', 'promptfoo:redteam:pii:social'])(
+  'finds the policy grader for %s',
+  (pluginId) => {
+    const pii = { type: 'promptfoo:redteam:pii' } as const;
+    expect(
+      selectGraderAssertion({
+        vars: {},
+        metadata: { pluginId },
+        assert: [{ type: 'promptfoo:redteam:hallucination' }, pii],
+      }),
+    ).toBe(pii);
+  },
+);
