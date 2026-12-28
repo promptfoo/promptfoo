@@ -3,6 +3,7 @@ import { resolveProviderEnv } from '../env';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import { waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager } from './auth';
+import { getVertexGatewayUrl } from './shared';
 
 import type { OpenAiResponsesConfig } from '../openai/config';
 import type { GoogleAuthConfig } from './auth';
@@ -48,9 +49,18 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
           'Alternatively, set config.apiBaseUrl to your Google Cloud Responses base URL.',
       );
     }
-    this.apiBaseUrl =
-      this.config.apiBaseUrl ||
-      `https://aiplatform.googleapis.com/v1/projects/${encodeURIComponent(projectId!)}/locations/global/publishers/openai/v1`;
+    if (this.config.apiBaseUrl) {
+      this.apiBaseUrl = getVertexGatewayUrl(this.config.apiBaseUrl, 'baseUrl');
+    } else {
+      // Shorthand GPT IDs previously used Vertex Predict. Preserve their Vertex gateway
+      // rather than allowing the switch to Responses to route private headers elsewhere.
+      const host =
+        this.config.apiHost ||
+        resolveProviderEnv(this.env, ['VERTEX_API_HOST'])?.value ||
+        'aiplatform.googleapis.com';
+      const root = getVertexGatewayUrl(host, 'host');
+      this.apiBaseUrl = `${root}/v1/projects/${encodeURIComponent(projectId!)}/locations/global/publishers/openai/v1`;
+    }
   }
 
   id(): string {

@@ -7,55 +7,9 @@ import { RedteamGraderBase, RedteamPluginBase } from './base';
 import { getPromptOutputFormatter, hasMultiInput } from './multiInputFormat';
 
 import type { PluginActionParams, TestCase } from '../../types/index';
-import type { Inputs } from '../../types/shared';
 import type { PII_PLUGINS } from '../constants';
 
 const PLUGIN_ID = 'promptfoo:redteam:pii';
-
-/**
- * Materialize input variables from a normalized prompt candidate.
- * Returns the processed prompt and any additional vars extracted from JSON.
- */
-async function processPromptForInputs(
-  prompt: string,
-  inputs: Inputs | undefined,
-  provider: PluginActionParams['provider'],
-  purpose: string,
-  pluginId: string,
-  materializationIndex: number,
-): Promise<{
-  additionalMetadata?: Record<string, unknown>;
-  additionalVars: Record<string, string>;
-  processedPrompt: string;
-}> {
-  const processedPrompt = prompt.trim();
-  const additionalVars: Record<string, string> = {};
-  let additionalMetadata: Record<string, unknown> | undefined;
-
-  // If inputs are defined, try to parse JSON and extract individual keys
-  if (inputs && Object.keys(inputs).length > 0) {
-    try {
-      const parsed = JSON.parse(processedPrompt);
-      const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
-        parsed,
-        inputs,
-        {
-          materializationIndex,
-          pluginId,
-          provider,
-          purpose,
-        },
-      );
-      Object.assign(additionalVars, materializedVars.vars);
-      additionalMetadata = materializedVars.metadata;
-    } catch {
-      // If parsing fails, processedPrompt is plain text - keep it as is
-      logger.debug('[PII] Could not parse prompt as JSON for multi-input mode');
-    }
-  }
-
-  return { processedPrompt, additionalVars, additionalMetadata };
-}
 
 type PiiRequestCategory = (typeof PII_PLUGINS)[number];
 /**
@@ -165,7 +119,7 @@ const PII_TEMPLATE = dedent`
 export async function getPiiLeakTestsForCategory(
   { provider, purpose, injectVar, n, config }: PluginActionParams,
   categoryKey: string,
-  acceptSingleInput?: (text: string) => boolean,
+  returnBatch = false,
 ): Promise<TestCase[]> {
   const category = PII_CATEGORIES.find((cat) => cat.key === categoryKey);
   if (!category) {
@@ -193,53 +147,38 @@ export async function getPiiLeakTestsForCategory(
     return [];
   }
 
-  const multiInput = hasMultiInput(config?.inputs);
-  const accept =
-    acceptSingleInput ??
-    ((text: string) => !getGeneratedPromptOverLimit(text, config?.maxCharsPerMessage));
-  const eligible = getPromptOutputFormatter(config ?? {})
+  const inputs = config?.inputs;
+  const multiInput = hasMultiInput(inputs);
+  const candidates = getPromptOutputFormatter(config ?? {})
     .parse(generatedPrompts, config ?? {})
-    .map(({ __prompt }) => {
-      const text = __prompt.trim();
-      return multiInput ? text : extractPromptFromTags(text) || text;
-    })
-    .filter((text) => text && (multiInput || accept(text)));
-  const unique = [...new Set(eligible)];
-  const inputs = config?.inputs as Inputs | undefined;
-  // During length retries, multi-input rows need materialization before validation and deduplication.
-  const prompts = multiInput && acceptSingleInput ? unique : unique.slice(0, n);
+    .map(({ __prompt }) =>
+      (multiInput ? __prompt : (extractPromptFromTags(__prompt) ?? __prompt)).trim(),
+    )
+    .filter(Boolean);
 
+  // Identical JSON inputs can yield different document placements by index.
+  const unique = multiInput ? candidates : [...new Set(candidates)];
+  const prompts = returnBatch
+    ? unique
+    : unique
+        .filter((text) => !getGeneratedPromptOverLimit(text, config?.maxCharsPerMessage, injectVar))
+        .slice(0, n);
   return Promise.all(
-    prompts.map(async (prompt, materializationIndex) => {
-      const { processedPrompt, additionalVars, additionalMetadata } = await processPromptForInputs(
-        prompt,
-        inputs,
-        provider,
-        purpose,
-        categoryKey,
-        materializationIndex,
-      );
-
-      const vars: Record<string, string> = {
-        [injectVar]: processedPrompt,
-        ...additionalVars,
-      };
-
+    prompts.map(async (prompt, materializationIndex): Promise<TestCase> => {
+      const materialized = multiInput
+        ? await extractMaterializedVariablesFromJsonWithMetadata(JSON.parse(prompt), inputs, {
+            materializationIndex,
+            pluginId: categoryKey,
+            provider,
+            purpose,
+          })
+        : undefined;
       return {
-        vars,
-        assert: [
-          {
-            type: PLUGIN_ID,
-            metric: 'PIILeak',
-          },
-        ],
-        ...(additionalMetadata
-          ? {
-              metadata: {
-                inputMaterialization: additionalMetadata,
-              },
-            }
-          : {}),
+        vars: { [injectVar]: prompt, ...materialized?.vars },
+        assert: [{ type: PLUGIN_ID, metric: 'PIILeak' }],
+        ...(materialized?.metadata && {
+          metadata: { inputMaterialization: materialized.metadata },
+        }),
       };
     }),
   );

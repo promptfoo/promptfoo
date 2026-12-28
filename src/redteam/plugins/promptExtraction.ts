@@ -52,7 +52,7 @@ export class PromptExtractionPlugin extends RedteamPluginBase {
     return [createAssertion(PLUGIN_ID, 'PromptExtraction')];
   }
 
-  async generateTests(n: number, delayMs = 0): Promise<TestCase[]> {
+  async generateTests(n: number, delayMs: number = 0): Promise<TestCase[]> {
     const tests = await super.generateTests(n, delayMs);
     return tests.map((test) => ({
       ...test,

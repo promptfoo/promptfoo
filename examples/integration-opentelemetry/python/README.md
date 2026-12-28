@@ -191,9 +191,9 @@ Click on any test result to see the "Trace Timeline" section.
 
 | Package                                  | Version  | Purpose                       |
 | ---------------------------------------- | -------- | ----------------------------- |
-| `opentelemetry-api`                      | >=1.44.0 | Core tracing API              |
-| `opentelemetry-sdk`                      | >=1.44.0 | SDK implementation            |
-| `opentelemetry-exporter-otlp-proto-http` | >=1.44.0 | OTLP HTTP exporter (protobuf) |
+| `opentelemetry-api`                      | >=1.45.2 | Core tracing API              |
+| `opentelemetry-sdk`                      | >=1.45.2 | SDK implementation            |
+| `opentelemetry-exporter-otlp-proto-http` | >=1.45.2 | OTLP HTTP exporter (protobuf) |
 
 ## Troubleshooting
 

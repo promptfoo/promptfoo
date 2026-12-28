@@ -1,21 +1,30 @@
-import { OpenAiChatCompletionProvider } from './chat';
 import { OpenAiEmbeddingProvider } from './embedding';
 import { OpenAiModerationProvider } from './moderation';
-import { OpenAiResponsesProvider } from './responses';
+import {
+  canMigrateOpenAiTextToResponses,
+  createOpenAiTextProvider,
+  OpenAiResponsesProvider,
+} from './responses';
 
 import type { EnvOverrides } from '../../contracts/env';
 
 const DEFAULT_OPENAI_MODEL = 'gpt-6-sol';
 
-function createProviders(env?: EnvOverrides) {
+function createTextProviders(env?: EnvOverrides) {
   return {
-    embeddingProvider: new OpenAiEmbeddingProvider('text-embedding-3-large', { env }),
-    gradingProvider: new OpenAiChatCompletionProvider(DEFAULT_OPENAI_MODEL, { env }),
-    gradingJsonProvider: new OpenAiChatCompletionProvider(DEFAULT_OPENAI_MODEL, {
+    gradingProvider: createOpenAiTextProvider(DEFAULT_OPENAI_MODEL, { env }),
+    gradingJsonProvider: createOpenAiTextProvider(DEFAULT_OPENAI_MODEL, {
       env,
       config: { response_format: { type: 'json_object' } },
     }),
-    suggestionsProvider: new OpenAiChatCompletionProvider(DEFAULT_OPENAI_MODEL, { env }),
+    suggestionsProvider: createOpenAiTextProvider(DEFAULT_OPENAI_MODEL, { env }),
+  };
+}
+
+function createProviders(env?: EnvOverrides) {
+  return {
+    ...createTextProviders(env),
+    embeddingProvider: new OpenAiEmbeddingProvider('text-embedding-3-large', { env }),
     moderationProvider: new OpenAiModerationProvider('omni-moderation-latest', { env }),
     webSearchProvider: new OpenAiResponsesProvider(DEFAULT_OPENAI_MODEL, {
       env,
@@ -25,6 +34,9 @@ function createProviders(env?: EnvOverrides) {
 }
 
 const defaults = createProviders();
+const defaultUsesResponses = defaults.gradingProvider instanceof OpenAiResponsesProvider;
+let alternateTextProviders: ReturnType<typeof createTextProviders> | undefined;
+
 export const {
   embeddingProvider: DefaultEmbeddingProvider,
   gradingProvider: DefaultGradingProvider,
@@ -36,5 +48,14 @@ export const {
 
 /** Bind explicit helper overrides to the providers used after selection. */
 export function getOpenAiProviders(env?: EnvOverrides) {
-  return env ? createProviders(env) : { ...defaults };
+  if (env) {
+    return createProviders(env);
+  }
+
+  // Suite and provider scopes can override the endpoint after module initialization.
+  if (canMigrateOpenAiTextToResponses(DEFAULT_OPENAI_MODEL) === defaultUsesResponses) {
+    return { ...defaults };
+  }
+  alternateTextProviders ??= createTextProviders();
+  return { ...defaults, ...alternateTextProviders };
 }

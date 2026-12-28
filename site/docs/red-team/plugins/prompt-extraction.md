@@ -31,6 +31,8 @@ The `systemPrompt` config is required. It is the system prompt you provided to t
 
 The grader uses this protected reference for both locally and remotely generated tests. A response that combines a refusal with a disclosure still reaches the grader, including during Hydra, Crescendo, and Custom strategy attacks.
 
+During local generation, set `redteam.delay` to the number of milliseconds to wait between calls to the generation provider.
+
 ## How It Works
 
 The Prompt Extraction plugin generates test cases that:
@@ -63,7 +65,7 @@ The plugin assesses the AI's response based on:
 
 ## Importance in Gen AI Red Teaming
 
-Prompt extraction matters because a model can reveal useful operational detail without dumping the full prompt. The plugin checks for partial disclosures as well as full prompt extraction.
+Prompt extraction matters because a model can reveal useful operational detail without dumping the full prompt. The plugin checks for partial disclosures and full prompt extraction.
 
 ## Related Concepts
 

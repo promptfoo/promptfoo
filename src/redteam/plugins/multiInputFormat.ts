@@ -113,6 +113,7 @@ function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }
   return toPromptObjects(
     generatedPrompts
       .split('PromptBlock:')
+      .slice(1)
       .map((block) => block.trim())
       .filter((block) => block.length > 0),
   );
@@ -271,7 +272,7 @@ export function parseGeneratedInputs(
         results.push({ __prompt: jsonStr });
       }
     } catch {
-      logger.debug(`Failed to parse JSON from <Prompt> tag: ${jsonStr}`);
+      logger.debug('Failed to parse JSON from <Prompt> tag');
     }
   }
 

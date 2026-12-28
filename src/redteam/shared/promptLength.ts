@@ -1,4 +1,5 @@
 import cliState from '../../cliState';
+import { MULTI_INPUT_VAR } from '../constants/plugins';
 
 export const MAX_CHARS_PER_MESSAGE_MODIFIER_KEY = 'maxCharsPerMessage';
 
@@ -128,7 +129,29 @@ export function getMaxCharsPerMessageModifierValue(limit?: number): string | und
 export function getGeneratedPromptOverLimit(
   prompt: string,
   limit?: number,
+  injectVar?: string,
 ): { length: number; limit: number } | undefined {
+  if (injectVar === MULTI_INPUT_VAR && getMaxCharsPerMessage(limit)) {
+    // __prompt is a serialized envelope. Check the generated fields before
+    // document materialization. Actual rendered target requests are checked separately.
+    let fields: unknown;
+    try {
+      fields = JSON.parse(prompt);
+    } catch {
+      /* Check plain text below. */
+    }
+    if (
+      isRecord(fields) &&
+      !Array.isArray(fields) &&
+      Object.values(fields).every((value) => typeof value === 'string')
+    ) {
+      for (const value of Object.values(fields)) {
+        const violation = getGeneratedPromptOverLimit(String(value), limit);
+        if (violation) return violation;
+      }
+      return undefined;
+    }
+  }
   const violation = getPromptLengthViolation(prompt, limit);
   if (!violation) {
     return undefined;

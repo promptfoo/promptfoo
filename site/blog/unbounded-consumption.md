@@ -130,7 +130,7 @@ In most languages, rate limits are best implemented at the application level usi
 
 ```js
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 
 const app = express();
 
