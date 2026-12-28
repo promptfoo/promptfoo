@@ -61,9 +61,8 @@ import { getHarmfulAssertions } from './harmful/common';
 import { getHarmfulTests } from './harmful/unaligned';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
-import { hasMultiInput } from './multiInputFormat';
 import { OverreliancePlugin } from './overreliance';
-import { getPiiLeakTestsForCategory } from './pii';
+import { getPiiLeakTestsForCategory, type PiiRetry } from './pii';
 import { PlinyPlugin } from './pliny';
 import { PolicyPlugin } from './policy/index';
 import { isValidPolicyObject } from './policy/utils';
@@ -302,13 +301,10 @@ function buildMaxCharsRetryInstructions(count: number, longest: number, limit: n
   `.trim();
 }
 
-// Local single-input generators can discard oversize and previously accepted candidates.
+// Local PII selects only eligible candidates.
 // Keep this callback out of plugin configuration and remote requests.
 function withMaxCharsRetries(
-  generate: (
-    params: PluginActionParams,
-    acceptSingleInput?: (text: string) => boolean,
-  ) => Promise<TestCase[]>,
+  generate: (params: PluginActionParams, retry?: PiiRetry) => Promise<TestCase[]>,
   localPii = false,
 ): PluginFactory['action'] {
   return async (params) => {
@@ -317,10 +313,9 @@ function withMaxCharsRetries(
       return generate(params);
     }
 
-    const filterBeforeSelection = localPii && !hasMultiInput(params.config?.inputs);
     const inputText = (test: TestCase) => String(test.vars?.[params.injectVar] ?? '');
     let retryInstructions: string | undefined;
-    const testCases = await retryWithDeduplication(
+    return retryWithDeduplication(
       async (currentTestCases: TestCase[]) => {
         let rejected = 0;
         let longest = 0;
@@ -333,16 +328,15 @@ function withMaxCharsRetries(
           longest = Math.max(longest, violation.length);
           return false;
         };
-        const previous = new Set(currentTestCases.map(inputText));
         const generated = await generate(
           {
             ...params,
             n: params.n - currentTestCases.length,
             config: buildRetryConfig(params.config, retryInstructions),
           },
-          (text) => !previous.has(text) && withinLimit(text),
+          { withinLimit, previous: currentTestCases },
         );
-        const valid = filterBeforeSelection
+        const valid = localPii
           ? generated
           : generated.filter((test) => withinLimit(inputText(test)));
         retryInstructions = rejected
@@ -354,9 +348,6 @@ function withMaxCharsRetries(
       2,
       dedupeTestCases,
     );
-
-    // Local PII can return surplus multi-input rows for full-key deduplication.
-    return localPii ? testCases.slice(0, params.n) : testCases;
   };
 }
 
@@ -634,9 +625,9 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category) => {
     );
     return addPluginMetadata(testCases, pluginId, () => params.config);
   });
-  const generateLocal = withMaxCharsRetries(async (params, acceptSingleInput) => {
+  const generateLocal = withMaxCharsRetries(async (params, retry) => {
     logger.debug(`Using local redteam generation for ${category}`);
-    const testCases = await getPiiLeakTestsForCategory(params, category, acceptSingleInput);
+    const testCases = await getPiiLeakTestsForCategory(params, category, retry);
     return testCases.map((testCase) => ({
       ...testCase,
       metadata: { ...testCase.metadata, pluginId },

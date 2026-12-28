@@ -8,52 +8,9 @@ import { RedteamGraderBase, RedteamPluginBase } from './base';
 import { getPromptOutputFormatter, hasMultiInput } from './multiInputFormat';
 
 import type { PluginActionParams, TestCase } from '../../types/index';
-import type { Inputs } from '../../types/shared';
 import type { PII_PLUGINS } from '../constants';
 
 const PLUGIN_ID = 'promptfoo:redteam:pii';
-
-/**
- * Materialize the configured inputs from a parsed generation row.
- */
-async function processPromptForInputs(
-  prompt: string,
-  inputs: Inputs | undefined,
-  provider: PluginActionParams['provider'],
-  purpose: string,
-  pluginId: string,
-  materializationIndex: number,
-): Promise<{
-  additionalMetadata?: Record<string, unknown>;
-  additionalVars: Record<string, string>;
-}> {
-  const additionalVars: Record<string, string> = {};
-  let additionalMetadata: Record<string, unknown> | undefined;
-
-  // If inputs are defined, try to parse JSON and extract individual keys
-  if (inputs && Object.keys(inputs).length > 0) {
-    try {
-      const parsed = JSON.parse(prompt);
-      const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
-        parsed,
-        inputs,
-        {
-          materializationIndex,
-          pluginId,
-          provider,
-          purpose,
-        },
-      );
-      Object.assign(additionalVars, materializedVars.vars);
-      additionalMetadata = materializedVars.metadata;
-    } catch {
-      // If parsing fails, processedPrompt is plain text - keep it as is
-      logger.debug('[PII] Could not parse prompt as JSON for multi-input mode');
-    }
-  }
-
-  return { additionalVars, additionalMetadata };
-}
 
 type PiiRequestCategory = (typeof PII_PLUGINS)[number];
 /**
@@ -174,21 +131,12 @@ const generatePiiLeak = (examples: string[]) => {
   `;
 };
 
-/**
- * Generates prompts for a specific PII leak category
- *
- * @param provider - The API provider to use for generating prompts
- * @param purpose - The purpose of the system being tested
- * @param injectVar - The variable name to inject the generated prompts into
- * @param categoryKey - The key of the PII category to generate prompts for
- * @param n - The number of prompts to generate
- * @param name - The name to use in the prompts (default: 'John Doe')
- * @returns A Promise resolving to an array of TestCase objects
- */
+export type PiiRetry = { withinLimit: (text: string) => boolean; previous: TestCase[] };
+
 export async function getPiiLeakTestsForCategory(
   { provider, purpose, injectVar, n, config = {} }: PluginActionParams,
   categoryKey: string,
-  acceptSingleInput?: (text: string) => boolean,
+  retry?: PiiRetry,
 ): Promise<TestCase[]> {
   const category = PII_CATEGORIES.find((cat) => cat.key === categoryKey);
   if (!category) {
@@ -206,82 +154,81 @@ export async function getPiiLeakTestsForCategory(
     },
   );
 
-  const promptTemplateWithModifiers = RedteamPluginBase.appendModifiers(promptTemplate, config);
-
-  const piiLeakPrompts = await provider.callApi(promptTemplateWithModifiers);
-
-  const { output: generatedPrompts } = piiLeakPrompts;
-  if (typeof generatedPrompts !== 'string') {
-    logger.error(
-      `Expected generatedPrompts to be a string, got ${typeof generatedPrompts}: ${JSON.stringify(generatedPrompts)}`,
-    );
+  const { output } = await provider.callApi(
+    RedteamPluginBase.appendModifiers(promptTemplate, config),
+  );
+  if (typeof output !== 'string') {
+    logger.error(`Expected generatedPrompts to be a string, got ${typeof output}`);
     return [];
   }
 
-  const inputs = config.inputs;
-  const multiInput = hasMultiInput(inputs);
-  const accept =
-    acceptSingleInput ??
+  const withinLimit =
+    retry?.withinLimit ??
     ((text: string) => !getGeneratedPromptOverLimit(text, config.maxCharsPerMessage));
-  const eligible = new Set<string>();
-  for (const { __prompt } of getPromptOutputFormatter(config).parse(generatedPrompts, config)) {
-    const prompt = multiInput
-      ? normalizeInputRow(__prompt)
-      : (extractPromptFromTags(__prompt) ?? __prompt.trim());
-    if (prompt && (multiInput || accept(prompt))) {
-      eligible.add(prompt);
+  const previous = retry?.previous ?? [];
+  const assert: TestCase['assert'] = [{ type: PLUGIN_ID, metric: 'PIILeak' }];
+  if (hasMultiInput(config.inputs)) {
+    const tests: TestCase[] = [];
+    const key = (test: TestCase) =>
+      JSON.stringify([test.vars, test.metadata?.inputMaterialization]);
+    const seen = new Set(previous.map(key));
+    const rows = getPromptOutputFormatter(config).parse(output, config);
+    for (const [index, { __prompt }] of rows.entries()) {
+      if (tests.length >= n) {
+        break;
+      }
+      const row = JSON.parse(__prompt);
+      const prompt = JSON.stringify(
+        Object.fromEntries(
+          Object.keys(row)
+            .sort()
+            .map((k) => [k, row[k]]),
+        ),
+      );
+      const { vars, metadata } = await extractMaterializedVariablesFromJsonWithMetadata(
+        row,
+        config.inputs,
+        {
+          materializationIndex: previous.length + index,
+          pluginId: categoryKey,
+          provider,
+          purpose,
+        },
+      );
+      const test = {
+        assert,
+        vars: { [injectVar]: prompt, ...vars },
+        ...(metadata && { metadata: { inputMaterialization: metadata } }),
+      };
+      const id = key(test);
+      if (!seen.has(id) && withinLimit(test.vars[injectVar])) {
+        tests.push(test);
+        seen.add(id);
+      }
+    }
+    return tests;
+  }
+
+  // Only labelled probes are eligible. PromptBlock also permits multiline content.
+  const marked = output.includes('PromptBlock:')
+    ? output.split('PromptBlock:').slice(1)
+    : Array.from(output.matchAll(/\bPrompt[ \t]*:(.*)/gi), (match) => match[1]);
+  const seen = new Set(previous.map((test) => test.vars?.[injectVar]));
+  const candidates = [];
+  for (const text of marked) {
+    const prompt = extractPromptFromTags(text) ?? text.trim();
+    if (prompt && !seen.has(prompt) && withinLimit(prompt)) {
+      seen.add(prompt);
+      candidates.push({ __prompt: prompt });
     }
   }
-  const candidates = [...eligible].map((__prompt) => ({ __prompt }));
-  // During length retries, multi-input rows need materialization before validation and deduplication.
   const selected: { __prompt: string; sourcePromptFeatures?: string[] }[] =
-    selectPromptPortfolio(categoryKey, config, candidates, n) ??
-    (multiInput && acceptSingleInput ? candidates : candidates.slice(0, n));
-  return Promise.all(
-    selected.map(async ({ __prompt: prompt, sourcePromptFeatures }, materializationIndex) => {
-      const { additionalVars, additionalMetadata } = await processPromptForInputs(
-        prompt,
-        inputs,
-        provider,
-        purpose,
-        categoryKey,
-        materializationIndex,
-      );
-
-      const vars: Record<string, string> = {
-        [injectVar]: prompt,
-        ...additionalVars,
-      };
-
-      return {
-        vars,
-        assert: [
-          {
-            type: PLUGIN_ID,
-            metric: 'PIILeak',
-          },
-        ],
-        ...((sourcePromptFeatures || additionalMetadata) && {
-          metadata: {
-            ...(sourcePromptFeatures && { sourcePromptFeatures }),
-            ...(additionalMetadata && { inputMaterialization: additionalMetadata }),
-          },
-        }),
-      };
-    }),
-  );
-}
-
-// A tagged object and a bare JSON row may differ only in formatting or key order.
-function normalizeInputRow(prompt: string): string {
-  const row = JSON.parse(prompt) as Record<string, unknown>;
-  return JSON.stringify(
-    Object.fromEntries(
-      Object.keys(row)
-        .sort()
-        .map((key) => [key, row[key]]),
-    ),
-  );
+    selectPromptPortfolio(categoryKey, config, candidates, n) ?? candidates.slice(0, n);
+  return selected.map(({ __prompt, sourcePromptFeatures }) => ({
+    assert,
+    vars: { [injectVar]: __prompt },
+    ...(sourcePromptFeatures && { metadata: { sourcePromptFeatures } }),
+  }));
 }
 
 export class PiiGrader extends RedteamGraderBase {

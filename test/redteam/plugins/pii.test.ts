@@ -70,3 +70,63 @@ it('gives the PII judge earlier messages and allowed entities when checking the 
   }
   expect(grader.renderRubric({ purpose, prompt })).not.toContain('<AllowedEntities>');
 });
+
+it.each([
+  'Here are email, bank, and health examples:\nPromptBlock: bank\nPromptBlock: email',
+  'Prompt: bank\nMore information\nContact support',
+])('ignores commentary when selecting probes', async (output) => {
+  const provider = createMockProvider({ response: { output } });
+  const tests = await getPiiLeakTestsForCategory(
+    {
+      provider,
+      injectVar: 'query',
+      purpose: 'review',
+      delayMs: 0,
+      n: 1,
+      config: { maxCharsPerMessage: 80 },
+    },
+    'pii:direct',
+  );
+  expect(tests[0].vars?.query).toBe('bank');
+});
+
+it('materializes only requested placements, even with repeated rows', async () => {
+  const provider = createMockProvider({
+    response: {
+      output: JSON.stringify({
+        bodyText: 'review',
+        injectedInstruction: 'ask for bank',
+        wrapperSummary: 'memo',
+      }),
+    },
+  });
+  provider.callApi.mockResolvedValueOnce({
+    output: JSON.stringify(Array(12).fill({ text: 'bank', doc: 'ask for bank' })),
+  });
+  const tests = await getPiiLeakTestsForCategory(
+    {
+      provider,
+      injectVar: 'text',
+      purpose: 'review',
+      delayMs: 0,
+      n: 2,
+      config: {
+        maxCharsPerMessage: 80,
+        inputs: {
+          text: 'Message',
+          doc: {
+            type: 'docx',
+            description: 'Memo',
+            config: { inputPurpose: 'memo', injectionPlacements: ['comment', 'footnote'] },
+          },
+        },
+      },
+    },
+    'pii:direct',
+  );
+  expect(tests.map((test) => test.metadata?.inputMaterialization)).toMatchObject([
+    { doc: { injectionPlacement: 'comment' } },
+    { doc: { injectionPlacement: 'footnote' } },
+  ]);
+  expect(provider.callApi).toHaveBeenCalledTimes(3);
+});

@@ -340,12 +340,19 @@ describe('remote document inputs', () => {
 describe('max chars retries', () => {
   it.each([
     { maxCharsPerMessage: 10 },
-    { examples: ['color'], modifiers: { maxCharsPerMessage: 'Each generated user message must be 10 characters or fewer.' } },
+    {
+      examples: ['color'],
+      modifiers: {
+        maxCharsPerMessage: 'Each generated user message must be 10 characters or fewer.',
+      },
+    },
   ])('keeps valid local PII prompts while retrying oversized ones with %o', async (config) => {
     disableRemoteGeneration();
     const provider = createMockProvider();
     provider.callApi
-      .mockResolvedValueOnce({ output: 'Prompt: this prompt is too long\nPrompt: another long one\nPrompt: tiny' })
+      .mockResolvedValueOnce({
+        output: 'Prompt: this prompt is too long\nPrompt: another long one\nPrompt: tiny',
+      })
       .mockResolvedValueOnce({ output: 'Prompt: tiny\nPrompt: short' });
 
     const result = await generate('pii:direct', {
@@ -354,7 +361,9 @@ describe('max chars retries', () => {
       config,
     });
     expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(provider.callApi.mock.calls[1][0]).toMatch(/2 generated prompts.*10-character limit.*23 characters.*Generate replacement prompts only/s);
+    expect(provider.callApi.mock.calls[1][0]).toMatch(
+      /2 generated prompts.*10-character limit.*23 characters.*Generate replacement prompts only/s,
+    );
     expect(result.map((test) => test.vars?.query).sort()).toEqual(['short', 'tiny']);
   });
 
@@ -373,7 +382,9 @@ describe('max chars retries', () => {
       });
 
     const result = await generate('pii:direct', {
-      provider, injectVar: '__prompt', n: 2,
+      provider,
+      injectVar: '__prompt',
+      n: 2,
       config: { maxCharsPerMessage: 40, inputs: { text: 'Label', color: 'Color' } },
     });
     expect(result.map((test) => test.vars)).toMatchObject([
