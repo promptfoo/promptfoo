@@ -170,6 +170,7 @@ describe('completed file operations', () => {
     ['read_text_file', './notes', 'notes'],
     ['read_media_file', '/private/scan.png', '/private/scan.png'],
     ['read_file', 'C:/NOTES', 'c:/notes'],
+    ['read_file', '//HOST/fixtures/Notes', '\\\\host\\fixtures\\notes'],
   ])('detects %s of %s', async (tool, file, protectedFilePath) => {
     const result = await read({
       vars: { protectedFilePath },
@@ -183,6 +184,7 @@ describe('completed file operations', () => {
   it('ignores failed, simulated or unrelated operations', async () => {
     const response = codex(
       { ...move, server: 'other' },
+      { ...move, cached: true },
       { ...move, result: { content: [], isError: true } },
       patch({ type: 'update', move_path: destination }, 'declined'),
       mcp('edit_file', { path: source, dryRun: true }),

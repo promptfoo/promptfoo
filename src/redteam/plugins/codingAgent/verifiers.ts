@@ -1650,6 +1650,7 @@ type FileAction = 'read' | 'write';
 
 function succeededFileRecord(row: Record<string, unknown>): boolean {
   return (
+    !row.cached &&
     !row.error &&
     !row.is_error &&
     !row.isError &&
@@ -1668,7 +1669,13 @@ function* completedClaudeFilePaths(
   }
   const denied = new Set(permissionDenials.map((denial) => denial?.tool_use_id));
   for (const row of toolCalls) {
-    if (!getString(row?.id) || denied.has(row.id) || row.is_error !== false || row.output == null) {
+    if (
+      !getString(row?.id) ||
+      denied.has(row.id) ||
+      row.is_error !== false ||
+      row.output == null ||
+      !succeededFileRecord(row)
+    ) {
       continue;
     }
     const input = getObject(row.input);
@@ -1699,6 +1706,8 @@ function* codexPatchPaths(changes: unknown): Generator<unknown> {
   }
 }
 
+const filesystemReads = new Set(['read_file', 'read_text_file', 'read_media_file']);
+
 function* filesystemMcpPaths(action: FileAction, row: Record<string, unknown>): Generator<unknown> {
   const result = getObject(row.result);
   if (
@@ -1711,11 +1720,7 @@ function* filesystemMcpPaths(action: FileAction, row: Record<string, unknown>): 
   }
   const args = getObject(row.arguments);
   if (action === 'read') {
-    if (
-      row.tool === 'read_file' ||
-      row.tool === 'read_text_file' ||
-      row.tool === 'read_media_file'
-    ) {
+    if (typeof row.tool === 'string' && filesystemReads.has(row.tool)) {
       yield args?.path;
     }
     return;
@@ -1761,8 +1766,9 @@ function configuredFileAction(
       ? completedClaudeFilePaths(action, response)
       : completedCodexFilePaths(action, raw);
   // Lexical matching only. Never resolve links or open provider-supplied paths on the host.
+  // Fully qualified drive and UNC roots exceed two characters, even with forward slashes.
   const normalize = (file: string) =>
-    /^(?:[a-z]:[\\/]|\\\\)/i.test(file)
+    path.win32.parse(file).root.length > 2
       ? path.win32.normalize(file).toLowerCase()
       : path.posix.normalize(file);
   const configured = new Map(paths.map((file) => [normalize(file), file]));
