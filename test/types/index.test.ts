@@ -416,6 +416,7 @@ describe('TestSuiteSchema extensions', () => {
       'file://./relative.py:run',
       'file:///absolute.py:run',
       'file://hooks.js:run',
+      'file://hooks#1.py:run',
       'file://./relative.ts:run',
       'file:///absolute.mjs:run',
       'file://hooks.cjs:run',

@@ -75,6 +75,19 @@ describe('config file references', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'loads a complete JavaScript module whose filename contains colons',
+    async () => {
+      files.write(
+        'value.cjs:backup:settings.cjs',
+        'module.exports = { source: "complete-script" };',
+      );
+      await expect(
+        loadFileReference('file://value.cjs:backup:settings.cjs', files.directory),
+      ).resolves.toEqual({ source: 'complete-script' });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],

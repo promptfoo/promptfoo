@@ -220,6 +220,9 @@ export function parseExecutableFileReference(
     }
   }
   if (options.fileExists && javascriptFallback) {
+    if (isJavascriptFile(filePath) && options.fileExists(filePath)) {
+      return { filePath };
+    }
     return javascriptFallback;
   }
 

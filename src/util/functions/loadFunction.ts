@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../../cliState';
 import { importModule } from '../../esm';
 import logger from '../../logger';
@@ -143,7 +144,19 @@ export function parsePromptScriptPath(reference: string, basePath?: string) {
     fileExists:
       basePath === undefined
         ? undefined
-        : (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
+        : (candidate) => {
+            if (fs.existsSync(path.resolve(basePath, candidate))) {
+              return true;
+            }
+            if (!hasMagic(candidate, { windowsPathsNoEscape: true })) {
+              return false;
+            }
+            const pattern = path.resolve(
+              escapeGlob(basePath, { windowsPathsNoEscape: true, magicalBraces: true }),
+              candidate,
+            );
+            return globSync(pattern, { windowsPathsNoEscape: true }).length > 0;
+          },
   });
   if (!parsed.functionName) {
     const separator = reference.lastIndexOf(':');

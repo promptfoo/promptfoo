@@ -274,6 +274,33 @@ it('should prefer a complete existing data file over an existing JavaScript pref
   }
 });
 
+it('should prefer a complete existing JavaScript file over a missing fallback', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation(
+      (filePath) => path.basename(String(filePath)) === 'config.cjs:backup:settings.cjs',
+    );
+  try {
+    expect(parseFileUrl('file://config.cjs:backup:settings.cjs', { basePath: '/configs' })).toEqual(
+      { filePath: 'config.cjs:backup:settings.cjs' },
+    );
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+describe('parsePromptScriptPath globs', () => {
+  const files = setupTempFiles();
+
+  it('should preserve Python glob matches with a question mark before the selector', () => {
+    files.write('prompt1.py', '');
+    expect(parsePromptScriptPath('prompt?.py:create_prompt', files.directory)).toEqual({
+      filePath: 'prompt?.py',
+      functionName: 'create_prompt',
+    });
+  });
+});
+
 it('should apply file-aware parsing when the base path is empty', () => {
   const existsSpy = vi
     .spyOn(fs, 'existsSync')

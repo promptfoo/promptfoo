@@ -75,6 +75,14 @@ describe('Python prompts', () => {
     expect(await prompt.function!(context)).toEqual(expectedContext);
   });
 
+  it('preserves a named function through a question-mark glob', async () => {
+    const source = 'def create_prompt(context):\n    return context\n';
+    write('prompt1.py', source);
+    const [prompt] = await load([{ id: 'file://prompt?.py:create_prompt', config }]);
+    expect(prompt).toMatchObject({ raw: source, label: 'prompt1.py:create_prompt', config });
+    expect(await prompt.function!(context)).toEqual(expectedContext);
+  });
+
   it('executes a legacy script with one JSON argument and preserves multiline stdout', async () => {
     vi.stubEnv('PYTHONIOENCODING', 'utf-8');
     const source = 'import sys\nprint("context")\nprint(sys.argv[1])';
