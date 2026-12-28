@@ -24,23 +24,23 @@ export function createProviderCleanupScope() {
   const scope = {
     owned: new Set<ApiProvider>(),
     cleaned: new WeakMap<ApiProvider, Promise<void>>(),
-    closed: false,
+    cleanup: undefined as Promise<void> | undefined,
   };
-  let cleanup: Promise<void> | undefined;
   return {
     async run<T>(operation: () => Promise<T>): Promise<T> {
-      if (scope.closed) {
+      if (scope.cleanup) {
         throw new Error('Provider cleanup scope is closed');
       }
       const result = await providerRegistry.cleanupScope.run(scope, operation);
-      if (scope.closed) {
+      if (scope.cleanup) {
         throw new Error('Provider cleanup scope is closed');
       }
       return result;
     },
     cleanup(): Promise<void> {
-      scope.closed = true;
-      return (cleanup ??= providerRegistry.cleanupScope.run(scope, async () => {
+      return (scope.cleanup ??= providerRegistry.cleanupScope.run(scope, async () => {
+        // Publish the terminal promise before invoking any provider callbacks.
+        await Promise.resolve();
         const owned = [...scope.owned];
         scope.owned.clear();
         const results = await Promise.allSettled(owned.map(cleanupProvider));
@@ -77,7 +77,7 @@ export function trackProvider<T extends ApiProvider>(provider: T): T {
   const scope = providerRegistry.cleanupScope.getStore();
   if (!scope) {
     providerRegistry.ownProvider(provider);
-  } else if (scope.closed) {
+  } else if (scope.cleanup) {
     // A sibling may finish loading after a failed Promise.all.
     void cleanupProvider(provider).catch(logCleanupFailure);
   } else {

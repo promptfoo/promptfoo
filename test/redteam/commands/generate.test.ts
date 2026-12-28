@@ -586,6 +586,8 @@ describe('synthesis inputs', () => {
 
     expect(provider.callApi).toHaveBeenCalledWith(
       expect.stringContaining('2 cross-session leak tests'),
+      undefined,
+      { abortSignal: expect.any(AbortSignal) },
     );
     expect(resolveTeamId).not.toHaveBeenCalled();
     const tests = readConfig().tests as TestCaseWithPlugin[];
