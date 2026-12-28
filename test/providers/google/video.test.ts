@@ -1,2760 +1,758 @@
-const { createLoggerModule } = await vi.hoisted(async () => import('../../factories/logger'));
+import fs from 'node:fs';
+import path from 'node:path';
 
-import * as fs from 'fs';
-import path from 'path';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  GoogleVideoProvider,
-  generateVideoCacheKey,
-  validateAspectRatio,
-  validateDuration,
-  validateResolution,
-} from '../../../src/providers/google/video';
+import { GoogleAuth } from 'google-auth-library';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { GoogleVideoProvider } from '../../../src/providers/google/video';
 import { checkProviderApiKeys } from '../../../src/util/provider';
-import { mockProcessEnv } from '../../util/utils';
+import { ProviderOptionsSchema } from '../../../src/validators/providers';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
+import {
+  bytes,
+  expectNoAssets,
+  expectOwnedVideo,
+  expectStoredVideo,
+  mockGoogleMedia,
+  serviceAccount,
+  useVideoStore,
+  videoOwner,
+} from './mediaFixtures';
 
+import type { EnvOverrides } from '../../../src/contracts/env';
 import type { GoogleVideoModel, GoogleVideoOptions } from '../../../src/providers/google/types';
-import type { CallApiContextParams } from '../../../src/types/providers';
 
-const legacyGoogleVideoModels = [
-  'veo-3.1-fast-preview',
-  'veo-3-generate',
-  'veo-3-fast',
-  'veo-2-generate',
-] as const satisfies readonly GoogleVideoModel[];
+const { http, body, request, reply } = mockGoogleMedia();
+useVideoStore();
 
-// Mock the Google client
-const mockRequest = vi.fn();
-const mockFetchWithTimeout = vi.fn();
-const mockGetGoogleClient = vi.fn().mockResolvedValue({
-  client: { request: mockRequest },
-  projectId: 'test-project',
+const studio = 'https://generativelanguage.googleapis.com/v1beta';
+const model = 'veo-3.1-generate-preview';
+const vertex = { vertexai: true, projectId: 'project' };
+const native = { vertexai: false, apiKey: 'key' };
+const operationName = 'models/veo-3.1-generate-preview/operations/job-342';
+const pending = { name: operationName, done: false };
+const completed = { done: true, response: { videos: [{ bytesBase64Encoded: 'AP9BgA==' }] } };
+const generatedSample = (uri: string) => ({
+  done: true,
+  response: { generateVideoResponse: { generatedSamples: [{ video: { uri } }] } },
+});
+function context(config?: GoogleVideoOptions) {
+  return { prompt: { label: 'Draw', raw: 'Draw', config }, vars: {}, ...videoOwner };
+}
+
+function generate(
+  config: GoogleVideoOptions,
+  promptConfig?: GoogleVideoOptions,
+  env?: EnvOverrides,
+) {
+  return new GoogleVideoProvider(model, ProviderOptionsSchema.parse({ config, env })).callApi(
+    'Draw',
+    context(promptConfig),
+  );
+}
+
+beforeEach(() => {
+  http.mockImplementation(async ({ url }) =>
+    Response.json(url.endsWith(':predictLongRunning') ? pending : completed),
+  );
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
-// Mock blob storage
-const mockStoreBlob = vi.fn();
-vi.mock('../../../src/blobs', () => ({
-  storeBlob: (...args: unknown[]) => mockStoreBlob(...args),
-}));
+it('accepts retired model IDs in typed configurations', () => {
+  type Retired = 'veo-3.1-fast-preview' | 'veo-3-generate' | 'veo-3-fast' | 'veo-2-generate';
+  expectTypeOf<Retired>().toExtend<GoogleVideoModel>();
+});
 
-vi.mock('fs');
-const mockResolveProjectId = vi.fn().mockResolvedValue('test-project');
-const mockGetGoogleApiKey = vi.fn();
-const mockDetermineGoogleVertexMode = vi.fn();
-const mockLoadCredentials = vi.fn((credentials?: string) => credentials);
-vi.mock('../../../src/providers/google/util', () => ({
-  getGoogleClient: (...args: unknown[]) => mockGetGoogleClient(...args),
-  loadCredentials: (credentials?: string) => mockLoadCredentials(credentials),
-  resolveProjectId: (...args: unknown[]) => mockResolveProjectId(...args),
-  getGoogleApiKey: (...args: unknown[]) => mockGetGoogleApiKey(...args),
-  determineGoogleVertexMode: (...args: unknown[]) => mockDetermineGoogleVertexMode(...args),
-}));
-vi.mock('../../../src/util/fetch/index', () => ({
-  fetchWithTimeout: (...args: unknown[]) => mockFetchWithTimeout(...args),
-}));
+it('identifies the target by its explicit ID or by the video route', () => {
+  expect(new GoogleVideoProvider('veo-3-fast').id()).toBe('google:video:veo-3-fast');
+  expect(new GoogleVideoProvider(model, { id: 'clip' }).id()).toBe('clip');
+});
 
-vi.mock('../../../src/logger', () => createLoggerModule());
+describe('Veo credentials and routing', () => {
+  it('defers authentication until generation and uses the detected ADC project', async () => {
+    const lookup = vi.spyOn(GoogleAuth.prototype, 'getProjectId');
+    const provider = new GoogleVideoProvider(model);
+    expect(checkProviderApiKeys([provider]).size).toBe(0);
+    expect(lookup).not.toHaveBeenCalled();
+    const result = await provider.callApi('Draw');
+    expect(request().url).toContain('/projects/detected/locations/us-central1/');
+    await expectStoredVideo(result, 'video/mp4');
+  });
 
-const durationConstrainedConfigs = [
-  ['reference images', { referenceImages: ['file://reference.png'] }],
-  ['extendVideoId', { extendVideoId: 'projects/test/operations/123' }],
-  ['sourceVideo', { sourceVideo: 'file://source.mp4' }],
-  ['1080p resolution', { resolution: '1080p' }],
-  ['4k resolution', { resolution: '4k' }],
-] satisfies Array<
-  [
-    string,
-    Pick<GoogleVideoOptions, 'referenceImages' | 'extendVideoId' | 'sourceVideo' | 'resolution'>,
-  ]
->;
-
-function resolveTestFileRef(fileRef: string): string {
-  return path.resolve(fileRef.slice('file://'.length));
-}
-
-const videoTransports = ['Vertex', 'Google AI Studio'] as const;
-type VideoTransport = (typeof videoTransports)[number];
-
-async function callVideoProviderWithPromptConfig(
-  transport: VideoTransport,
-  providerConfig: GoogleVideoOptions,
-  promptConfig: GoogleVideoOptions,
-  modelName: string = 'veo-3.1-generate-preview',
-) {
-  const base64Video = Buffer.from('fake video').toString('base64');
-  if (transport === 'Vertex') {
-    mockRequest
-      .mockResolvedValueOnce({ data: { name: 'test-op', done: false } })
-      .mockResolvedValueOnce({
-        data: {
-          name: 'test-op',
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: base64Video }] },
-        },
-      });
-  } else {
-    mockFetchWithTimeout
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ name: 'models/veo-3.1-generate-preview/operations/test-op' }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            name: 'models/veo-3.1-generate-preview/operations/test-op',
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
+  it.each([
+    [{ vertexai: false }, {}],
+    [{}, { GOOGLE_GENAI_USE_VERTEXAI: 'false' }],
+  ] as const)(
+    'requires a Studio key despite a scoped project with %j and %j',
+    async (config, ambient) => {
+      mockProcessEnv(ambient);
+      const lookup = vi.spyOn(GoogleAuth.prototype, 'getProjectId');
+      const provider = new GoogleVideoProvider(
+        model,
+        ProviderOptionsSchema.parse({ config, env: { GOOGLE_CLOUD_PROJECT: 'scoped' } }),
       );
-  }
-
-  const provider = new GoogleVideoProvider(modelName, {
-    config: {
-      ...providerConfig,
-      ...(transport === 'Vertex'
-        ? { projectId: 'test-project', vertexai: true }
-        : { apiKey: 'test-api-key', vertexai: false }),
-      pollIntervalMs: 1,
-      maxPollTimeMs: 1_000,
+      expect(checkProviderApiKeys([provider]).size).toBe(0);
+      expect((await provider.callApi('Draw')).error).toMatch(/AI Studio.*GOOGLE_API_KEY/);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
     },
+  );
+
+  it.each([
+    [{}, /AI Studio.*GOOGLE_API_KEY/],
+    [{ vertexai: true }, /Vertex AI.*GOOGLE_CLOUD_PROJECT/],
+  ] as const)('explains missing credentials for %j', async (config, message) => {
+    vi.stubEnv('GOOGLE_APPLICATION_CREDENTIALS', 'missing-credentials.json');
+    expect((await generate(config)).error).toMatch(message);
   });
 
-  return provider.callApi('test prompt', {
-    prompt: { config: promptConfig },
-  } as unknown as CallApiContextParams);
-}
-
-function getLastVideoCreateRequestBody(transport: VideoTransport): Record<string, any> {
-  const body =
-    transport === 'Vertex'
-      ? mockRequest.mock.calls.at(-2)?.[0]?.body
-      : mockFetchWithTimeout.mock.calls.at(-2)?.[1]?.body;
-  return JSON.parse(body as string);
-}
-
-describe('GoogleVideoProvider', () => {
-  it('retains legacy Veo model literals for typed configuration compatibility', () => {
-    expect(legacyGoogleVideoModels).toHaveLength(4);
-  });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(fs.existsSync).mockReset();
-    vi.mocked(fs.readFileSync).mockReset();
-    mockRequest.mockReset();
-    mockFetchWithTimeout.mockReset();
-    mockStoreBlob.mockReset();
-    mockResolveProjectId.mockReset();
-    mockGetGoogleApiKey.mockReset();
-    mockDetermineGoogleVertexMode.mockReset();
-    mockLoadCredentials.mockReset();
-    mockLoadCredentials.mockImplementation((credentials) => credentials);
-    mockResolveProjectId.mockResolvedValue('test-project');
-    mockGetGoogleApiKey.mockImplementation((config: any, env?: any) => ({
-      apiKey:
-        config?.apiKey ||
-        env?.GOOGLE_API_KEY ||
-        process.env.GOOGLE_API_KEY ||
-        env?.GEMINI_API_KEY ||
-        process.env.GEMINI_API_KEY,
-      source: 'GOOGLE_API_KEY',
-    }));
-    mockDetermineGoogleVertexMode.mockImplementation((config: any, env?: any) => {
-      if (config?.vertexai !== undefined) {
-        return config.vertexai;
-      }
-      return Boolean(
-        config?.projectId ||
-          config?.credentials ||
-          env?.GOOGLE_CLOUD_PROJECT ||
-          env?.GOOGLE_PROJECT_ID ||
-          process.env.GOOGLE_CLOUD_PROJECT ||
-          process.env.GOOGLE_PROJECT_ID,
-      );
-    });
-    mockProcessEnv({ GOOGLE_PROJECT_ID: 'test-project' });
-    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    mockProcessEnv({ VERTEX_PROJECT_ID: undefined });
-    mockProcessEnv({ VERTEX_REGION: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_LOCATION: undefined });
-
-    // Default mock for blob storage
-    mockStoreBlob.mockResolvedValue({
-      ref: {
-        uri: 'promptfoo://blob/abc123def456',
-        hash: 'abc123def456',
-        mimeType: 'video/mp4',
-        sizeBytes: 1024,
-        provider: 'filesystem',
+  const scoped = { GOOGLE_CLOUD_PROJECT: 'scoped' };
+  it.each([
+    {
+      config: { projectId: 'configured', region: 'us-east1' },
+      env: { ...scoped, GOOGLE_LOCATION: 'europe-west4' },
+      project: 'configured',
+      location: 'us-east1',
+      host: 'us-east1-aiplatform',
+    },
+    {
+      env: { ...scoped, VERTEX_PROJECT_ID: 'vertex', VERTEX_REGION: 'asia-south1' },
+      ambient: { VERTEX_REGION: 'ambient' },
+      project: 'vertex',
+      location: 'asia-south1',
+      host: 'asia-south1-aiplatform',
+    },
+    {
+      env: { ...scoped, GOOGLE_CLOUD_LOCATION: 'global' },
+      ambient: { VERTEX_PROJECT_ID: 'ambient', VERTEX_REGION: 'ambient' },
+      project: 'scoped',
+      location: 'global',
+      host: 'aiplatform',
+    },
+    { env: { ...scoped, GOOGLE_PROJECT_ID: 'google' }, project: 'google' },
+    { env: scoped, ambient: { GOOGLE_PROJECT_ID: 'ambient' }, project: 'scoped' },
+    {
+      config: { apiKey: 'native-key' },
+      env: { ...scoped, GOOGLE_CLOUD_LOCATION: 'europe-west4' },
+      ambient: { GOOGLE_CLOUD_PROJECT: 'ambient', VERTEX_REGION: 'us-central1' },
+      project: 'scoped',
+      location: 'europe-west4',
+      host: 'europe-west4-aiplatform',
+    },
+    {
+      env: { GOOGLE_CLOUD_PROJECT: '', GOOGLE_LOCATION: 'europe-west4' },
+      config: { vertexai: true },
+      ambient: {
+        GOOGLE_CLOUD_PROJECT: 'ambient',
+        GCLOUD_PROJECT: 'sdk-project',
+        GOOGLE_LOCATION: 'us-east1',
       },
-      deduplicated: false,
-    });
-  });
-
-  afterEach(() => {
-    mockProcessEnv({ GOOGLE_API_KEY: undefined });
-    mockProcessEnv({ GEMINI_API_KEY: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-    mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-    mockProcessEnv({ VERTEX_PROJECT_ID: undefined });
-    mockProcessEnv({ VERTEX_REGION: undefined });
-    mockProcessEnv({ GOOGLE_CLOUD_LOCATION: undefined });
-  });
-
-  describe('constructor and id', () => {
-    it('should construct with model name', () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview');
-      expect(provider.id()).toBe('google:video:veo-3.1-generate-preview');
-      expect(provider.toString()).toBe('[Google Video Provider veo-3.1-generate-preview]');
-    });
-
-    it('should support custom provider ID', () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        id: 'my-custom-id',
-      });
-      expect(provider.id()).toBe('my-custom-id');
-    });
-  });
-
-  describe('pricing', () => {
-    it.each([
-      ['veo-3.1-generate-preview', '720p', 4, 1.6],
-      ['veo-3.1-generate-preview', '4k', 8, 4.8],
-      ['veo-3.1-fast-generate-preview', '720p', 4, 0.4],
-      ['veo-3.1-fast-generate-preview', '1080p', 8, 0.96],
-      ['veo-3.1-fast-generate-preview', '4k', 8, 2.4],
-      ['veo-3.1-lite-generate-preview', '720p', 4, 0.2],
-      ['veo-3.1-lite-generate-preview', '1080p', 8, 0.64],
-    ] as const)(
-      'reports the Veo 3.1 video-with-audio cost for %s at %s',
-      async (modelName, resolution, durationSeconds, expectedCost) => {
-        const result = await callVideoProviderWithPromptConfig(
-          'Google AI Studio',
-          { resolution, durationSeconds },
-          {},
-          modelName,
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(result.cost).toBeCloseTo(expectedCost, 10);
+      project: 'sdk-project',
+      location: 'europe-west4',
+      host: 'europe-west4-aiplatform',
+    },
+    // GCLOUD_PROJECT is read by the auth SDK after the provider masks GOOGLE_CLOUD_PROJECT.
+    {
+      config: { vertexai: true },
+      env: { GOOGLE_CLOUD_PROJECT: '', GOOGLE_LOCATION: '' },
+      ambient: {
+        GOOGLE_CLOUD_PROJECT: 'ambient',
+        GCLOUD_PROJECT: 'sdk-project',
+        GOOGLE_LOCATION: 'us-west1',
       },
-    );
-  });
-
-  describe('request model selection', () => {
-    it('uses config.model in the Vertex create endpoint', async () => {
-      mockRequest.mockResolvedValueOnce({ data: { name: 'test-op', done: false } });
-      const provider = new GoogleVideoProvider('veo-3.1-lite-generate-preview', {
-        config: {
-          model: 'veo-3.1-generate-preview',
-          projectId: 'test-project',
-        },
-      });
-
-      await (provider as any).createVertexVideoJob('test prompt', provider.config);
-
-      expect(mockRequest).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('/models/veo-3.1-generate-preview:predictLongRunning'),
-        }),
-      );
-    });
-
-    it('uses config.model in the Google AI Studio create endpoint', async () => {
-      mockFetchWithTimeout.mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ name: 'models/veo-3.1-generate-preview/operations/test-op' }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        ),
-      );
-      const provider = new GoogleVideoProvider('veo-3.1-lite-generate-preview', {
-        config: {
-          apiKey: 'test-api-key',
-          model: 'veo-3.1-generate-preview',
-          vertexai: false,
-        },
-      });
-
-      await (provider as any).createAiStudioVideoJob('test prompt', provider.config);
-
-      expect(mockFetchWithTimeout).toHaveBeenCalledWith(
-        expect.stringContaining('/models/veo-3.1-generate-preview:predictLongRunning'),
-        expect.any(Object),
-        expect.any(Number),
-      );
-    });
-  });
-
-  describe('config-relative media paths', () => {
-    it.each(
-      videoTransports.flatMap((transport) =>
-        (['sourceVideo', 'extendVideoId'] as const).map((field) => ({ transport, field })),
-      ),
-    )('sends raw $field bytes through $transport', async ({ transport, field }) => {
-      const data = Buffer.from('previous Veo video').toString('base64');
-
-      const result = await callVideoProviderWithPromptConfig(transport, { [field]: data }, {});
-
+      project: 'sdk-project',
+    },
+  ] as const)(
+    'submits and polls in $project with config=$config, env=$env, ambient=$ambient',
+    async ({
+      config,
+      env,
+      ambient,
+      project,
+      location = 'us-central1',
+      host = 'us-central1-aiplatform',
+    }) => {
+      mockProcessEnv(ambient);
+      const result = await generate(config ?? {}, undefined, env);
       expect(result.error).toBeUndefined();
-      expect(getLastVideoCreateRequestBody(transport).instances[0].video).toEqual(
-        transport === 'Vertex'
-          ? { bytesBase64Encoded: data, mimeType: 'video/mp4' }
-          : { inlineData: { mimeType: 'video/mp4', data } },
-      );
-      expect(fs.readFileSync).not.toHaveBeenCalled();
-    });
+      const endpoint = `https://${host}.googleapis.com/v1/projects/${project}/locations/${location}/publishers/google/models/${model}`;
+      expect(http.mock.calls.map(([{ url }]) => url)).toEqual([
+        endpoint + ':predictLongRunning',
+        endpoint + ':fetchPredictOperation',
+      ]);
+    },
+  );
 
-    it.each(
-      videoTransports.flatMap((transport) =>
-        (['inherited', 'prompt', 'prompt without basePath'] as const).map((owner) => ({
-          transport,
-          owner,
-        })),
-      ),
-    )(
-      'loads $owner source video relative to its owning config for $transport',
-      async ({ transport, owner }) => {
-        const providerBasePath = path.resolve('/tmp', 'provider-config');
-        const promptBasePath = path.resolve('/tmp', 'prompt-config');
-        const fileRef = 'file://assets/operations/previous-video.mp4';
-        const expectedPath = path.resolve(
-          owner === 'prompt' ? promptBasePath : providerBasePath,
-          'assets/operations/previous-video.mp4',
-        );
-        const videoBytes = Buffer.from('previous Veo file');
-        vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-        vi.mocked(fs.readFileSync).mockReturnValue(videoBytes);
+  const credentials = () => JSON.stringify(serviceAccount('owner'));
+  const invalidCredentials = JSON.stringify({ client_email: 'missing-key@fixture.invalid' });
 
-        const result = await callVideoProviderWithPromptConfig(
-          transport,
-          { basePath: providerBasePath, sourceVideo: fileRef },
-          owner === 'inherited'
-            ? { basePath: promptBasePath }
-            : {
-                ...(owner === 'prompt' ? { basePath: promptBasePath } : {}),
-                extendVideoId: fileRef,
-              },
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(fs.readFileSync).toHaveBeenCalledWith(expectedPath);
-        expect(getLastVideoCreateRequestBody(transport).instances[0].video).toEqual(
-          transport === 'Vertex'
-            ? { bytesBase64Encoded: videoBytes.toString('base64'), mimeType: 'video/mp4' }
-            : { inlineData: { mimeType: 'video/mp4', data: videoBytes.toString('base64') } },
-        );
-      },
-    );
-
-    it('reports a missing source video before sending a Google AI Studio request', async () => {
-      const basePath = path.resolve('/tmp', 'provider-config');
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      const result = await callVideoProviderWithPromptConfig(
-        'Google AI Studio',
-        { basePath, sourceVideo: 'file://missing.mp4' },
-        {},
-      );
-
-      expect(result.error).toContain(
-        `Video file not found: ${path.resolve(basePath, 'missing.mp4')}`,
-      );
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      'models/veo-3.1-generate-preview/operations/previous-op',
-      'https://storage.example.com/previous-video.mp4',
-      'gs://test-bucket/previous-video.mp4',
-    ])('rejects unsupported source video URI %s on Google AI Studio', async (sourceVideo) => {
-      const result = await callVideoProviderWithPromptConfig(
-        'Google AI Studio',
-        { sourceVideo },
-        {},
-      );
-
-      expect(result.error).toContain('Google AI Studio Veo');
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-    });
-
-    it('resolves image files relative to the config directory', () => {
-      const fileRef = 'file://assets/start-frame.png';
-      const basePath = path.resolve('/tmp', 'google-video');
-      const expectedPath = path.resolve(basePath, fileRef.slice('file://'.length));
-      vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('media-data'));
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: { basePath },
-      });
-
-      expect((provider as any).loadImageData(fileRef)).toEqual({
-        data: Buffer.from('media-data').toString('base64'),
-      });
-      expect(fs.existsSync).toHaveBeenCalledWith(expectedPath);
-    });
-
-    it('uses the request basePath when the Vertex request loads image media', () => {
-      const fileRef = 'file://assets/start-frame.png';
-      const providerBasePath = path.resolve('/tmp', 'provider-config');
-      const requestBasePath = path.resolve('/tmp', 'prompt-config');
-      const expectedPath = path.resolve(requestBasePath, fileRef.slice('file://'.length));
-      vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('request-media'));
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: { basePath: providerBasePath },
-      });
-
-      const result = (provider as any).buildVertexRequestBody('test prompt', {
-        ...provider.config,
-        basePath: requestBasePath,
-        image: fileRef,
-      });
-
-      expect(result.error).toBeUndefined();
-      expect(fs.existsSync).toHaveBeenCalledWith(expectedPath);
-    });
-
-    it.each(videoTransports)(
-      'keeps an inherited provider image relative to the provider basePath for %s',
-      async (transport) => {
-        const fileRef = 'file://assets/provider-image.png';
-        const providerBasePath = path.resolve('/tmp', 'provider-config');
-        const promptBasePath = path.resolve('/tmp', 'prompt-config');
-        const expectedPath = path.resolve(providerBasePath, fileRef.slice('file://'.length));
-        vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-        vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('provider-image'));
-
-        const result = await callVideoProviderWithPromptConfig(
-          transport,
-          { basePath: providerBasePath, image: fileRef },
-          { basePath: promptBasePath },
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(fs.existsSync).toHaveBeenCalledWith(expectedPath);
-      },
-    );
-
-    it.each(videoTransports)(
-      'lets a prompt lastImage alias override provider lastFrame using the prompt basePath for %s',
-      async (transport) => {
-        const providerLastFrame = 'file://assets/provider-last.png';
-        const promptLastImage = 'file://assets/prompt-last.png';
-        const providerBasePath = path.resolve('/tmp', 'provider-config');
-        const promptBasePath = path.resolve('/tmp', 'prompt-config');
-        const expectedPath = path.resolve(promptBasePath, promptLastImage.slice('file://'.length));
-        vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-        vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('prompt-last-image'));
-
-        const result = await callVideoProviderWithPromptConfig(
-          transport,
-          {
-            basePath: providerBasePath,
-            image: 'base64-first-frame',
-            lastFrame: providerLastFrame,
-          },
-          { basePath: promptBasePath, lastImage: promptLastImage },
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(fs.existsSync).toHaveBeenCalledWith(expectedPath);
-      },
-    );
-
-    it.each(videoTransports)(
-      'resolves inherited and overridden referenceImages against their owner basePath for %s',
-      async (transport) => {
-        const providerReference = 'file://assets/provider-reference.png';
-        const promptReference = 'file://assets/prompt-reference.png';
-        const providerBasePath = path.resolve('/tmp', 'provider-config');
-        const promptBasePath = path.resolve('/tmp', 'prompt-config');
-        const providerReferencePath = path.resolve(
-          providerBasePath,
-          providerReference.slice('file://'.length),
-        );
-        const promptReferencePath = path.resolve(
-          promptBasePath,
-          promptReference.slice('file://'.length),
-        );
-        const expectedPaths = new Set([providerReferencePath, promptReferencePath]);
-        vi.mocked(fs.existsSync).mockImplementation((candidate) =>
-          expectedPaths.has(candidate.toString()),
-        );
-        vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('reference-image'));
-
-        const inheritedResult = await callVideoProviderWithPromptConfig(
-          transport,
-          { basePath: providerBasePath, referenceImages: [providerReference] },
-          { basePath: promptBasePath },
-        );
-        const overriddenResult = await callVideoProviderWithPromptConfig(
-          transport,
-          { basePath: providerBasePath, referenceImages: [providerReference] },
-          { basePath: promptBasePath, referenceImages: [promptReference] },
-        );
-
-        expect(inheritedResult.error).toBeUndefined();
-        expect(overriddenResult.error).toBeUndefined();
-        expect(fs.existsSync).toHaveBeenCalledWith(providerReferencePath);
-        expect(fs.existsSync).toHaveBeenCalledWith(promptReferencePath);
-      },
-    );
-
-    it.each(
-      videoTransports.flatMap((transport) =>
-        (['image', 'lastFrame', 'lastImage', 'referenceImages'] as const).map(
-          (field) => [field, transport] as const,
-        ),
-      ),
-    )(
-      'falls back to the provider basePath for prompt-owned %s media on %s',
-      async (field, transport) => {
-        const fileRef = `file://assets/prompt-${field}.png`;
-        const providerBasePath = path.resolve('/tmp', 'provider-config');
-        const expectedPath = path.resolve(providerBasePath, fileRef.slice('file://'.length));
-        vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedPath);
-        vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('prompt-media'));
-
-        const providerConfig: GoogleVideoOptions = { basePath: providerBasePath };
-        const promptConfig: GoogleVideoOptions = {};
-        if (field === 'referenceImages') {
-          promptConfig.referenceImages = [fileRef];
-        } else {
-          promptConfig[field] = fileRef;
-        }
-        if (field === 'lastFrame' || field === 'lastImage') {
-          providerConfig.image = 'base64-first-frame';
-        }
-
-        const result = await callVideoProviderWithPromptConfig(
-          transport,
-          providerConfig,
-          promptConfig,
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(fs.existsSync).toHaveBeenCalledWith(expectedPath);
-      },
-    );
-
-    it.each(videoTransports)(
-      'treats prompt sourceVideo and extendVideoId as one owned alias pair on %s',
-      async (transport) => {
-        const uriPrefix =
-          transport === 'Vertex'
-            ? 'gs://test-bucket'
-            : 'https://generativelanguage.googleapis.com/v1beta/files';
-        const aliasDirections = [
-          ['sourceVideo', 'extendVideoId'],
-          ['extendVideoId', 'sourceVideo'],
-        ] as const;
-
-        for (const [providerField, promptField] of aliasDirections) {
-          const providerUri = `${uriPrefix}/provider-${providerField}`;
-          const promptUri = `${uriPrefix}/prompt-${promptField}`;
-          const result = await callVideoProviderWithPromptConfig(
-            transport,
-            { [providerField]: providerUri },
-            { [promptField]: promptUri },
-          );
-
-          expect(result.error).toBeUndefined();
-          expect(getLastVideoCreateRequestBody(transport).instances[0].video).toEqual(
-            transport === 'Vertex'
-              ? { gcsUri: promptUri, mimeType: 'video/mp4' }
-              : { uri: promptUri },
-          );
-        }
-      },
-    );
-
-    it('places Vertex generation controls in the top-level parameters object', () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001');
-
-      const result = (provider as any).buildVertexRequestBody('test prompt', {
-        aspectRatio: '9:16',
-        resolution: '720p',
-        durationSeconds: 4,
-        negativePrompt: 'blur, noise',
-        personGeneration: 'dont_allow',
-        seed: 12345,
-      });
-
-      expect(result).toEqual({
-        body: {
-          instances: [{ prompt: 'test prompt' }],
-          parameters: {
-            aspectRatio: '9:16',
-            resolution: '720p',
-            durationSeconds: 4,
-            negativePrompt: 'blur, noise',
-            personGeneration: 'dont_allow',
-            seed: 12345,
-          },
-        },
-      });
-    });
-
-    it.each(videoTransports)(
-      'forwards an output storage URI only for %s generation',
-      async (transport) => {
-        const storageUri = 'gs://test-output-bucket/veo-results/';
-        const result = await callVideoProviderWithPromptConfig(
-          transport,
-          { storageUri },
-          { storageUri: 'gs://prompt-output-bucket/ignored/' },
-        );
-
-        expect(result.error).toBeUndefined();
-        expect(getLastVideoCreateRequestBody(transport).parameters?.storageUri).toBe(
-          transport === 'Vertex' ? storageUri : undefined,
-        );
-      },
-    );
-  });
-
-  describe('validateAspectRatio', () => {
-    it('should accept 16:9', () => {
-      expect(validateAspectRatio('16:9')).toEqual({ valid: true });
-    });
-
-    it('should accept 9:16', () => {
-      expect(validateAspectRatio('9:16')).toEqual({ valid: true });
-    });
-
-    it('should reject invalid ratio', () => {
-      const result = validateAspectRatio('4:3');
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Invalid aspect ratio');
-    });
-  });
-
-  describe('validateDuration', () => {
-    it('should accept 4, 6, 8 for Veo 3.1', () => {
-      expect(validateDuration('veo-3.1-generate-preview', 4)).toEqual({ valid: true });
-      expect(validateDuration('veo-3.1-generate-preview', 6)).toEqual({ valid: true });
-      expect(validateDuration('veo-3.1-generate-preview', 8)).toEqual({ valid: true });
-    });
-
-    it('should accept 4, 6, 8 for Veo 3', () => {
-      expect(validateDuration('veo-3.0-generate-001', 4)).toEqual({ valid: true });
-      expect(validateDuration('veo-3.0-generate-001', 6)).toEqual({ valid: true });
-      expect(validateDuration('veo-3.0-generate-001', 8)).toEqual({ valid: true });
-    });
-
-    it('should accept 5, 6, 8 for Veo 2', () => {
-      expect(validateDuration('veo-2.0-generate-001', 5)).toEqual({ valid: true });
-      expect(validateDuration('veo-2.0-generate-001', 6)).toEqual({ valid: true });
-      expect(validateDuration('veo-2.0-generate-001', 8)).toEqual({ valid: true });
-    });
-
-    it('should reject 5 for Veo 3', () => {
-      const result = validateDuration('veo-3.1-generate-preview', 5);
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Invalid duration');
-    });
-
-    it('should reject 4 for Veo 2', () => {
-      const result = validateDuration('veo-2.0-generate-001', 4);
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Invalid duration');
-    });
-
-    it.each(durationConstrainedConfigs)(
-      'should require 8 seconds for Veo requests using %s',
-      (_feature, config) => {
-        const result = validateDuration('veo-3.1-generate-preview', 6, config);
-        expect(result.valid).toBe(false);
-        expect(result.message).toContain('requires durationSeconds: 8');
-        expect(validateDuration('veo-3.1-generate-preview', 8, config)).toEqual({
-          valid: true,
-        });
-      },
-    );
-
-    it.each([
-      ['reference images', { referenceImages: ['file://reference.png'] }],
-      ['video extension', { sourceVideo: 'file://source.mp4' }],
-    ])('should reject %s for Veo 3.1 Lite', (_feature, config) => {
-      const result = validateDuration('veo-3.1-lite-generate-preview', 8, config);
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Veo 3.1 Lite');
-    });
-
-    it('should allow shorter high-resolution videos on Vertex Veo 3.1', () => {
-      for (const duration of [4, 6] as const) {
-        expect(
-          validateDuration('veo-3.1-generate-001', duration, {
-            resolution: '1080p',
-            vertexai: true,
-          }),
-        ).toEqual({ valid: true });
-      }
-    });
-
-    it('should allow video extension on Preview Vertex Veo 3.1 Lite', () => {
-      expect(
-        validateDuration('veo-3.1-lite-generate-001', 8, {
-          sourceVideo: 'gs://test-bucket/previous-video.mp4',
-          vertexai: true,
-        }),
-      ).toEqual({ valid: true });
-    });
-  });
-
-  describe('validateResolution', () => {
-    it('should accept 720p and 1080p for Veo 3.1 16:9', () => {
-      expect(validateResolution('veo-3.1-generate-preview', '16:9', '720p')).toEqual({
-        valid: true,
-      });
-      expect(validateResolution('veo-3.1-generate-preview', '16:9', '1080p')).toEqual({
-        valid: true,
-      });
-    });
-
-    it('should reject 1080p for Veo 3 with 9:16 aspect ratio', () => {
-      const result = validateResolution('veo-3.0-generate-001', '9:16', '1080p');
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Veo 3 only supports 1080p for 16:9');
-    });
-
-    it.each(['1080p', '4k'])('should reject %s for Veo 2', (resolution) => {
-      const result = validateResolution('veo-2.0-generate-001', '16:9', resolution);
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Veo 2 only supports 720p');
-    });
-
-    it('should reject 4k for Veo 3.1 Lite', () => {
-      const result = validateResolution('veo-3.1-lite-generate-preview', '16:9', '4k');
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('does not support 4k');
-    });
-
-    it('should reject 4k for stable Veo 3.1 Fast', () => {
-      const result = validateResolution('veo-3.1-fast-generate-001', '16:9', '4k');
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('does not support 4k');
-    });
-
-    it.each([
-      ['extendVideoId', { extendVideoId: 'projects/test/operations/123' }],
-      ['sourceVideo', { sourceVideo: 'file://source.mp4' }],
-    ])('should require 720p for video extension using %s', (_feature, config) => {
-      const result = validateResolution('veo-3.1-generate-preview', '16:9', '1080p', config);
-      expect(result.valid).toBe(false);
-      expect(result.message).toContain('Video extension requires 720p');
-    });
-
-    it.each(['1080p', '4k'] as const)(
-      'should allow %s video extension on supported Vertex Veo 3.1 models',
-      (resolution) => {
-        expect(
-          validateResolution('veo-3.1-generate-001', '16:9', resolution, {
-            extendVideoId: 'projects/test/operations/123',
-            vertexai: true,
-          }),
-        ).toEqual({ valid: true });
-      },
-    );
-  });
-
-  describe('generateVideoCacheKey', () => {
-    it('should generate deterministic key', () => {
-      const key1 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      const key2 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      expect(key1).toBe(key2);
-    });
-
-    it('should generate different keys for different prompts', () => {
-      const key1 = generateVideoCacheKey('prompt1', 'veo-3.1', '16:9', '720p', 8);
-      const key2 = generateVideoCacheKey('prompt2', 'veo-3.1', '16:9', '720p', 8);
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should generate different keys for different models', () => {
-      const key1 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      const key2 = generateVideoCacheKey('prompt', 'veo-2', '16:9', '720p', 8);
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should generate different keys for different durations', () => {
-      const key1 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 4);
-      const key2 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should include image data in cache key', () => {
-      const key1 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8, 'imageBase64');
-      const key2 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should include negative prompt in cache key', () => {
-      const key1 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8, undefined, 'blur');
-      const key2 = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should return UUID-like format', () => {
-      const key = generateVideoCacheKey('prompt', 'veo-3.1', '16:9', '720p', 8);
-      expect(key).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
-    });
-  });
-
-  describe('callApi', () => {
-    it('keeps provider Vertex settings for creation, polling, and download', async () => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      const videoUri = 'https://storage.googleapis.com/base-project/video.mp4';
-      const promptConfig = {
-        vertexai: false,
-        projectId: 'prompt-project',
-        region: 'europe-west4',
-        credentials: '/prompt-credentials.json',
-      };
-      mockResolveProjectId.mockImplementation((config) => config.projectId);
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: 'prompt-operation' } })
-        .mockResolvedValueOnce({
-          data: {
-            name: 'prompt-operation',
-            done: true,
-            response: {
-              generateVideoResponse: { generatedSamples: [{ video: { uri: videoUri } }] },
-            },
-          },
-        })
-        .mockResolvedValueOnce({ data: Buffer.from('video') });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-        config: {
-          vertexai: true,
-          projectId: 'base-project',
-          region: 'us-central1',
-          credentials: '/base-credentials.json',
-        },
-      });
-
-      expect(checkProviderApiKeys([provider]).size).toBe(0);
-      const result = await provider.callApi('A landscape', {
-        prompt: {
-          raw: 'A landscape',
-          label: 'landscape',
-          config: promptConfig,
-        },
-        vars: {},
-      });
-
-      expect(result.error).toBeUndefined();
-      const endpoint =
-        'https://us-central1-aiplatform.googleapis.com/v1/projects/base-project/locations/us-central1/publishers/google/models/veo-3.1-generate-001';
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${endpoint}:predictLongRunning`, method: 'POST' }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${endpoint}:fetchPredictOperation`, method: 'POST' }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        3,
-        expect.objectContaining({ url: videoUri, method: 'GET' }),
-      );
-      expect(mockGetGoogleClient).toHaveBeenCalledTimes(3);
-      for (const [config] of mockGetGoogleClient.mock.calls) {
-        expect(config).toEqual({ credentials: '/base-credentials.json' });
-      }
-      expect(provider.config).toEqual({
-        vertexai: true,
-        projectId: 'base-project',
+  it('authenticates create, poll and download as the provider while the prompt selects the model', async () => {
+    const uri = 'https://storage.googleapis.com/provider/video.mp4';
+    reply(pending);
+    reply(generatedSample(uri));
+    http.mockResolvedValueOnce(new Response(bytes));
+    const config = {
+      ...vertex,
+      credentials: credentials(),
+      region: 'europe-west1',
+      storageUri: 'gs://provider/',
+    };
+    const provider = new GoogleVideoProvider(model, { config });
+    const result = await provider.callApi(
+      'Draw',
+      context({
+        ...native,
+        projectId: 'other',
         region: 'us-central1',
-        credentials: '/base-credentials.json',
-      });
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-    });
-
-    it('returns provider credential failures without falling back to prompt credentials', async () => {
-      mockGetGoogleClient.mockRejectedValueOnce(new Error('Invalid provider credentials'));
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-        config: { vertexai: true, credentials: '/base-credentials.json' },
-      });
-      const result = await provider.callApi('A landscape', {
-        prompt: {
-          raw: 'A landscape',
-          label: 'landscape',
-          config: { credentials: '/prompt-credentials.json' },
-        },
-        vars: {},
-      });
-
-      expect(result.error).toBe('Failed to create video job: Invalid provider credentials');
-      expect(mockGetGoogleClient).toHaveBeenCalledExactlyOnceWith({
-        credentials: '/base-credentials.json',
-      });
-      expect(mockRequest).not.toHaveBeenCalled();
-    });
-
-    it.each([true, false, undefined])(
-      'allows deferred authentication checks for vertexai=%s',
-      (vertexai) => {
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: { vertexai },
-        });
-        expect(checkProviderApiKeys([provider]).size).toBe(0);
-        expect(mockGetGoogleClient).not.toHaveBeenCalled();
-      },
+        credentials: JSON.stringify(serviceAccount('prompt')),
+        storageUri: 'gs://other/',
+        model: 'veo-3.1-fast-generate-001',
+      }),
     );
+    expect(result.error).toBeUndefined();
+    const endpoint =
+      'https://europe-west1-aiplatform.googleapis.com/v1/projects/project/locations/europe-west1/publishers/google/models/veo-3.1-fast-generate-001';
+    expect(http.mock.calls.map(([{ method, url }]) => [method, url])).toEqual([
+      ['POST', `${endpoint}:predictLongRunning`],
+      ['POST', `${endpoint}:fetchPredictOperation`],
+      ['GET', uri],
+    ]);
+    expect((await body()).parameters.storageUri).toBe('gs://provider/');
+    for (const [call] of http.mock.calls) {
+      expect(call.headers.get('authorization')).toBe('Bearer owner@fixture.invalid');
+      expect(call.headers.has('x-goog-api-key')).toBe(false);
+    }
+    await expectOwnedVideo(result, 'video/mp4');
+    expect((await provider.callApi('Again')).error).toBeUndefined();
+    expect(request(3).url).toBe(
+      endpoint.replace('veo-3.1-fast-generate-001', model) + ':predictLongRunning',
+    );
+    expect((await body(3)).parameters.storageUri).toBe('gs://provider/');
+  });
 
-    it('should return error when Google AI Studio API key is missing', async () => {
-      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockResolveProjectId.mockRejectedValue(new Error('No project ID found'));
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview');
+  it('fails with invalid provider credentials even when prompt credentials work', async () => {
+    const result = await generate(
+      { ...vertex, credentials: invalidCredentials },
+      { credentials: credentials() },
+    );
+    expect(result.error).toMatch(/Failed to create video job.*private_key/);
+    expect(http).not.toHaveBeenCalled();
+  });
 
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Google AI Studio');
-      expect(result.error).toContain('GOOGLE_API_KEY');
-    });
-
-    it('should not fall back to Vertex when Google AI Studio is explicitly selected', async () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
+  it.each([
+    { apiKey: 'provider-key', optOut: undefined },
+    { apiKey: undefined, optOut: 'provider' },
+    { apiKey: undefined, optOut: 'prompt' },
+    { apiKey: 'provider-key', optOut: 'provider' },
+  ])(
+    'uses provider key on all native requests with key=$apiKey and opt-out=$optOut',
+    async ({ apiKey, optOut }) => {
+      const clean = `${studio}/files/output?alt=media`;
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.signature';
+      const uri = `${clean}&session=opaque&download=${jwt}`;
+      reply(pending);
+      reply(generatedSample(uri));
+      http.mockResolvedValueOnce(new Response(bytes));
+      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'ambient' });
+      const result = await generate(
+        {
           vertexai: false,
-          sourceVideo: 'file://source.mp4',
-          durationSeconds: 8,
+          apiKey,
+          apiKeyRequired: optOut !== 'provider',
+          model: 'veo-3.1-fast-generate-preview',
         },
-      });
+        {
+          ...vertex,
+          apiKey: 'wrong-key',
+          ...(optOut === 'prompt' ? { apiKeyRequired: false } : {}),
+        },
+        scoped,
+      );
+      expect(result.metadata).toMatchObject({ sourceVideoUri: clean, videoUri: clean });
+      expect(result.video?.model).toBe('veo-3.1-fast-generate-preview');
+      await expectOwnedVideo(result, 'video/mp4');
+      const calls = http.mock.calls.map(([{ method, url, headers }]) => [
+        method,
+        url,
+        headers.get('x-goog-api-key'),
+      ]);
+      expect(calls).toEqual([
+        [
+          'POST',
+          `${studio}/models/veo-3.1-fast-generate-preview:predictLongRunning`,
+          apiKey ?? null,
+        ],
+        ['GET', `${studio}/${operationName}`, apiKey ?? null],
+        ['GET', uri, apiKey ?? null],
+      ]);
+      expect(request().headers['content-type']).toBe('application/json');
+    },
+  );
+});
 
-      const result = await provider.callApi('Test prompt');
+describe.each([
+  {
+    transport: 'Vertex',
+    config: { ...vertex, model: 'veo-3.1-generate-001' },
+    uri: 'gs://bucket/operations/opaque-source',
+  },
+  { transport: 'AI Studio', config: native, uri: `${studio}/files/video` },
+] as const)('$transport media requests', ({ config, uri }) => {
+  const image = (bytesBase64Encoded: string) => ({ bytesBase64Encoded, mimeType: 'image/png' });
 
-      expect(result.error).toContain('Google AI Studio');
-      expect(result.error).toContain('GOOGLE_API_KEY');
-      expect(mockResolveProjectId).not.toHaveBeenCalled();
-      expect(mockRequest).not.toHaveBeenCalled();
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
+  it('sends JPEG first, last and reference images with the content-derived MIME type', async () => {
+    const data = Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64');
+    const result = await generate({
+      ...config,
+      image: data,
+      lastFrame: data,
+      referenceImages: [data],
     });
-
-    it('should return error when Vertex project ID is missing and ADC fails', async () => {
-      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockResolveProjectId.mockRejectedValue(new Error('No project ID found'));
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          vertexai: true,
+    expect(result.error).toBeUndefined();
+    const image = { bytesBase64Encoded: data, mimeType: 'image/jpeg' };
+    expect(await body()).toEqual({
+      instances: [
+        {
+          prompt: 'Draw',
+          image,
+          lastFrame: image,
+          referenceImages: [{ image, referenceType: 'asset' }],
         },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Vertex AI');
-      expect(result.error).toContain('GOOGLE_CLOUD_PROJECT');
+      ],
+      parameters: { aspectRatio: '16:9', resolution: '720p', durationSeconds: 8 },
     });
+  });
 
-    it('should resolve project ID from ADC when not explicitly set', async () => {
-      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      // ADC can resolve the project ID
-      mockResolveProjectId.mockResolvedValue('adc-resolved-project');
-
-      const operationName =
-        'projects/adc-resolved-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: { name: operationName, done: false },
-      });
-      // Mock polling - done with video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: base64Video }] },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview');
-      expect(checkProviderApiKeys([provider]).size).toBe(0);
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(mockResolveProjectId).toHaveBeenCalled();
-    });
-
-    it('uses a provider-scoped GOOGLE_CLOUD_LOCATION for Vertex create and poll requests', async () => {
-      const operationName =
-        'projects/test-project/locations/europe-west1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          vertexai: true,
-          projectId: 'test-project',
-          pollIntervalMs: 1,
-          maxPollTimeMs: 1_000,
-        },
-        env: { GOOGLE_CLOUD_LOCATION: 'europe-west1' },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      const baseUrl =
-        'https://europe-west1-aiplatform.googleapis.com/v1/projects/test-project/locations/europe-west1/publishers/google/models/veo-3.1-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockRequest).toHaveBeenCalledTimes(2);
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('uses provider VERTEX_REGION over process GOOGLE_CLOUD_LOCATION for create and poll', async () => {
-      mockProcessEnv({ GOOGLE_CLOUD_LOCATION: 'europe-west1' });
-      const operationName =
-        'projects/test-project/locations/asia-south1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          vertexai: true,
-          projectId: 'test-project',
-          pollIntervalMs: 1,
-          maxPollTimeMs: 1_000,
-        },
-        env: { VERTEX_REGION: 'asia-south1' },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      const baseUrl =
-        'https://asia-south1-aiplatform.googleapis.com/v1/projects/test-project/locations/asia-south1/publishers/google/models/veo-3.1-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('keeps provider Vertex authentication while using the prompt model for create and poll', async () => {
-      mockResolveProjectId.mockImplementation(async (config: GoogleVideoOptions) =>
-        Promise.resolve(config.projectId || 'adc-project'),
-      );
-      const operationName =
-        'projects/provider-project/locations/provider-region/publishers/google/models/veo-3.1-fast-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          vertexai: true,
-          projectId: 'provider-project',
-          region: 'provider-region',
-          credentials: 'provider-credentials',
-          apiKey: 'provider-key',
-          pollIntervalMs: 1,
-          maxPollTimeMs: 1_000,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt', {
-        prompt: {
-          config: {
-            vertexai: true,
-            projectId: 'prompt-project',
-            region: 'prompt-region',
-            credentials: 'prompt-credentials',
-            apiKey: 'prompt-key',
-            model: 'veo-3.1-fast-generate-preview',
-          },
-        },
-      } as CallApiContextParams);
-
-      const baseUrl =
-        'https://provider-region-aiplatform.googleapis.com/v1/projects/provider-project/locations/provider-region/publishers/google/models/veo-3.1-fast-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockLoadCredentials).toHaveBeenCalledWith('provider-credentials');
-      expect(mockLoadCredentials).not.toHaveBeenCalledWith('prompt-credentials');
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      expect(mockRequest).toHaveBeenCalledTimes(2);
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('uses a provider-scoped project over conflicting process project aliases', async () => {
-      mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'process-cloud-project' });
-      mockProcessEnv({ GOOGLE_PROJECT_ID: 'process-google-project' });
-      mockResolveProjectId.mockImplementation(async (config: any, env?: any) =>
-        Promise.resolve(
-          config?.projectId ||
-            env?.VERTEX_PROJECT_ID ||
-            env?.GOOGLE_PROJECT_ID ||
-            env?.GOOGLE_CLOUD_PROJECT ||
-            process.env.VERTEX_PROJECT_ID ||
-            process.env.GOOGLE_PROJECT_ID ||
-            process.env.GOOGLE_CLOUD_PROJECT,
-        ),
-      );
-      const operationName =
-        'projects/provider-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: { vertexai: true, pollIntervalMs: 1, maxPollTimeMs: 1_000 },
-        env: { GOOGLE_CLOUD_PROJECT: 'provider-project' },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      const baseUrl =
-        'https://us-central1-aiplatform.googleapis.com/v1/projects/provider-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('uses provider VERTEX_PROJECT_ID over a conflicting provider GOOGLE_CLOUD_PROJECT', async () => {
-      mockResolveProjectId.mockImplementation(async (config: any, env?: any) =>
-        Promise.resolve(
-          config?.projectId ||
-            env?.VERTEX_PROJECT_ID ||
-            env?.GOOGLE_PROJECT_ID ||
-            env?.GOOGLE_CLOUD_PROJECT ||
-            process.env.VERTEX_PROJECT_ID ||
-            process.env.GOOGLE_PROJECT_ID ||
-            process.env.GOOGLE_CLOUD_PROJECT,
-        ),
-      );
-      const operationName =
-        'projects/provider-vertex-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: { vertexai: true, pollIntervalMs: 1, maxPollTimeMs: 1_000 },
-        env: {
-          VERTEX_PROJECT_ID: 'provider-vertex-project',
-          GOOGLE_CLOUD_PROJECT: 'provider-cloud-project',
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      const baseUrl =
-        'https://us-central1-aiplatform.googleapis.com/v1/projects/provider-vertex-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockResolveProjectId).toHaveBeenCalledWith(
-        expect.objectContaining({ vertexai: true }),
-        expect.objectContaining({
-          VERTEX_PROJECT_ID: 'provider-vertex-project',
-          GOOGLE_CLOUD_PROJECT: 'provider-cloud-project',
-        }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('uses the global Vertex host for create and poll requests', async () => {
-      const operationName =
-        'projects/test-project/locations/global/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest
-        .mockResolvedValueOnce({ data: { name: operationName, done: false } })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          vertexai: true,
-          projectId: 'test-project',
-          region: 'global',
-          pollIntervalMs: 1,
-          maxPollTimeMs: 1_000,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      const baseUrl =
-        'https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/veo-3.1-generate-preview';
-      expect(result.error).toBeUndefined();
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ url: `${baseUrl}:predictLongRunning` }),
-      );
-      expect(mockRequest).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ url: `${baseUrl}:fetchPredictOperation` }),
-      );
-    });
-
-    it('should return error when prompt is empty', async () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview');
-
-      const result = await provider.callApi('');
-
-      expect(result.error).toBe('Prompt is required for video generation');
-    });
-
-    it('should return error for invalid aspect ratio', async () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          aspectRatio: '4:3' as any,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Invalid aspect ratio');
-    });
-
-    it('should return error for invalid duration', async () => {
-      const provider = new GoogleVideoProvider('veo-2.0-generate-001', {
-        config: {
-          durationSeconds: 4,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Invalid duration');
-    });
-
-    describe('resolution before duration diagnostics', () => {
-      it.each(['1080p', '4k'] as const)(
-        'reports the unsupported %s resolution for a 6-second native Veo 2 request',
-        async (resolution) => {
-          const provider = new GoogleVideoProvider('veo-2-generate-001', {
-            config: {
-              apiKey: 'test-api-key',
-              vertexai: false,
-              resolution,
-              durationSeconds: 6,
-            },
-          });
-
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toBe('Veo 2 only supports 720p resolution.');
-          expect(mockRequest).not.toHaveBeenCalled();
-          expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-        },
-      );
-
-      it.each([
-        ['Google AI Studio', 'veo-2-generate-001', '720p', 6],
-        ['Google AI Studio', 'veo-3.1-generate-preview', '1080p', 8],
-        ['Google AI Studio', 'veo-3.1-generate-preview', '4k', 8],
-        ['Vertex', 'veo-3.1-generate-001', '1080p', 6],
-        ['Vertex', 'veo-3.1-generate-001', '4k', 6],
-      ] as const)(
-        'preserves %s %s at %s for %i seconds',
-        async (transport, model, resolution, durationSeconds) => {
-          const result = await callVideoProviderWithPromptConfig(
-            transport,
-            { resolution, durationSeconds },
-            {},
-            model,
-          );
-
-          expect(result.error).toBeUndefined();
-          expect(result.video?.blobRef?.uri).toBe('promptfoo://blob/abc123def456');
-          expect(getLastVideoCreateRequestBody(transport)).toMatchObject({
-            instances: [{ prompt: 'test prompt' }],
-            parameters: { resolution, durationSeconds },
-          });
-          expect(transport === 'Vertex' ? mockRequest : mockFetchWithTimeout).toHaveBeenCalledTimes(
-            2,
-          );
-          expect(
-            transport === 'Vertex' ? mockFetchWithTimeout : mockRequest,
-          ).not.toHaveBeenCalled();
-        },
-      );
-
-      it.each(['1080p', '4k'] as const)(
-        'still rejects a 6-second native Veo 3.1 request at supported %s resolution',
-        async (resolution) => {
-          const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-            config: {
-              apiKey: 'test-api-key',
-              vertexai: false,
-              resolution,
-              durationSeconds: 6,
-            },
-          });
-
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toBe(
-            'This configuration requires durationSeconds: 8 when using video extension, ' +
-              'reference images, or 1080p/4k resolution (received 6).',
-          );
-          expect(mockRequest).not.toHaveBeenCalled();
-          expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-        },
-      );
-    });
-
-    it.each(
-      durationConstrainedConfigs.filter(
-        ([, config]) => !('sourceVideo' in config || 'extendVideoId' in config),
-      ),
-    )(
-      'should reject a 6-second Veo request using %s before network I/O',
-      async (_feature, config) => {
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: {
-            ...config,
-            apiKey: 'test-api-key',
-            durationSeconds: 6,
-            vertexai: false,
-          },
-        });
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('requires durationSeconds: 8');
-        expect(mockRequest).not.toHaveBeenCalled();
-        expect(mockFetchWithTimeout).not.toHaveBeenCalled();
+  it('sends inline frames with the duration alias and generation controls', async () => {
+    const result = await generate(
+      {
+        ...config,
+        duration: 4,
+        image: 'YQ==',
+        lastFrame: 'Yg==',
+        aspectRatio: '9:16',
+        seed: 0,
+        negativePrompt: 'blur',
+        personGeneration: 'dont_allow',
+        storageUri: 'gs://provider/',
       },
+      { storageUri: 'gs://prompt/' },
     );
-
-    it('should reject non-720p video extension before network I/O', async () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          apiKey: 'test-api-key',
-          durationSeconds: 8,
-          extendVideoId: 'projects/test/operations/123',
-          resolution: '1080p',
-          vertexai: false,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Video extension requires 720p');
-      expect(mockRequest).not.toHaveBeenCalled();
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-    });
-
-    it('should create video job, poll for completion, and store to blob storage', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      // Base64 encoded MP4 header (simplified for test)
-      const base64Video = Buffer.from('fake mp4 video data').toString('base64');
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - not done yet
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-          metadata: { progress: 50 },
-        },
-      });
-
-      // Mock polling - done with base64 video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            '@type': 'type.googleapis.com/cloud.ai.large_models.vision.GenerateVideoResponse',
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-          maxPollTimeMs: 5000,
-        },
-      });
-
-      const result = await provider.callApi('A cat playing piano', {
-        evaluationId: 'eval-google-video',
-        promptIdx: 4,
-        testIdx: 3,
-      } as unknown as CallApiContextParams);
-
-      expect(result.error).toBeUndefined();
-      expect(result.cached).toBe(false);
-      expect(result.output).toContain('[Video:');
-      expect(result.output).toContain('promptfoo://blob/');
-      expect(result.video).toBeDefined();
-      expect(result.video?.format).toBe('mp4');
-      expect(result.video?.model).toBe('veo-3.1-generate-preview');
-      expect(result.video?.blobRef).toBeDefined();
-      expect(result.video?.blobRef?.uri).toContain('promptfoo://blob/');
-      expect(result.metadata?.videoUri).toBeUndefined();
-      expect(result.video?.url).toBe(result.video?.blobRef?.uri); // url matches blobRef.uri
-      // 3 requests: job creation, 2 polls (one in progress, one done)
-      expect(mockRequest).toHaveBeenCalledTimes(3);
-      // Blob storage called once
-      expect(mockStoreBlob).toHaveBeenCalledTimes(1);
-      expect(mockStoreBlob).toHaveBeenCalledWith(
-        expect.any(Buffer),
-        'video/mp4',
-        expect.objectContaining({
-          evalId: 'eval-google-video',
-          kind: 'video',
-          promptIdx: 4,
-          testIdx: 3,
-        }),
-      );
-    });
-
-    it.each([
-      { apiKey: 'provider-api-key', optOutAt: undefined },
-      { apiKey: undefined, optOutAt: 'provider' },
-      { apiKey: undefined, optOutAt: 'prompt' },
-      { apiKey: 'provider-api-key', optOutAt: 'provider' },
-    ])(
-      'creates, polls and downloads AI Studio video with key=$apiKey and opt-out=$optOutAt',
-      async ({ apiKey, optOutAt }) => {
-        mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-        mockProcessEnv({ GOOGLE_API_KEY: undefined });
-
-        const operationName = 'models/veo-3.1-generate-preview/operations/test-op';
-        const inputVideoUri =
-          'https://generativelanguage.googleapis.com/v1beta/files/previous-veo-video';
-        const videoUri = 'https://generativelanguage.googleapis.com/v1beta/files/test-video';
-        const videoBytes = Buffer.from('fake ai studio video data');
-
-        mockFetchWithTimeout
-          .mockResolvedValueOnce(
-            new Response(JSON.stringify({ name: operationName, done: false }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            }),
-          )
-          .mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                name: operationName,
-                done: true,
-                response: {
-                  generateVideoResponse: {
-                    generatedSamples: [{ video: { uri: videoUri } }],
-                  },
-                },
-              }),
-              {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-              },
-            ),
-          )
-          .mockResolvedValueOnce(
-            new Response(videoBytes, {
-              status: 200,
-              headers: { 'Content-Type': 'video/mp4' },
-            }),
-          );
-
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: {
-            vertexai: false,
-            apiKey,
-            apiKeyRequired: optOutAt !== 'provider',
-            pollIntervalMs: 10,
-            maxPollTimeMs: 5000,
-            sourceVideo: inputVideoUri,
-          },
-        });
-
-        const result = await provider.callApi('A cinematic shot of a lighthouse in a storm', {
-          prompt: {
-            config: {
-              vertexai: true,
-              ...(optOutAt === 'prompt' ? { apiKeyRequired: false } : {}),
-              apiKey: 'ignored-prompt-api-key',
-              projectId: 'ignored-prompt-project',
-              region: 'ignored-prompt-region',
-              credentials: '/ignored-prompt-credentials.json',
-            },
-          },
-          evaluationId: 'eval-google-video-download',
-          promptIdx: 9,
-          testIdx: 10,
-        } as unknown as CallApiContextParams);
-
-        expect(result.error).toBeUndefined();
-        expect(result.metadata?.videoUri).toBe(videoUri);
-        expect(result.video?.model).toBe('veo-3.1-generate-preview');
-        expect(result.video?.blobRef?.uri).toContain('promptfoo://blob/');
-        expect(result.metadata?.sourceVideoUri).toBe(videoUri);
-        expect(result.metadata?.videoUri).toBe(videoUri);
-        expect(mockStoreBlob).toHaveBeenCalledWith(
-          expect.any(Buffer),
-          'video/mp4',
-          expect.objectContaining({
-            evalId: 'eval-google-video-download',
-            kind: 'video',
-            promptIdx: 9,
-            testIdx: 10,
-          }),
-        );
-        expect(mockResolveProjectId).not.toHaveBeenCalled();
-        expect(mockFetchWithTimeout).toHaveBeenCalledTimes(3);
-        expect(mockFetchWithTimeout).toHaveBeenNthCalledWith(
-          1,
-          'https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-generate-preview:predictLongRunning',
-          expect.objectContaining({
-            method: 'POST',
-            headers: expect.objectContaining({
-              'Content-Type': 'application/json',
-              ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
-            }),
-          }),
-          expect.any(Number),
-        );
-        expect(mockFetchWithTimeout.mock.calls[0]?.[1]?.body).toContain(
-          '"prompt":"A cinematic shot of a lighthouse in a storm"',
-        );
-        expect(mockFetchWithTimeout.mock.calls[0]?.[1]?.body).toContain('"durationSeconds":8');
-        const requestBody = JSON.parse(mockFetchWithTimeout.mock.calls[0]?.[1]?.body as string);
-        expect(requestBody.instances[0].video).toEqual({
-          uri: inputVideoUri,
-        });
-        for (const [, init] of mockFetchWithTimeout.mock.calls) {
-          expect(new Headers(init?.headers).get('x-goog-api-key')).toBe(apiKey ?? null);
-        }
-        expect(mockFetchWithTimeout).toHaveBeenNthCalledWith(
-          2,
-          'https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-generate-preview/operations/test-op',
-          expect.objectContaining({
-            method: 'GET',
-            headers: expect.objectContaining({
-              ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
-            }),
-          }),
-          expect.any(Number),
-        );
-        expect(mockFetchWithTimeout).toHaveBeenNthCalledWith(
-          3,
-          videoUri,
-          expect.objectContaining({
-            method: 'GET',
-            headers: expect.objectContaining({
-              ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
-            }),
-          }),
-          expect.any(Number),
-        );
-      },
-    );
-
-    it('omits a signed download-only URL from reusable video metadata', async () => {
-      mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-      mockProcessEnv({ GOOGLE_API_KEY: 'test-api-key' });
-
-      const operationName = 'models/veo-3.1-generate-preview/operations/test-op';
-      const secretSignature = 'super-secret-signature';
-      const legacySignature = 'legacy-secret-signature';
-      const signedVideoUri =
-        'https://storage.googleapis.com/test-bucket/video.mp4?' +
-        'X-Goog-Algorithm=GOOG4-RSA-SHA256&' +
-        'X-Goog-Credential=service%40example.iam.gserviceaccount.com%2F20260802%2Fauto%2Fstorage%2Fgoog4_request&' +
-        'X-Goog-Date=20260802T120000Z&' +
-        'X-Goog-Expires=900&' +
-        'X-Goog-SignedHeaders=host&' +
-        `X-Goog-Signature=${secretSignature}&` +
-        'GoogleAccessId=legacy%40example.iam.gserviceaccount.com&Expires=1785708900&' +
-        `Signature=${legacySignature}&generation=123&alt=media`;
-      const videoBytes = Buffer.from('fake signed-url video data');
-
-      mockFetchWithTimeout
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ name: operationName, done: false }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              name: operationName,
-              done: true,
-              response: {
-                generateVideoResponse: {
-                  generatedSamples: [{ video: { uri: signedVideoUri } }],
-                },
-              },
-            }),
-            {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            },
-          ),
-        )
-        .mockResolvedValueOnce(
-          new Response(videoBytes, {
-            status: 200,
-            headers: { 'Content-Type': 'video/mp4' },
-          }),
-        );
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: { pollIntervalMs: 1, maxPollTimeMs: 1_000 },
-      });
-
-      const result = await provider.callApi('A cinematic shot');
-
-      expect(result.error).toBeUndefined();
-      expect(mockFetchWithTimeout).toHaveBeenNthCalledWith(
-        3,
-        signedVideoUri,
-        expect.objectContaining({ method: 'GET' }),
-        expect.any(Number),
-      );
-      expect(result.metadata).not.toHaveProperty('sourceVideoUri');
-      expect(result.metadata).not.toHaveProperty('videoUri');
-      expect(result.output).toContain('promptfoo://blob/');
-      expect(result.video?.url).toBe(result.video?.blobRef?.uri);
-      const serializedResult = JSON.stringify(result);
-      expect(serializedResult).not.toContain(secretSignature);
-      expect(serializedResult).not.toContain(legacySignature);
-      expect(serializedResult.toLowerCase()).not.toContain('x-goog-credential');
-      expect(serializedResult.toLowerCase()).not.toContain('x-goog-signature');
-      expect(serializedResult.toLowerCase()).not.toContain('googleaccessid');
-    });
-
-    it('should handle API error on job creation', async () => {
-      mockRequest.mockRejectedValueOnce({
-        response: {
-          data: {
-            error: { message: 'Invalid prompt' },
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview');
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Failed to create video job');
-      expect(result.error).toContain('Invalid prompt');
-    });
-
-    it('should handle polling timeout', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - always not done
-      mockRequest.mockResolvedValue({
-        data: {
-          name: operationName,
-          done: false,
-          metadata: { progress: 10 },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-          maxPollTimeMs: 50, // Very short timeout
-        },
-      });
-
-      vi.useFakeTimers();
-      try {
-        const resultPromise = provider.callApi('Test prompt');
-
-        await vi.runAllTimersAsync();
-        const result = await resultPromise;
-
-        expect(result.error).toContain('timed out');
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('should handle video generation error', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - error
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          error: {
-            code: 400,
-            message: 'Content policy violation',
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Video generation failed');
-      expect(result.error).toContain('Content policy violation');
-    });
-
-    it('should handle download error for legacy URI format', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const videoUri = 'https://storage.googleapis.com/video.mp4';
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done with legacy URI format
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            generateVideoResponse: {
-              generatedSamples: [{ video: { uri: videoUri } }],
-            },
-          },
-        },
-      });
-
-      // Mock video download - error
-      mockRequest.mockRejectedValueOnce({
-        message: 'Network error',
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toContain('Download error');
-    });
-
-    it('downloads a reusable Vertex gs:// output while preserving its source URI', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const videoUri = 'gs://test-bucket/out/generated-video.mp4';
-      const videoBytes = Buffer.from('fake Vertex video');
-
-      mockRequest
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: false,
-          },
-        })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: {
-              generateVideoResponse: {
-                generatedSamples: [{ video: { uri: videoUri } }],
-              },
-            },
-          },
-        })
-        .mockImplementationOnce(({ url }: { url: string }) => {
-          if (url.startsWith('gs://')) {
-            throw new TypeError('Unsupported protocol gs:');
-          }
-          return Promise.resolve({ data: videoBytes });
-        });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(result.metadata?.sourceVideoUri).toBe(videoUri);
-      expect(result.metadata?.videoUri).toBe(videoUri);
-      expect(mockRequest).toHaveBeenNthCalledWith(3, {
-        url: 'https://storage.googleapis.com/download/storage/v1/b/test-bucket/o/out%2Fgenerated-video.mp4?alt=media',
-        method: 'GET',
-        responseType: 'arraybuffer',
-      });
-      expect(mockStoreBlob).toHaveBeenCalledWith(
-        videoBytes,
-        'video/mp4',
-        expect.objectContaining({ kind: 'video', location: 'response.video' }),
-      );
-    });
-
-    it('downloads a Vertex storage output from response.videos and preserves its gcsUri', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const storageUri = 'gs://test-output-bucket/veo-results/';
-      const videoUri = 'gs://test-output-bucket/veo-results/sample-0.mp4';
-      const videoBytes = Buffer.from('fake Vertex storage video');
-
-      mockRequest
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: false,
-          },
-        })
-        .mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: {
-              videos: [{ gcsUri: videoUri, mimeType: 'video/mp4' }],
-            },
-          },
-        })
-        .mockResolvedValueOnce({ data: videoBytes });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-          storageUri,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(result.metadata?.sourceVideoUri).toBe(videoUri);
-      expect(result.metadata?.videoUri).toBe(videoUri);
-      expect(mockRequest).toHaveBeenNthCalledWith(3, {
-        url: 'https://storage.googleapis.com/download/storage/v1/b/test-output-bucket/o/veo-results%2Fsample-0.mp4?alt=media',
-        method: 'GET',
-        responseType: 'arraybuffer',
-      });
-      expect(mockStoreBlob).toHaveBeenCalledWith(
-        videoBytes,
-        'video/mp4',
-        expect.objectContaining({ kind: 'video', location: 'response.video' }),
-      );
-    });
-
-    it('should include config options in API request', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          aspectRatio: '9:16',
-          resolution: '720p',
-          durationSeconds: 4,
-          negativePrompt: 'blur, noise',
-          personGeneration: 'dont_allow',
-          seed: 12345,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Test prompt');
-
-      // First call is job creation
-      expect(mockRequest).toHaveBeenCalled();
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0]).toEqual({ prompt: 'Test prompt' });
-      expect(body.parameters).toEqual({
+    expect(result.error).toBeUndefined();
+    expect(await body()).toEqual({
+      instances: [{ prompt: 'Draw', image: image('YQ=='), lastFrame: image('Yg==') }],
+      parameters: {
+        durationSeconds: 4,
         aspectRatio: '9:16',
         resolution: '720p',
-        durationSeconds: 4,
-        negativePrompt: 'blur, noise',
+        seed: 0,
+        negativePrompt: 'blur',
         personGeneration: 'dont_allow',
-        seed: 12345,
-      });
-    });
-
-    it('preserves the deprecated extendVideoId alias with a GCS source', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock job creation (POST)
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling (POST) - returns done with video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          extendVideoId: 'gs://test-bucket/previous-video.mp4',
-          pollIntervalMs: 10,
-        },
-      });
-
-      const result = await provider.callApi('Continue the video');
-
-      expect(mockRequest).toHaveBeenCalled();
-      expect(result.error).toBeUndefined();
-      expect(result.cached).toBe(false);
-
-      // Should include video extension in request
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-      expect(body.instances[0].video).toEqual({
-        gcsUri: 'gs://test-bucket/previous-video.mp4',
-        mimeType: 'video/mp4',
-      });
-    });
-
-    it('should send a Vertex base64 source video using bytesBase64Encoded', async () => {
-      const operationName = 'test-op';
-      const sourceVideo = Buffer.from('source video').toString('base64');
-      const base64Video = Buffer.from('fake video').toString('base64');
-      mockRequest.mockResolvedValueOnce({
-        data: { name: operationName, done: false },
-      });
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: base64Video }] },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-        config: {
-          sourceVideo,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Extend');
-
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-      expect(body.instances[0].video).toEqual({
-        bytesBase64Encoded: sourceVideo,
-        mimeType: 'video/mp4',
-      });
-    });
-
-    it('should reject a Vertex operation ID for video extension before network I/O', async () => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          sourceVideo: 'projects/test-project/locations/us-central1/operations/previous-op',
-        },
-      });
-
-      const result = await provider.callApi('Continue the video');
-
-      expect(result.error).toContain('gs://');
-      expect(result.error).toContain('operation ID');
-      expect(mockRequest).not.toHaveBeenCalled();
-    });
-
-    it.each(
-      videoTransports.flatMap((transport) =>
-        ([undefined, 4, 6, 8] as const).map((durationSeconds) => ({ transport, durationSeconds })),
-      ),
-    )(
-      'normalizes a $durationSeconds-second extension on $transport',
-      async ({ transport, durationSeconds }) => {
-        const sourceVideo =
-          transport === 'Vertex'
-            ? 'gs://video-bucket/source.mp4'
-            : 'https://generativelanguage.googleapis.com/v1beta/files/previous-veo-video';
-        const model = transport === 'Vertex' ? 'veo-3.1-generate-001' : 'veo-3.1-generate-preview';
-        for (const sourceOption of ['sourceVideo', 'extendVideoId'] as const) {
-          const result = await callVideoProviderWithPromptConfig(
-            transport,
-            {
-              [sourceOption]: sourceVideo,
-              durationSeconds,
-              aspectRatio: '9:16',
-              negativePrompt: 'blur',
-              seed: 7,
-              storageUri: 'gs://video-bucket/output/',
-            },
-            { model },
-          );
-
-          expect(result.error).toBeUndefined();
-          expect(result.metadata?.extensionSeconds).toBe(7);
-          expect(result.cost).toBeCloseTo(2.8);
-          expect(result.metadata).not.toHaveProperty('durationSeconds');
-          expect(result.video).not.toHaveProperty('duration');
-          const body = getLastVideoCreateRequestBody(transport);
-          expect(body.instances).toEqual([
-            {
-              prompt: 'test prompt',
-              video:
-                transport === 'Vertex'
-                  ? { gcsUri: sourceVideo, mimeType: 'video/mp4' }
-                  : { uri: sourceVideo },
-            },
-          ]);
-          expect(body.parameters).toEqual({
-            aspectRatio: '9:16',
-            resolution: '720p',
-            negativePrompt: 'blur',
-            seed: 7,
-            ...(transport === 'Vertex'
-              ? { storageUri: 'gs://video-bucket/output/' }
-              : { durationSeconds: 8 }),
-          });
-          if (transport === 'Vertex') {
-            expect(mockRequest.mock.calls.at(-2)?.[0].url).toContain(
-              `/models/${model}:predictLongRunning`,
-            );
-            expect(mockRequest.mock.calls.at(-1)?.[0].url).toContain(
-              `/models/${model}:fetchPredictOperation`,
-            );
-          }
-        }
+        ...(config.vertexai ? { storageUri: 'gs://provider/' } : {}),
       },
-    );
-
-    it.each(['gs://video-bucket/source.webm', 'gs://video-bucket/source.MOV?generation=1'])(
-      'rejects a non-MP4 GCS extension source %s before a request',
-      async (sourceVideo) => {
-        const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-          config: { vertexai: true, sourceVideo, durationSeconds: 4 },
-        });
-
-        const result = await provider.callApi('Extend');
-
-        expect(result.error).toContain('MP4 source video');
-        expect(mockRequest).not.toHaveBeenCalled();
-        expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each([
-      'file://source.mov',
-      'data:video/webm;base64,dmlkZW8=',
-      'https://example.com/video.mp4',
-    ])('rejects unsupported Vertex extension input %s', async (sourceVideo) => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-        config: { sourceVideo, vertexai: true, projectId: 'test-project' },
-      });
-      const result = await provider.callApi('Extend');
-      expect(result.error).toBeDefined();
-      expect(mockRequest).not.toHaveBeenCalled();
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      expect(fs.readFileSync).not.toHaveBeenCalled();
-    });
-
-    it.each(
-      (['sourceVideo', 'extendVideoId'] as const).flatMap((field) =>
-        ['previous-operation-id', 'relative/source.mp4'].map((value) => ({ field, value })),
-      ),
-    )('rejects non-base64 $field=$value before a Vertex request', async ({ field, value }) => {
-      const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-        config: { [field]: value, vertexai: true, projectId: 'test-project' },
-      });
-
-      const result = await provider.callApi('Extend');
-
-      expect(result.error).toContain('base64 video data');
-      expect(mockRequest).not.toHaveBeenCalled();
-      expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      expect(fs.readFileSync).not.toHaveBeenCalled();
-    });
-
-    it.each(['gs://video-bucket/source.mp4', 'gs://video-bucket/operations/source.mp4'])(
-      'sends Vertex GCS input %s using gcsUri',
-      async (sourceVideo) => {
-        const operationName = 'test-op';
-        const base64Video = Buffer.from('fake video').toString('base64');
-        mockRequest.mockResolvedValueOnce({
-          data: { name: operationName, done: false },
-        });
-        mockRequest.mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-
-        const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-          config: {
-            sourceVideo,
-            durationSeconds: 8,
-            pollIntervalMs: 10,
-          },
-        });
-
-        const result = await provider.callApi('Extend');
-
-        const firstCallOptions = mockRequest.mock.calls[0][0];
-        const body = JSON.parse(firstCallOptions.body);
-        expect(result.error).toBeUndefined();
-        expect(body.parameters.durationSeconds).toBeUndefined();
-        expect(body.instances[0].video).toEqual({
-          gcsUri: sourceVideo,
-          mimeType: 'video/mp4',
-        });
-      },
-    );
-
-    it.each(['file:///path/to/source.mp4', 'file:///path/to/operations/source.mp4'])(
-      'sends Vertex file input %s using bytesBase64Encoded',
-      async (sourceVideo) => {
-        vi.mocked(fs.existsSync).mockReturnValue(true);
-        vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('source video'));
-        const operationName = 'test-op';
-        const base64Video = Buffer.from('fake video').toString('base64');
-        mockRequest.mockResolvedValueOnce({
-          data: { name: operationName, done: false },
-        });
-        mockRequest.mockResolvedValueOnce({
-          data: {
-            name: operationName,
-            done: true,
-            response: { videos: [{ bytesBase64Encoded: base64Video }] },
-          },
-        });
-
-        const provider = new GoogleVideoProvider('veo-3.1-generate-001', {
-          config: {
-            sourceVideo,
-            pollIntervalMs: 10,
-          },
-        });
-
-        await provider.callApi('Extend');
-
-        const firstCallOptions = mockRequest.mock.calls[0][0];
-        const body = JSON.parse(firstCallOptions.body);
-        expect(body.instances[0].video).toEqual({
-          bytesBase64Encoded: Buffer.from('source video').toString('base64'),
-          mimeType: 'video/mp4',
-        });
-      },
-    );
-
-    it('preserves opaque GCS extension sources', async () => {
-      const sourceVideo = 'gs://video-bucket/opaque-source';
-      const result = await callVideoProviderWithPromptConfig('Vertex', { sourceVideo }, {});
-
-      expect(result.error).toBeUndefined();
-      const body = getLastVideoCreateRequestBody('Vertex');
-      expect(body.instances[0].video).toEqual({ gcsUri: sourceVideo, mimeType: 'video/mp4' });
-      expect(body.instances[0]).not.toHaveProperty('durationSeconds');
-      expect(body.parameters).not.toHaveProperty('durationSeconds');
-    });
-
-    it.each([
-      {
-        model: 'veo-3.1-lite-generate-preview',
-        sourceVideo: 'https://generativelanguage.googleapis.com/v1beta/files/previous-video',
-        vertexai: false,
-        error: 'Veo 3.1 Lite',
-      },
-      {
-        model: 'veo-3.1-lite-generate-001',
-        sourceVideo: 'gs://video-bucket/source.mp4',
-        vertexai: true,
-        referenceImages: ['file://reference.png'],
-        error: 'Veo 3.1 Lite',
-      },
-      {
-        model: 'veo-3.1-generate-preview',
-        sourceVideo: 'https://generativelanguage.googleapis.com/v1beta/files/previous-video',
-        vertexai: false,
-        resolution: '1080p',
-        error: 'Video extension requires 720p',
-      },
-    ] satisfies Array<GoogleVideoOptions & { error: string }>)(
-      'validates $model capabilities after extension duration normalization',
-      async ({ error, ...config }) => {
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: { ...config, apiKey: 'test-api-key', durationSeconds: 4 },
-        });
-
-        const result = await provider.callApi('Extend');
-
-        expect(result.error).toContain(error);
-        expect(mockRequest).not.toHaveBeenCalled();
-        expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      },
-    );
-
-    it('normalizes supported Vertex Lite extensions using the effective model', async () => {
-      const model = 'veo-3.1-lite-generate-001';
-      const result = await callVideoProviderWithPromptConfig(
-        'Vertex',
-        { sourceVideo: 'gs://video-bucket/source.mp4', duration: 4 },
-        { model },
-      );
-
-      expect(result.error).toBeUndefined();
-      expect(getLastVideoCreateRequestBody('Vertex').parameters).not.toHaveProperty(
-        'durationSeconds',
-      );
-      expect(mockRequest.mock.calls.at(-2)?.[0].url).toContain(
-        `/models/${model}:predictLongRunning`,
-      );
-      expect(mockRequest.mock.calls.at(-1)?.[0].url).toContain(
-        `/models/${model}:fetchPredictOperation`,
-      );
-    });
-
-    it.each([{ durationSeconds: 0 }, { duration: 0 }])(
-      'rejects an explicit zero generation duration: %j',
-      async (config) => {
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: config as GoogleVideoOptions,
-        });
-
-        expect((await provider.callApi('Generate')).error).toContain('Invalid duration 0s');
-        expect(mockRequest).not.toHaveBeenCalled();
-        expect(mockFetchWithTimeout).not.toHaveBeenCalled();
-      },
-    );
-
-    it.each(videoTransports)('preserves the generation duration alias on %s', async (transport) => {
-      const result = await callVideoProviderWithPromptConfig(transport, { duration: 4 }, {});
-
-      expect(result.error).toBeUndefined();
-      const body = getLastVideoCreateRequestBody(transport);
-      expect(body.parameters.durationSeconds).toBe(4);
-      expect(body.instances[0]).not.toHaveProperty('durationSeconds');
-    });
-
-    it('should handle blob storage deduplication', async () => {
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock deduplicated blob storage response
-      mockStoreBlob.mockResolvedValueOnce({
-        ref: {
-          uri: 'promptfoo://blob/existinghash123',
-          hash: 'existinghash123',
-          mimeType: 'video/mp4',
-          sizeBytes: 1024,
-          provider: 'filesystem',
-        },
-        deduplicated: true,
-      });
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          pollIntervalMs: 10,
-        },
-      });
-
-      const result = await provider.callApi('Test prompt');
-
-      expect(result.error).toBeUndefined();
-      expect(result.video?.blobRef?.hash).toBe('existinghash123');
     });
   });
 
-  describe('image-to-video', () => {
-    it.each([true, false])(
-      'encodes first, last, and reference images for vertexai=%s',
-      async (vertexai) => {
-        const imageData = Buffer.from('image data').toString('base64');
-        const operationName = 'models/veo-3.1-generate-preview/operations/image';
-        const operation = {
-          name: operationName,
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: Buffer.from('video').toString('base64') }] },
-        };
-        mockRequest.mockResolvedValue({ data: operation });
-        mockFetchWithTimeout.mockImplementation(
-          async () => new Response(JSON.stringify(operation)),
-        );
-        const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-          config: {
-            vertexai,
-            apiKey: 'test-api-key',
-            image: imageData,
-            lastFrame: imageData,
-            referenceImages: [imageData],
-          },
-        });
+  const encodedVideo = (data: string) =>
+    config.vertexai
+      ? { bytesBase64Encoded: data, mimeType: 'video/mp4' }
+      : { inlineData: { mimeType: 'video/mp4', data } };
 
-        const result = await provider.callApi('Animate these images');
-        const body = JSON.parse(
-          vertexai ? mockRequest.mock.calls[0][0].body : mockFetchWithTimeout.mock.calls[0][1].body,
-        );
-        const image = { bytesBase64Encoded: imageData, mimeType: 'image/png' };
+  it.each([
+    {
+      provider: { extendVideoId: uri + '-other', durationSeconds: 4 },
+      prompt: { sourceVideo: uri },
+      video: config.vertexai ? { gcsUri: uri, mimeType: 'video/mp4' } : { uri },
+      resolution: config.vertexai ? '1080p' : '720p',
+      cost: 2.8,
+    },
+    {
+      provider: { sourceVideo: uri, durationSeconds: 6 },
+      prompt: { extendVideoId: 'AP9BgA==' },
+      video: encodedVideo('AP9BgA=='),
+      resolution: config.vertexai ? '4k' : '720p',
+      cost: config.vertexai ? 4.2 : 2.8,
+    },
+  ] as const)(
+    'extends the clip chosen by $prompt at $resolution and charges for seven seconds',
+    async ({ provider, prompt, video, resolution, cost }) => {
+      const controls = {
+        aspectRatio: '9:16',
+        resolution,
+        negativePrompt: 'blur',
+        seed: 7,
+      } as const;
+      const result = await generate(
+        { ...config, ...provider, ...controls, storageUri: 'gs://output/' },
+        prompt,
+      );
+      expect(result.metadata).toMatchObject({ extensionSeconds: 7 });
+      expect(result.cost).toBeCloseTo(cost, 10);
+      expect(result.metadata).not.toHaveProperty('durationSeconds');
+      expect(result.video).not.toHaveProperty('duration');
+      expect(await body()).toEqual({
+        instances: [{ prompt: 'Draw', video }],
+        parameters: {
+          ...controls,
+          ...(config.vertexai ? { storageUri: 'gs://output/' } : { durationSeconds: 8 }),
+        },
+      });
+    },
+  );
 
-        expect(result.error).toBeUndefined();
-        expect(body.instances).toEqual([
+  describe('config-relative media files', () => {
+    let basePath: string;
+    let promptPath: string;
+    beforeEach(() => {
+      basePath = createTempDir();
+      promptPath = path.join(basePath, 'prompt');
+      for (const [dir, contents] of [
+        [basePath, Buffer.from([0, 255])],
+        [promptPath, Buffer.from([128])],
+      ] as const) {
+        fs.mkdirSync(path.join(dir, 'operations'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'operations', 'clip.mp4'), contents);
+        fs.writeFileSync(path.join(dir, 'frame.png'), contents);
+      }
+    });
+    afterEach(() => removeTempDir(basePath));
+
+    const frame = 'file://frame.png';
+    const clip = 'file://operations/clip.mp4';
+
+    it('sends a single image from an absolute path', async () => {
+      const imagePath = `file://${path.resolve(basePath, 'frame.png')}`;
+      await generate({ ...config, image: imagePath });
+      expect(await body()).toEqual({
+        instances: [{ prompt: 'Draw', image: image('AP8=') }],
+        parameters: { aspectRatio: '16:9', resolution: '720p', durationSeconds: 8 },
+      });
+    });
+
+    it('reads an absolute source video path', async () => {
+      const sourceVideo = `file://${path.resolve(basePath, 'operations', 'clip.mp4')}`;
+      await generate({ ...config, sourceVideo });
+      expect((await body()).instances[0].video).toEqual(encodedVideo('AP8='));
+    });
+
+    it('pairs the inherited first frame with a prompt lastImage overriding lastFrame', async () => {
+      await generate(
+        { ...config, basePath, image: frame, lastFrame: 'Yw==' },
+        { basePath: promptPath, lastImage: frame },
+      );
+      expect((await body()).instances[0]).toMatchObject({
+        image: image('AP8='),
+        lastFrame: image('gA=='),
+      });
+    });
+
+    it('pairs a prompt first frame with the inherited last frame', async () => {
+      await generate(
+        { ...config, basePath, image: 'Yw==', lastFrame: frame },
+        { basePath: promptPath, image: frame },
+      );
+      expect((await body()).instances[0]).toMatchObject({
+        image: image('gA=='),
+        lastFrame: image('AP8='),
+      });
+    });
+
+    it('uses the provider directory for prompt frames without a basePath', async () => {
+      fs.writeFileSync(path.join(basePath, 'last.png'), 'c');
+      await generate({ ...config, basePath }, { image: frame, lastFrame: 'file://last.png' });
+      expect((await body()).instances[0]).toMatchObject({
+        image: image('AP8='),
+        lastFrame: image('Yw=='),
+      });
+    });
+
+    const fileRefs = [{ image: frame, referenceType: 'asset' as const }, 'Yg==', 'Yw==', 'ZA=='];
+    it.each([
+      { provider: fileRefs, prompt: undefined, usePromptPath: true, expected: 'AP8=' },
+      { provider: ['Yw=='], prompt: fileRefs, usePromptPath: true, expected: 'gA==' },
+      { provider: ['Yw=='], prompt: fileRefs, usePromptPath: false, expected: 'AP8=' },
+    ])(
+      'keeps the first three references, resolving files with prompt=$prompt and usePromptPath=$usePromptPath',
+      async ({ provider, prompt, usePromptPath, expected }) => {
+        await generate(
+          { ...config, basePath, referenceImages: provider },
           {
-            prompt: 'Animate these images',
-            image,
-            lastFrame: image,
-            referenceImages: [{ image, referenceType: 'asset' }],
+            basePath: usePromptPath ? promptPath : undefined,
+            ...(prompt && { referenceImages: prompt }),
           },
+        );
+        expect((await body()).instances[0].referenceImages).toEqual([
+          { image: image(expected), referenceType: 'asset' },
+          { image: image('Yg=='), referenceType: 'asset' },
+          { image: image('Yw=='), referenceType: 'asset' },
         ]);
-        expect(body.parameters).toMatchObject({
-          durationSeconds: 8,
-          aspectRatio: '16:9',
-          resolution: '720p',
-        });
       },
     );
 
-    it('should include image data in request', async () => {
-      const image = 'file:///path/to/image.png';
-      const expectedImagePath = resolveTestFileRef(image);
-      vi.mocked(fs.existsSync).mockImplementation((candidate) => candidate === expectedImagePath);
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('fake-image-data'));
-
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
+    it.each([
+      { provider: clip, prompt: {}, usePromptPath: true, expected: 'AP8=' },
+      { provider: uri, prompt: { extendVideoId: clip }, usePromptPath: true, expected: 'gA==' },
+      { provider: uri, prompt: { extendVideoId: clip }, usePromptPath: false, expected: 'AP8=' },
+    ])(
+      'resolves video with prompt=$prompt and usePromptPath=$usePromptPath',
+      async ({ provider, prompt, usePromptPath, expected }) => {
+        await generate(
+          { ...config, basePath, sourceVideo: provider },
+          {
+            ...prompt,
+            basePath: usePromptPath ? promptPath : undefined,
           },
-        },
-      });
+        );
+        expect((await body()).instances[0].video).toEqual(encodedVideo(expected));
+      },
+    );
 
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          image,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Animate this image');
-
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0].image).toEqual({
-        bytesBase64Encoded: 'ZmFrZS1pbWFnZS1kYXRh', // base64 of 'fake-image-data'
-        mimeType: 'image/png',
-      });
-    });
-
-    it('should return error for missing image file', async () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          image: 'file:///path/to/missing.png',
-        },
-      });
-
-      const result = await provider.callApi('Animate this image');
-
-      expect(result.error).toContain('Image file not found');
+    it.each([
+      ['sourceVideo', 'Video'],
+      ['image', 'Image'],
+    ])('reports a missing %s file before submission', async (field, kind) => {
+      const result = await generate({ ...config, basePath, [field]: 'file://missing' });
+      expect(result.error).toBe(`${kind} file not found: ${path.join(basePath, 'missing')}`);
+      expect(http).not.toHaveBeenCalled();
     });
   });
 
-  describe('reference images (Veo 3.1)', () => {
-    it('should include reference images in request', async () => {
-      const referenceImages = [
-        { image: 'file:///path/to/ref1.png', referenceType: 'asset' as const },
-        { image: 'file:///path/to/ref2.png', referenceType: 'asset' as const },
-      ];
-      const expectedReferencePaths = new Set(
-        referenceImages.map(({ image }) => resolveTestFileRef(image)),
-      );
-      vi.mocked(fs.existsSync).mockImplementation((candidate) =>
-        expectedReferencePaths.has(candidate.toString()),
-      );
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('ref-image-data'));
-
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done with base64 video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          referenceImages,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Generate with references');
-
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0].referenceImages).toHaveLength(2);
-      expect(body.instances[0].referenceImages[0].referenceType).toBe('asset');
+  it('waits between polls and starts none at the deadline', async () => {
+    vi.useFakeTimers();
+    const firstPoll = createDeferred<void>();
+    reply(pending);
+    http.mockImplementation(async () => {
+      firstPoll.resolve();
+      return Response.json(pending);
     });
+    const result = generate({ ...config, pollIntervalMs: 10, maxPollTimeMs: 20 });
+    await Promise.race([firstPoll.promise, result]);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(http).toHaveBeenCalledTimes(2); // create and first poll
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(http).toHaveBeenCalledTimes(3);
+    expect((await result).error).toContain('timed out');
+    await expectNoAssets();
+  });
+});
 
-    it('should limit reference images to 3', async () => {
-      const referenceImages = [
-        { image: 'file:///path/to/ref1.png', referenceType: 'asset' as const },
-        { image: 'file:///path/to/ref2.png', referenceType: 'asset' as const },
-        { image: 'file:///path/to/ref3.png', referenceType: 'asset' as const },
-        { image: 'file:///path/to/ref4.png', referenceType: 'asset' as const },
-      ];
-      const expectedReferencePaths = new Set(
-        referenceImages.map(({ image }) => resolveTestFileRef(image)),
-      );
-      vi.mocked(fs.existsSync).mockImplementation((candidate) =>
-        expectedReferencePaths.has(candidate.toString()),
-      );
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('ref-image-data'));
+describe('model capabilities', () => {
+  const stable = 'veo-3.1-generate-001';
+  const fast = 'veo-3.1-fast-generate-preview';
+  const lite = 'veo-3.1-lite-generate-preview';
+  it.each([
+    [model, '720p', 4, 1.6, native],
+    [model, '1080p', 8, 3.2, native],
+    [model, '4k', 8, 4.8, native],
+    [fast, '720p', 4, 0.4, native],
+    [fast, '1080p', 8, 0.96, native],
+    [fast, '4k', 8, 2.4, native],
+    [lite, '720p', 4, 0.2, native],
+    [lite, '1080p', 8, 0.64, native],
+    [stable, '1080p', 4, 1.6, vertex],
+    [stable, '1080p', 6, 2.4, vertex],
+    [stable, '4k', 6, 3.6, vertex],
+  ] as const)(
+    'bills %s at %s for %i seconds',
+    async (model, resolution, durationSeconds, cost, config) => {
+      const result = await generate({ ...config, model, resolution, durationSeconds });
+      expect(result.cost).toBeCloseTo(cost, 10);
+      expect(result.video).toMatchObject({ model, resolution, duration: durationSeconds });
+      expect(request().url).toContain('/' + model + ':predictLongRunning');
+      expect((await body()).parameters).toMatchObject({ resolution, durationSeconds });
+    },
+  );
 
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
+  const veo2 = 'veo-2.0-generate-001';
+  const veo3 = 'veo-3.0-generate-001';
+  const vertexLite = 'veo-3.1-lite-generate-001';
+  const sourceVideo = 'gs://bucket/source.mp4';
 
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
-
-      // Mock polling - done with base64 video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          referenceImages,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Generate with references');
-
-      expect(mockRequest).toHaveBeenCalled();
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0].referenceImages).toHaveLength(3);
-    });
+  it.each([
+    [veo2, 5],
+    ['veo-2-generate-001', 6],
+    [veo2, 8],
+    [veo3, 4],
+    [veo3, 6],
+    [veo3, 8],
+  ] as const)('accepts %s at %i seconds', async (name, durationSeconds) => {
+    const provider = new GoogleVideoProvider(name, { config: { ...native, durationSeconds } });
+    expect((await provider.callApi('Draw')).video?.duration).toBe(durationSeconds);
+    expect((await body()).parameters.durationSeconds).toBe(durationSeconds);
   });
 
-  describe('interpolation (Veo 3.1)', () => {
-    it('should include last frame in request', async () => {
-      const image = 'file:///path/to/first.png';
-      const lastFrame = 'file:///path/to/last.png';
-      const expectedFramePaths = new Set(
-        [image, lastFrame].map((fileRef) => resolveTestFileRef(fileRef)),
-      );
-      vi.mocked(fs.existsSync).mockImplementation((candidate) =>
-        expectedFramePaths.has(candidate.toString()),
-      );
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('frame-data'));
+  it('uses the prompt model for Vertex Lite extension support and billing', async () => {
+    const result = await generate(
+      { ...vertex, model: lite, sourceVideo, duration: 4 },
+      { model: vertexLite },
+    );
+    expect(result.cost).toBeCloseTo(0.35);
+    expect((await body()).parameters).not.toHaveProperty('durationSeconds');
+    expect(request().url).toContain(`${vertexLite}:predictLongRunning`);
+    expect(request(1).url).toContain(`${vertexLite}:fetchPredictOperation`);
+  });
 
-      const operationName =
-        'projects/test-project/locations/us-central1/publishers/google/models/veo-3.1-generate-preview/operations/test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
+  it('rejects an empty prompt', async () => {
+    expect((await new GoogleVideoProvider(model).callApi('')).error).toContain(
+      'Prompt is required',
+    );
+  });
 
-      // Mock job creation
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: false,
-        },
-      });
+  const requiresEight =
+    'requires durationSeconds: 8 when using video extension, reference images, or 1080p/4k resolution (received 6)';
+  const no4k = 'does not support 4k';
+  it.each([
+    [{ aspectRatio: '4:3' }, 'Invalid aspect ratio'],
+    [{ durationSeconds: 0, duration: 6 }, 'Invalid duration 0s'],
+    [{ duration: 0 }, 'Invalid duration 0s'],
+    [{ model: veo2, durationSeconds: 4 }, 'Invalid duration'],
+    [{ durationSeconds: 5 }, 'Invalid duration'],
+    [{ durationSeconds: 6, referenceImages: ['ref'] }, requiresEight],
+    [{ durationSeconds: 6, resolution: '1080p' }, requiresEight],
+    [{ durationSeconds: 6, resolution: '4k' }, requiresEight],
+    [
+      { model: 'veo-2-generate-001', durationSeconds: 6, resolution: '1080p' },
+      'Veo 2 only supports 720p resolution',
+    ],
+    [{ model: veo2, durationSeconds: 6, resolution: '4k' }, 'Veo 2 only supports 720p resolution'],
+    [
+      { model: veo3, aspectRatio: '9:16', resolution: '1080p' },
+      'Veo 3 only supports 1080p for 16:9',
+    ],
+    [{ model: lite, resolution: '4k' }, no4k],
+    [{ model: 'veo-3.1-fast-generate-001', resolution: '4k' }, no4k],
+    [{ model: lite, sourceVideo: studio + '/files/output', durationSeconds: 4 }, 'Veo 3.1 Lite'],
+    [{ model: lite, referenceImages: ['ref'] }, 'Veo 3.1 Lite'],
+    [
+      { ...vertex, model: vertexLite, sourceVideo, durationSeconds: 4, referenceImages: ['ref'] },
+      'Veo 3.1 Lite',
+    ],
+    [
+      { sourceVideo: studio + '/files/output', resolution: '1080p', durationSeconds: 4 },
+      'Video extension requires 720p',
+    ],
+    [{ extendVideoId: sourceVideo, resolution: '1080p' }, 'Video extension requires 720p'],
+  ] as const)('rejects %j before submitting a job', async (options, message) => {
+    const result = await generate({ ...native, ...options } as GoogleVideoOptions);
+    expect(result.error).toContain(message);
+    expect(http).not.toHaveBeenCalled();
+  });
 
-      // Mock polling - done with base64 video
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: {
-            videos: [{ bytesBase64Encoded: base64Video }],
-          },
-        },
-      });
+  it.each([
+    [native, 'models/veo-3.1-generate-preview/operations/previous-op', 'operation IDs'],
+    [native, 'https://storage.example.com/previous-video.mp4', 'previous Veo video'],
+    [native, sourceVideo, 'previous Veo video'],
+    [vertex, 'projects/project/locations/us-central1/operations/previous-op', 'operation IDs'],
+    [vertex, 'gs://bucket/source.webm', 'MP4 source video'],
+    [vertex, 'gs://bucket/source.MOV?generation=1', 'MP4 source video'],
+    [vertex, 'file://source.mov', 'MP4 source video'],
+    [vertex, 'data:video/webm;base64,dmlkZW8=', 'base64 video data'],
+    [vertex, 'https://example.com/video.mp4', 'base64 video data'],
+    [vertex, 'relative/source.mp4', 'base64 video data'],
+    [vertex, 'previous-operation-id', 'base64 video data'],
+  ] as const)('rejects unsupported extension input on %j: %s', async (config, source, message) => {
+    expect((await generate({ ...config, extendVideoId: source })).error).toContain(message);
+    expect(http).not.toHaveBeenCalled();
+  });
+});
 
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          image,
-          lastFrame,
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Interpolate between frames');
-
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0].image).toBeDefined();
-      expect(body.instances[0].lastFrame).toBeDefined();
+describe('completed and failed operations', () => {
+  it('polls the created operation until complete and stores decoded bytes with result coordinates', async () => {
+    reply(pending);
+    reply(pending);
+    const result = await generate({ ...vertex, pollIntervalMs: 1 });
+    expect(await body(1)).toEqual({ operationName });
+    expect(await body(2)).toEqual({ operationName });
+    await expectOwnedVideo(result, 'video/mp4');
+    expect(result).toMatchObject({
+      output: '[Video: Draw](' + result.video?.url + ')',
+      cached: false,
+      video: { format: 'mp4', model, id: operationName },
     });
+    expect(result.metadata?.videoUri).toBeUndefined();
+  });
 
-    it('should support lastImage alias for interpolation', async () => {
-      const image = 'file:///path/to/first.png';
-      const lastImage = 'file:///path/to/last.png';
-      const expectedFramePaths = new Set(
-        [image, lastImage].map((fileRef) => resolveTestFileRef(fileRef)),
-      );
-      vi.mocked(fs.existsSync).mockImplementation((candidate) =>
-        expectedFramePaths.has(candidate.toString()),
-      );
-      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from('frame-data'));
-
-      const operationName = 'test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      mockRequest.mockResolvedValueOnce({
-        data: { name: operationName, done: false },
+  const uri = 'gs://test-bucket/out/sample%201.mp4';
+  it.each([
+    [
+      'legacy sample',
+      generatedSample(uri + '#X-Amz-Signature=abcd1234&view=preview'),
+      uri + '#view=preview',
+    ],
+    [
+      'storage output',
+      {
+        done: true,
+        response: { videos: [{ gcsUri: uri + '#sk-proj-abcdefghijklmnopqrstuvwxyz' }] },
+      },
+      uri,
+    ],
+  ])(
+    'downloads a Vertex %s from GCS and returns the reusable URI without credentials',
+    async (_, operation, clean) => {
+      reply(pending);
+      reply(operation);
+      http.mockResolvedValueOnce(new Response(bytes));
+      const result = await generate({ ...vertex, storageUri: 'gs://test-bucket/out/' });
+      expect(result.metadata).toMatchObject({ videoUri: clean, sourceVideoUri: clean });
+      expect(request(2)).toMatchObject({
+        method: 'GET',
+        url: 'https://storage.googleapis.com/download/storage/v1/b/test-bucket/o/out%2Fsample%201.mp4?alt=media',
+        headers: { authorization: 'Bearer detected@fixture.invalid' },
       });
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: base64Video }] },
-        },
-      });
+      await expectOwnedVideo(result, 'video/mp4');
+    },
+  );
 
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          image,
-          lastImage,
-          pollIntervalMs: 10,
-        },
-      });
+  it('downloads the signed URL but only returns the local blob URL', async () => {
+    const signed =
+      'https://storage.googleapis.com/bucket/clip.mp4?X-Goog-Credential=account&X-Goog-Signature=secret-one&GoogleAccessId=user&Signature=secret-two';
+    reply(pending);
+    reply(generatedSample(signed));
+    http.mockResolvedValueOnce(new Response(bytes));
+    const result = await generate(native);
+    expect(request(2).url).toBe(signed);
+    expect(request(2).method).toBe('GET');
+    expect(result.metadata).not.toHaveProperty('sourceVideoUri');
+    expect(result.metadata).not.toHaveProperty('videoUri');
+    await expectOwnedVideo(result, 'video/mp4');
+    expect(result.output).toContain(result.video?.url);
+    expect(JSON.stringify(result)).not.toMatch(
+      /secret-one|secret-two|x-goog-credential|x-goog-signature|googleaccessid/i,
+    );
+  });
 
-      await provider.callApi('Interpolate');
+  it('surfaces the API error when creation fails', async () => {
+    reply({ error: { message: 'Invalid prompt' } }, { status: 400 });
+    expect((await generate(vertex)).error).toBe('Failed to create video job: Invalid prompt');
+    expect(http).toHaveBeenCalledOnce();
+  });
 
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
+  it('reports a disconnected Studio submission without storing a video', async () => {
+    http.mockRejectedValueOnce(new Error('Connection lost'));
+    expect((await generate(native)).error).toContain('Connection lost');
+    await expectNoAssets();
+  });
 
-      expect(body.instances[0].lastFrame).toBeDefined();
-    });
+  it('surfaces an operation error without storing output', async () => {
+    reply(pending);
+    reply({ done: true, error: { message: 'Content policy violation' } });
+    expect((await generate(vertex)).error).toBe(
+      'Video generation failed: Content policy violation',
+    );
+    await expectNoAssets();
+  });
 
-    it('should support sourceVideo alias for extension', async () => {
-      const operationName = 'test-op';
-      const base64Video = Buffer.from('fake video').toString('base64');
-
-      mockRequest.mockResolvedValueOnce({
-        data: { name: operationName, done: false },
-      });
-      mockRequest.mockResolvedValueOnce({
-        data: {
-          name: operationName,
-          done: true,
-          response: { videos: [{ bytesBase64Encoded: base64Video }] },
-        },
-      });
-
-      const provider = new GoogleVideoProvider('veo-3.1-generate-preview', {
-        config: {
-          sourceVideo: 'gs://test-bucket/previous-video.mp4',
-          pollIntervalMs: 10,
-        },
-      });
-
-      await provider.callApi('Extend');
-
-      const firstCallOptions = mockRequest.mock.calls[0][0];
-      const body = JSON.parse(firstCallOptions.body);
-
-      expect(body.instances[0].video).toEqual({
-        gcsUri: 'gs://test-bucket/previous-video.mp4',
-        mimeType: 'video/mp4',
-      });
-    });
+  it('surfaces download errors for legacy output', async () => {
+    reply(pending);
+    reply(generatedSample(uri));
+    http.mockRejectedValueOnce(new Error('Network error'));
+    expect((await generate(vertex)).error).toBe('Download error: Network error');
+    await expectNoAssets();
   });
 });

@@ -4,6 +4,7 @@ import path from 'path';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
+import manifest from '../../../package.json' with { type: 'json' };
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
 import {
@@ -39,7 +40,7 @@ export const CODEX_SECURITY_OPERATIONS = [
   'validation',
 ] as const;
 
-const MINIMUM_CODEX_SECURITY_SDK_VERSION = '0.2.0';
+const CODEX_SECURITY_SDK_VERSION_RANGE = manifest.peerDependencies['@openai/codex-security'];
 
 const ReasoningEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -170,6 +171,19 @@ function parseConfig(
   return parsed.data;
 }
 
+async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> {
+  if (!semverSatisfies(sdk.VERSION, '>=0.3.0')) {
+    return;
+  }
+  // tsx unwraps this SDK's marked CommonJS helper before the SDK reads its
+  // default export to finalize a scan. Drop this adapter when our minimum
+  // supported SDK exports the helper without the __esModule marker.
+  const helper = await importModule(path.join(await sdk.bundledPluginRoot(), 'mcp/helpers.mjs'));
+  if (helper.__esModule === true && !('default' in helper)) {
+    Object.defineProperty(helper, 'default', { value: helper });
+  }
+}
+
 async function loadCodexSecurity(): Promise<CodexSecurityModule> {
   const basePaths = [path.resolve(getDirectory(), '..'), path.resolve(getDirectory(), '../..')];
   const visitedEntryPoints = new Set<string>();
@@ -186,10 +200,10 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     try {
       const module = (await importModule(entryPoint)) as CodexSecurityModule;
       const version = typeof module.VERSION === 'string' ? module.VERSION : 'unknown';
-      if (!semverSatisfies(version, `^${MINIMUM_CODEX_SECURITY_SDK_VERSION}`)) {
+      if (!semverSatisfies(version, CODEX_SECURITY_SDK_VERSION_RANGE)) {
         incompatibleVersions.add(version);
         logger.warn(
-          `[CodexSecurity] Ignoring @openai/codex-security ${version}; a compatible version ^${MINIMUM_CODEX_SECURITY_SDK_VERSION} is required for patched TOML parsing, updated plugin archive extraction, and deep-scan usage accounting.`,
+          `[CodexSecurity] Ignoring @openai/codex-security ${version}; supported versions are ${CODEX_SECURITY_SDK_VERSION_RANGE}.`,
         );
         continue;
       }
@@ -205,9 +219,9 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     throw new Error(
       dedent`Failed to load @openai/codex-security.
 
-      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.0, ^24.0.0, or ^26.0.0.
+      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.2, ^24.15.0, or ^26.0.0.
       Reinstall them together with:
-        npm install promptfoo @openai/codex-security@^${MINIMUM_CODEX_SECURITY_SDK_VERSION}
+        npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
       If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
       See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
@@ -218,9 +232,9 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     throw new Error(
       dedent`The installed @openai/codex-security package is incompatible (${Array.from(incompatibleVersions).join(', ')}).
 
-      A compatible version ^${MINIMUM_CODEX_SECURITY_SDK_VERSION} is required for patched TOML parsing, updated plugin archive extraction, and accurate deep-worker cost tracking.
+      Supported versions are ${CODEX_SECURITY_SDK_VERSION_RANGE}.
       Install the compatible SDK alongside Promptfoo with:
-        npm install promptfoo @openai/codex-security@^${MINIMUM_CODEX_SECURITY_SDK_VERSION}
+        npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
       If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
       See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
@@ -231,10 +245,10 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     dedent`The @openai/codex-security package is required but not installed.
 
     Install it alongside Promptfoo with:
-      npm install promptfoo @openai/codex-security@^${MINIMUM_CODEX_SECURITY_SDK_VERSION}
+      npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
     If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
-    Requires Node.js ^22.22.0, ^24.0.0, or ^26.0.0.
+    Requires Node.js ^22.22.2, ^24.15.0, or ^26.0.0.
     See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
   );
 }
@@ -369,6 +383,9 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       }
 
       const module = await loadCodexSecurity();
+      if (operation !== 'validation') {
+        await ensureScanHelperDefault(module);
+      }
       if (cleanupGeneration !== this.cleanupGeneration) {
         return { error: 'Codex Security operation was interrupted by cleanup.' };
       }
@@ -575,6 +592,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
     const findings = Array.isArray(result.findings?.findings) ? result.findings.findings : [];
     const model = result.turnResult?.model ?? cost?.model ?? config.model;
     const raw = result.toJSON();
+    const coverage = 'coverage' in result ? result.coverage : undefined;
 
     return {
       output: JSON.stringify(raw),
@@ -593,11 +611,17 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           ? { reasoningEffort: config.model_reasoning_effort ?? config.reasoning_effort }
           : {}),
         findingsCount: findings.length,
-        coverage: result.coverage,
+        ...(coverage
+          ? {
+              coverage,
+              coveragePath: 'coveragePath' in result ? result.coveragePath : undefined,
+            }
+          : {}),
+        ...(raw.review ? { review: raw.review } : {}),
         scanDir: result.scanDir,
         reportPath: result.reportPath,
+        manifestPath: result.manifestPath,
         findingsPath: result.findingsPath,
-        coveragePath: result.coveragePath,
         ...(result.sarifPath ? { sarifPath: result.sarifPath } : {}),
         pluginVersion: result.pluginVersion,
         sdkVersion: module.VERSION,

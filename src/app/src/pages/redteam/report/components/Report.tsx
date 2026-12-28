@@ -35,7 +35,6 @@ import {
   getPrimaryTokenUsageLabel,
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
-import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
 import {
   type EvaluateResult,
   type EvaluateSummaryV2,
@@ -43,7 +42,6 @@ import {
   isProviderOptions,
   type ResultLightweightWithLabel,
   type ResultsFile,
-  type SharedResults,
 } from '@promptfoo/types';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { AlertTriangle, Filter, ListOrdered, Printer, Settings, X } from 'lucide-react';
@@ -89,10 +87,7 @@ function forEachReportResult(
   kind: 'failures' | 'passes',
   onResult: (result: EvaluateResult, pluginId: string) => void,
 ) {
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+  const prompts = evalData.prompts ?? [];
   const selectedPrompt = prompts[selectedPromptIndex];
 
   evalData?.results.results.forEach((result) => {
@@ -129,8 +124,9 @@ interface ReportProps {
 
 const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
   const navigate = useNavigate();
-  const [evalId, setEvalId] = useState<string | null>(evalIdProp ?? null);
-  const [evalData, setEvalData] = useState<ResultsFile | null>(null);
+  const [report, setReport] = useState<{ id: string; data: ResultsFile; probes: number }>();
+  const evalData = report?.data;
+  const evalId = report?.id;
   const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -161,45 +157,43 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt restarts a failed request when the user retries.
   useEffect(() => {
     const controller = new AbortController();
-    setEvalData(null);
+    setReport(undefined);
     setLoadError(null);
 
-    const loadReport = async () => {
-      let id = requestedEvalId;
-      if (!id) {
-        const response = await callApi('/results', {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          throw new Error(`Failed to fetch recent evals (${response.status})`);
-        }
-        const body = (await response.json()) as { data: ResultLightweightWithLabel[] };
-        if (controller.signal.aborted) {
-          return;
-        }
-        id = body.data?.[0]?.evalId ?? null;
-        if (!id) {
-          setLoadError('No evaluations are available yet.');
-          return;
-        }
-      }
-      const response = await callApi(`/results/${encodeURIComponent(id)}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+    const { signal } = controller;
+    async function fetchData<T>(path: string): Promise<T> {
+      const response = await callApi(path, { cache: 'no-store', signal });
       if (!response.ok) {
-        throw new Error(`Failed to fetch report (${response.status})`);
+        throw new Error(`Report request failed (${response.status})`);
       }
-      const body = (await response.json()) as SharedResults;
-      if (!body.data?.config || !Array.isArray(body.data.results?.results)) {
-        throw new Error('Report response is missing evaluation data');
-      }
-      if (controller.signal.aborted) {
+      const { data } = await response.json();
+      signal.throwIfAborted();
+      return data;
+    }
+
+    const loadReport = async () => {
+      const id =
+        requestedEvalId || (await fetchData<ResultLightweightWithLabel[]>('/results'))[0]?.evalId;
+      if (!id) {
+        setLoadError('No evaluations are available yet.');
         return;
       }
-      setEvalId(id);
-      setEvalData(body.data);
+      const data = await fetchData<ResultsFile>(`/results/${encodeURIComponent(id)}`);
+      const rows = data?.results?.results;
+      const modern = data?.version >= 4;
+      const table = (data?.results as EvaluateSummaryV2)?.table;
+      const prompts = modern ? data.prompts : table?.head?.prompts;
+      if (
+        !data?.config ||
+        !Array.isArray(rows) ||
+        !Array.isArray(prompts) ||
+        (!modern && !Array.isArray(table?.body))
+      ) {
+        throw new Error('Report response is missing evaluation data');
+      }
+      // Count test rows without building a display table or modifying result variables.
+      const probes = modern ? new Set(rows.map((row) => row.testIdx)).size : table.body.length;
+      setReport({ id, data: { ...data, prompts }, probes });
       try {
         recordEventRef.current('funnel', {
           type: 'redteam',
@@ -293,10 +287,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       return {};
     }
 
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+    const prompts = evalData.prompts ?? [];
     const selectedPrompt = prompts[selectedPromptIndex];
 
     return evalData.results.results.reduce<Record<string, Required<TestResultStats>>>(
@@ -555,7 +546,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
 
   // Expose action menu items to parent when embedded
   useEffect(() => {
-    if (!embedded || !onActionsReady || !evalData || !evalId) {
+    if (!embedded || !onActionsReady || !evalData?.config.redteam || !evalId) {
       return;
     }
     onActionsReady(
@@ -595,7 +586,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     );
   }
 
-  if (!evalData || !evalId) {
+  if (!report || !evalData || !evalId) {
     return (
       <div className="flex h-36 flex-col items-center justify-center gap-3">
         <Spinner className="size-5" />
@@ -611,8 +602,8 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
           <h1 className="mb-6 text-2xl font-bold">Report unavailable</h1>
           <p className="text-muted-foreground">
-            The {searchParams.get('evalId') ? 'selected' : 'latest'} evaluation results are not
-            displayable in report format.
+            The {requestedEvalId ? 'selected' : 'latest'} evaluation results are not displayable in
+            report format.
           </p>
           <p className="text-muted-foreground">Please run a red team and try again.</p>
         </Card>
@@ -620,10 +611,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     );
   }
 
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+  const prompts = evalData.prompts ?? [];
   const selectedPrompt = prompts[selectedPromptIndex];
   const selectedTokenUsage = selectedPrompt?.metrics?.tokenUsage;
   const targetTokens = getTokenUsageTotal(selectedTokenUsage);
@@ -640,10 +628,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       }, 0);
   const totalTokens = evaluationTokens + generationTokens;
   const incurredAccounting = getIncurredTokenAccounting(scanTokenUsage ?? selectedTokenUsage);
-  const tableData =
-    (evalData.version >= 4
-      ? convertResultsToTable(evalData).body
-      : (evalData.results as EvaluateSummaryV2).table.body) || [];
+  const probes = selectedTokenUsage?.numRequests ?? report.probes;
 
   let tools: Tool[] = [];
   if (Array.isArray(evalData.config.providers) && isProviderOptions(evalData.config.providers[0])) {
@@ -734,12 +719,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   ) : null}
                   <Badge
                     variant="secondary"
-                    aria-label={`${(
-                      selectedTokenUsage?.numRequests ?? tableData.length
-                    ).toLocaleString()} target probes`}
+                    aria-label={`${(probes).toLocaleString()} target probes`}
                   >
-                    <strong>Depth:</strong>{' '}
-                    {(selectedTokenUsage?.numRequests ?? tableData.length).toLocaleString()} probes
+                    <strong>Depth:</strong> {probes.toLocaleString()} probes
                   </Badge>
                   {selectedTokenUsage ? (
                     <Tooltip>

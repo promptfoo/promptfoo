@@ -1,6 +1,8 @@
+import type Anthropic from '@anthropic-ai/sdk';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
-import type { ClaudeEffort } from '../anthropic/types';
+import type { GoogleAiStudioConfigInput } from '../../contracts/providerConfig/google';
+import type { AnthropicMessageOptions, ClaudeEffort } from '../anthropic/types';
 import type { MCPConfig } from '../mcp/types';
 
 /**
@@ -78,6 +80,7 @@ export interface Part {
   functionCall?: FunctionCall | StreamedFunctionCall;
   functionResponse?: FunctionResponse;
   thoughtSignature?: string;
+  audioTranscription?: { text?: string; speakerLabel?: string; words?: unknown[] };
   speechMetadata?: { speaker?: string; style?: string };
   fileData?: FileData;
 }
@@ -148,11 +151,9 @@ export interface Tool {
     disabledSafetyPolicies?: string[];
   };
 
-  // Note: These snake_case properties are supported but should be accessed with type assertions
-  // Type definitions included for documentation purposes only
-  // google_search_retrieval?: GoogleSearchRetrieval;
-  // code_execution?: object;
-  // google_search?: object;
+  google_search_retrieval?: GoogleSearchRetrieval;
+  code_execution?: object;
+  google_search?: object;
 }
 
 export type ClaudeThinkingConfig =
@@ -163,7 +164,7 @@ export type ClaudeThinkingConfig =
   | { type: 'between_tools' };
 
 interface GoogleVoiceConfig {
-  /** Gemini 3.8 TTS prebuilt name or existing stored voice ID. */
+  /** Prebuilt name or existing voice ID for models supporting the voice field. */
   voice?: string;
   prebuiltVoiceConfig?: {
     voiceName?: string;
@@ -178,7 +179,16 @@ export interface GoogleSpeechConfig {
   languageCode?: string;
 }
 
-export interface CompletionOptions {
+export type GoogleThinkingConfigInput = Pick<
+  NonNullable<GoogleAiStudioConfigInput['generationConfig']>,
+  'thinking_config' | 'thinkingConfig'
+>;
+
+export interface CompletionOptions
+  extends Pick<
+    GoogleAiStudioConfigInput,
+    'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
+  > {
   apiKey?: string;
   apiKeyRequired?: boolean;
   apiHost?: string;
@@ -228,17 +238,15 @@ export interface CompletionOptions {
   context?: string;
   examples?: { input: string; output: string }[];
   safetySettings?: { category: string; threshold?: string; probability?: string }[];
-  stopSequences?: string[];
-  temperature?: number;
-  maxOutputTokens?: number;
   max_tokens?: number; // Alternative format for Claude models
-  topP?: number;
   top_p?: number; // Alternative format for Claude models
-  topK?: number;
   top_k?: number; // Alternative format for Claude models
+  stop_sequences?: string[]; // Alternative format for Claude models
   thinking?: ClaudeThinkingConfig; // Extended thinking for Claude models
   showThinking?: boolean; // Whether to include thinking output for Claude models
   effort?: ClaudeEffort; // Reasoning depth for Claude models
+  output_format?: AnthropicMessageOptions['output_format']; // Structured output for Claude models
+  output_config?: AnthropicMessageOptions['output_config']; // Native Claude output settings
 
   // Imagen image generation options
   n?: number; // Number of images to generate
@@ -269,7 +277,7 @@ export interface CompletionOptions {
     | '9:16'
     | '16:9'
     | '21:9';
-  imageSize?: '512px' | '1K' | '2K' | '4K';
+  imageSize?: '512px' | '1K' | '2K' | '4K' | '8K' | `${number}x${number}`;
 
   // Live API websocket timeout
   timeoutMs?: number;
@@ -300,10 +308,18 @@ export interface CompletionOptions {
     speechConfig?: GoogleSpeechConfig;
 
     // Transcription configuration
+    audioTranscriptionConfig?: {
+      languageCodes?: string[];
+      wordTimestamp?: boolean;
+      diarization?: boolean;
+      customVocabulary?: string[];
+      mode?: 'VERBATIM' | 'SMART';
+      sourceText?: string;
+    };
     outputAudioTranscription?: Record<string, any>;
     inputAudioTranscription?: Record<string, any>;
 
-    // Gemini 3.5 Live Translate configuration
+    // Gemini Live Translate configuration
     translationConfig?: {
       targetLanguageCode?: string;
       echoTargetLanguage?: boolean;
@@ -312,17 +328,21 @@ export interface CompletionOptions {
     // Affective dialog (v1alpha only)
     enableAffectiveDialog?: boolean;
 
-    // Proactive audio (v1alpha only)
+    // Live API proactivity
     proactivity?: {
       proactiveAudio?: boolean;
+      proactiveVideo?: boolean;
     };
 
     // Thinking configuration for Gemini 2.5+ models
     // Gemini 3 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
     // Gemini 3 Pro supports: LOW, HIGH
+    // Gemini 4 Carbon and Argon support: LOW, MEDIUM, HIGH
+    // Gemini 4 Neon and Hydrogen support: LOW, MEDIUM, HIGH, XHIGH
     thinkingConfig?: {
+      includeThoughts?: boolean;
       thinkingBudget?: number;
-      thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+      thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
     };
 
     // Image configuration for Gemini image models; the top-level
@@ -330,10 +350,13 @@ export interface CompletionOptions {
     imageConfig?: {
       aspectRatio?: string;
       imageSize?: string;
+      background?: 'AUTO' | 'OPAQUE' | 'TRANSPARENT';
+      task?: 'UPSCALE' | 'SVG_LAYERING';
+      imageOutputOptions?: { mimeType?: 'image/png' | 'image/jpeg'; compressionQuality?: number };
     };
   };
 
-  responseSchema?: string;
+  responseSchema?: string | Record<string, unknown>;
 
   toolConfig?: {
     functionCallingConfig?: {
@@ -570,9 +593,12 @@ export interface ClaudeRequest {
   temperature?: number;
   top_p?: number;
   top_k?: number;
+  stop_sequences?: string[];
+  tools?: Anthropic.Messages.ToolUnion[];
+  tool_choice?: Anthropic.Messages.ToolChoice;
   system?: Array<{ type: string; text: string }>;
   thinking?: ClaudeThinkingConfig;
-  output_config?: { effort?: ClaudeEffort };
+  output_config?: Anthropic.Messages.OutputConfig;
   messages: ClaudeMessage[];
 }
 

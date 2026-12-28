@@ -7,9 +7,10 @@ import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { normalizeFinishReason } from '../util/finishReason';
+import { loadOptionalPackage } from '../util/optionalPackage';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
-import type { LanguageModelUsage } from 'ai';
+import type { LanguageModelUsage, ProviderMetadata } from 'ai';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -22,6 +23,7 @@ import type {
   ProviderResponse,
 } from '../types/providers';
 import type { TokenUsage } from '../types/shared';
+import type { OpenAiCompletionOptions } from './openai/types';
 
 /**
  * Message format for chat completions.
@@ -47,6 +49,12 @@ export interface VercelAiConfig {
   frequencyPenalty?: number;
   presencePenalty?: number;
   stopSequences?: string[];
+  providerOptions?: {
+    openai?: {
+      reasoningEffort?: OpenAiCompletionOptions['reasoning_effort'];
+      serviceTier?: NonNullable<OpenAiCompletionOptions['service_tier']>;
+    };
+  };
 
   // Request settings
   maxRetries?: number;
@@ -96,13 +104,14 @@ function resolveBaseUrl(config: VercelAiConfig, env?: EnvOverrides): string | un
   );
 }
 
-async function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
-  const { createGateway } = await import('ai');
-  return createGateway({
+function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
+  const sdk = loadOptionalPackage<typeof import('ai')>('ai', '^6.0.286');
+  const gateway = sdk.createGateway({
     apiKey: config.apiKey,
     baseURL: resolveBaseUrl(config, env),
     headers: config.headers,
   });
+  return { sdk, gateway };
 }
 
 /**
@@ -117,6 +126,15 @@ function mapTokenUsage(
     total: usage?.totalTokens ?? (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0),
     numRequests: 1,
   };
+}
+
+function getGatewayCost(metadata: ProviderMetadata | undefined): number | undefined {
+  const value = metadata?.gateway?.cost;
+  const cost =
+    typeof value === 'string' && /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)
+      ? Number(value)
+      : value;
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
 }
 
 /** Normalize fresh and cached responses to the same provider contract. */
@@ -166,9 +184,16 @@ function withSdkTraceContext<T>(context: CallApiContextParams | undefined, fn: (
   return otelContext.with(parentContext, fn);
 }
 
-/**
- * Picks defined generation options from config.
- */
+// Only these OpenAI options are forwarded and included in the generation cache key.
+function getSdkProviderOptions(config: VercelAiConfig) {
+  const { reasoningEffort, serviceTier } = config.providerOptions?.openai ?? {};
+  if (reasoningEffort === undefined && serviceTier === undefined) {
+    return undefined;
+  }
+  return { openai: { reasoningEffort, serviceTier } };
+}
+
+/** Picks defined generation options from config. */
 function pickGenerateOptions(config: VercelAiConfig) {
   const {
     temperature,
@@ -190,6 +215,7 @@ function pickGenerateOptions(config: VercelAiConfig) {
       presencePenalty,
       stopSequences,
       maxRetries,
+      providerOptions: getSdkProviderOptions(config),
     }).filter(([, v]) => v !== undefined),
   );
 }
@@ -308,6 +334,7 @@ export class VercelAiProvider implements ApiProvider {
           stopSequences: config.stopSequences,
           streaming: config.streaming,
           responseSchema: config.responseSchema,
+          providerOptions: getSdkProviderOptions(config),
         },
       }),
     )}`;
@@ -327,8 +354,7 @@ export class VercelAiProvider implements ApiProvider {
     let streamError: { error: unknown } | undefined;
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { streamText } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway (streaming)', {
         model: this.modelName,
@@ -336,7 +362,7 @@ export class VercelAiProvider implements ApiProvider {
         maxTokens: config.maxTokens,
       });
 
-      const result = streamText({
+      const result = sdk.streamText({
         model: gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
@@ -356,7 +382,11 @@ export class VercelAiProvider implements ApiProvider {
       if (streamError) {
         throw streamError.error;
       }
-      const [usage, finishReason] = await Promise.all([result.usage, result.finishReason]);
+      const [usage, finishReason, providerMetadata] = await Promise.all([
+        result.usage,
+        result.finishReason,
+        result.providerMetadata,
+      ]);
       signal.throwIfAborted();
 
       logger.debug('Vercel AI Gateway streaming response received', {
@@ -367,6 +397,7 @@ export class VercelAiProvider implements ApiProvider {
 
       return {
         output,
+        cost: getGatewayCost(providerMetadata),
         tokenUsage: mapTokenUsage(usage),
         finishReason,
       };
@@ -453,8 +484,8 @@ export class VercelAiProvider implements ApiProvider {
     let response: ProviderResponse = {};
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      sdk = await import('ai');
+      const instance = createGatewayInstance(config, this.env);
+      sdk = instance.sdk;
       const { generateText, Output, jsonSchema } = sdk;
 
       logger.debug('Calling Vercel AI Gateway', {
@@ -464,13 +495,17 @@ export class VercelAiProvider implements ApiProvider {
       });
 
       const result = await generateText({
-        model: gateway(this.modelName),
+        model: instance.gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
         ...getSdkTelemetryOptions(this.id(), context),
         abortSignal: signal,
         ...(config.responseSchema
           ? {
+              // The SDK reports billing before parsing structured output, which can still fail.
+              onFinish: ({ providerMetadata }) => {
+                response.cost = getGatewayCost(providerMetadata);
+              },
               output: Output.object({
                 schema: jsonSchema<Record<string, unknown>>({
                   ...config.responseSchema,
@@ -492,6 +527,7 @@ export class VercelAiProvider implements ApiProvider {
 
       // Reading structured output can throw even though the SDK returned usage and a finish reason.
       response = {
+        cost: getGatewayCost(result.providerMetadata),
         tokenUsage: mapTokenUsage(result.usage),
         finishReason: result.finishReason,
       };
@@ -502,6 +538,7 @@ export class VercelAiProvider implements ApiProvider {
       }
       if (sdk?.NoObjectGeneratedError.isInstance(error)) {
         response = {
+          ...response,
           tokenUsage: error.usage ? mapTokenUsage(error.usage) : undefined,
           finishReason: error.finishReason,
         };
@@ -589,13 +626,12 @@ export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
     const { signal, cleanup } = createTimeoutController(timeout, options?.abortSignal);
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { embed } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway for embedding', { model: this.modelName });
 
       const result = await withSdkTraceContext(context, () =>
-        embed({
+        sdk.embed({
           model: gateway.textEmbeddingModel(this.modelName),
           value: input,
           ...getSdkTelemetryOptions(this.id(), context),

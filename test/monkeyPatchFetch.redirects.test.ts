@@ -1,469 +1,400 @@
 import { MockAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache, getCache } from '../src/cache';
-import { cloudConfig } from '../src/globalConfig/cloud';
+import { CLOUD_API_HOST, cloudConfig } from '../src/globalConfig/cloud';
+import { CloudAuthRedirectError } from '../src/util/fetch/cloudAuthRedirects';
 import { fetchWithProxy, fetchWithRetries } from '../src/util/fetch/index';
 import { monkeyPatchFetch } from '../src/util/fetch/monkeyPatchFetch';
 import { sleep } from '../src/util/time';
-import { mockProcessEnv, PROXY_ENV_KEYS } from './util/utils';
 
 import type { FetchOptions } from '../src/util/fetch/types';
-
-vi.mock('../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    getApiHost: vi.fn(),
-    getApiKey: vi.fn(),
-    getAuthHeaderName: vi.fn(),
-    getCurrentOrganizationId: vi.fn(),
-    getCurrentTeamId: vi.fn(),
-  },
-}));
-
-vi.mock('../src/logger', () => ({
-  default: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  logRequestResponse: vi.fn(),
-}));
 
 vi.mock('../src/util/time', () => ({ sleep: vi.fn() }));
 
 const origin = 'https://cloud.example.test';
+const start = origin + '/start';
+const next = origin + '/next';
+const provider = 'https://provider.example.test/start';
+const foreign = 'https://other.example.test/landing';
+const otherPort = 'https://cloud.example.test:8443/landing';
+const downgrade = 'http://cloud.example.test/landing';
 const headerName = 'X-Promptfoo-Api-Key';
-const credential = 'Bearer synthetic-cloud-key';
-const redirectStatuses = [301, 302, 303, 307, 308];
-const destinations = [
-  { name: 'same origin', origin, keepCredential: true },
-  { name: 'different hostname', origin: 'https://other.example.test', keepCredential: false },
-  { name: 'different port', origin: 'https://cloud.example.test:8443', keepCredential: false },
-  { name: 'HTTP downgrade', origin: 'http://cloud.example.test', keepCredential: false },
-];
+const credential = 'Bearer saved-key';
+let agent: MockAgent;
+
+beforeEach(() => {
+  agent = new MockAgent({ enableCallHistory: true });
+  agent.disableNetConnect();
+  // If a redirect escapes the guard, it reaches a working endpoint.
+  for (const url of [foreign, otherPort, downgrade]) {
+    route(url).reply(200, '{}');
+  }
+  cloudConfig.delete();
+  saveSession();
+  vi.mocked(sleep).mockReset().mockResolvedValue(undefined);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await agent.close();
+});
+
+function saveSession() {
+  cloudConfig.setApiHost(origin);
+  cloudConfig.setApiKey('saved-key');
+  cloudConfig.setAuthHeaderName(headerName);
+}
+
+function request(url: string | Request | URL, options: FetchOptions = {}) {
+  const init = { ...options, dispatcher: agent };
+  return monkeyPatchFetch(url, init);
+}
+
+function route(url: string) {
+  const { origin, pathname } = new URL(url);
+  return agent.get(origin).intercept({ path: pathname, method: /./ });
+}
+
+function redirect(url: string, location: string, status = 302) {
+  route(url).reply(status, '', { headers: { location } });
+}
+
+function visited() {
+  return agent
+    .getCallHistory()!
+    .calls()
+    .map((req) => req.fullUrl);
+}
+
+function receivedHeaders() {
+  return new Headers(agent.getCallHistory()!.lastCall()!.headers as HeadersInit);
+}
+
+async function expectBlocked(response: Promise<unknown>, ...urls: string[]) {
+  await expect(response).rejects.toBeInstanceOf(CloudAuthRedirectError);
+  expect(visited()).toEqual(urls);
+}
 
 describe('Cloud authentication across redirects', () => {
-  let agent: MockAgent;
-  let restoreEnv: () => void;
+  it.each([
+    [301, 'GET'],
+    [302, 'GET'],
+    [303, 'GET'],
+    [307, 'POST'],
+    [308, 'POST'],
+  ] as const)(
+    'follows a same-origin %i from POST as %s with saved auth',
+    async (status, method) => {
+      redirect(start, '/next', status);
+      route(next).reply(200, 'ok');
+      const headers: [string, string][] = [
+        ['Content-Type', 'text/plain'],
+        ['X-Request-Id', 'id-1'],
+      ];
+      const response = await request(start, { method: 'POST', body: 'private input', headers });
 
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.mocked(sleep).mockResolvedValue(undefined);
-    restoreEnv = mockProcessEnv({
-      ...Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
-      PROMPTFOO_CA_CERT_PATH: undefined,
-    });
-    agent = new MockAgent();
-    agent.disableNetConnect();
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue(origin);
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('synthetic-cloud-key');
-    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue(headerName);
-  });
-
-  afterEach(async () => {
-    await agent.close();
-    restoreEnv();
-    vi.restoreAllMocks();
-  });
-
-  async function request(url: string | Request, options: FetchOptions = {}) {
-    const optionsWithDispatcher = { ...options, dispatcher: agent };
-    return monkeyPatchFetch(url, optionsWithDispatcher);
-  }
-
-  function echoHeaders(destination: string, path = '/landing') {
-    agent
-      .get(destination)
-      .intercept({ path, method: 'GET' })
-      .reply((request) => ({ statusCode: 200, data: JSON.stringify(request.headers) }));
-  }
-
-  function changeSession(change: 'logout' | 'new host') {
-    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://new-cloud.example.test');
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue(
-      change === 'logout' ? undefined : 'new-synthetic-key',
-    );
-    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue(
-      change === 'logout' ? 'Authorization' : 'X-New-Cloud-Key',
-    );
-  }
-
-  describe.each(['logout', 'new host'] as const)('session changes: %s', (change) => {
-    it.each(['proxy', 'retries', 'cache'] as const)(
-      'keeps the original Cloud credential protected in the %s layer',
-      async (layer) => {
-        const firstRequest = agent.get(origin).intercept({ path: '/start', method: 'GET' });
-        if (layer === 'proxy') {
-          firstRequest.reply(503, '');
-        } else {
-          firstRequest.replyWithError(new Error('synthetic transient connection failure'));
-        }
-        vi.mocked(sleep).mockImplementationOnce(async () => changeSession(change));
-        agent
-          .get(origin)
-          .intercept({ path: '/start', method: 'GET' })
-          .reply(307, '', { headers: { location: 'https://other.example.test/landing' } });
-        echoHeaders('https://other.example.test');
-        const dispatch = vi.spyOn(agent, 'dispatch');
-        const options = { headers: { [headerName]: credential }, dispatcher: agent };
-        const response =
-          layer === 'proxy'
-            ? fetchWithProxy(`${origin}/start`, options)
-            : layer === 'retries'
-              ? fetchWithRetries(`${origin}/start`, options, 5000)
-              : fetchWithCache(`${origin}/start`, options, 5000, 'json', true);
-
-        await expect(response).rejects.toMatchObject({ name: 'CloudAuthRedirectError' });
-        expect(dispatch).toHaveBeenCalledTimes(2);
-        expect(sleep).toHaveBeenCalledTimes(1);
-        expect(options).not.toHaveProperty('restrictCloudAuthRedirects');
-        expect(options.headers[headerName]).toBe(credential);
-      },
-    );
-
-    it('captures Cloud auth before an asynchronous cache lookup', async () => {
-      const cacheRead = vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
-        changeSession(change);
-        return undefined;
-      });
-      agent
-        .get(origin)
-        .intercept({ path: '/cache-start', method: 'GET' })
-        .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-      echoHeaders('https://other.example.test');
-      const dispatch = vi.spyOn(agent, 'dispatch');
-      const options = { headers: { [headerName]: credential }, dispatcher: agent };
-
-      const result = await fetchWithCache(`${origin}/cache-start`, options, 5000, 'json', {
-        cacheKey: `cloud-auth-await-${change}`,
-      }).catch((error) => error);
-      expect(cacheRead).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({ name: 'CloudAuthRedirectError' });
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(sleep).not.toHaveBeenCalled();
-    });
-
-    it.each(['explicit', 'injected'] as const)(
-      'captures %s Cloud auth before asynchronous body compression',
-      async (credentialSource) => {
-        agent
-          .get(origin)
-          .intercept({ path: '/start', method: 'POST' })
-          .reply(303, '', { headers: { location: 'https://other.example.test/landing' } });
-        echoHeaders('https://other.example.test');
-        const dispatch = vi.spyOn(agent, 'dispatch');
-        const response = request(`${origin}/start`, {
-          method: 'POST',
-          body: 'synthetic request body',
-          compress: true,
-          headers: credentialSource === 'explicit' ? { [headerName]: credential } : undefined,
-        });
-        changeSession(change);
-
-        await expect(response).rejects.toMatchObject({ name: 'CloudAuthRedirectError' });
-        expect(dispatch).toHaveBeenCalledTimes(1);
-      },
-    );
-  });
-
-  it('does not retry a permanent Cloud redirect rejection', async () => {
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } })
-      .persist();
-    const dispatch = vi.spyOn(agent, 'dispatch');
-    const options = { dispatcher: agent, headers: {} };
-
-    await expect(fetchWithRetries(`${origin}/start`, options, 5000)).rejects.toMatchObject({
-      name: 'CloudAuthRedirectError',
-    });
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(sleep).not.toHaveBeenCalled();
-  });
-
-  describe.each(['saved', 'explicit', 'new login', 'rotation'] as const)(
-    '%s credential',
-    (mode) => {
-      it.each(
-        redirectStatuses.flatMap((status) =>
-          destinations.map((destination) => ({ status, ...destination })),
-        ),
-      )('handles $status to $name', async ({ status, origin: destination, keepCredential }) => {
-        const options: FetchOptions = {};
-        if (mode !== 'saved') {
-          options.headers = { [headerName.toLowerCase()]: credential, 'X-Request-Id': 'request-1' };
-        }
-        if (mode === 'new login' || mode === 'rotation') {
-          options.skipCloudAuthInjection = true;
-          vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://old-cloud.example.test');
-          vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Previous-Auth');
-          vi.mocked(cloudConfig.getApiKey).mockReturnValue(
-            mode === 'rotation' ? 'previous-synthetic-key' : undefined,
-          );
-        }
-
-        agent
-          .get(origin)
-          .intercept({ path: '/start', method: 'GET' })
-          .reply(status, '', { headers: { location: `${destination}/landing` } });
-        const dispatch = vi.spyOn(agent, 'dispatch');
-        if (keepCredential) {
-          echoHeaders(destination);
-          const response = await request(`${origin}/start`, options);
-          const received = new Headers(await response.json());
-          expect(received.get(headerName)).toBe(credential);
-          expect(received.has('X-Previous-Auth')).toBe(false);
-          if (mode !== 'saved') {
-            expect(received.get('X-Request-Id')).toBe('request-1');
-          }
-        } else {
-          await expect(request(`${origin}/start`, options)).rejects.toThrow(
-            'Cloud authentication cannot follow a redirect to a different origin',
-          );
-          expect(dispatch).toHaveBeenCalledTimes(1);
-        }
-        if (mode !== 'saved') {
-          expect(new Headers(options.headers).get(headerName)).toBe(credential);
-        }
-        agent.assertNoPendingInterceptors();
-      });
+      expect(await response.text()).toBe('ok');
+      const hop = agent.getCallHistory()!.lastCall()!;
+      expect(hop.method).toBe(method);
+      expect(hop.body).toBe(method === 'POST' ? 'private input' : null);
+      const sent = receivedHeaders();
+      expect(sent.get('content-type')).toBe(method === 'POST' ? 'text/plain' : null);
+      expect(sent.get(headerName)).toBe(credential);
+      expect(sent.get('x-request-id')).toBe('id-1');
+      expect(sent.has('authorization')).toBe(false);
+      expect(new Headers(headers).has(headerName)).toBe(false);
     },
   );
-
-  it.each(['saved', 'rotation'] as const)(
-    'blocks a foreign hop after a same-origin redirect with a %s credential',
-    async (mode) => {
-      const otherOrigin = 'https://other.example.test';
-      agent
-        .get(origin)
-        .intercept({ path: '/start', method: 'GET' })
-        .reply(302, '', { headers: { location: `${origin}/redirect-out` } });
-      agent
-        .get(origin)
-        .intercept({ path: '/redirect-out', method: 'GET', headers: { [headerName]: credential } })
-        .reply(302, '', { headers: { location: `${otherOrigin}/landing` } });
-
-      const dispatch = vi.spyOn(agent, 'dispatch');
-      await expect(
-        request(
-          `${origin}/start`,
-          mode === 'rotation'
-            ? { headers: { [headerName]: credential }, skipCloudAuthInjection: true }
-            : {},
-        ),
-      ).rejects.toThrow('Cloud authentication cannot follow a redirect to a different origin');
-      expect(dispatch).toHaveBeenCalledTimes(2);
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it.each(['Bearer', 'bearer', 'BEARER  '])(
-    'protects an explicit Cloud credential at an alternate endpoint (%s)',
-    async (scheme) => {
-      vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://account.example.test');
-      agent
-        .get(origin)
-        .intercept({ path: '/start', method: 'GET' })
-        .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-      await expect(
-        request(`${origin}/start`, {
-          headers: { [headerName]: `${scheme} synthetic-cloud-key` },
-        }),
-      ).rejects.toThrow('Cloud authentication cannot follow a redirect to a different origin');
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it('protects a caller-supplied Cloud credential that differs from the saved key', async () => {
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('previous-synthetic-key');
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-
-    await expect(
-      request(`${origin}/start`, { headers: { [headerName]: credential } }),
-    ).rejects.toThrow('Cloud authentication cannot follow a redirect to a different origin');
-    agent.assertNoPendingInterceptors();
-  });
 
   it.each([
-    { session: 'logged in', apiKey: 'synthetic-cloud-key' },
-    { session: 'logged out', apiKey: undefined },
-  ])(
-    'preserves unrelated provider redirects with a shared header name when $session',
-    async ({ apiKey }) => {
-      const providerOrigin = 'https://provider.example.test';
-      vi.mocked(cloudConfig.getApiKey).mockReturnValue(apiKey);
-      vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Provider-Auth');
-      agent
-        .get(providerOrigin)
-        .intercept({ path: '/start', method: 'GET' })
-        .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-      echoHeaders('https://other.example.test');
-
-      const response = await request(`${providerOrigin}/start`, {
-        headers: { 'x-provider-auth': 'Bearer provider-key' },
-      });
-
-      expect(new Headers(await response.json()).get('X-Provider-Auth')).toBe('Bearer provider-key');
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it.each(['Authorization', 'X-Provider-Auth'])('preserves existing %s handling', async (name) => {
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue(undefined);
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-    echoHeaders('https://other.example.test');
-
-    const response = await request(`${origin}/start`, {
-      headers: { [name]: 'Bearer provider-key' },
-    });
-
-    expect(new Headers(await response.json()).get(name)).toBe(
-      name === 'Authorization' ? null : 'Bearer provider-key',
-    );
-    agent.assertNoPendingInterceptors();
+    [301, foreign],
+    [302, foreign],
+    [303, foreign],
+    [307, otherPort],
+    [308, downgrade],
+  ] as const)('stops a Cloud POST before a %i to %s', async (status, target) => {
+    redirect(start, '/next', 307);
+    redirect(next, target, status);
+    const options = { method: 'POST', body: 'private input', dispatcher: agent };
+    await expectBlocked(fetchWithRetries(start, options, 5000), start, next);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(receivedHeaders().get(headerName)).toBe(credential);
   });
 
-  it.each([307, 308])(
-    'preserves POST bodies and headers on a same-origin %s redirect',
-    async (status) => {
-      const body = JSON.stringify({ prompt: 'hello' });
-      agent
-        .get(origin)
-        .intercept({ path: '/start', method: 'POST', body })
-        .reply(status, '', { headers: { location: `${origin}/landing` } });
-      agent
-        .get(origin)
-        .intercept({ path: '/landing', method: 'POST', body })
-        .reply((request) => ({
-          statusCode: 200,
-          data: JSON.stringify({ body: request.body, headers: request.headers }),
-        }));
-
-      const response = await request(`${origin}/start`, {
-        method: 'POST',
-        body,
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const received = await response.json();
-
-      expect(received.body).toBe(body);
-      expect(new Headers(received.headers).get('Content-Type')).toBe('application/json');
-      expect(new Headers(received.headers).get(headerName)).toBe(credential);
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it.each(redirectStatuses)(
-    'does not dispatch the POST body or credential across origins on %s',
-    async (status) => {
-      const body = JSON.stringify({ prompt: 'private input' });
-      agent
-        .get(origin)
-        .intercept({ path: '/start', method: 'POST', body })
-        .reply(status, '', { headers: { location: 'https://other.example.test/landing' } });
-      const dispatch = vi.spyOn(agent, 'dispatch');
-
-      await expect(request(`${origin}/start`, { method: 'POST', body })).rejects.toThrow(
-        'Cloud authentication cannot follow a redirect to a different origin',
-      );
-
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it.each([301, 302, 303])(
-    'preserves native POST-to-GET behavior on a same-origin %s redirect',
-    async (status) => {
-      agent
-        .get(origin)
-        .intercept({ path: '/start', method: 'POST', body: 'hello' })
-        .reply(status, '', { headers: { location: `${origin}/landing` } });
-      echoHeaders(origin);
-
-      const response = await request(`${origin}/start`, {
-        method: 'POST',
-        body: 'hello',
-        headers: { 'Content-Type': 'text/plain' },
-      });
-      const headers = new Headers(await response.json());
-
-      expect(headers.get(headerName)).toBe(credential);
-      expect(headers.has('Content-Type')).toBe(false);
-      agent.assertNoPendingInterceptors();
-    },
-  );
-
-  it.each(['manual', 'error'] as const)('honors redirect: %s', async (redirect) => {
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-
-    const response = request(`${origin}/start`, { redirect });
-    if (redirect === 'manual') {
-      expect((await response).status).toBe(302);
-    } else {
-      await expect(response).rejects.toThrow();
-    }
-    agent.assertNoPendingInterceptors();
+  it('binds an explicit Cloud credential different from the saved one to its initial origin', async () => {
+    redirect(start, '/next');
+    redirect(next, foreign);
+    const headers = new Headers({ [headerName]: 'Bearer candidate' });
+    await expectBlocked(request(start, { headers }), start, next);
+    expect(receivedHeaders().get(headerName)).toBe('Bearer candidate');
+    expect(receivedHeaders().has('authorization')).toBe(false);
+    expect(headers.get(headerName)).toBe('Bearer candidate');
   });
 
-  it('supports a frozen caller dispatcher and preserves its transport metadata', async () => {
-    agent.get(origin).intercept({ path: '/start', method: 'POST', body: 'hello' }).reply(200, 'ok');
-    const dispatcher = Object.freeze({
-      get isMockActive() {
-        return true;
-      },
-      dispatch: agent.dispatch.bind(agent),
-    });
-    const options = { method: 'POST', body: 'hello', dispatcher };
+  it.each(['first login', 'rotation', 'host change'])(
+    'protects the new validation header during %s',
+    async (session) => {
+      if (session === 'first login') {
+        cloudConfig.delete();
+      } else if (session === 'host change') {
+        cloudConfig.setApiHost('https://previous.example.test');
+      }
+      redirect(start, '/next');
+      redirect(next, foreign);
+      const headers = { 'X-New-Auth': 'Bearer candidate', 'X-Request-Id': 'id-1' };
+      await expectBlocked(request(start, { headers, skipCloudAuthInjection: true }), start, next);
+      expect(receivedHeaders().get('X-New-Auth')).toBe('Bearer candidate');
+      expect(receivedHeaders().get('X-Request-Id')).toBe('id-1');
+      expect(receivedHeaders().has(headerName)).toBe(false);
+      expect(headers).toEqual({ 'X-New-Auth': 'Bearer candidate', 'X-Request-Id': 'id-1' });
+    },
+  );
 
-    expect(await (await monkeyPatchFetch(`${origin}/start`, options)).text()).toBe('ok');
-    agent.assertNoPendingInterceptors();
+  it('recognizes the saved credential in Request headers at an alternate Cloud endpoint', async () => {
+    redirect(provider, foreign);
+    const input = new Request(provider, { headers: { [headerName]: 'bEaReR   saved-key' } });
+    await expectBlocked(request(input), provider);
+    expect(receivedHeaders().get(headerName)).toBe('bEaReR   saved-key');
+
+    redirect(provider, foreign);
+    const response = await request(input, { headers: { Accept: 'application/json' } });
+    expect(response.url).toBe(foreign);
+    expect(receivedHeaders().has(headerName)).toBe(false);
+    expect(input.headers.get(headerName)).toBe('bEaReR   saved-key');
   });
 
-  it('protects credentials carried by a Request object without changing its headers', async () => {
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-    const input = new Request(`${origin}/start`, { headers: { [headerName]: credential } });
+  it.each(['logged in', 'logged out'])(
+    'follows provider redirects with a shared header name when %s',
+    async (session) => {
+      if (session === 'logged out') {
+        cloudConfig.delete();
+      }
+      cloudConfig.setAuthHeaderName('X-Provider-Auth');
+      redirect(provider, foreign);
+      await request(provider, { headers: { 'x-provider-auth': 'Bearer provider-key' } });
+      expect(visited()).toEqual([provider, foreign]);
+      expect(receivedHeaders().get('X-Provider-Auth')).toBe('Bearer provider-key');
+    },
+  );
 
-    await expect(request(input)).rejects.toThrow(
-      'Cloud authentication cannot follow a redirect to a different origin',
-    );
-    expect(input.headers.get(headerName)).toBe(credential);
-    agent.assertNoPendingInterceptors();
+  it.each(['', 'Basic gateway-credentials'])(
+    'preserves an explicit non-Bearer header %j through a redirect',
+    async (value) => {
+      redirect(start, foreign);
+      await request(start, { headers: { 'x-promptfoo-api-key': value } });
+      expect(visited()).toEqual([start, foreign]);
+      expect(receivedHeaders().get(headerName)).toBe(value);
+    },
+  );
+
+  it.each(['Authorization', headerName])(
+    'lets fetch strip standard Authorization and forward unrelated provider credentials with auth header %s',
+    async (name) => {
+      cloudConfig.setAuthHeaderName(name);
+      if (name === headerName) {
+        cloudConfig.setApiKey('');
+      }
+      redirect(start, foreign);
+      await request(start, {
+        headers: { Authorization: credential, 'X-Provider-Auth': 'Bearer provider-key' },
+      });
+      expect(visited()).toEqual([start, foreign]);
+      const initial = new Headers(agent.getCallHistory()!.firstCall()!.headers as HeadersInit);
+      expect(initial.get('Authorization')).toBe(credential);
+      expect(receivedHeaders().has('Authorization')).toBe(false);
+      expect(receivedHeaders().get('X-Provider-Auth')).toBe('Bearer provider-key');
+    },
+  );
+
+  it('respects manual redirects and rejects redirect: error even for same-origin hops', async () => {
+    redirect(start, foreign);
+    const manual = await request(start, { redirect: 'manual' });
+    expect(manual.status).toBe(302);
+    expect(manual.headers.get('location')).toBe(foreign);
+
+    redirect(start, '/next');
+    route(next).reply(200, 'ok');
+    await expect(request(start, { redirect: 'error' })).rejects.toThrow();
+    expect(visited()).toEqual([start, start]);
+  });
+
+  it('passes POST data through a frozen dispatcher with transport metadata', async () => {
+    route(start).reply(200, 'ok');
+    const dispatcher = Object.freeze({ isMockActive: true, dispatch: agent.dispatch.bind(agent) });
+    const init = { dispatcher, method: 'POST', body: 'hello' };
+    expect(await (await monkeyPatchFetch(start, init)).text()).toBe('ok');
+    expect(agent.getCallHistory()!.lastCall()?.body).toBe('hello');
+  });
+
+  it('protects credentials injected after a login during compression', async () => {
+    cloudConfig.delete();
+    redirect(start, foreign, 307);
+    const response = request(start, { method: 'POST', body: 'private input', compress: true });
+    saveSession();
+    await expectBlocked(response, start);
+    expect(receivedHeaders().get(headerName)).toBe(credential);
   });
 
   it('honors cancellation before dispatch', async () => {
-    const controller = new AbortController();
-    controller.abort(new Error('request cancelled'));
-    const dispatch = vi.spyOn(agent, 'dispatch');
-
-    await expect(request(`${origin}/start`, { signal: controller.signal })).rejects.toThrow(
-      'request cancelled',
-    );
-    expect(dispatch).not.toHaveBeenCalled();
+    const signal = AbortSignal.abort(new Error('request cancelled'));
+    await expect(request(start, { signal })).rejects.toThrow('request cancelled');
+    expect(visited()).toEqual([]);
   });
 
-  it('keeps redirect state local to each request when reusing a dispatcher', async () => {
-    agent
-      .get(origin)
-      .intercept({ path: '/start', method: 'GET' })
-      .reply(302, '', { headers: { location: 'https://other.example.test/landing' } });
-    echoHeaders(origin);
+  it('keeps concurrent requests bound to their own origins on a shared dispatcher', async () => {
+    redirect(start, provider);
+    route(provider).reply(200, 'ok').persist();
+    const options = { headers: { [headerName]: credential }, dispatcher: agent };
+    const rejected = monkeyPatchFetch(start, options);
+    const accepted = monkeyPatchFetch(provider, options);
+    await Promise.all([
+      expect(rejected).rejects.toThrow('Use the final API URL with promptfoo auth login --host'),
+      expect(accepted.then((response) => response.text())).resolves.toBe('ok'),
+    ]);
+    expect(visited().sort()).toEqual([start, provider]);
+    expect(options.dispatcher).toBe(agent);
+  });
+});
 
-    const redirected = request(`${origin}/start`);
-    const direct = request(`${origin}/landing`);
+describe.each(['logout', 'host change'])('Cloud redirect protection during %s', (change) => {
+  function changeSession() {
+    cloudConfig.delete();
+    if (change === 'host change') {
+      cloudConfig.setApiHost('https://new-cloud.example.test');
+      cloudConfig.setApiKey('new-key');
+      cloudConfig.setAuthHeaderName('X-New-Auth');
+    }
+  }
 
-    await expect(redirected).rejects.toThrow(
-      'Cloud authentication cannot follow a redirect to a different origin',
+  it.each(['proxy', 'retries'])(
+    'persists across a retry in %s and stops retrying on rejection',
+    async (layer) => {
+      if (layer === 'proxy') {
+        route(start).reply(503, '');
+      } else {
+        route(start).replyWithError(new Error('connection failure'));
+      }
+      vi.mocked(sleep).mockImplementationOnce(async () => changeSession());
+      redirect(start, foreign, 307);
+      const options = { headers: { [headerName]: credential }, dispatcher: agent };
+      const attempt =
+        layer === 'proxy' ? fetchWithProxy(start, options) : fetchWithRetries(start, options, 5000);
+      await expectBlocked(attempt, start, start);
+      expect(receivedHeaders().get(headerName)).toBe(credential);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(options).toEqual({ headers: { [headerName]: credential }, dispatcher: agent });
+    },
+  );
+
+  it('persists across an asynchronous cache miss', async () => {
+    vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
+      changeSession();
+      return undefined;
+    });
+    redirect(start, foreign);
+    const options = { headers: { [headerName]: credential }, dispatcher: agent };
+    await expectBlocked(
+      fetchWithCache(start, options, 5000, 'json', { cacheKey: 'account' }),
+      start,
     );
-    expect(new Headers(await (await direct).json()).get(headerName)).toBe(credential);
-    agent.assertNoPendingInterceptors();
+    expect(cloudConfig.getApiKey()).not.toBe('saved-key');
+    expect(receivedHeaders().get(headerName)).toBe(credential);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it.each(['explicit', 'injected'])(
+    'persists while compressing a request with %s auth',
+    async (source) => {
+      redirect(start, foreign, 303);
+      const response = request(start, {
+        method: 'POST',
+        body: 'private input',
+        compress: true,
+        headers: source === 'explicit' ? { [headerName]: credential } : undefined,
+      });
+      changeSession();
+      await expectBlocked(response, start);
+      expect(receivedHeaders().get('content-encoding')).toBe('gzip');
+    },
+  );
+});
+
+describe('Cloud credentials in monkeyPatchFetch', () => {
+  const task = CLOUD_API_HOST + '/api/v1/task';
+  const onPrem = 'https://onprem.example.com:8443';
+  const teamHeader = 'x-promptfoo-team-id';
+
+  beforeEach(() => {
+    cloudConfig.delete();
+    cloudConfig.setApiKey('saved-token');
+    cloudConfig.setCurrentOrganization('org-1');
+    cloudConfig.setCurrentTeamId('team-other', 'org-2');
+    cloudConfig.setCurrentTeamId('team-current', 'org-1');
+  });
+
+  async function sentHeaders(input: Request | URL | string, options?: FetchOptions) {
+    route(input instanceof Request ? input.url : String(input)).reply(200, '{}');
+    await request(input, options);
+    return receivedHeaders();
+  }
+
+  it('merges the saved token and current organization’s team into a task Request', async () => {
+    const request = new Request(task, { headers: { 'X-Request-Id': '123' } });
+    const headers = await sentHeaders(request);
+    expect(headers.get('authorization')).toBe('Bearer saved-token');
+    expect(headers.get(teamHeader)).toBe('team-current');
+    expect(headers.get('X-Request-Id')).toBe('123');
+    expect(request.headers.has('authorization')).toBe(false);
+    expect(request.headers.has(teamHeader)).toBe(false);
+  });
+
+  it.each([
+    ['/api/v1/task/', 'team-current'],
+    ['/api/v1/task/harmful', 'team-current'],
+    ['/api/v1/task-status', null],
+  ] as const)('routes the task team under an on-prem prefix for %s', async (path, team) => {
+    cloudConfig.setApiHost(onPrem + '/app');
+    const headers = await sentHeaders(new URL(onPrem + '/app' + path));
+    expect(headers.get('authorization')).toBe('Bearer saved-token');
+    expect(headers.get(teamHeader)).toBe(team);
+  });
+
+  it('withholds the persisted team from task requests without a credential', async () => {
+    cloudConfig.setApiKey('');
+    const headers = await sentHeaders(task);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has(teamHeader)).toBe(false);
+  });
+
+  it.each([
+    [CLOUD_API_HOST, CLOUD_API_HOST + '.evil.example/api/v1/task'],
+    [onPrem, 'https://onprem.example.com/api/v1/task'],
+    [onPrem, 'http://onprem.example.com:8443/api/v1/task'],
+    ['/', task],
+    ['api.promptfoo.app', task],
+  ])('withholds credentials for configured host %j and target %s', async (host, url) => {
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host);
+    const headers = await sentHeaders(url);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has(teamHeader)).toBe(false);
+  });
+
+  it('preserves inherited credentials and respects replacement headers', async () => {
+    const input = new Request(task, {
+      headers: { authorization: 'Bearer inherited', 'X-Request-Id': 'only-inherited' },
+    });
+    const inherited = await sentHeaders(input);
+    expect(inherited.get('authorization')).toBe('Bearer inherited');
+    expect(inherited.get(teamHeader)).toBe('team-current');
+
+    const headers = await sentHeaders(input, {
+      headers: { authorization: 'Bearer explicit', 'X-Promptfoo-Team-Id': 'team-explicit' },
+    });
+    expect(headers.get('authorization')).toBe('Bearer explicit');
+    expect(headers.get(teamHeader)).toBe('team-explicit');
+    expect(headers.has('X-Request-Id')).toBe(false);
+    expect(input.headers.get('authorization')).toBe('Bearer inherited');
+    expect(input.headers.has(teamHeader)).toBe(false);
   });
 });

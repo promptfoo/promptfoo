@@ -1,707 +1,227 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
-import { getEnvString } from '../../src/envars';
-import {
-  fetchHuggingFaceDataset,
-  parseDatasetPath,
-} from '../../src/integrations/huggingfaceDatasets';
-import { createMockFetchResponse } from '../providers/mockProviderResponses';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
+import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
+import telemetry from '../../src/telemetry';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { readStandaloneTestsFile } from '../../src/util/testCaseReader';
 
-vi.mock('../../src/cache', () => ({
-  fetchWithCache: vi.fn(),
-}));
-
-vi.mock('../../src/util/fetch/index.ts', () => ({
-  fetchWithProxy: vi.fn(),
-}));
-
-vi.mock('../../src/envars', () => ({
-  getEnvString: vi.fn().mockReturnValue(''),
-  isCI: vi.fn().mockReturnValue(false),
-}));
-
-describe('huggingfaceDatasets', () => {
-  beforeEach(() => {
-    vi.mocked(getEnvString).mockReturnValue('');
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('parseDatasetPath', () => {
-    it('should parse path with default parameters', () => {
-      const result = parseDatasetPath('huggingface://datasets/owner/repo');
-      expect(result).toEqual({
-        owner: 'owner',
-        repo: 'repo',
-        queryParams: expect.any(URLSearchParams),
-      });
-      expect(result.queryParams.get('split')).toBe('test');
-      expect(result.queryParams.get('config')).toBe('default');
-    });
-
-    it('should parse path with custom query parameters', () => {
-      const result = parseDatasetPath(
-        'huggingface://datasets/owner/repo?split=train&config=custom&limit=10',
-      );
-      expect(result).toEqual({
-        owner: 'owner',
-        repo: 'repo',
-        queryParams: expect.any(URLSearchParams),
-      });
-      expect(result.queryParams.get('split')).toBe('train');
-      expect(result.queryParams.get('config')).toBe('custom');
-      expect(result.queryParams.get('limit')).toBe('10');
-    });
-
-    it('should override default parameters with user parameters', () => {
-      const result = parseDatasetPath('huggingface://datasets/owner/repo?split=validation');
-      expect(result.queryParams.get('split')).toBe('validation');
-      expect(result.queryParams.get('config')).toBe('default');
-    });
-  });
-
-  it('should fetch and parse dataset with default parameters', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 2,
-        features: [
-          { name: 'act', type: { dtype: 'string', _type: 'Value' } },
-          { name: 'prompt', type: { dtype: 'string', _type: 'Value' } },
-        ],
-        rows: [
-          { row: { act: 'Linux Terminal', prompt: 'List all files' } },
-          { row: { act: 'Math Tutor', prompt: 'Solve 2+2' } },
-        ],
-      }) as any,
-    );
-
-    const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&offset=0&length=100',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-
-    expect(tests).toHaveLength(2);
-    expect(tests[0].vars).toEqual({
-      act: 'Linux Terminal',
-      prompt: 'List all files',
-    });
-    expect(tests[1].vars).toEqual({
-      act: 'Math Tutor',
-      prompt: 'Solve 2+2',
-    });
-
-    // Check that disableVarExpansion is set for all test cases
-    tests.forEach((test) => {
-      expect(test.options).toEqual({
-        disableVarExpansion: true,
-      });
-    });
-  });
-
-  it('should include auth token when HF_TOKEN is set', async () => {
-    vi.mocked(getEnvString).mockImplementation((key) => {
-      if (key === 'HF_TOKEN') {
-        return 'test-token';
-      }
-      return '';
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 1,
-        features: [
-          { name: 'question', type: { dtype: 'string', _type: 'Value' } },
-          { name: 'answer', type: { dtype: 'string', _type: 'Value' } },
-        ],
-        rows: [{ row: { question: 'What is 2+2?', answer: '4' } }],
-      }) as any,
-    );
-
-    await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&offset=0&length=100',
-      expect.objectContaining({
-        headers: {
-          Authorization: 'Bearer test-token',
-        },
-      }),
-    );
-  });
-
-  it('should fall back to HF_API_TOKEN when HF_TOKEN is empty', async () => {
-    vi.mocked(getEnvString).mockImplementation((key) => {
-      if (key === 'HF_TOKEN') {
-        return '';
-      }
-      if (key === 'HF_API_TOKEN') {
-        return 'api-token';
-      }
-      return '';
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 1,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: [{ row: { text: 'test' } }],
-      }) as any,
-    );
-
-    await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 1);
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: {
-          Authorization: 'Bearer api-token',
-        },
-      }),
-    );
-  });
-
-  it('should fall back to HUGGING_FACE_HUB_TOKEN when other tokens are empty', async () => {
-    vi.mocked(getEnvString).mockImplementation((key) => {
-      if (key === 'HF_TOKEN') {
-        return '';
-      }
-      if (key === 'HF_API_TOKEN') {
-        return '';
-      }
-      if (key === 'HUGGING_FACE_HUB_TOKEN') {
-        return 'hub-token';
-      }
-      return '';
-    });
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 1,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: [{ row: { text: 'test' } }],
-      }) as any,
-    );
-
-    await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 1);
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: {
-          Authorization: 'Bearer hub-token',
-        },
-      }),
-    );
-  });
-
-  it('should handle custom query parameters', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 1,
-        features: [
-          { name: 'question', type: { dtype: 'string', _type: 'Value' } },
-          { name: 'answer', type: { dtype: 'string', _type: 'Value' } },
-        ],
-        rows: [{ row: { question: 'What is 2+2?', answer: '4' } }],
-      }) as any,
-    );
-
-    await fetchHuggingFaceDataset('huggingface://datasets/test/dataset?split=train&config=custom');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=train&config=custom&offset=0&length=100',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-  });
-
-  it('should handle pagination', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 3,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: [{ row: { text: 'First' } }, { row: { text: 'Second' } }],
-      }) as any,
-    );
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 3,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: [{ row: { text: 'Third' } }],
-      }) as any,
-    );
-
-    const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(fetchWithCache)).toHaveBeenNthCalledWith(
-      1,
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&offset=0&length=100',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-    // Note: Second call might have different length due to concurrent fetching and remaining calculation
-    expect(vi.mocked(fetchWithCache)).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining('dataset=test%2Fdataset&split=test&config=default&offset=2'),
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-
-    expect(tests).toHaveLength(3);
-    expect(tests.map((t) => t.vars?.text)).toEqual(['First', 'Second', 'Third']);
-
-    // Check that disableVarExpansion is set for all test cases
-    tests.forEach((test) => {
-      expect(test.options).toEqual({
-        disableVarExpansion: true,
-      });
-    });
-  });
-
-  it('should reject an empty non-final page instead of retrying the same offset', async () => {
-    vi.mocked(fetchWithCache)
-      .mockResolvedValueOnce(
-        createMockFetchResponse({
-          num_rows_total: 2,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: [],
-        }) as any,
-      )
-      .mockRejectedValueOnce(new Error('Paginator retried the empty page'));
-
-    await expect(
-      fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 200),
-    ).rejects.toThrow(
-      '[HF Dataset] Received an empty page at offset 0 before reaching 2 total rows',
-    );
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle API errors by throwing', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse(null, { status: 404, statusText: 'Not Found' }) as any,
-    );
-
-    await expect(
-      fetchHuggingFaceDataset('huggingface://datasets/nonexistent/dataset'),
-    ).rejects.toThrow('[HF Dataset] Failed to fetch dataset: Not Found');
-  });
-
-  it('should short-circuit and return [] when limit is 0', async () => {
-    const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 0);
-    expect(vi.mocked(fetchWithCache)).not.toHaveBeenCalled();
-    expect(tests).toEqual([]);
-  });
-
-  it.each(['foo', '2foo', '-1', '1.5', 'NaN', 'Infinity', '1e309', '', ' '])(
-    'should reject invalid query limit %j before fetching',
-    async (limit) => {
-      await expect(
-        fetchHuggingFaceDataset(
-          `huggingface://datasets/test/dataset?limit=${encodeURIComponent(limit)}`,
-        ),
-      ).rejects.toThrow('[HF Dataset] Invalid limit: expected a finite non-negative integer');
-
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
+const path = 'huggingface://datasets/team/corpus';
+const fetch = vi.fn<typeof globalThis.fetch>();
+const keys = ['HF_TOKEN', 'HF_API_TOKEN', 'HUGGING_FACE_HUB_TOKEN'];
+const run = (query = '', limit?: number, dataset = path) =>
+  withFetchRetryContext(0, () =>
+    withCacheEnabled(false, () => fetchHuggingFaceDataset(dataset + query, limit)),
   );
 
-  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-    'should reject invalid explicit limit %s before fetching even with a valid query limit',
-    async (limit) => {
-      await expect(
-        fetchHuggingFaceDataset('huggingface://datasets/test/dataset?limit=2', limit),
-      ).rejects.toThrow('[HF Dataset] Invalid limit: expected a finite non-negative integer');
+beforeEach(() => {
+  fetch.mockReset().mockRejectedValue(new Error('Unexpected request'));
+  vi.stubGlobal('fetch', fetch);
+  for (const key of keys) {
+    vi.stubEnv(key, undefined);
+  }
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
+const numbers = (n: number) => Array.from({ length: n }, (_, i) => i);
+function page(total: number, offset: number, length: number, text?: string) {
+  const count = Math.min(length, total - offset);
+  return Response.json({
+    num_rows_total: total,
+    rows: numbers(count).map((i) => ({ row: { n: offset + i, text } })),
+  });
+}
+function query(url: unknown) {
+  const { searchParams } = new URL(String(url));
+  return { offset: Number(searchParams.get('offset')), length: Number(searchParams.get('length')) };
+}
+const error = (status: number, statusText = 'Denied') => Response.json({}, { status, statusText });
+
+it('loads literal rows and their options with the dataset server defaults', async () => {
+  vi.spyOn(telemetry, 'record').mockImplementation(() => {});
+  const row = { q: '{{env.SENTINEL}}', tags: ['a', 'b'], valid: false };
+  fetch.mockResolvedValueOnce(Response.json({ num_rows_total: 1, rows: [{ row }] }));
+  const result = await withFetchRetryContext(0, () =>
+    withCacheEnabled(false, () => readStandaloneTestsFile(path)),
   );
-
-  it('should short-circuit and return [] when the query limit is 0', async () => {
-    await expect(
-      fetchHuggingFaceDataset('huggingface://datasets/test/dataset?limit=0'),
-    ).resolves.toEqual([]);
-
-    expect(fetchWithCache).not.toHaveBeenCalled();
+  expect(result).toMatchObject([{ vars: row, options: { disableVarExpansion: true } }]);
+  const url = new URL(String(fetch.mock.calls[0][0]));
+  expect(url.origin + url.pathname).toBe('https://datasets-server.huggingface.co/rows');
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    dataset: 'team/corpus',
+    split: 'test',
+    config: 'default',
+    offset: '0',
+    length: '100',
   });
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).has('authorization')).toBe(false);
+});
 
-  it('should use an explicit zero limit instead of an invalid query limit', async () => {
-    await expect(
-      fetchHuggingFaceDataset('huggingface://datasets/test/dataset?limit=foo', 0),
-    ).resolves.toEqual([]);
-
-    expect(fetchWithCache).not.toHaveBeenCalled();
+it('sends user selection with a single bounded request', async () => {
+  fetch.mockResolvedValueOnce(page(500, 0, 1));
+  expect(await run('?config=my+set&split=dev&limit=1')).toEqual([
+    { vars: { n: 0 }, options: { disableVarExpansion: true } },
+  ]);
+  expect(fetch).toHaveBeenCalledOnce();
+  const params = new URL(String(fetch.mock.calls[0][0])).searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({
+    config: 'my set',
+    split: 'dev',
+    length: '1',
+    offset: '0',
   });
+});
 
-  it.each(['0', '5', 'foo'])(
-    'should prefer an explicit limit to the query limit %j',
-    async (queryLimit) => {
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: {
-          num_rows_total: 5,
-          features: [],
-          rows: [{ row: { text: 'First' } }, { row: { text: 'Second' } }],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      });
+it.each(keys)(
+  'authenticates both bounded and paged reads using the first nonempty key %s',
+  async (key) => {
+    keys.forEach((name, i) => vi.stubEnv(name, i < keys.indexOf(key) ? '' : name));
+    fetch.mockImplementation(async (url) => {
+      const { offset, length } = query(url);
+      return page(400, offset, length);
+    });
+    await run('', 1);
+    await run();
+    expect(fetch.mock.calls.length).toBeGreaterThan(2);
+    for (const [, opts] of fetch.mock.calls) {
+      expect(new Headers(opts?.headers).get('authorization')).toBe('Bearer ' + key);
+    }
+  },
+);
 
-      const tests = await fetchHuggingFaceDataset(
-        `huggingface://datasets/test/dataset?limit=${queryLimit}`,
-        2,
-      );
+it.each([
+  ['?limit=0', undefined],
+  ['?limit=invalid', 0],
+] as const)('honors zero without a request for %s (argument %s)', async (q, n) => {
+  expect(await run(q, n)).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+it.each([
+  ['?limit=2x', undefined],
+  ['?limit=+', undefined],
+  ['?limit=', undefined],
+  ['?limit=1e309', undefined],
+  ['', -1],
+  ['', 1.5],
+  ['?limit=2', NaN],
+] as const)('rejects malformed limit %s (%s) before downloading', async (q, n) => {
+  await expect(run(q, n)).rejects.toThrow('Invalid limit');
+  expect(fetch).not.toHaveBeenCalled();
+});
 
-      expect(fetchWithCache).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('&offset=0&length=2'),
-        expect.objectContaining({ headers: {} }),
-      );
-      expect(tests.map((test) => test.vars?.text)).toEqual(['First', 'Second']);
-    },
+it('overrides the query limit and includes the final partial page', async () => {
+  fetch.mockImplementation(async (u) => {
+    const { offset, length } = query(u);
+    return page(420, offset, length);
+  });
+  const result = await run('?limit=0', 317);
+  expect(result.map((t) => t.vars?.n)).toEqual(numbers(317));
+  expect(result.every((t) => t.options?.disableVarExpansion)).toBe(true);
+  expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
+    { offset: 0, length: 100 },
+    { offset: 100, length: 100 },
+    { offset: 200, length: 100 },
+    { offset: 300, length: 17 },
+  ]);
+});
+
+it.each([
+  ['empty', 0],
+  ['short', 23],
+  ['denied', -1],
+] as const)('fills the gap after a %s prefetch', async (_name, count) => {
+  let interrupted = false;
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    if (offset === 100 && !interrupted) {
+      interrupted = true;
+      return count < 0 ? error(403) : page(360, offset, count);
+    }
+    return page(360, offset, length);
+  });
+  const tests = await run();
+  expect(interrupted).toBe(true);
+  expect(tests.map((t) => t.vars?.n)).toEqual(numbers(360));
+});
+
+it.each([
+  ['empty', 'empty page at offset 100'],
+  ['denied', 'Denied'],
+] as const)('fails on a persistent %s gap', async (kind, message) => {
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    if (offset === 100) {
+      return kind === 'empty' ? page(360, offset, 0) : error(403);
+    }
+    return page(360, offset, length);
+  });
+  await expect(run()).rejects.toThrow(message);
+});
+it('reports rejection of a bounded request', async () => {
+  fetch.mockResolvedValueOnce(error(403));
+  await expect(run('', 2)).rejects.toThrow('Denied');
+});
+it('returns an empty dataset at its end', async () => {
+  fetch.mockResolvedValueOnce(page(0, 0, 0));
+  expect(await run()).toEqual([]);
+});
+it('recovers from the server rejecting large pages and keeps each row in order', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    return length > 40 ? error(422) : page(114, offset, length);
+  });
+  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(114));
+});
+it('fails when even the smallest request is rejected', async () => {
+  fetch.mockImplementation(async () => error(422));
+  await expect(run()).rejects.toThrow('after reducing page size');
+  expect(query(fetch.mock.calls.at(-1)![0]).length).toBe(1);
+});
+it('reduces page size for large rows', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    return page(200, offset, length, 'x'.repeat(3000));
+  });
+  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(200));
+  expect(query(fetch.mock.calls[1][0]).length).toBeLessThanOrEqual(50);
+});
+
+it.each([105, 150])(
+  'bounds the second page by the dataset size %s and a 120-row limit',
+  async (total) => {
+    fetch.mockImplementation(async (url) => {
+      const { offset, length } = query(url);
+      return page(total, offset, length);
+    });
+    const count = Math.min(120, total);
+    expect((await run('', 120)).map((row) => row.vars?.n)).toEqual(numbers(count));
+    expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
+      { offset: 0, length: 100 },
+      { offset: 100, length: 20 },
+    ]);
+  },
+);
+
+it('preserves extra parameters while replacing every prefetch offset', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    return page(400, offset, length);
+  });
+  const tests = await run(
+    '?length=7&dataset=legacy&offset=50&tag=full+set',
+    undefined,
+    'huggingface://datasets/test owner/data+set',
   );
-
-  it('should respect user-specified limit parameter (single request optimization)', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 5,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: [{ row: { text: 'First' } }, { row: { text: 'Second' } }],
-      }) as any,
-    );
-
-    const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset?limit=2');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&limit=2&offset=0&length=2',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-
-    expect(tests).toHaveLength(2);
-    expect(tests.map((t) => t.vars?.text)).toEqual(['First', 'Second']);
-
-    // Check that disableVarExpansion is set for all test cases
-    tests.forEach((test) => {
-      expect(test.options).toEqual({
-        disableVarExpansion: true,
-      });
-    });
-  });
-
-  it('should handle limit larger than page size', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 150,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: Array(100)
-          .fill(null)
-          .map((_, i) => ({ row: { text: `Item ${i + 1}` } })),
-      }) as any,
-    );
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(
-      createMockFetchResponse({
-        num_rows_total: 150,
-        features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-        rows: Array(20)
-          .fill(null)
-          .map((_, i) => ({ row: { text: `Item ${i + 101}` } })),
-      }) as any,
-    );
-
-    const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset?limit=120');
-
-    expect(vi.mocked(fetchWithCache)).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(fetchWithCache)).toHaveBeenNthCalledWith(
-      1,
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&limit=120&offset=0&length=100',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-    expect(vi.mocked(fetchWithCache)).toHaveBeenNthCalledWith(
-      2,
-      'https://datasets-server.huggingface.co/rows?dataset=test%2Fdataset&split=test&config=default&limit=120&offset=100&length=20',
-      expect.objectContaining({
-        headers: {},
-      }),
-    );
-
-    expect(tests).toHaveLength(120);
-    expect(tests[119].vars?.text).toBe('Item 120');
-
-    // Check that disableVarExpansion is set for all test cases
-    tests.forEach((test) => {
-      expect(test.options).toEqual({
-        disableVarExpansion: true,
-      });
-    });
-  });
-
-  describe('performance optimizations', () => {
-    it('should use single request optimization for small limits', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse(
-          {
-            num_rows_total: 1000,
-            features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-            rows: Array(50)
-              .fill(null)
-              .map((_, i) => ({ row: { text: `Item ${i + 1}` } })),
-          },
-          { cached: true },
-        ) as any,
-      );
-
-      const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 50);
-
-      // Should only make one request for limits <= 100
-      expect(vi.mocked(fetchWithCache)).toHaveBeenCalledTimes(1);
-      expect(tests).toHaveLength(50);
-    });
-
-    it('should throw error on page fetch failure', async () => {
-      // First page succeeds
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse({
-          num_rows_total: 300,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: Array(100)
-            .fill(null)
-            .map((_, i) => ({ row: { text: `Item ${i + 1}` } })),
-        }) as any,
-      );
-
-      // Second page fails
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse(null, { status: 500, statusText: 'Internal Server Error' }) as any,
-      );
-
-      // Should throw error instead of returning partial results
-      await expect(
-        fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 200),
-      ).rejects.toThrow('[HF Dataset] Failed to fetch dataset: Internal Server Error');
-    });
-
-    it('should include rows from concurrent fetches without duplicates', async () => {
-      const totalRows = 400;
-      const rowPrefix = 'x'.repeat(300);
-
-      vi.mocked(fetchWithCache).mockImplementation(async (url) => {
-        const searchParams = new URL(String(url)).searchParams;
-        const offset = Number.parseInt(searchParams.get('offset') ?? '0', 10);
-        const length = Number.parseInt(searchParams.get('length') ?? '100', 10);
-
-        return createMockFetchResponse({
-          num_rows_total: totalRows,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: Array.from({ length }, (_, i) => ({
-            row: { text: `${rowPrefix}${offset + i + 1}` },
-          })),
-        }) as any;
-      });
-
-      const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-      const texts = tests.map((test) => test.vars?.text);
-      const calledOffsets = vi
-        .mocked(fetchWithCache)
-        .mock.calls.map(([url]) => new URL(String(url)).searchParams.get('offset'));
-
-      expect(calledOffsets).toContain('100');
-      expect(tests).toHaveLength(totalRows);
-      expect(texts).toContain(`${rowPrefix}150`);
-      expect(new Set(texts).size).toBe(totalRows);
-    });
-
-    describe('when a prefetched page is unusable', () => {
-      const totalRows = 400;
-      // ~300-byte rows keep the page size at 100, so offsets 100 and 200 are prefetched together
-      const rowPrefix = 'x'.repeat(300);
-      const unavailable = {
-        data: null,
-        cached: false,
-        status: 503,
-        statusText: 'Service Unavailable',
-      };
-      const emptyPage = {
-        data: {
-          num_rows_total: totalRows,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: [],
-        },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
-      };
-
-      function servePages(unusablePage: object, unusableRequests: number) {
-        let served = 0;
-        vi.mocked(fetchWithCache).mockImplementation(async (url) => {
-          const searchParams = new URL(String(url)).searchParams;
-          const offset = Number.parseInt(searchParams.get('offset') ?? '0', 10);
-          const length = Number.parseInt(searchParams.get('length') ?? '100', 10);
-
-          if (offset === 100 && served < unusableRequests) {
-            served++;
-            return unusablePage as any;
-          }
-
-          return {
-            data: {
-              num_rows_total: totalRows,
-              features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-              rows: Array.from({ length }, (_, i) => ({
-                row: { text: `${rowPrefix}${offset + i + 1}` },
-              })),
-            },
-            cached: false,
-            status: 200,
-            statusText: 'OK',
-          } as any;
-        });
-      }
-
-      it.each([
-        ['fails once', unavailable],
-        ['comes back empty once', emptyPage],
-      ])('should load the rows in order without gaps or duplicates when it %s', async (_, page) => {
-        servePages(page, 1);
-
-        const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-
-        expect(tests.map((test) => test.vars?.text)).toEqual(
-          Array.from({ length: totalRows }, (_, i) => `${rowPrefix}${i + 1}`),
-        );
-      });
-
-      it('should throw instead of leaving a gap when it keeps failing', async () => {
-        servePages(unavailable, Infinity);
-
-        await expect(
-          fetchHuggingFaceDataset('huggingface://datasets/test/dataset'),
-        ).rejects.toThrow('[HF Dataset] Failed to fetch dataset: Service Unavailable');
-      });
-    });
-
-    it('should adapt page size based on row size', async () => {
-      // Mock a dataset with large rows (>2KB each)
-      const largeRow = { text: 'x'.repeat(3000) }; // ~3KB row
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse({
-          num_rows_total: 200,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: Array(100)
-            .fill(null)
-            .map(() => ({ row: largeRow })),
-        }) as any,
-      );
-
-      // Mock all subsequent potential concurrent requests to avoid undefined errors
-      vi.mocked(fetchWithCache).mockResolvedValue(
-        createMockFetchResponse({
-          num_rows_total: 200,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: Array(25)
-            .fill(null)
-            .map((_, i) => ({ row: { text: `Item ${i + 101}` } })),
-        }) as any,
-      );
-
-      const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 125);
-
-      // Should have made at least one request
-      expect(vi.mocked(fetchWithCache)).toHaveBeenCalled();
-
-      // First call should be normal page size
-      expect(vi.mocked(fetchWithCache)).toHaveBeenNthCalledWith(
-        1,
-        expect.stringContaining('length=100'),
-        expect.anything(),
-      );
-
-      expect(tests.length).toBeGreaterThan(0);
-      expect(tests[0].vars?.text).toBe(largeRow.text);
-    });
-
-    it('should keep small-row pages at the 100-row maximum the datasets server allows', async () => {
-      const rows = Array.from({ length: 546 }, (_, i) => ({ row: { text: `Item ${i + 1}` } }));
-
-      vi.mocked(fetchWithCache).mockImplementation(async (url) => {
-        const searchParams = new URL(String(url)).searchParams;
-        const offset = Number.parseInt(searchParams.get('offset') ?? '0', 10);
-        const length = Number.parseInt(searchParams.get('length') ?? '100', 10);
-
-        // Like the real server, reject a page longer than 100 rows
-        if (length > 100) {
-          return {
-            data: { error: "Parameter 'length' must not be greater than 100" },
-            cached: false,
-            status: 422,
-            statusText: 'Unprocessable Entity',
-          } as any;
-        }
-
-        return {
-          data: {
-            num_rows_total: rows.length,
-            features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-            rows: rows.slice(offset, offset + length),
-          },
-          cached: false,
-          status: 200,
-          statusText: 'OK',
-        } as any;
-      });
-
-      const tests = await fetchHuggingFaceDataset('huggingface://datasets/test/dataset');
-      const requestedLengths = vi
-        .mocked(fetchWithCache)
-        .mock.calls.map(([url]) => new URL(String(url)).searchParams.get('length'));
-
-      expect(requestedLengths).toEqual(['100', '100', '100', '100', '100', '46']);
-      expect(tests.map((test) => test.vars)).toEqual(rows.map(({ row }) => row));
-    });
-
-    it('should handle authentication tokens correctly', async () => {
-      vi.mocked(getEnvString).mockImplementation((key) => {
-        if (key === 'HF_TOKEN') {
-          return 'test-token-123';
-        }
-        return '';
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValueOnce(
-        createMockFetchResponse({
-          num_rows_total: 10,
-          features: [{ name: 'text', type: { dtype: 'string', _type: 'Value' } }],
-          rows: [{ row: { text: 'Test' } }],
-        }) as any,
-      );
-
-      await fetchHuggingFaceDataset('huggingface://datasets/test/dataset', 5);
-
-      expect(vi.mocked(fetchWithCache)).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          headers: {
-            Authorization: 'Bearer test-token-123',
-          },
-        }),
-      );
-    });
-  });
+  expect(tests.map((row) => row.vars?.n)).toEqual(numbers(400));
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
+    [0, 100, 200, 300].map(
+      (offset) =>
+        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&dataset=legacy&offset=' +
+        offset +
+        '&tag=full+set',
+    ),
+  );
 });

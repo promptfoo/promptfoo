@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -7,18 +7,19 @@ import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
+import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
-import { ResultFailureReason } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
   filterProviders,
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
+import { restoreTestPattern } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
-import { getOutputFileFormat } from '../util/outputFormats';
+import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
@@ -31,12 +32,6 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
-}
-
-function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
-  return (Array.isArray(outputPath) ? outputPath : [outputPath]).filter(
-    (path): path is string => typeof path === 'string' && getOutputFileFormat(path) === 'jsonl',
-  );
 }
 
 function assertRetryProviderFilterMatched(
@@ -76,9 +71,12 @@ async function resolveRetryConfigs(
     );
   }
 
+  const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
+  const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions }, {})
+    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
+  await restoreTestPattern(configs.testSuite, filterPattern);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -121,39 +119,37 @@ async function restoreJsonlOutputsAfterPersistenceFailure(
  * Gets all ERROR results from an evaluation and returns their IDs
  */
 export async function getErrorResultIds(evalId: string): Promise<string[]> {
-  const db = await getDb();
-
-  const errorResults = await db
-    .select({ id: evalResultsTable.id })
-    .from(evalResultsTable)
-    .where(
-      and(
-        eq(evalResultsTable.evalId, evalId),
-        eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
-      ),
-    )
-    .all();
-
+  const errorResults = await EvalResult.getErrorIndexRows(evalId);
   return errorResults.map((r) => r.id);
 }
 
-/**
- * Deletes ERROR results after successful retry.
- * Uses batch delete for better performance.
- */
-export async function deleteErrorResults(resultIds: string[]): Promise<void> {
+/** Delete prior errors, keeping rows whose replacements failed to persist. */
+export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
 
   const db = await getDb();
+  if (retried?.resultPersistenceFailed) {
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    const previous = await db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(inArray(id, resultIds))
+      .all();
+    resultIds = previous
+      .filter((row) => !retried.hasResultPersistenceFailure(row))
+      .map((row) => row.id);
+    if (!resultIds.length) {
+      return;
+    }
+  }
   const affectedEvals = await db
     .selectDistinct({ evalId: evalResultsTable.evalId })
     .from(evalResultsTable)
     .where(inArray(evalResultsTable.id, resultIds))
     .all();
 
-  // Use batch delete with inArray for better performance
   await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
 
   for (const { evalId } of affectedEvals) {
@@ -290,28 +286,21 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
   });
 }
 
-/**
- * Main retry function
- */
 export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) {
-  logger.info(`🔄 Retrying failed tests for evaluation: ${chalk.cyan(evalId)}`);
-
-  // Load the original evaluation
   const originalEval = await Eval.findById(evalId);
   if (!originalEval) {
     throw new Error(`Evaluation with ID ${evalId} not found`);
   }
 
-  // Get all ERROR result IDs - capture these BEFORE retry so we know what to delete on success
+  // Only delete these rows once their replacements have been saved.
   const errorResultIds = await getErrorResultIds(evalId);
   if (errorResultIds.length === 0) {
-    logger.info('✅ No ERROR results found in this evaluation');
     return originalEval;
   }
 
-  logger.info(`Found ${errorResultIds.length} ERROR results to retry`);
-
-  // Load configuration - from provided config file or from original evaluation
+  logger.info(
+    `Retrying ${errorResultIds.length} error${errorResultIds.length === 1 ? '' : 's'} in evaluation ${chalk.cyan(evalId)}`,
+  );
   const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
   return cliState.withConfig(
     resolvedConfig.config,
@@ -331,19 +320,7 @@ async function retryWithConfig(
 ) {
   const evalId = originalEval.id;
 
-  // CRITICAL: We do NOT delete ERROR results here anymore!
-  // Previously (before this fix), deletion happened before evaluate(), which caused data loss:
-  // - If retry failed (network error, API timeout, etc.), the ERROR results were already gone
-  // - User could not re-retry because the original ERROR results were permanently deleted
-  // Now we delete AFTER successful retry, so if retry fails, ERROR results are preserved
-  // and the user can simply run the retry command again.
-
-  logger.info(
-    `🔄 Running evaluation with resume mode to retry ${errorResultIds.length} test cases...`,
-  );
-
-  // Enable resume mode so only the missing results will be evaluated
-  // Enable retry mode so getCompletedIndexPairs excludes ERROR results
+  // Retry only recorded errors that have no committed replacement.
   cliState.resume = true;
   cliState.retryMode = true;
   cliState._retryErrorResultIds = errorResultIds;
@@ -377,6 +354,10 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    // Test indices include repetition and the saved range selection.
+    repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
+    filterRange:
+      originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 
@@ -402,23 +383,16 @@ async function retryWithConfig(
       });
     }
 
-    if (errorRowsDeleted) {
-      if (jsonlOutputPaths.length > 0) {
-        try {
-          await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
-        } catch (outputError) {
-          logger.warn(
-            'Retry succeeded and the database is up to date, but rewriting JSONL output failed.',
-            {
-              error: outputError,
-              outputPaths: jsonlOutputPaths,
-            },
-          );
-        }
+    if (errorRowsDeleted && jsonlOutputPaths.length > 0) {
+      try {
+        await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
+      } catch (outputError) {
+        logger.warn('Retry results were saved, but rewriting JSONL output failed.', {
+          error: outputError,
+          outputPaths: jsonlOutputPaths,
+        });
       }
     }
-
-    logger.info(`✅ Retry completed for evaluation: ${chalk.cyan(evalId)}`);
 
     // Cloud sync: Determine if we should share results (same precedence as eval command)
     const wantsToShare = shouldShareResults({

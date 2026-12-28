@@ -1,7 +1,8 @@
-import { generateIdFromPrompt } from '../models/prompt';
+import invariant from '../util/invariant';
 import { VALID_FILE_EXTENSIONS } from './constants';
+import { generateIdFromPrompt } from './id';
 
-import type { Prompt } from '../types/index';
+import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../types/index';
 
 /**
  * Determines if a string is a valid file path.
@@ -18,15 +19,11 @@ export function maybeFilePath(str: string): boolean {
     return false;
   }
 
+  // An extension can end the string or precede the last colon in a reference like prompts.py:generate.
+  const lastColon = str.lastIndexOf(':');
   return (
     str.startsWith('file://') ||
-    VALID_FILE_EXTENSIONS.some((ext) => {
-      const tokens = str.split(':'); // str may be file.js:functionName
-      // Checks if the second to last token or the last token ends with the extension
-      const pathOrFunctionToken = tokens[tokens.length - 1];
-      const pathToken = tokens[tokens.length - 2];
-      return pathOrFunctionToken?.endsWith(ext) || pathToken?.endsWith(ext);
-    }) ||
+    VALID_FILE_EXTENSIONS.some((ext) => str.endsWith(ext) || str.endsWith(ext, lastColon)) ||
     str.charAt(str.length - 3) === '.' ||
     str.charAt(str.length - 4) === '.' ||
     str.includes('*') ||
@@ -97,4 +94,24 @@ export function normalizeInput(
  */
 export function hashPrompt(prompt: Prompt): string {
   return generateIdFromPrompt(prompt);
+}
+
+export interface ScriptPromptInput<Config = unknown> {
+  vars: Record<string, VarValue>;
+  provider?: ApiProvider;
+  config?: Config;
+}
+
+/** Pass provider identity to the script while the live provider stays in Node. */
+export function toScriptContext(context: ScriptPromptInput): PromptFunctionContext {
+  const provider = context?.provider;
+  invariant(provider?.id, 'provider.id is required');
+  return {
+    vars: context.vars,
+    provider: {
+      id: typeof provider.id === 'function' ? provider.id() : provider.id,
+      label: provider.label,
+    },
+    config: context.config ?? {},
+  };
 }

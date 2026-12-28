@@ -1,153 +1,115 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
-import {
-  createHyperbolicImageProvider,
-  formatHyperbolicImageOutput,
-  HyperbolicImageProvider,
-} from '../../../src/providers/hyperbolic/image';
-import { createApiKeyOptions } from '../../factories/literalFixtures';
-import { mockProcessEnv } from '../../util/utils';
-import { createMockFetchResponse } from '../mockProviderResponses';
+import { aroundEach, expect, it } from 'vitest';
+import { loadApiProvider } from '../../../src/providers';
+import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache } from '../openai/shared';
 
-vi.mock('../../../src/cache');
-
-describe('HyperbolicImageProvider', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+const send = mockHttp('HYPERBOLIC_');
+aroundEach(withCompletedCache);
+function load(model = '', config: Record<string, unknown> = {}) {
+  return loadApiProvider(model ? `hyperbolic:image:${model}` : 'hyperbolic:image', {
+    env: { HYPERBOLIC_API_KEY: 'suite-key' },
+    options: { env: { HYPERBOLIC_API_KEY: 'provider-key' }, config },
   });
+}
 
-  describe('constructor', () => {
-    it('should initialize with default values', () => {
-      const provider = new HyperbolicImageProvider('test-model');
-      expect(provider.modelName).toBe('test-model');
-      expect(provider.config).toEqual({});
-    });
+it('requires an image credential before dispatch', async () => {
+  const provider = await loadApiProvider('hyperbolic:image');
+  await expect(provider.callApi('a cat')).rejects.toThrow('HYPERBOLIC_API_KEY');
+  expect(send).not.toHaveBeenCalled();
+});
 
-    it('should initialize with config options', () => {
-      const config = { apiKey: 'test-key' };
-      const provider = new HyperbolicImageProvider('test-model', { config });
-      expect(provider.config).toEqual(config);
+it.each([
+  ['', 'SDXL1.0-base', 0.01, '/9j/', 'image/jpeg'],
+  ['sdxl', 'SDXL1.0-base', 0.01, 'UklGRg==', 'image/webp'],
+  ['org/model:q4', 'org/model:q4', 0.01, 'AA==', 'image/jpeg'],
+] as const)(
+  'sends and prices %s and displays a %s image',
+  async (model, apiModel, cost, image, mime) => {
+    send.mockResolvedValueOnce(Response.json({ images: [{ image }] }));
+    const provider = await load(model);
+    expect(provider.id()).toBe(`hyperbolic:image:${model || apiModel}`);
+    expect(await provider.callApi('a cat')).toMatchObject({
+      output: `data:${mime};base64,${image}`,
+      cost,
+      cached: false,
     });
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe('https://api.hyperbolic.xyz/v1/image/generation');
+    expect(request.headers.get('authorization')).toBe('Bearer provider-key');
+    expect(await request.json()).toMatchObject({ model_name: apiModel, prompt: 'a cat' });
+  },
+);
+
+it.each([
+  ['iVBORw0KGgo=', 'image/png'],
+  ['aBcD+/==', 'image/jpeg'],
+])('uses per-prompt settings and replays %s as base64 JSON for free', async (image, mime) => {
+  send.mockResolvedValueOnce(Response.json({ images: [{ image }] }));
+  const provider = await load('flux-dev', {
+    apiKey: 'explicit-key',
+    seed: 23,
+    enable_refiner: true,
   });
-
-  describe('getApiKey', () => {
-    it('should return config apiKey if set', () => {
-      const provider = new HyperbolicImageProvider('test', createApiKeyOptions());
-      expect(provider.getApiKey()).toBe('test-key');
-    });
-
-    it('should return env apiKey if set', () => {
-      const provider = new HyperbolicImageProvider('test', {
-        env: { HYPERBOLIC_API_KEY: 'env-key' },
-      });
-      expect(provider.getApiKey()).toBe('env-key');
-    });
+  expect(provider.id()).toBe('hyperbolic:image:flux-dev');
+  const prompt = { raw: 'a cat', label: 'a cat', config: { seed: 0, enable_refiner: false } };
+  const first = await provider.callApi('a cat', { prompt, vars: {} });
+  expect(first).toMatchObject({
+    output: 'data:' + mime + ';base64,' + image,
+    cached: false,
+    cost: 0.025,
   });
-
-  describe('formatHyperbolicImageOutput', () => {
-    it('should format b64_json output', () => {
-      const result = formatHyperbolicImageOutput('test-data', 'test prompt', 'b64_json');
-      expect(JSON.parse(result)).toEqual({
-        data: [{ b64_json: 'test-data' }],
-      });
-    });
-
-    it('should format JPEG data URL', () => {
-      const result = formatHyperbolicImageOutput('/9j/test', 'test prompt');
-      expect(result).toBe('data:image/jpeg;base64,/9j/test');
-    });
-
-    it('should format PNG data URL', () => {
-      const result = formatHyperbolicImageOutput('iVBORw0KGgo', 'test prompt');
-      expect(result).toBe('data:image/png;base64,iVBORw0KGgo');
-    });
-
-    it('should format WebP data URL', () => {
-      const result = formatHyperbolicImageOutput('UklGR', 'test prompt');
-      expect(result).toBe('data:image/webp;base64,UklGR');
-    });
+  const replay = await provider.callApi('a cat', {
+    prompt: { ...prompt, config: { ...prompt.config, response_format: 'b64_json' } },
+    vars: {},
   });
-
-  describe('callApi', () => {
-    it('should throw error if no API key', async () => {
-      const restoreEnv = mockProcessEnv({ HYPERBOLIC_API_KEY: undefined });
-      try {
-        const provider = new HyperbolicImageProvider('test');
-        await expect(provider.callApi('test prompt')).rejects.toThrow(
-          'Hyperbolic API key is not set',
-        );
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('should handle successful API call', async () => {
-      const mockResponse = createMockFetchResponse({
-        images: [
-          {
-            image: 'test-image-data',
-          },
-        ],
-      });
-
-      vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-      const provider = new HyperbolicImageProvider('test', createApiKeyOptions());
-
-      const result = await provider.callApi('test prompt');
-
-      expect(result).toEqual({
-        output: 'data:image/jpeg;base64,test-image-data',
-        cached: false,
-        cost: 0.01,
-      });
-    });
-
-    it('should handle API errors', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue(
-        createMockFetchResponse({ error: 'API error' }, { status: 400, statusText: 'Bad Request' }),
-      );
-
-      const provider = new HyperbolicImageProvider('test', createApiKeyOptions());
-
-      const result = await provider.callApi('test prompt');
-      expect(result.error).toBe('API error: 400 Bad Request\n{"error":"API error"}');
-    });
-
-    it('should handle empty images array', async () => {
-      vi.mocked(fetchWithCache).mockResolvedValue(createMockFetchResponse({ images: [] }));
-
-      const provider = new HyperbolicImageProvider('test', createApiKeyOptions());
-
-      const result = await provider.callApi('test prompt');
-      expect(result.error).toBe('No images returned from API');
-    });
-
-    it('should handle network errors', async () => {
-      vi.mocked(fetchWithCache).mockRejectedValue(new Error('Network error'));
-
-      const provider = new HyperbolicImageProvider('test', createApiKeyOptions());
-
-      const result = await provider.callApi('test prompt');
-      expect(result.error).toBe('API call error: Error: Network error');
-    });
+  expect(replay).toMatchObject({ cached: true, cost: 0, isBase64: true, format: 'json' });
+  expect(JSON.parse(replay.output)).toEqual({ data: [{ b64_json: image }] });
+  expect(send).toHaveBeenCalledOnce();
+  const [request] = send.mock.calls[0];
+  expect(request.headers.get('authorization')).toBe('Bearer explicit-key');
+  expect(await request.json()).toMatchObject({
+    model_name: 'Flux.1-dev',
+    prompt: 'a cat',
+    seed: 0,
+    enable_refiner: false,
   });
+});
 
-  describe('createHyperbolicImageProvider', () => {
-    it('should create provider with default model', () => {
-      const provider = createHyperbolicImageProvider('hyperbolic:image');
-      expect(provider.id()).toBe('hyperbolic:image:SDXL1.0-base');
-    });
+it.each([
+  [400, { error: 'unsupported size' }, /400.*unsupported size/s],
+  [200, { error: 'render failed' }, /render failed/],
+] as const)(
+  'reports unsuccessful image generation for HTTP %i with %j',
+  async (status, body, error) => {
+    send.mockResolvedValueOnce(Response.json(body, { status }));
+    const result = await (await load()).callApi('a cat');
+    expect(result.error).toMatch(error);
+  },
+);
 
-    it('should create provider with specified model', () => {
-      const provider = createHyperbolicImageProvider('hyperbolic:image:test-model');
-      expect(provider.id()).toBe('hyperbolic:image:test-model');
-    });
+it('reports image transport errors', async () => {
+  send.mockRejectedValueOnce(new Error('connection reset'));
+  const provider = await load();
+  const result = await withFetchRetryContext(0, () => provider.callApi('a cat'));
+  expect(result.error).toContain('connection reset');
+});
 
-    it('should create provider with config', () => {
-      const config = { apiKey: 'test-key' };
-      const provider = createHyperbolicImageProvider('hyperbolic:image', { config });
-      expect((provider as HyperbolicImageProvider).config).toEqual(config);
-    });
-  });
+it.each([
+  null,
+  {},
+  { images: [] },
+  { images: { 0: { image: 'test' } } },
+  { images: [null] },
+  { images: [{}] },
+  { images: [{ image: '' }] },
+  { images: [{ image: ' \n\t' }] },
+  { images: [{ image: 123 }] },
+  { images: [{ image: {} }] },
+])('reports missing images for %j in both output modes', async (data) => {
+  send.mockImplementation(async () => Response.json(data));
+  for (const response_format of ['url', 'b64_json']) {
+    const provider = await load('test', { response_format });
+    expect(await provider.callApi('a cat')).toEqual({ error: 'No images returned from API' });
+  }
 });

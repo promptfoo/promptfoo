@@ -271,8 +271,17 @@ function hashMistralCacheValue(value: unknown): string {
     .digest('hex');
 }
 
-function getMistralAuthCacheNamespace(apiKey: string): string {
-  return createHmac('sha256', apiKey).update(MISTRAL_CACHE_HASH_KEY).digest('hex');
+function getMistralCacheKey(
+  kind: 'chat' | 'embedding',
+  model: string,
+  apiUrl: string,
+  apiKey: string,
+  request: unknown,
+): string {
+  const prefix = `mistral:${kind}:${model}`;
+  const endpointHash = hashMistralCacheValue({ apiUrl });
+  const authNamespace = createHmac('sha256', apiKey).update(MISTRAL_CACHE_HASH_KEY).digest('hex');
+  return `${prefix}:${endpointHash}:${authNamespace}:${hashMistralCacheValue(request)}`;
 }
 
 function fetchMistralWithDedupe(
@@ -562,12 +571,6 @@ export class MistralChatCompletionProvider implements ApiProvider {
     return resolveMistralApiKey(this);
   }
 
-  private getCacheIdentityHash(apiUrl: string): string {
-    return hashMistralCacheValue({
-      apiUrl,
-    });
-  }
-
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     // Merge configs from the provider and the prompt
     const config = {
@@ -616,9 +619,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       : undefined;
     const params = buildMistralChatParams(this.modelName, messages, config, loadedTools);
 
-    const cacheKey = `mistral:chat:${this.modelName}:${this.getCacheIdentityHash(
-      apiUrl,
-    )}:${getMistralAuthCacheNamespace(apiKey)}:${hashMistralCacheValue(params)}`;
+    const cacheKey = getMistralCacheKey('chat', this.modelName, apiUrl, apiKey, params);
     if (isCacheEnabled()) {
       const cache = getCache();
       if (cache) {
@@ -683,7 +684,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       };
     }
 
-    const message = data.choices[0].message;
+    const { message, finish_reason: finishReason } = data.choices[0];
     const normalizedContent = normalizeMistralContent(message.content);
     let output: MistralNormalizedContent;
     if (normalizedContent && message.tool_calls?.length) {
@@ -696,6 +697,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     const result: ProviderResponse = {
       output,
+      ...(finishReason && { finishReason }),
       tokenUsage: getTokenUsage(data, cached),
       cached,
       cost: calculateMistralCost(
@@ -775,12 +777,6 @@ export class MistralEmbeddingProvider implements ApiProvider {
     return resolveMistralApiKey(this);
   }
 
-  private getCacheIdentityHash(apiUrl: string): string {
-    return hashMistralCacheValue({
-      apiUrl,
-    });
-  }
-
   async callApi(text: string): Promise<ProviderResponse> {
     try {
       const embeddingResponse = await this.callEmbeddingApi(text);
@@ -814,9 +810,7 @@ export class MistralEmbeddingProvider implements ApiProvider {
 
     const apiUrl = this.getApiUrl();
     const url = `${apiUrl}/embeddings`;
-    const cacheKey = `mistral:embedding:${this.modelName}:${this.getCacheIdentityHash(
-      apiUrl,
-    )}:${getMistralAuthCacheNamespace(apiKey)}:${hashMistralCacheValue(body)}`;
+    const cacheKey = getMistralCacheKey('embedding', this.modelName, apiUrl, apiKey, body);
 
     let data;
     let cached = false;

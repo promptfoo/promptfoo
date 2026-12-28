@@ -1,138 +1,67 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { cloudConfig } from '../../src/globalConfig/cloud';
-import logger from '../../src/logger';
 import { PromptfooModelProvider } from '../../src/providers/promptfooModel';
-import { createChatCompletion } from '../factories/literalFixtures';
-import type { Mock } from 'vitest';
 
-const createRemoteChatResponse = () => ({
-  result: createChatCompletion('test response'),
+const config = { temperature: 0, max_tokens: 31 };
+const provider = new PromptfooModelProvider('selected', { model: 'unused', config });
+const history = [
+  { role: 'assistant', content: 'hello' },
+  { role: 'user', content: 'next' },
+];
+const response = {
+  result: {
+    choices: [{ message: { content: 'first' } }, { message: { content: 'second' } }],
+    usage: { total_tokens: 13, prompt_tokens: 8, completion_tokens: 5 },
+  },
+};
+beforeEach(() => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://tenant.invalid');
+  vi.spyOn(cloudConfig, 'getAuthHeaders').mockReturnValue({ 'X-Promptfoo-Api-Key': 'synthetic' });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(response));
 });
 
-describe('PromptfooModelProvider', () => {
-  let mockFetch: Mock;
-  let mockCloudConfig: ReturnType<typeof vi.spyOn>;
-  const mockLogger = vi.spyOn(logger, 'debug').mockImplementation(function () {});
-
-  beforeEach(() => {
-    mockFetch = vi.fn();
-    global.fetch = mockFetch;
-    mockCloudConfig = vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('test-token');
-    mockLogger.mockClear();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should initialize with model name', () => {
-    const provider = new PromptfooModelProvider('test-model');
-    expect(provider.id()).toBe('promptfoo:model:test-model');
-  });
-
-  it('should throw error if model name is not provided', () => {
-    expect(() => new PromptfooModelProvider('')).toThrow('Model name is required');
-  });
-
-  it('should call API with string prompt', async () => {
-    const provider = new PromptfooModelProvider('test-model');
-    const mockResponse = {
-      ok: true,
-      json: () => Promise.resolve(createRemoteChatResponse()),
-    };
-    mockFetch.mockResolvedValue(mockResponse);
-
-    const result = await provider.callApi('test prompt');
-
-    expect(result).toEqual({
-      output: 'test response',
-      tokenUsage: {
-        total: 10,
-        prompt: 5,
-        completion: 5,
-        numRequests: 1,
-      },
+it.each([
+  ['plain text', [{ role: 'user', content: 'plain text' }]],
+  ['{"k":8}', [{ role: 'user', content: '{"k":8}' }]],
+  [JSON.stringify(history), history],
+])(
+  'sends the selected model, credential and messages for %s and returns the first choice',
+  async (prompt, messages) => {
+    expect(provider.id()).toBe('promptfoo:model:selected');
+    expect(await provider.callApi(prompt)).toEqual({
+      output: 'first',
+      tokenUsage: { total: 13, prompt: 8, completion: 5, numRequests: 1 },
     });
-  });
-
-  it('should handle JSON array messages', async () => {
-    const provider = new PromptfooModelProvider('test-model');
-    const messages = JSON.stringify([
-      { role: 'user', content: 'Hello' },
-      { role: 'assistant', content: 'Hi' },
-    ]);
-
-    const mockResponse = {
-      ok: true,
-      json: () => Promise.resolve(createRemoteChatResponse()),
-    };
-    mockFetch.mockResolvedValue(mockResponse);
-
-    await provider.callApi(messages);
-
-    expect(mockFetch).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        body: expect.stringContaining(
-          '"messages":[{"role":"user","content":"Hello"},{"role":"assistant","content":"Hi"}]',
-        ),
-      }),
-    );
-  });
-
-  it('should throw error if no auth token', async () => {
-    mockCloudConfig.mockReturnValue(undefined);
-    const provider = new PromptfooModelProvider('test-model');
-
-    await expect(provider.callApi('test')).rejects.toThrow('No Promptfoo auth token available');
-  });
-
-  it('should handle API errors', async () => {
-    const provider = new PromptfooModelProvider('test-model');
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 500,
-      text: () => Promise.resolve('Internal server error'),
+    expect(fetch).toHaveBeenCalledOnce();
+    const [url, options] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toBe('https://tenant.invalid/api/v1/task');
+    expect(options?.method).toBe('POST');
+    expect(new Headers(options?.headers).get('x-promptfoo-api-key')).toBe('synthetic');
+    expect(JSON.parse(String(options?.body))).toMatchObject({
+      task: 'promptfoo:model',
+      model: 'selected',
+      messages,
+      config,
     });
+  },
+);
 
-    await expect(provider.callApi('test')).rejects.toThrow('PromptfooModel task API error: 500');
-  });
+it('uses the alternate model and requires a model name and a credential before sending', async () => {
+  const fallback = new PromptfooModelProvider('', { model: 'fallback' });
+  expect(fallback.id()).toBe('promptfoo:model:fallback');
+  expect(() => new PromptfooModelProvider('')).toThrow('Model name is required');
+  vi.mocked(cloudConfig.getAuthHeaders).mockReturnValue(undefined);
+  await expect(fallback.callApi('hi')).rejects.toThrow('promptfoo auth login');
+  expect(fetch).not.toHaveBeenCalled();
+});
 
-  it('should handle invalid API responses', async () => {
-    const provider = new PromptfooModelProvider('test-model');
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
-
-    await expect(provider.callApi('test')).rejects.toThrow(
-      'Invalid response from PromptfooModel task API',
-    );
-  });
-
-  it('should use config from options', async () => {
-    const config = { temperature: 0.7 };
-    const provider = new PromptfooModelProvider('test-model', { model: 'test-model', config });
-
-    const mockResponse = {
-      ok: true,
-      json: () =>
-        Promise.resolve({
-          result: {
-            choices: [{ message: { content: 'test' } }],
-            usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-          },
-        }),
-    };
-    mockFetch.mockResolvedValue(mockResponse);
-
-    await provider.callApi('test');
-
-    expect(mockFetch).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        body: expect.stringContaining('"config":{"temperature":0.7}'),
-      }),
-    );
-  });
+it.each([
+  [500, 'failed', 'PromptfooModel task API error: HTTP 500 failed'],
+  [200, '{}', 'Invalid response'],
+] as const)('surfaces an invalid result at HTTP %s', async (status, body, error) => {
+  vi.mocked(fetch).mockImplementation(async () => new Response(body, { status }));
+  await expect(provider.callApi('hi')).rejects.toThrow(error);
 });

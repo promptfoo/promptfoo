@@ -14,6 +14,8 @@
  * - callApi(): The main API call implementation
  */
 
+import { randomUUID } from 'crypto';
+
 import logger from '../../logger';
 import {
   CallbackPathTraversalError,
@@ -22,16 +24,23 @@ import {
   wrapError,
 } from '../../util/functions/loadFunction';
 import { getNunjucksEngine } from '../../util/templates';
+import { resolveCallback } from '../functionCallbackExecutor';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
+import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
 import { getVertexModelDefaultRegion } from './shared';
 import { loadGoogleTools, resolveGoogleToolConfig, validateFunctionCall } from './util';
 
 import type { EnvOverrides } from '../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/index';
+import type {
+  ApiProvider,
+  AtomicTestCase,
+  CallApiContextParams,
+  ProviderResponse,
+} from '../../types/index';
 import type { MCPClient } from '../mcp/client';
 import type {
   CompletionOptions,
@@ -45,6 +54,8 @@ import type {
  * Options for creating a Google provider instance.
  */
 export interface GoogleProviderOptions {
+  /** Shorthand text routes can use Interactions for compatible requests. */
+  preferInteractions?: boolean;
   /** Provider configuration */
   config?: GoogleProviderConfig;
   /** Custom provider ID override */
@@ -327,6 +338,54 @@ function restoreStreamedFunctionCallParts(
  * between the two services.
  */
 export abstract class GoogleGenericProvider implements ApiProvider {
+  private readonly preferInteractions: boolean;
+
+  #interactionScope?: { headers: string; id: string };
+
+  protected getInteractionCacheNamespace(headers?: Record<string, string>) {
+    // Compare auth only in memory. A key change starts a fresh cache namespace.
+    const credentials = JSON.stringify(headers ?? {});
+    if (this.#interactionScope?.headers !== credentials) {
+      this.#interactionScope = { headers: credentials, id: randomUUID() };
+    }
+    return this.#interactionScope.id;
+  }
+
+  protected async prepareTextInteraction(
+    body: Record<string, unknown>,
+    config: GoogleProviderConfig,
+    nativeEndpoint: boolean,
+    context?: CallApiContextParams,
+  ) {
+    const assertions = (context?.test as AtomicTestCase | undefined)?.assert;
+    if (
+      this.preferInteractions &&
+      nativeEndpoint &&
+      canUseTextInteractions(body, config, assertions)
+    ) {
+      const { GoogleInteractionsProvider } = await import('./interactions');
+      return GoogleInteractionsProvider.fromGenerateContent(
+        this.modelName,
+        body,
+        { ...config, vertexai: this.isVertexMode },
+        this.isVertexMode ? this.getRegion() : undefined,
+      );
+    }
+    if (
+      config.previousInteractionId ||
+      config.store === true ||
+      config.passthrough?.previous_interaction_id ||
+      config.passthrough?.previousInteractionId ||
+      config.passthrough?.store === true
+    ) {
+      return {
+        error:
+          'Gemini previousInteractionId and store: true require Interactions. This request selects GenerateContent. Remove the settings that require GenerateContent or use an explicit :interactions: provider with supported settings.',
+      };
+    }
+    return undefined;
+  }
+
   /** The model name (e.g., 'gemini-2.5-pro') */
   modelName: string;
 
@@ -348,17 +407,13 @@ export abstract class GoogleGenericProvider implements ApiProvider {
   /** Cache of loaded function callbacks */
   protected loadedFunctionCallbacks: Record<string, Function> = {};
 
-  /** References used to populate the callback cache, for prompt-level overrides. */
-  protected loadedFunctionCallbackRefs: Record<string, string | Function | undefined> = {};
-
-  /** Effective owning directories for cached file callbacks, including CLI/cwd fallback. */
-  protected loadedFunctionCallbackBasePaths: Record<string, string | undefined> = {};
-
   /** Custom provider ID function */
   protected customId?: () => string;
 
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     const { config, id, env } = options;
+    this.preferInteractions =
+      !!options.preferInteractions && PREFER_INTERACTIONS_MODELS.has(modelName);
     this.env = env;
     this.modelName = modelName;
     this.config = config || {};
@@ -568,70 +623,36 @@ export abstract class GoogleGenericProvider implements ApiProvider {
         typeof callbackRef === 'string' && callbackRef.startsWith('file://')
           ? resolveCallbackPath('.', config.basePath)
           : undefined;
-      let callback: Function | undefined = Object.prototype.hasOwnProperty.call(
-        this.loadedFunctionCallbacks,
-        functionName,
-      )
-        ? this.loadedFunctionCallbacks[functionName]
-        : undefined;
-
-      if (
-        this.loadedFunctionCallbackRefs[functionName] !== callbackRef ||
-        this.loadedFunctionCallbackBasePaths[functionName] !== callbackBasePath
-      ) {
-        callback = undefined;
-      }
-
-      // If not loaded yet, try to load it now
-      if (!callback) {
-        if (callbackRef && typeof callbackRef === 'string') {
-          const callbackStr: string = callbackRef;
-          if (callbackStr.startsWith('file://')) {
-            callback = await this.loadExternalFunction(callbackStr, callbackBasePath);
-          } else {
-            // Inline function string (backward compatibility with existing behavior)
-            // This uses Function constructor which has security implications
-            logger.warn(
-              `[GoogleProvider] Inline function string for '${functionName}' is deprecated. ` +
-                `Use 'file://path/to/module.js:functionName' for better security.`,
-            );
-            try {
-              // eslint-disable-next-line no-new-func
-              callback = new Function('return ' + callbackStr)();
-              if (typeof callback !== 'function') {
-                throw new Error(`Expression did not return a function`);
-              }
-            } catch (err) {
-              throw new Error(
-                `Failed to parse inline function for '${functionName}': ${err}. ` +
-                  `Consider using 'file://' prefix to reference an external file.`,
-              );
+      const resolved = resolveCallback({
+        name: functionName,
+        reference: callbackRef,
+        cache: this.loadedFunctionCallbacks,
+        cacheScope: callbackBasePath,
+        loadFile: (reference) => this.loadExternalFunction(reference, callbackBasePath),
+        loadInline: (expression) => {
+          logger.warn(
+            `[GoogleProvider] Inline function string for '${functionName}' is deprecated. ` +
+              `Use 'file://path/to/module.js:functionName' for better security.`,
+          );
+          try {
+            const callback = new Function('return ' + expression)();
+            if (typeof callback !== 'function') {
+              throw new Error('Expression did not return a function');
             }
+            return callback;
+          } catch (err) {
+            throw new Error(
+              `Failed to parse inline function for '${functionName}': ${err}. ` +
+                `Consider using 'file://' prefix to reference an external file.`,
+            );
           }
-
-          // Cache for future use
-          this.loadedFunctionCallbacks[functionName] = callback;
-          this.loadedFunctionCallbackRefs[functionName] = callbackRef;
-          this.loadedFunctionCallbackBasePaths[functionName] = callbackBasePath;
-        } else if (typeof callbackRef === 'function') {
-          callback = callbackRef;
-          this.loadedFunctionCallbacks[functionName] = callback;
-          this.loadedFunctionCallbackRefs[functionName] = callbackRef;
-          this.loadedFunctionCallbackBasePaths[functionName] = callbackBasePath;
-        }
-      }
-
-      if (!callback) {
-        throw new Error(`No callback found for function '${functionName}'`);
-      }
-
-      // Execute the callback
+        },
+      });
+      const callback = typeof resolved === 'function' ? resolved : await resolved;
       logger.debug(`Executing function '${functionName}' with args: ${args}`);
-      const result = await withGenAIToolSpan({ name: functionName, arguments: args, callId }, () =>
+      return await withGenAIToolSpan({ name: functionName, arguments: args, callId }, () =>
         callback(args),
       );
-
-      return result;
     } catch (error: any) {
       logger.error(`Error executing function '${functionName}': ${error.message || String(error)}`);
       throw error;

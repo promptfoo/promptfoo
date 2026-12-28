@@ -183,24 +183,21 @@ function SingleProductModal() {
     // Update with the new value
     currentAttrNames[attributeName] = newValue;
 
-    // Find a variant that matches all current attribute names
-    const matchingVariant = selectedProduct.variants.find((v) =>
-      Object.entries(currentAttrNames).every(
-        ([key, name]) => v.attributes[key] && getAttributeName(v.attributes[key]) === name,
-      ),
-    );
-
-    if (matchingVariant) {
-      setSelectedVariantId(matchingVariant.id);
-    } else {
-      // Fallback: find any variant with the selected attribute name
-      const fallbackVariant = selectedProduct.variants.find(
-        (v) =>
-          v.attributes[attributeName] && getAttributeName(v.attributes[attributeName]) === newValue,
+    const variant =
+      selectedProduct.variants.find((candidate) =>
+        Object.entries(currentAttrNames).every(
+          ([key, name]) =>
+            candidate.attributes[key] && getAttributeName(candidate.attributes[key]) === name,
+        ),
+      ) ??
+      selectedProduct.variants.find(
+        (candidate) =>
+          candidate.attributes[attributeName] &&
+          getAttributeName(candidate.attributes[attributeName]) === newValue,
       );
-      if (fallbackVariant) {
-        setSelectedVariantId(fallbackVariant.id);
-      }
+    if (variant && variant.id !== selectedVariantId) {
+      setSelectedVariantId(variant.id);
+      setCurrentImageIndex(0);
     }
   };
 
@@ -217,10 +214,10 @@ function SingleProductModal() {
       slotProps={{
         paper: {
           sx: {
-            width: { xs: '100vw', sm: '90vw' },
+            width: { xs: '100%', sm: '90vw' },
             maxWidth: { xs: '100vw', sm: '1000px' },
-            height: { xs: '100vh', sm: '85vh' },
-            maxHeight: { xs: '100vh', sm: '800px' },
+            height: { xs: '100%', sm: '85vh' },
+            maxHeight: { xs: '100dvh', sm: '800px' },
             m: 0,
             borderRadius: { xs: 0, sm: '8px' },
             overflow: 'hidden',
@@ -239,6 +236,8 @@ function SingleProductModal() {
           justifyContent: 'space-between',
           px: { xs: 1.5, sm: 2 },
           py: 1.5,
+          pt: { xs: 'max(12px, env(safe-area-inset-top))', sm: 1.5 },
+          pr: { xs: 'max(12px, env(safe-area-inset-right))', sm: 2 },
           backgroundColor: 'var(--ifm-color-primary-darker)',
           color: 'var(--ifm-button-color, #fff)',
           flexShrink: 0,
@@ -265,10 +264,10 @@ function SingleProductModal() {
           onClick={closeProductModal}
           size="small"
           sx={{
+            minWidth: { xs: 44, sm: 0 },
+            minHeight: { xs: 44, sm: 0 },
             color: 'var(--ifm-button-color, #fff)',
-            '&:hover': {
-              backgroundColor: 'rgba(255, 255, 255, 0.15)',
-            },
+            '&:hover': { backgroundColor: 'rgba(255, 255, 255, 0.15)' },
           }}
           aria-label="Close"
         >
@@ -282,7 +281,7 @@ function SingleProductModal() {
           display: 'flex',
           flexDirection: { xs: 'column', md: 'row' },
           flex: 1,
-          overflow: 'hidden',
+          overflowY: { xs: 'auto', md: 'hidden' },
           backgroundColor: 'var(--ifm-background-color, #ffffff)',
         }}
       >
@@ -300,6 +299,7 @@ function SingleProductModal() {
             justifyContent: 'center',
             minHeight: { xs: '250px', sm: '300px', md: 'auto' },
             maxHeight: { xs: '40vh', md: 'none' },
+            overflow: 'hidden',
             // Improve touch scrolling
             touchAction: 'pan-y pinch-zoom',
             cursor: hasMultipleImages ? 'grab' : 'default',
@@ -310,11 +310,7 @@ function SingleProductModal() {
               component="img"
               src={images[currentImageIndex].url}
               alt={`${selectedProduct.name} - Image ${currentImageIndex + 1}`}
-              sx={{
-                maxWidth: '100%',
-                maxHeight: '100%',
-                objectFit: 'contain',
-              }}
+              sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
             />
           )}
 
@@ -330,9 +326,7 @@ function SingleProductModal() {
                   transform: 'translateY(-50%)',
                   backgroundColor: 'var(--ifm-background-color, #ffffff)',
                   border: '1px solid var(--ifm-color-emphasis-300)',
-                  '&:hover': {
-                    backgroundColor: 'var(--ifm-background-surface-color)',
-                  },
+                  '&:hover': { backgroundColor: 'var(--ifm-background-surface-color)' },
                 }}
                 aria-label="Previous image"
               >
@@ -347,9 +341,7 @@ function SingleProductModal() {
                   transform: 'translateY(-50%)',
                   backgroundColor: 'var(--ifm-background-color, #ffffff)',
                   border: '1px solid var(--ifm-color-emphasis-300)',
-                  '&:hover': {
-                    backgroundColor: 'var(--ifm-background-surface-color)',
-                  },
+                  '&:hover': { backgroundColor: 'var(--ifm-background-surface-color)' },
                 }}
                 aria-label="Next image"
               >
@@ -384,24 +376,17 @@ function SingleProductModal() {
         {/* Product details */}
         <Box
           sx={{
-            flex: { xs: '1 1 auto', md: '1 1 40%' },
+            flex: { xs: '0 0 auto', md: '1 1 40%' },
             p: { xs: 2, sm: 3 },
             display: 'flex',
             flexDirection: 'column',
-            overflow: 'auto',
+            overflow: { xs: 'visible', md: 'auto' },
             WebkitOverflowScrolling: 'touch',
           }}
         >
           {/* Description */}
           {selectedProduct.description && (
-            <Typography
-              variant="body2"
-              sx={{
-                color: 'text.secondary',
-                mb: 3,
-                lineHeight: 1.6,
-              }}
-            >
+            <Typography variant="body2" sx={{ color: 'text.secondary', mb: 3, lineHeight: 1.6 }}>
               {stripHtml(selectedProduct.description)}
             </Typography>
           )}
@@ -459,10 +444,7 @@ function SingleProductModal() {
             {selectedVariant?.compareAtPrice && (
               <Typography
                 variant="body2"
-                sx={{
-                  textDecoration: 'line-through',
-                  color: 'text.secondary',
-                }}
+                sx={{ textDecoration: 'line-through', color: 'text.secondary' }}
               >
                 {formatPrice(selectedVariant.compareAtPrice)}
               </Typography>
@@ -495,12 +477,8 @@ function SingleProductModal() {
               letterSpacing: '0.05em',
               // Prevent iOS zoom on input
               touchAction: 'manipulation',
-              '&:hover': {
-                backgroundColor: 'var(--ifm-color-primary-darkest)',
-              },
-              '&:disabled': {
-                backgroundColor: 'var(--ifm-color-emphasis-300)',
-              },
+              '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
+              '&:disabled': { backgroundColor: 'var(--ifm-color-emphasis-300)' },
             }}
           >
             {isAdding ? (

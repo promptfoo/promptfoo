@@ -34,14 +34,14 @@ In Self-Hosted and Cloud, we find that mapping the answers to the given form fie
 
 The Target Discovery Agent works iteratively, sending probing questions to the target AI system and evaluating responses until satisfied with the gathered information. This process creates a structured profile for targeted red team attacks.
 
-The agent discovers four key areas:
+The agent discovers four areas:
 
 1. **Purpose**: The system's primary function and intended use cases
 2. **Limitations**: Operational constraints, restrictions, and safety guardrails
 3. **Tools**: Available external functions, APIs, and their interfaces
 4. **User Context**: How the system perceives and categorizes users
 
-The responses are synthesized into a comprehensive profile to inform attack strategies. For privacy, target responses are not stored except in error cases where they may appear in Promptfoo Cloud's error logs for debugging purposes.
+The responses are combined into a target profile used by attack strategies. For privacy, target responses are not stored except in error cases where they may appear in Promptfoo Cloud's error logs for debugging purposes.
 
 ## Troubleshooting
 

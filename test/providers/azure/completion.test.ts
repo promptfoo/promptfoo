@@ -1,330 +1,148 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AzureCompletionProvider } from '../../../src/providers/azure/completion';
-import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withCompletedCache } from '../openai/shared';
 
-const createAzureHostConfig = () => ({
-  config: { apiHost: 'test.azure.com' },
+const http = mockHttp('AZURE_');
+aroundEach(withCompletedCache);
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
-const createCompletionResponse = () => ({
-  data: {
-    choices: [{ text: 'hello' }],
-    usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-  },
-  cached: false,
+const config = { apiHost: 'models.example', apiKey: 'key' };
+const provider = () => new AzureCompletionProvider('writer', { config });
+const usage = { total_tokens: 7, prompt_tokens: 4, completion_tokens: 3 };
+beforeEach(() => {
+  vi.stubEnv('OPENAI_STOP', undefined);
 });
 
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
-});
-
-const setAuthHeaders = (
-  provider: AzureCompletionProvider,
-  headers: Record<string, string> = { 'api-key': 'test-key' },
-) => {
-  (provider as any).authHeaders = headers;
-  (provider as any).initialized = true;
-};
-
-describe('AzureCompletionProvider', () => {
-  beforeEach(() => {
-    vi.spyOn(AzureCompletionProvider.prototype as any, 'ensureInitialized').mockResolvedValue(
-      undefined,
-    );
-    vi.spyOn(AzureCompletionProvider.prototype as any, 'getAuthHeaders').mockResolvedValue({
-      'api-key': 'test-key',
-    });
-    mockProcessEnv({ OPENAI_STOP: undefined });
-    mockProcessEnv({ AZURE_API_HOST: 'test.azure.com' });
-    mockProcessEnv({ AZURE_API_KEY: 'test-key' });
-  });
-
-  afterEach(() => {
-    mockProcessEnv({ AZURE_API_HOST: undefined });
-    mockProcessEnv({ AZURE_API_KEY: undefined });
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-  });
-
-  it('should handle basic completion with caching', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(createCompletionResponse() as any);
-
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: 'hello' }],
-        usage: { total_tokens: 10 },
-      },
-      cached: true,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result1 = await provider.callApi('test prompt');
-    const result2 = await provider.callApi('test prompt');
-
-    expect(result1.output).toBe('hello');
-    expect(result2.output).toBe('hello');
-    expect(result1.tokenUsage).toEqual({ total: 10, prompt: 5, completion: 5 });
-    expect(result2.tokenUsage).toEqual({ cached: 10, total: 10 });
-  });
-
-  it('should pass custom headers from config to fetchWithCache', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce(createCompletionResponse() as any);
-
-    const customHeaders = {
-      'X-Test-Header': 'test-value',
-      'Another-Header': 'another-value',
-    };
-
-    const provider = new AzureCompletionProvider('test-deployment', {
-      config: {
-        apiHost: 'test.azure.com',
-        apiKey: 'test-key',
-        headers: customHeaders,
-      },
-    });
-
-    setAuthHeaders(provider);
-    await provider.callApi('test prompt');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-          'api-key': 'test-key',
-          'X-Test-Header': 'test-value',
-          'Another-Header': 'another-value',
-        }),
-      }),
-      expect.any(Number),
-      'json',
-      undefined,
-    );
-  });
-
-  it('reports API prompt-cache usage for a fresh completion response', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: 'hello' }],
+describe('Azure completions', () => {
+  it('sends generation options and bills upstream prompt-cache reads separately from local replay', async () => {
+    vi.stubEnv('OPENAI_STOP', '["END"]');
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [{ text: 'hello', finish_reason: 'length' }],
         usage: {
-          total_tokens: 3_000,
-          prompt_tokens: 2_000,
+          total_tokens: 3000,
+          prompt_tokens: 2000,
+          completion_tokens: 1000,
           prompt_tokens_details: { cached_tokens: 500 },
-          completion_tokens: 1_000,
         },
-      },
-      cached: false,
-    } as any);
-    const provider = new AzureCompletionProvider('gpt-5.6', {
-      config: { apiHost: 'test.azure.com', apiKey: 'test-key' },
-    });
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-
-    expect(result.tokenUsage).toMatchObject({ prompt: 2_000, completion: 1_000, cached: 500 });
-    expect(result.cost).toBeCloseTo((1_500 * 5 + 500 * 0.5 + 1_000 * 30) / 1e6, 12);
-  });
-
-  it('should handle content filter response', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: null, finish_reason: 'content_filter' }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe(
-      "The generated content was filtered due to triggering Azure OpenAI Service's content filtering system.",
-    );
-  });
-
-  it('returns graceful output instead of crashing on an empty choices array', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [],
-        usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('');
-  });
-
-  it('returns graceful output when the response has no choices field', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('');
-  });
-
-  it('should handle API errors', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValueOnce(new Error('API Error'));
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: Error: API Error');
-  });
-
-  it('should handle missing API host', async () => {
-    vi.mocked(fetchWithCache).mockImplementationOnce(function () {
-      throw new Error('Azure API host must be set.');
-    });
-
-    const provider = new AzureCompletionProvider('test', { config: {} });
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toBe('API call error: Error: Azure API host must be set.');
-  });
-
-  it('should handle empty response text', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: '', finish_reason: 'stop' }],
-        usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('');
-  });
-
-  it('should handle invalid OPENAI_STOP env var', async () => {
-    mockProcessEnv({ OPENAI_STOP: '{invalid json}' });
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    await expect(provider.callApi('test')).rejects.toThrow(
-      /OPENAI_STOP is not a valid JSON string/,
-    );
-
-    mockProcessEnv({ OPENAI_STOP: undefined });
-  });
-
-  it('should handle missing output and finish_reason not content_filter', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: null, finish_reason: 'stop' }],
-        usage: { total_tokens: 7, prompt_tokens: 3, completion_tokens: 4 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.output).toBe('');
-    expect(result.tokenUsage).toEqual({ total: 7, prompt: 3, completion: 4 });
-  });
-
-  it('should handle exception in response parsing gracefully', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {},
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', createAzureHostConfig());
-    setAuthHeaders(provider);
-
-    const result = await provider.callApi('test prompt');
-    expect(result.error).toMatch(/API response error:/);
-    expect(result.tokenUsage).toEqual({
-      total: undefined,
-      prompt: undefined,
-      completion: undefined,
-    });
-  });
-
-  it('should pass passthrough config fields in body', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: 'foo' }],
-        usage: { total_tokens: 1, prompt_tokens: 1, completion_tokens: 0 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test', {
-      config: {
-        apiHost: 'test.azure.com',
-        passthrough: { logprobs: 3 },
-      },
-    });
-    setAuthHeaders(provider);
-
-    await provider.callApi('test prompt');
-
-    const actualCall = vi.mocked(fetchWithCache).mock.calls[0];
-    const body = JSON.parse(actualCall[1]?.body as string);
-    expect(body.logprobs).toBe(3);
-  });
-
-  it('should allow config.headers to override authHeaders', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValueOnce({
-      data: {
-        choices: [{ text: 'override' }],
-        usage: { total_tokens: 2, prompt_tokens: 1, completion_tokens: 1 },
-      },
-      cached: false,
-    } as any);
-
-    const provider = new AzureCompletionProvider('test-deployment', {
-      config: {
-        apiHost: 'test.azure.com',
-        apiKey: 'test-key',
-        headers: { 'api-key': 'override-key', Extra: 'foo' },
-      },
-    });
-
-    setAuthHeaders(provider);
-    await provider.callApi('test prompt');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          'Content-Type': 'application/json',
-          'api-key': 'override-key',
-          Extra: 'foo',
-        }),
       }),
-      expect.any(Number),
-      'json',
-      undefined,
     );
+    const p = new AzureCompletionProvider('gpt-5.6', {
+      config: {
+        ...config,
+        apiVersion: 'preview',
+        headers: { 'x-tenant': 'qa' },
+        max_tokens: 23,
+        temperature: 0.25,
+        passthrough: { logprobs: 3, service_tier: 'priority' },
+      },
+    });
+    const fresh = await p.callApi('greet');
+    expect(fresh).toMatchObject({ output: 'hello', finishReason: 'length' });
+    expect(fresh.tokenUsage).toEqual({ total: 3000, prompt: 2000, cached: 500, completion: 1000 });
+    expect(fresh.cost).toBeCloseTo(0.0755, 12);
+    const replay = await p.callApi('greet');
+    expect(replay.output).toBe('hello');
+    expect(replay.tokenUsage).toEqual({ total: 3000, cached: 3000 });
+    expect(http).toHaveBeenCalledOnce();
+    const [req] = http.mock.calls[0];
+    expect(req.url).toBe(
+      'https://models.example/openai/deployments/gpt-5.6/completions?api-version=preview',
+    );
+    expect(req.method).toBe('POST');
+    expect(Object.fromEntries(req.headers)).toMatchObject({
+      'content-type': 'application/json',
+      'api-key': 'key',
+      'x-tenant': 'qa',
+    });
+    expect(await req.json()).toMatchObject({
+      model: 'gpt-5.6',
+      prompt: 'greet',
+      max_tokens: 23,
+      temperature: 0.25,
+      stop: ['END'],
+      logprobs: 3,
+      service_tier: 'priority',
+    });
+  });
+
+  it.each([
+    { name: 'empty choices', response: { choices: [] }, expected: undefined },
+    { name: 'missing choices', response: {}, expected: undefined },
+    { name: 'null first choice', response: { choices: [null] }, expected: undefined },
+    {
+      name: 'blank text',
+      response: { choices: [{ text: '', finish_reason: 'stop' }] },
+      expected: '',
+    },
+    {
+      name: 'null text',
+      response: { choices: [{ text: null, finish_reason: 'stop' }] },
+      expected: '',
+    },
+    { name: 'missing text', response: { choices: [{}] }, expected: '' },
+  ])('preserves output and usage for $name', async ({ response, expected }) => {
+    http.mockResolvedValueOnce(Response.json({ ...response, usage }));
+    const result = await provider().callApi('greet');
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe(expected);
+    expect(result.tokenUsage).toEqual({ total: 7, prompt: 4, completion: 3 });
+  });
+
+  it('distinguishes a filtered completion from an empty one', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({ choices: [{ text: null, finish_reason: 'content_filter' }], usage }),
+    );
+    expect(await provider().callApi('greet')).toMatchObject({
+      output: expect.stringContaining('generated content was filtered'),
+      finishReason: 'content_filter',
+      guardrails: { flagged: true, flaggedInput: false, flaggedOutput: true },
+    });
+  });
+
+  it('sends explicit auth headers over generated credentials and reports an input block', async () => {
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'content_filter', message: 'prompt blocked', status: 400 } },
+        { status: 400 },
+      ),
+    );
+    const p = new AzureCompletionProvider('writer', {
+      config: { ...config, headers: { 'api-key': 'override' } },
+    });
+    expect(await p.callApi('greet')).toMatchObject({
+      output: 'prompt blocked',
+      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+    });
+    expect(http.mock.calls[0][0].headers.get('api-key')).toBe('override');
+  });
+
+  it('surfaces a gateway diagnostic', async () => {
+    http.mockResolvedValueOnce(new Response('gateway refused', { status: 400 }));
+    expect((await provider().callApi('greet')).error).toContain('gateway refused');
+  });
+
+  it('returns an error for a malformed success with no usage', async () => {
+    http.mockResolvedValueOnce(Response.json({}));
+    expect(await provider().callApi('greet')).toMatchObject({
+      error: expect.stringContaining('API response error'),
+    });
+  });
+
+  it('requires a host before dispatch', async () => {
+    const p = new AzureCompletionProvider('writer', { config: { apiKey: 'key' } });
+    await expect(p.callApi('greet')).rejects.toThrow('Azure API host must be set');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid stop sequences before dispatch', async () => {
+    vi.stubEnv('OPENAI_STOP', '{invalid');
+    await expect(provider().callApi('greet')).rejects.toThrow(
+      'OPENAI_STOP is not a valid JSON string',
+    );
+    expect(http).not.toHaveBeenCalled();
   });
 });

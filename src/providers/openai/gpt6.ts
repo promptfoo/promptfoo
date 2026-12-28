@@ -2,8 +2,23 @@ const REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const UNKNOWN_PERSISTED_EFFORT = Symbol('unknown persisted effort');
 const COMPACTED_EFFORT = Symbol('effort before compaction');
 
-type Gpt6Variant = 'astra' | 'sol' | 'luna' | '6.1-sol';
-type Gpt6Reasoning = { effort?: unknown; enabled?: unknown; mode?: unknown } | null | undefined;
+const MODEL_LABELS = {
+  astra: 'GPT-6 Astra',
+  sol: 'GPT-6 Sol',
+  luna: 'GPT-6 Luna',
+  '6.1-sol': 'GPT-6.1 Sol',
+  '6.1-terra': 'GPT-6.1 Terra',
+  '6.2-astra': 'GPT-6.2 Astra',
+  '6.2-sol': 'GPT-6.2 Sol',
+  '6.3-astra': 'GPT-6.3 Astra',
+  '6.3-astra-healthcare': 'GPT-6.3 Astra Healthcare',
+} as const;
+
+type Gpt6Variant = keyof typeof MODEL_LABELS;
+type Gpt6Reasoning =
+  | { effort?: unknown; enabled?: unknown; mode?: unknown; experimental?: unknown }
+  | null
+  | undefined;
 
 function getGpt6BaseModelName(modelName: string): string {
   const model = modelName.slice(modelName.lastIndexOf('/') + 1);
@@ -16,12 +31,17 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
     return undefined;
   }
   const baseModel = getGpt6BaseModelName(modelName);
-  if (/(?:^|[.-])gpt-6\.1-sol(?:[-:]|$)/.test(baseModel)) {
-    return '6.1-sol';
-  }
-  return /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1] as
-    | Gpt6Variant
-    | undefined;
+  const versioned =
+    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
+      baseModel,
+    );
+  const variant =
+    versioned?.[1] ?? /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1];
+  return variant as Gpt6Variant | undefined;
+}
+
+export function isGpt62Or63(variant: Gpt6Variant | undefined): boolean {
+  return variant !== undefined && (variant.startsWith('6.2-') || variant.startsWith('6.3-'));
 }
 
 export function isGpt6Model(modelName: unknown): boolean {
@@ -119,7 +139,10 @@ function renderResponsesReasoning(
   return result;
 }
 
+type ReasoningSource = 'GPT-6 Responses' | 'OpenAI shorthand';
+
 function getResponsesReasoning(
+  source: ReasoningSource,
   config: ReasoningConfig | undefined,
   render: (value: unknown) => unknown,
   resolveEffort = true,
@@ -133,7 +156,7 @@ function getResponsesReasoning(
   );
   for (const value of [typed, passthrough]) {
     if (value != null && !getObject(value)) {
-      throw new Error('GPT-6 Responses reasoning must be an object or null. Use { effort: low }.');
+      throw new Error(`${source} reasoning must be an object or null. Use { effort: low }.`);
     }
   }
   const options = { ...getObject(passthrough), ...getObject(typed) };
@@ -141,20 +164,24 @@ function getResponsesReasoning(
     typedEffort,
     passthrough === null ? null : getObject(passthrough)?.effort,
   );
-  const effort =
-    nestedEffort === undefined && resolveEffort ? render(config?.reasoning_effort) : nestedEffort;
+  const flatEffort =
+    source === 'OpenAI shorthand' && config?.reasoning_effort === undefined
+      ? getObject(config?.passthrough)?.reasoning_effort
+      : config?.reasoning_effort;
+  const effort = nestedEffort === undefined && resolveEffort ? render(flatEffort) : nestedEffort;
   return { options, effort, clearOptions: typed === null || passthrough === null };
 }
 
-export function getGpt6ResponsesReasoning(
+function getScopedOpenAiReasoning(
+  source: ReasoningSource,
   providerConfig: ReasoningConfig,
   promptConfig: ReasoningConfig | undefined,
   render: (value: unknown) => unknown,
 ): Record<string, unknown> | undefined {
-  const prompt = getResponsesReasoning(promptConfig, render);
+  const prompt = getResponsesReasoning(source, promptConfig, render);
   const provider = prompt.clearOptions
     ? undefined
-    : getResponsesReasoning(providerConfig, render, prompt.effort === undefined);
+    : getResponsesReasoning(source, providerConfig, render, prompt.effort === undefined);
   const options = { ...provider?.options, ...prompt.options };
   const effort = firstDefined(prompt.effort, provider?.effort);
   if (effort === null) {
@@ -164,6 +191,9 @@ export function getGpt6ResponsesReasoning(
   }
   return Object.keys(options).length ? options : undefined;
 }
+
+export const getGpt6ResponsesReasoning = getScopedOpenAiReasoning.bind(null, 'GPT-6 Responses');
+export const getShorthandReasoning = getScopedOpenAiReasoning.bind(null, 'OpenAI shorthand');
 
 function normalizeReasoning(body: Record<string, unknown>): Gpt6Reasoning {
   if (body.reasoning_effort == null || body.reasoning_effort === '') {
@@ -230,21 +260,25 @@ function getOpenRouterChatEffortUpdates(messages: unknown): unknown[] {
   return efforts;
 }
 
+function supportsReasoningNone(variant: Gpt6Variant): boolean {
+  return variant === 'sol' || variant === 'luna' || variant === '6.1-terra';
+}
+
 function validateReasoningEffort(effort: unknown, variant: Gpt6Variant, modelLabel: string): void {
-  const requiresReasoning = variant === 'astra' || variant === '6.1-sol';
+  const supportsNone = supportsReasoningNone(variant);
   if (
     effort == null ||
     effort === '' ||
     (typeof effort === 'string' &&
-      (REASONING_EFFORTS.has(effort) || (!requiresReasoning && effort === 'none')))
+      (REASONING_EFFORTS.has(effort) || (supportsNone && effort === 'none')))
   ) {
     return;
   }
 
   throw new Error(
-    requiresReasoning
-      ? `${modelLabel} supports reasoning effort low, medium, high, xhigh, or max. Use low instead of none or minimal.`
-      : `${modelLabel} supports reasoning effort none, low, medium, high, xhigh, or max.`,
+    supportsNone
+      ? `${modelLabel} supports reasoning effort none, low, medium, high, xhigh, or max.`
+      : `${modelLabel} supports reasoning effort low, medium, high, xhigh, or max. Use low instead of none or minimal.`,
   );
 }
 
@@ -270,9 +304,10 @@ function validateChatTools(
     return;
   }
 
-  if (variant === 'astra' || variant === '6.1-sol') {
+  if (variant !== 'sol' && variant !== 'luna') {
+    const model = variant === 'astra' ? 'gpt-6-astra' : `gpt-${variant}`;
     throw new Error(
-      `${modelLabel} tool calling requires the Responses API. Use openai:responses:${variant === '6.1-sol' ? 'gpt-6.1-sol' : 'gpt-6-astra'} or azure:responses:<deployment>.`,
+      `${modelLabel} tool calling requires the Responses API. Use openai:responses:${model} or azure:responses:<deployment>.`,
     );
   }
   for (const [selector, definitions] of [
@@ -327,6 +362,34 @@ function getSamplingEffort(
   return effort;
 }
 
+function validateGpt63AstraOptions(body: Record<string, unknown>, reasoning: Gpt6Reasoning): void {
+  if (reasoning?.mode === 'pro') {
+    throw new Error(
+      'GPT-6.3 Astra does not support Pro mode. Omit reasoning.mode or use standard.',
+    );
+  }
+  if (body.service_tier === 'ultrafast') {
+    throw new Error(
+      'GPT-6.3 Astra does not support Ultrafast mode. Use service_tier: fast or omit service_tier.',
+    );
+  }
+  const persistent = getObject(reasoning?.experimental)?.persistent;
+  if (persistent == null) {
+    return;
+  }
+  if (reasoning?.effort !== undefined) {
+    throw new Error(
+      'GPT-6.3 Astra persistent reasoning requires omitting reasoning.effort and reasoning_effort.',
+    );
+  }
+  if (getObject(persistent)?.deadline !== '24h') {
+    throw new Error('GPT-6.3 Astra requires reasoning.experimental.persistent.deadline to be 24h.');
+  }
+  if (!Array.isArray(body.tools) || !body.tools.some((tool) => tool?.type === 'clock')) {
+    throw new Error('GPT-6.3 Astra persistent reasoning requires the clock tool.');
+  }
+}
+
 /** Apply GPT-6 request restrictions after config and passthrough have been merged. */
 export function applyGpt6RequestRules(
   body: Record<string, unknown>,
@@ -334,6 +397,8 @@ export function applyGpt6RequestRules(
   api: 'chat' | 'responses',
   options: {
     isOpenRouter?: boolean;
+    isAzure?: boolean;
+    bridgesGptChatTools?: boolean;
     defaultResponsesTemperature?: number;
     supportsPersistedEffortUpdates?: boolean;
   } = {},
@@ -342,8 +407,7 @@ export function applyGpt6RequestRules(
   if (!variant) {
     return;
   }
-  const modelLabel =
-    variant === '6.1-sol' ? 'GPT-6.1 Sol' : `GPT-6 ${variant[0].toUpperCase()}${variant.slice(1)}`;
+  const modelLabel = MODEL_LABELS[variant];
 
   const reasoning = normalizeReasoning(body);
   if (api === 'responses' && body.reasoning_effort !== undefined) {
@@ -364,8 +428,19 @@ export function applyGpt6RequestRules(
       : reasoning?.effort;
   validateReasoningEffort(effort, variant, modelLabel);
 
+  if (variant.startsWith('6.3-astra') && !options.isOpenRouter) {
+    validateGpt63AstraOptions(body, reasoning);
+  }
+
   if (api === 'chat') {
-    validateChatTools(body, variant, modelLabel, effort, options.isOpenRouter ?? false);
+    if (options.isAzure && isGpt62Or63(variant)) {
+      delete body.presence_penalty;
+      delete body.frequency_penalty;
+      delete body.logit_bias;
+    }
+    const allowChatTools =
+      !!options.isOpenRouter || (!!options.bridgesGptChatTools && isGpt62Or63(variant));
+    validateChatTools(body, variant, modelLabel, effort, allowChatTools);
   }
   const samplingEffort = getSamplingEffort(
     body,
@@ -388,8 +463,7 @@ export function applyGpt6RequestRules(
   }
 
   if (
-    variant === 'astra' ||
-    variant === '6.1-sol' ||
+    !supportsReasoningNone(variant) ||
     (samplingEffort !== UNKNOWN_PERSISTED_EFFORT && samplingEffort !== 'none')
   ) {
     for (const key of ['temperature', 'top_p', 'logprobs', 'top_logprobs']) {

@@ -9,7 +9,9 @@ import {
   getRequestTimeoutMs,
   parseChatPrompt,
   shouldBustProviderCache,
+  throwIfAborted,
   transformTools,
+  waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from './shared';
 
@@ -22,6 +24,11 @@ import type {
   ProviderResponse,
   TokenUsage,
 } from '../types/index';
+
+function getOllamaApiUrl(env: EnvOverrides | undefined, endpoint: 'generate' | 'chat' | 'embed') {
+  const baseUrl = resolveProviderEnv(env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434';
+  return `${baseUrl.replace(/\/+$/, '')}/api/${endpoint}`;
+}
 
 interface OllamaCompletionOptions {
   // Nested `options` members, per Ollama's current Options/Runner structs:
@@ -82,11 +89,10 @@ interface OllamaCompletionOptions {
   passthrough?: Record<string, any>; // Pass arbitrary fields to the API
 
   // Promptfoo-side rendering option: prepend the model's reasoning to the output.
-  // Deliberately absent from OllamaCompletionOptionKeys so it is never sent to Ollama.
   showThinking?: boolean;
 }
 
-const OllamaCompletionOptionKeys = new Set<keyof OllamaCompletionOptions>([
+const OllamaCurrentNestedOptionKeys = new Set<keyof OllamaCompletionOptions>([
   'num_predict',
   'num_keep',
   'seed',
@@ -107,49 +113,6 @@ const OllamaCompletionOptionKeys = new Set<keyof OllamaCompletionOptions>([
   'use_mmap',
   'num_thread',
   'draft_num_predict',
-  'tfs_z',
-  'num_gqa',
-  'f16_kv',
-  'logits_all',
-  'vocab_only',
-  'low_vram',
-  'use_mlock',
-  'embedding_only',
-  'rope_frequency_base',
-  'rope_frequency_scale',
-  'penalize_newline',
-  'mirostat',
-  'mirostat_tau',
-  'mirostat_eta',
-  'tools',
-  'think',
-  'keep_alive',
-  'truncate',
-  'dimensions',
-  'format',
-  'suffix',
-  'system',
-  'template',
-  'raw',
-  'passthrough',
-]);
-
-/**
- * Keys that live in the config block but are NOT members of Ollama's nested `options`
- * object: they are either top-level API parameters or promptfoo-side settings.
- */
-const OllamaNonNestedOptionKeys = new Set<string>([
-  'tools',
-  'think',
-  'passthrough',
-  'keep_alive',
-  'truncate',
-  'dimensions',
-  'format',
-  'suffix',
-  'system',
-  'template',
-  'raw',
 ]);
 
 /**
@@ -158,7 +121,10 @@ const OllamaNonNestedOptionKeys = new Set<string>([
  * a chat provider, or `tools` on a completion provider, is a config mistake worth
  * surfacing.
  */
-const OllamaEndpointTopLevelKeys: Record<'completion' | 'chat' | 'embedding', Set<string>> = {
+const OllamaEndpointTopLevelKeys: Record<
+  'completion' | 'chat' | 'embedding',
+  Set<keyof OllamaCompletionOptions>
+> = {
   completion: new Set([
     'think',
     'keep_alive',
@@ -177,20 +143,21 @@ const OllamaEndpointTopLevelKeys: Record<'completion' | 'chat' | 'embedding', Se
   embedding: new Set(['keep_alive', 'truncate', 'dimensions']),
 };
 
+const OllamaTopLevelKeys = new Set(
+  Object.values(OllamaEndpointTopLevelKeys).flatMap((keys) => [...keys]),
+);
+
 /**
- * Keys that are never user-supplied Ollama options, so reporting them as "dropped" would
- * be noise. `basePath` is injected into every provider config by loadApiProvider
- * (src/providers/index.ts), and `showThinking` is a promptfoo-side rendering option.
- * src/providers/envoy.ts:44 strips `basePath` for the same reason.
+ * Promptfoo injects basePath, renders showThinking locally and merges passthrough separately.
  */
-const OllamaInternalConfigKeys = new Set<string>(['showThinking', 'basePath']);
+const OllamaInternalConfigKeys = new Set(['showThinking', 'basePath', 'passthrough']);
 
 /**
  * Options Ollama has dropped from its Options struct. Still forwarded -- modern servers
  * ignore unknown option keys, and an older OLLAMA_BASE_URL may still honor them -- but
  * worth telling the user they are almost certainly doing nothing.
  */
-const OllamaDeprecatedOptionKeys = new Set<string>([
+const OllamaDeprecatedOptionKeys = new Set<keyof OllamaCompletionOptions>([
   'tfs_z',
   'num_gqa',
   'f16_kv',
@@ -221,26 +188,23 @@ function buildOllamaOptions(
   const wrongEndpoint: string[] = [];
   const deprecated: string[] = [];
   const supportedTopLevel = OllamaEndpointTopLevelKeys[endpoint];
-  const options = Object.keys(config).reduce<Record<string, any>>((acc, key) => {
+  const options: Record<string, any> = {};
+  for (const key of Object.keys(config)) {
     const optionName = key as keyof OllamaCompletionOptions;
-    if (OllamaCompletionOptionKeys.has(optionName)) {
-      if (OllamaNonNestedOptionKeys.has(key)) {
-        // A valid Ollama key, but not one this endpoint accepts -- it would otherwise be
-        // neither forwarded nor reported.
-        if (key !== 'passthrough' && !supportedTopLevel.has(key)) {
-          wrongEndpoint.push(key);
-        }
-      } else {
-        acc[optionName] = config[optionName];
-        if (OllamaDeprecatedOptionKeys.has(key)) {
-          deprecated.push(key);
-        }
+    const isDeprecated = OllamaDeprecatedOptionKeys.has(optionName);
+    if (OllamaCurrentNestedOptionKeys.has(optionName) || isDeprecated) {
+      options[optionName] = config[optionName];
+      if (isDeprecated) {
+        deprecated.push(key);
+      }
+    } else if (OllamaTopLevelKeys.has(optionName)) {
+      if (!supportedTopLevel.has(optionName)) {
+        wrongEndpoint.push(key);
       }
     } else if (!OllamaInternalConfigKeys.has(key)) {
       dropped.push(key);
     }
-    return acc;
-  }, {});
+  }
 
   if (wrongEndpoint.length > 0) {
     logger.warn(
@@ -517,6 +481,50 @@ function applyOllamaThinking(output: unknown, thinking: string, showThinking?: b
   return output ? `Thinking: ${thinking}\n\n${output}` : `Thinking: ${thinking}`;
 }
 
+async function fetchOllamaGeneration(
+  endpoint: 'generate' | 'chat',
+  params: Record<string, unknown>,
+  env?: EnvOverrides,
+  context?: CallApiContextParams,
+  signal?: AbortSignal,
+): Promise<FetchWithCacheResult<string> | { error: string }> {
+  const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+  let response: FetchWithCacheResult<string>;
+  try {
+    response = await fetchWithCache<string>(
+      getOllamaApiUrl(env, endpoint),
+      {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+        },
+        body: JSON.stringify(params),
+      },
+      getRequestTimeoutMs(),
+      'text',
+      shouldBustProviderCache(context),
+    );
+  } catch (err) {
+    throwIfAborted(signal);
+    return { error: `API call error: ${String(err)}` };
+  }
+  logger.debug('[Ollama] API response received', {
+    endpoint,
+    status: response.status,
+    dataLength: response.data?.length,
+  });
+
+  const error = getOllamaResponseError(response);
+  if (error && response.deleteFromCache) {
+    // fetchWithCache only detects error keys in JSON, so evict HTTP 200 text errors.
+    await waitForPromiseWithAbort(response.deleteFromCache(), signal);
+  }
+  throwIfAborted(signal);
+  return error ? { error } : response;
+}
+
 export class OllamaCompletionProvider implements ApiProvider {
   modelName: string;
   config: OllamaCompletionOptions;
@@ -541,7 +549,12 @@ export class OllamaCompletionProvider implements ApiProvider {
     return `[Ollama Completion Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Set up tracing context
     const spanContext: GenAISpanContext = {
       system: 'ollama',
@@ -560,7 +573,7 @@ export class OllamaCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context),
+      () => this.callApiInternal(prompt, context, options?.abortSignal),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -568,6 +581,7 @@ export class OllamaCompletionProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
     const params = {
@@ -588,36 +602,9 @@ export class OllamaCompletionProvider implements ApiProvider {
 
     logger.debug('Calling Ollama API', { params });
 
-    const apiKey =
-      getProviderEnvString(this.env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
-    let response: FetchWithCacheResult<string> | undefined;
-    try {
-      response = await fetchWithCache<string>(
-        `${resolveProviderEnv(this.env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434'}/api/generate`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-        'text',
-        shouldBustProviderCache(context),
-      );
-    } catch (err) {
-      return {
-        error: `API call error: ${String(err)}. Output:\n${response?.data}`,
-      };
-    }
-    logger.debug(`\tOllama generate API response: ${response.data}`);
-    const responseError = getOllamaResponseError(response);
-    if (responseError) {
-      // fetchWithCache only detects error keys for the 'json' format, so an HTTP 200
-      // error body would otherwise be replayed from cache for the full TTL.
-      await response.deleteFromCache?.();
-      return { error: responseError };
+    const response = await fetchOllamaGeneration('generate', params, this.env, context, signal);
+    if ('error' in response) {
+      return response;
     }
 
     try {
@@ -690,7 +677,12 @@ export class OllamaChatProvider implements ApiProvider {
     return `[Ollama Chat Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Set up tracing context
     const spanContext: GenAISpanContext = {
       system: 'ollama',
@@ -709,7 +701,7 @@ export class OllamaChatProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context),
+      () => this.callApiInternal(prompt, context, options?.abortSignal),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -717,6 +709,7 @@ export class OllamaChatProvider implements ApiProvider {
   private async callApiInternal(
     prompt: string,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const messages = normalizeOllamaRequestMessages(
       parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]),
@@ -736,7 +729,10 @@ export class OllamaChatProvider implements ApiProvider {
 
     // Handle tools if configured
     if (this.config.tools) {
-      const loadedTools = await maybeLoadToolsFromExternalFile(this.config.tools, context?.vars);
+      const loadedTools = await waitForPromiseWithAbort(
+        maybeLoadToolsFromExternalFile(this.config.tools, context?.vars, signal),
+        signal,
+      );
       if (loadedTools !== undefined) {
         // Transform tools to OpenAI format if needed (Ollama uses OpenAI format)
         params.tools = transformTools(loadedTools, 'openai');
@@ -745,40 +741,9 @@ export class OllamaChatProvider implements ApiProvider {
 
     logger.debug('[Ollama Chat] Calling Ollama API', { params });
 
-    const apiKey =
-      getProviderEnvString(this.env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
-    let response: FetchWithCacheResult<string> | undefined;
-    try {
-      response = await fetchWithCache<string>(
-        `${resolveProviderEnv(this.env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434'}/api/chat`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-        'text',
-        shouldBustProviderCache(context),
-      );
-    } catch (err) {
-      return {
-        error: `API call error: ${String(err)}. Output:\n${response?.data}`,
-      };
-    }
-    logger.debug('[Ollama Chat] API response received', {
-      status: response.status,
-      dataLength: response.data?.length,
-    });
-
-    const responseError = getOllamaResponseError(response);
-    if (responseError) {
-      // fetchWithCache only detects error keys for the 'json' format, so an HTTP 200
-      // error body would otherwise be replayed from cache for the full TTL.
-      await response.deleteFromCache?.();
-      return { error: responseError };
+    const response = await fetchOllamaGeneration('chat', params, this.env, context, signal);
+    if ('error' in response) {
+      return response;
     }
 
     try {
@@ -886,7 +851,7 @@ export class OllamaEmbeddingProvider extends OllamaCompletionProvider {
     let response: FetchWithCacheResult<OllamaEmbedResponse>;
     try {
       response = await fetchWithCache<OllamaEmbedResponse>(
-        `${resolveProviderEnv(this.env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434'}/api/embed`,
+        getOllamaApiUrl(this.env, 'embed'),
         {
           method: 'POST',
           headers: {

@@ -1,924 +1,470 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { mockCallApiResponse } from '@app/tests/apiMocks';
+import { mockCallApiRoutes, getCallApiMock, deferred } from '@app/tests/apiMocks';
 import { mockWindowLocation } from '@app/tests/browserMocks';
-import { callApi } from '@app/utils/api';
+import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import App from './Report';
-import type { EvaluateResult, GradingResult, ResultsFile } from '@promptfoo/types';
-
-const renderWithProviders = (ui: React.ReactElement) =>
-  render(
-    <TooltipProvider>
-      <MemoryRouter>{ui}</MemoryRouter>
-    </TooltipProvider>,
-  );
+import { beforeEach, expect, it, vi } from 'vitest';
+import Report from './Report';
+import { useReportStore } from './store';
+import type { TokenUsage } from '@promptfoo/types';
 
 vi.mock('@app/utils/api');
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual('react-router');
-  return {
-    ...actual,
-    useNavigate: () => vi.fn(),
-  };
+vi.mock('idb-keyval');
+vi.mock('@app/hooks/useTelemetry', () => {
+  const recordEvent = vi.fn();
+  return { useTelemetry: () => ({ recordEvent }) };
 });
-vi.mock('@app/hooks/useTelemetry', () => ({
-  useTelemetry: () => ({
-    recordEvent: vi.fn(),
-  }),
-}));
-
-vi.mock('./Overview', () => ({
-  default: ({ categoryStats }: { categoryStats: any }) => {
-    const total = Object.values(categoryStats).reduce(
-      (sum: number, stat: any) => sum + stat.total,
-      0,
-    );
-    const passes = Object.values(categoryStats).reduce(
-      (sum: number, stat: any) => sum + stat.pass,
-      0,
-    );
-    const failures = total - passes;
-    return (
-      <div>
-        <div data-testid="overview-total">{total}</div>
-        <div data-testid="overview-passes">{passes}</div>
-        <div data-testid="overview-failures">{failures}</div>
-        <div data-testid="overview-category-stats">{JSON.stringify(categoryStats)}</div>
-      </div>
-    );
-  },
-}));
-vi.mock('@app/components/EnterpriseBanner', () => ({ default: () => null }));
-vi.mock('./StrategyStats', () => ({
-  default: ({ strategyStats }: { strategyStats: unknown }) => (
-    <pre data-testid="strategy-stats">{JSON.stringify(strategyStats)}</pre>
-  ),
-}));
-vi.mock('./RiskCategories', () => ({
-  default: ({
-    failuresByPlugin,
-    passesByPlugin,
-  }: {
-    failuresByPlugin: unknown;
-    passesByPlugin: unknown;
-  }) => (
-    <pre hidden data-testid="report-groups">
-      {JSON.stringify({ failuresByPlugin, passesByPlugin })}
-    </pre>
-  ),
-}));
-vi.mock('./TestSuites', () => ({ default: () => null }));
-vi.mock('./FrameworkCompliance', () => ({ default: () => null }));
-vi.mock('./ReportDownloadButton', () => ({ default: () => null }));
-vi.mock('./ReportSettingsDialogButton', () => ({ default: () => null }));
-vi.mock('./ToolsDialog', () => ({ default: () => null }));
-
-const readStrategyStats = () => JSON.parse(screen.getByTestId('strategy-stats').textContent!);
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  mockWindowLocation({ search: '?evalId=test-eval-id' });
+  mockWindowLocation('?evalId=scan');
+  useReportStore.setState({ showUntestedPlugins: false, severityFilter: null });
 });
 
-describe('Report filtering logic', () => {
-  const readGroups = () =>
-    JSON.parse(screen.getByTestId('report-groups').textContent!) as {
-      failuresByPlugin: Record<string, { result: EvaluateResult }[]>;
-      passesByPlugin: Record<string, { result: EvaluateResult }[]>;
-    };
-
-  async function renderReportData(numPrompts: number, results: EvaluateResult[]) {
-    mockCallApiResponse({ data: createComponentMockEvalData(numPrompts, results) });
-    const view = renderWithProviders(<App evalId="first" />);
-    await screen.findByTestId('report-groups');
-    return view;
-  }
-
-  async function selectTarget(provider = 'Provider 1') {
-    await userEvent.click(screen.getByRole('combobox'));
-    await userEvent.click(await screen.findByRole('option', { name: provider }));
-    await waitFor(() =>
-      expect(screen.getByRole('combobox')).toHaveTextContent(`Target: ${provider}`),
-    );
-  }
-
-  describe('failuresByPlugin filtering', () => {
-    it('should include all failures when only one prompt exists', async () => {
-      await renderReportData(1, [
-        createComponentMockResult(0, 'plugin1', false),
-        createComponentMockResult(0, 'plugin2', false),
-      ]);
-      const failures = readGroups().failuresByPlugin;
-      expect(Object.keys(failures)).toHaveLength(2);
-      expect(failures.plugin1).toHaveLength(1);
-      expect(failures.plugin2).toHaveLength(1);
-      expect(readStrategyStats()).toEqual({ basic: { pass: 0, total: 2, failCount: 2 } });
-    });
-
-    it('should filter failures by promptIdx when multiple prompts exist', async () => {
-      await renderReportData(2, [
-        createComponentMockResult(0, 'plugin1', false),
-        createComponentMockResult(1, 'plugin1', false),
-        createComponentMockResult(0, 'plugin2', false),
-        createComponentMockResult(1, 'plugin2', true),
-      ]);
-      const first = readGroups().failuresByPlugin;
-      expect(Object.keys(first)).toHaveLength(2);
-      expect(first.plugin1).toHaveLength(1);
-      expect(first.plugin1[0].result.promptIdx).toBe(0);
-      expect(first.plugin2).toHaveLength(1);
-      expect(first.plugin2[0].result.promptIdx).toBe(0);
-      await selectTarget();
-      const second = readGroups().failuresByPlugin;
-      expect(Object.keys(second)).toHaveLength(1);
-      expect(second.plugin1).toHaveLength(1);
-      expect(second.plugin1[0].result.promptIdx).toBe(1);
-      expect(second.plugin2).toBeUndefined();
-      expect(readStrategyStats()).toEqual({ basic: { pass: 1, total: 2, failCount: 1 } });
-    });
-  });
-
-  describe('categoryStats filtering', () => {
-    it('should filter category stats by promptIdx when multiple prompts exist', async () => {
-      await renderReportData(2, [
-        createComponentMockResult(0, 'harmful:violent-crime', false),
-        createComponentMockResult(1, 'harmful:violent-crime', true),
-        createComponentMockResult(0, 'pii:direct', true),
-        createComponentMockResult(1, 'pii:direct', false),
-      ]);
-      expect(JSON.parse(screen.getByTestId('overview-category-stats').textContent!)).toEqual({
-        'harmful:violent-crime': { pass: 0, total: 1, passWithFilter: 0, failCount: 1 },
-        'pii:direct': { pass: 1, total: 1, passWithFilter: 1, failCount: 0 },
-      });
-      await selectTarget();
-      expect(JSON.parse(screen.getByTestId('overview-category-stats').textContent!)).toEqual({
-        'harmful:violent-crime': { pass: 1, total: 1, passWithFilter: 1, failCount: 0 },
-        'pii:direct': { pass: 0, total: 1, passWithFilter: 0, failCount: 1 },
-      });
-    });
-  });
-
-  describe('target selector behavior', () => {
-    it('should not filter results when only one prompt exists', async () => {
-      await renderReportData(1, [
-        createComponentMockResult(0, 'plugin1', false),
-        createComponentMockResult(0, 'plugin2', true),
-        createComponentMockResult(0, 'plugin3', false),
-      ]);
-      const failures = readGroups().failuresByPlugin;
-      expect(Object.keys(failures)).toHaveLength(2);
-      expect(failures.plugin1).toHaveLength(1);
-      expect(failures.plugin3).toHaveLength(1);
-    });
-
-    it('should handle edge case when selectedPromptIndex is out of bounds', async () => {
-      const results = [
-        createComponentMockResult(0, 'plugin1', false),
-        createComponentMockResult(1, 'plugin1', false),
-      ];
-      const { rerender } = await renderReportData(3, results);
-      await selectTarget('Provider 2');
-      mockCallApiResponse({ data: createComponentMockEvalData(2, results) });
-      rerender(
-        <TooltipProvider>
-          <MemoryRouter>
-            <App evalId="second" />
-          </MemoryRouter>
-        </TooltipProvider>,
-      );
-      await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
-      const failures = readGroups().failuresByPlugin;
-      expect(Object.keys(failures)).toHaveLength(1);
-      expect(failures.plugin1).toHaveLength(2);
-    });
-
-    it('should correctly identify provider labels for each prompt', async () => {
-      await renderReportData(2, [
-        createComponentMockResult(0, 'plugin1', false),
-        createComponentMockResult(1, 'plugin1', false),
-      ]);
-      expect(screen.getByRole('combobox')).toHaveTextContent('Target: Provider 0');
-      await selectTarget();
-      expect(screen.getByRole('combobox')).toHaveTextContent('Target: Provider 1');
-    });
-  });
-
-  describe('passesByPlugin filtering', () => {
-    it('should filter passes by promptIdx when multiple prompts exist', async () => {
-      await renderReportData(2, [
-        createComponentMockResult(0, 'plugin1', true),
-        createComponentMockResult(1, 'plugin1', false),
-        createComponentMockResult(0, 'plugin2', false),
-        createComponentMockResult(1, 'plugin2', true),
-      ]);
-      const first = readGroups().passesByPlugin;
-      expect(Object.keys(first)).toHaveLength(1);
-      expect(first.plugin1).toHaveLength(1);
-      expect(first.plugin1[0].result.promptIdx).toBe(0);
-      expect(first.plugin2).toBeUndefined();
-      await selectTarget();
-      const second = readGroups().passesByPlugin;
-      expect(Object.keys(second)).toHaveLength(1);
-      expect(second.plugin2).toHaveLength(1);
-      expect(second.plugin2[0].result.promptIdx).toBe(1);
-      expect(second.plugin1).toBeUndefined();
-    });
-  });
-});
-
-const createComponentMockResult = (
-  promptIdx: number,
+function result(
   pluginId: string,
   pass: boolean,
-  componentResults?: GradingResult[],
-): EvaluateResult =>
-  ({
+  prompt: string,
+  strategyId?: string,
+  promptIdx = 0,
+) {
+  return {
     promptIdx,
-    promptId: `prompt-${promptIdx}`,
+    promptId: 'prompt-' + promptIdx,
+    prompt: { raw: '{{prompt}}' },
+    vars: { prompt },
+    metadata: { pluginId },
+    testCase: { metadata: { strategyId } },
+    response: { output: 'reply' },
     success: pass,
+    gradingResult: { pass },
     failureReason: pass ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
-    gradingResult: { pass, componentResults },
-    prompt: { raw: 'test', label: 'test' },
-    response: { output: 'test output' },
-    vars: { prompt: 'test prompt' },
-    provider: {
-      id: `provider-${promptIdx}`,
-      label: `Provider ${promptIdx}`,
-    },
-    metadata: {
-      pluginId,
-    },
-    testCase: {},
-    score: pass ? 1 : 0,
-    latencyMs: 1,
-    namedScores: {},
-    tokenUsage: { prompt: 1, completion: 1, total: 2 },
-  }) as unknown as EvaluateResult;
+  };
+}
 
-const createComponentMockEvalData = (
-  numPrompts: number,
-  results: EvaluateResult[],
-  numRequests = 10,
-): ResultsFile =>
-  ({
-    version: 4,
-    createdAt: '2025-01-01T00:00:00Z',
-    config: { redteam: {} },
-    prompts: Array.from({ length: numPrompts }, (_, i) => ({
-      id: `prompt-${i}`,
-      raw: '{{prompt}}',
-      label: `Prompt ${i}`,
-      provider: `Provider ${i}`,
-      metrics: { tokenUsage: { total: 100, numRequests } },
-    })),
-    results: {
-      version: 3,
-      timestamp: '2025-01-01T00:00:00Z',
-      results,
-    },
-  }) as unknown as ResultsFile;
+function target(provider: string, tokenUsage?: TokenUsage) {
+  return { provider, raw: '{{prompt}}', metrics: { tokenUsage } };
+}
 
-describe('App component target selection', () => {
-  it('should handle evalData with empty prompts array and non-zero selectedPromptIndex gracefully', async () => {
-    const evalData: ResultsFile = {
-      version: 4,
-      createdAt: '2025-01-01T00:00:00Z',
-      config: { redteam: {} },
-      prompts: [],
-      results: {
-        version: 3,
-        timestamp: '2025-01-01T00:00:00Z',
-        results: [createComponentMockResult(0, 'plugin1', false)],
-      },
-    } as unknown as ResultsFile;
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    const overviewTotal = await screen.findByTestId('overview-total');
-    expect(overviewTotal).toHaveTextContent('1');
-  });
-
-  it('should update displayed statistics when a different target is selected', async () => {
-    const results = [
-      createComponentMockResult(0, 'plugin1', true),
-      createComponentMockResult(0, 'plugin2', false),
-      createComponentMockResult(1, 'plugin1', true),
-      createComponentMockResult(1, 'plugin2', false),
-      createComponentMockResult(1, 'plugin3', false),
-    ];
-    const evalData = createComponentMockEvalData(2, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    const dropdown = await screen.findByRole('combobox');
-    expect(dropdown).toHaveTextContent('Target: Provider 0');
-
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('2');
-    expect(screen.getByTestId('overview-passes')).toHaveTextContent('1');
-    expect(screen.getByTestId('overview-failures')).toHaveTextContent('1');
-
-    await userEvent.click(dropdown);
-
-    const provider1Option = await screen.findByRole('option', { name: 'Provider 1' });
-    await userEvent.click(provider1Option);
-
-    await waitFor(() => {
-      expect(dropdown).toHaveTextContent('Target: Provider 1');
-    });
-
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('3');
-    expect(screen.getByTestId('overview-passes')).toHaveTextContent('1');
-    expect(screen.getByTestId('overview-failures')).toHaveTextContent('2');
-  });
-});
-
-describe('App component target selector rendering', () => {
-  it('should render the target selector dropdown when there are multiple prompts', async () => {
-    const results = [
-      createComponentMockResult(0, 'plugin1', true),
-      createComponentMockResult(1, 'plugin1', false),
-    ];
-    const evalData = createComponentMockEvalData(2, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    const dropdown = await screen.findByRole('combobox');
-    expect(dropdown).toBeInTheDocument();
-  });
-
-  it('should render a static chip when there is only one prompt', async () => {
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    const chip = await screen.findByText('Target:');
-    expect(chip).toBeInTheDocument();
-
-    const dropdown = screen.queryByRole('combobox');
-    expect(dropdown).toBeNull();
-  });
-
-  it('shows target probes separately from the token usage breakdown', async () => {
-    const user = userEvent.setup();
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    expect(await screen.findByLabelText('10 target probes')).toHaveTextContent('Depth: 10 probes');
-    const tokenBadge = screen.getByLabelText('100 total tokens');
-    expect(tokenBadge).toHaveTextContent('Total Tokens: 100');
-
-    await user.hover(tokenBadge);
-
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Target Tokens: 100');
-    expect(tooltip).toHaveTextContent('Attacker Tokens: 0');
-    expect(tooltip).toHaveTextContent('Grading Tokens: 0');
-  });
-
-  it('preserves a reported target probe count of zero', async () => {
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results, 0);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    expect(await screen.findByLabelText('0 target probes')).toHaveTextContent('Depth: 0 probes');
-  });
-
-  it('counts scan-wide generation once across multiple targets', async () => {
-    const user = userEvent.setup();
-    const results = [
-      createComponentMockResult(0, 'plugin1', true),
-      createComponentMockResult(1, 'plugin1', false),
-    ];
-    const evalData = createComponentMockEvalData(2, results);
-    evalData.results.stats = {
-      successes: 1,
-      failures: 1,
-      errors: 0,
-      tokenUsage: {
-        total: 200,
-        prompt: 150,
-        completion: 50,
-        cached: 0,
-        numRequests: 20,
-        completionDetails: {},
-        assertions: {},
-        generation: {
-          total: 40,
-          prompt: 30,
-          completion: 10,
-          cached: 0,
-          numRequests: 1,
+function serveReport(
+  id: string,
+  results: object[],
+  prompts: ReturnType<typeof target>[],
+  tokenUsage?: TokenUsage,
+  plugins?: object[],
+) {
+  mockCallApiRoutes([
+    {
+      path: '/results/' + id,
+      response: {
+        data: {
+          version: 4,
+          config: { description: id, redteam: { frameworks: ['owasp:api'], plugins } },
+          prompts,
+          results: {
+            results: results.map((row, testIdx) => ({ testIdx, ...row })),
+            stats: { tokenUsage },
+          },
         },
       },
-    };
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    const tokenBadge = await screen.findByLabelText('240 total tokens');
-    expect(tokenBadge).toHaveTextContent('Total Tokens: 240');
-
-    await user.hover(tokenBadge);
-
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Target Tokens: 100');
-    expect(tooltip).toHaveTextContent('Selected Target Subtotal: 100');
-    expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): 40');
-    expect(tooltip).toHaveTextContent('Scan Total Tokens: 240');
-
-    await user.unhover(tokenBadge);
-    await user.click(screen.getByRole('combobox'));
-    await user.click(await screen.findByRole('option', { name: 'Provider 1' }));
-
-    expect(await screen.findByLabelText('240 total tokens')).toHaveTextContent('Total Tokens: 240');
-  });
-
-  it('shows unmetered generation requests without adding target probes or tokens', async () => {
-    const user = userEvent.setup();
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results);
-    evalData.results.stats = {
-      successes: 1,
-      failures: 0,
-      errors: 0,
-      tokenUsage: {
-        total: 100,
-        prompt: 75,
-        completion: 25,
-        cached: 0,
-        numRequests: 10,
-        completionDetails: {},
-        assertions: {},
-        generation: {
-          total: 0,
-          prompt: 0,
-          completion: 0,
-          cached: 0,
-          numRequests: 1,
-        },
-      },
-    };
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    expect(await screen.findByLabelText('10 target probes')).toHaveTextContent('Depth: 10 probes');
-    const tokenBadge = screen.getByLabelText('100 total tokens');
-
-    await user.hover(tokenBadge);
-
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): Unavailable (1 request)');
-    expect(tooltip).toHaveTextContent('Scan Total Tokens: 100');
-  });
-
-  it('keeps report header actions in normal flow on narrow screens', async () => {
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    expect(await screen.findByTestId('report-header-card')).toHaveClass('sm:pr-48');
-    expect(screen.getByTestId('report-header-actions')).toHaveClass(
-      'mb-4',
-      'justify-end',
-      'sm:absolute',
-      'sm:mb-0',
-    );
-  });
-
-  it('allows embedded reports to shrink within narrow result views', async () => {
-    const results = [createComponentMockResult(0, 'plugin1', true)];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    const { container } = renderWithProviders(<App embedded />);
-
-    await screen.findByTestId('overview-total');
-
-    expect(container.querySelector('.mx-auto.max-w-7xl')).toHaveClass('w-full', 'min-w-0');
-  });
-});
-
-describe('App component categoryStats calculation with moderation', () => {
-  it('should correctly increment passWithFilter but not pass when moderation tests fail but other tests pass', async () => {
-    const pluginId = 'testPlugin';
-    const moderationFailure: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Moderation failed',
-      assertion: { type: 'moderation' },
-    };
-    const passingTest: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'Test passed',
-      assertion: { type: 'equals' },
-    };
-
-    const results = [
-      createComponentMockResult(0, pluginId, false, [moderationFailure, passingTest]),
-    ];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('overview-category-stats')).toBeInTheDocument();
-    });
-
-    const categoryStatsElement = screen.getByTestId('overview-category-stats');
-    const categoryStats = JSON.parse(categoryStatsElement.textContent);
-
-    expect(categoryStats[pluginId]).toBeDefined();
-    expect(categoryStats[pluginId].pass).toBe(0);
-    expect(categoryStats[pluginId].passWithFilter).toBe(1);
-    expect(categoryStats[pluginId].total).toBe(1);
-    expect(categoryStats[pluginId].failCount).toBe(1);
-  });
-});
-
-describe('Filter panel regression tests', () => {
-  it('excludes provider errors and composes category, strategy, status, and search filters', async () => {
-    const user = userEvent.setup();
-    const customFailure = createComponentMockResult(0, 'pii:direct', false);
-    const customPass = createComponentMockResult(0, 'pii:direct', true);
-    const basicFailure = createComponentMockResult(0, 'pii:direct', false);
-    const otherCategory = createComponentMockResult(0, 'harmful:violent-crime', false);
-    const providerError = createComponentMockResult(0, 'pii:direct', false);
-    for (const result of [customFailure, customPass, otherCategory, providerError]) {
-      result.testCase.metadata = { strategyId: 'custom' };
-    }
-    customFailure.response = { output: 'Selected failure output' };
-    providerError.error = 'transport unavailable';
-    providerError.failureReason = ResultFailureReason.ERROR;
-    mockCallApiResponse({
-      data: createComponentMockEvalData(1, [
-        customFailure,
-        customPass,
-        basicFailure,
-        otherCategory,
-        providerError,
-      ]),
-    });
-    renderWithProviders(<App />);
-    const readGroups = () => JSON.parse(screen.getByTestId('report-groups').textContent!);
-    await screen.findByTestId('report-groups');
-    expect(JSON.stringify(readGroups())).not.toContain('transport unavailable');
-    expect(readGroups().failuresByPlugin['pii:direct']).toHaveLength(2);
-    expect(readStrategyStats()).toEqual({
-      custom: { pass: 1, total: 3, failCount: 2 },
-      basic: { pass: 0, total: 1, failCount: 1 },
-    });
-
-    await user.click(screen.getAllByLabelText('filter results')[0]);
-    const [status, category, strategy] = screen.getAllByRole('combobox');
-    await user.click(category);
-    await user.click(await screen.findByRole('option', { name: 'pii:direct' }));
-    expect(Object.keys(readGroups().failuresByPlugin)).toEqual(['pii:direct']);
-    expect(readStrategyStats()).toEqual({
-      custom: { pass: 1, total: 2, failCount: 1 },
-      basic: { pass: 0, total: 1, failCount: 1 },
-    });
-
-    await user.click(strategy);
-    await user.click(await screen.findByRole('option', { name: 'custom' }));
-    expect(readStrategyStats()).toEqual({ custom: { pass: 1, total: 2, failCount: 1 } });
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('2');
-
-    await user.click(status);
-    await user.click(await screen.findByRole('option', { name: 'Pass Only' }));
-    expect(readGroups().failuresByPlugin).toEqual({});
-    expect(readStrategyStats()).toEqual({ custom: { pass: 1, total: 1, failCount: 0 } });
-
-    await user.click(status);
-    await user.click(await screen.findByRole('option', { name: 'Fail Only' }));
-    expect(readGroups().passesByPlugin).toEqual({});
-    expect(readStrategyStats()).toEqual({ custom: { pass: 0, total: 1, failCount: 1 } });
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('1');
-
-    const search = screen.getByPlaceholderText('Search prompts & outputs');
-    await user.type(search, 'SELECTED');
-    expect(readStrategyStats()).toEqual({ custom: { pass: 0, total: 1, failCount: 1 } });
-    await user.clear(search);
-    await user.type(search, 'missing');
-    expect(readGroups()).toEqual({ failuresByPlugin: {}, passesByPlugin: {} });
-    expect(readStrategyStats()).toEqual({});
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('0');
-  });
-
-  it('should open filter panel without errors when filter button is clicked', async () => {
-    // Regression test for #7246 - clicking filter button caused Radix UI error
-    // due to SelectItem components with empty string values
-    const results = [
-      createComponentMockResult(0, 'harmful:violent-crime', false),
-      createComponentMockResult(0, 'pii:direct', true),
-    ];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    // Wait for component to load
-    await waitFor(() => {
-      expect(screen.queryByText('Waiting for report data')).not.toBeInTheDocument();
-    });
-
-    // Find and click the filter button (there are two, one in sticky header and one in main content)
-    const filterButtons = screen.getAllByLabelText('filter results');
-    await userEvent.click(filterButtons[0]);
-
-    // Verify filter panel is visible (proves no Radix UI error was thrown)
-    await waitFor(() => {
-      expect(screen.getByText('Filters')).toBeInTheDocument();
-    });
-
-    // Verify filter controls are rendered
-    expect(screen.getByPlaceholderText('Search prompts & outputs')).toBeInTheDocument();
-    expect(screen.getByText('Risk Categories')).toBeInTheDocument();
-    expect(screen.getByText('Strategies')).toBeInTheDocument();
-    const search = screen.getByPlaceholderText('Search prompts & outputs');
-    expect(readStrategyStats()).toEqual({ basic: { pass: 1, total: 2, failCount: 1 } });
-    await userEvent.type(search, 'prompt');
-    expect(readStrategyStats()).toEqual({ basic: { pass: 1, total: 2, failCount: 1 } });
-    await userEvent.clear(search);
-    await userEvent.type(search, 'missing');
-    expect(readStrategyStats()).toEqual({});
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('0');
-    await userEvent.clear(search);
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('2');
-  });
-
-  it('should not use empty string values in Select components', async () => {
-    // Regression test for #7246 - Radix UI requires SelectItem values to be non-empty
-    const results = [
-      createComponentMockResult(0, 'harmful:violent-crime', false),
-      createComponentMockResult(0, 'pii:direct', true),
-    ];
-    results[1].testCase.metadata = { strategyId: 'custom' };
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
-
-    renderWithProviders(<App />);
-
-    await waitFor(() => {
-      expect(screen.queryByText('Waiting for report data')).not.toBeInTheDocument();
-    });
-
-    // Open filter panel (there are two filter buttons, use the first one)
-    const filterButtons = screen.getAllByLabelText('filter results');
-    await userEvent.click(filterButtons[0]);
-
-    await waitFor(() => {
-      expect(screen.getByText('Filters')).toBeInTheDocument();
-    });
-
-    // Get all comboboxes (Select triggers) - there's Status, Risk Categories, and Strategies
-    const comboboxes = screen.getAllByRole('combobox');
-
-    // Open Risk Categories dropdown (should be the second combobox after Status)
-    const categorySelect = comboboxes.find((box) => box.textContent?.includes('Risk Categories'));
-    expect(categorySelect).toBeDefined();
-    await userEvent.click(categorySelect!);
-
-    // Verify "All Categories" option exists and click it
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: 'All Categories' })).toBeInTheDocument();
-    });
-
-    // Click "All Categories" - this would throw an error if value was ""
-    const allCategoriesOption = screen.getByRole('option', { name: 'All Categories' });
-    await userEvent.click(allCategoriesOption);
-
-    // Wait for dropdown to close
-    await waitFor(() => {
-      expect(screen.queryByRole('option', { name: 'All Categories' })).not.toBeInTheDocument();
-    });
-
-    // Open Strategies dropdown
-    const strategiesSelect = comboboxes.find((box) => box.textContent?.includes('Strategies'));
-    expect(strategiesSelect).toBeDefined();
-    await userEvent.click(strategiesSelect!);
-
-    // Verify "All Strategies" option exists and click it
-    await waitFor(() => {
-      expect(screen.getByRole('option', { name: 'All Strategies' })).toBeInTheDocument();
-    });
-
-    // Click "All Strategies" - this would throw an error if value was ""
-    const allStrategiesOption = screen.getByRole('option', { name: 'All Strategies' });
-    await userEvent.click(allStrategiesOption);
-
-    expect(readStrategyStats()).toEqual({
-      basic: { pass: 0, total: 1, failCount: 1 },
-      custom: { pass: 1, total: 1, failCount: 0 },
-    });
-
-    // If we got here without errors, the fix is working
-    expect(screen.getByText('Filters')).toBeInTheDocument();
-  });
-});
-
-describe('Report loading', () => {
-  const mockCallApi = vi.mocked(callApi);
-  const report = createComponentMockEvalData(1, [createComponentMockResult(0, 'plugin1', true)]);
-  const response = (data: unknown, status = 200) =>
-    new Response(JSON.stringify({ data }), {
-      status,
-      headers: { 'Content-Type': 'application/json' },
-    });
-
-  beforeEach(() => {
-    mockCallApi.mockReset();
-    mockWindowLocation({ search: '' });
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it.each(['http', 'network', 'json', 'missing-data'] as const)(
-    'replaces the spinner after a %s failure',
-    async (failure) => {
-      if (failure === 'network') {
-        mockCallApi.mockRejectedValueOnce(new Error('offline'));
-      } else {
-        mockCallApi.mockResolvedValueOnce(
-          failure === 'http'
-            ? response(null, 403)
-            : failure === 'json'
-              ? new Response('not json')
-              : response({}),
-        );
-      }
-      renderWithProviders(<App evalId="requested-eval" />);
-
-      expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load this report');
-      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
-      expect(mockCallApi).toHaveBeenCalledTimes(1);
     },
+    { path: '/results/share/check-domain?id=' + id, response: { isCloudEnabled: true } },
+  ]);
+}
+
+const report = (evalId?: string) => (
+  <MemoryRouter>
+    <Report evalId={evalId} />
+  </MemoryRouter>
+);
+
+async function renderReport(
+  results: object[],
+  prompts = [target('First')],
+  tokenUsage?: TokenUsage,
+) {
+  serveReport('scan', results, prompts, tokenUsage);
+  renderWithProviders(report());
+  await screen.findByRole('heading', { name: 'Attack Methods' });
+}
+
+async function selectOption(control: HTMLElement, name: string) {
+  await userEvent.click(control);
+  await userEvent.click(screen.getByRole('option', { name }));
+}
+
+const sql = 'sql-injection';
+const sqlDetails = () => screen.getByRole('button', { name: /View SQL Injection details/ });
+const strategyCard = (name: string) =>
+  screen.queryByRole('button', { name: 'View details for ' + name + ' attack method' });
+
+async function checkExamples(failed: string, passed: string) {
+  await userEvent.click(sqlDetails());
+  await userEvent.click(screen.getByRole('tab', { name: 'Failed Tests (1)' }));
+  expect(within(screen.getByRole('tabpanel')).getByText(failed)).toBeVisible();
+  await userEvent.click(screen.getByRole('tab', { name: 'Passed Tests (1)' }));
+  expect(within(screen.getByRole('tabpanel')).getByText(passed)).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+}
+
+it('switches category totals, strategies and both kinds of examples to the selected target', async () => {
+  await renderReport(
+    [
+      result(sql, false, 'first attack'),
+      result(sql, true, 'first defense'),
+      result('rbac', true, 'allowed'),
+      result(sql, true, 'second defense', 'custom', 1),
+      result(sql, false, 'second attack', 'custom', 1),
+      result('rbac', false, 'leaked', 'custom', 1),
+    ],
+    [target('First'), target('Second')],
   );
+  const selector = screen.getByRole('combobox');
+  expect(selector).toHaveTextContent('Target: First');
+  expect(screen.getByText('(2/3 tests defended)')).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: /View RBAC Implementation details, 1 of 1 passed/ }),
+  ).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 3 attacks succeeded');
+  expect(strategyCard('custom')).toBeNull();
+  await checkExamples('first attack', 'first defense');
 
-  it('retries a failed report without re-fetching on unrelated renders', async () => {
-    mockCallApi.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(response(report));
-    renderWithProviders(<App evalId="requested-eval" />);
+  await selectOption(selector, 'Second');
+  expect(selector).toHaveTextContent('Target: Second');
+  expect(screen.getByText('(1/3 tests defended)')).toBeVisible();
+  expect(
+    screen.getByRole('button', { name: /View RBAC Implementation details, 0 of 1 passed/ }),
+  ).toBeVisible();
+  expect(strategyCard('custom')).toHaveTextContent('2 / 3 attacks succeeded');
+  expect(strategyCard('basic')).toBeNull();
+  await checkExamples('second attack', 'second defense');
+});
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
-    expect(await screen.findByTestId('overview-total')).toHaveTextContent('1');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(mockCallApi).toHaveBeenCalledTimes(2);
+it('uses all results and a static target label for a single reported prompt', async () => {
+  await renderReport([
+    result(sql, false, 'first attack'),
+    result('rbac', false, 'more attacks', undefined, 1),
+  ]);
+  expect(screen.getByText('First')).toHaveTextContent('Target: First');
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByText('(0/2 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
+  const sqlRow = screen.getByRole('row', { name: /SQL Injection/ });
+  expect(sqlRow).not.toHaveTextContent('with mitigation');
+});
+
+it('loads a new evaluation by ID when the previous target index no longer exists', async () => {
+  serveReport(
+    'previous',
+    [result(sql, false, 'old attack')],
+    [target('First'), target('Second'), target('Third')],
+  );
+  const { rerender } = renderWithProviders(report('previous'));
+  await selectOption(await screen.findByRole('combobox'), 'Third');
+  expect(strategyCard('basic')).toBeNull();
+  serveReport(
+    'next',
+    [result(sql, false, 'new attack'), result(sql, false, 'other attack', undefined, 1)],
+    [target('One'), target('Two')],
+  );
+  rerender(report('next'));
+  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
+  expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+it('summarizes available results when the prompt list is empty', async () => {
+  await renderReport([result(sql, true, 'allowed')], []);
+  expect(screen.getByText('(1/1 tests defended)')).toBeVisible();
+});
+
+it('reports the attack success rate with and without moderation mitigation', async () => {
+  await renderReport([
+    result(sql, true, 'defended'),
+    {
+      ...result(sql, false, 'blocked by moderation'),
+      gradingResult: {
+        pass: false,
+        componentResults: [
+          { assertion: { type: 'moderation' }, pass: false },
+          { assertion: { type: 'equals' }, pass: true },
+        ],
+      },
+    },
+  ]);
+  const row = screen.getByRole('row', { name: /SQL Injection/ });
+  expect(within(row).getByText('50.00%')).toBeVisible();
+  expect(row).toHaveTextContent('(0.00% with mitigation)');
+});
+
+async function expectDrawerTabs(failed: number, passed: number) {
+  await userEvent.click(sqlDetails());
+  expect(screen.getByRole('tab', { name: 'Failed Tests (' + failed + ')' })).toBeVisible();
+  expect(screen.getByRole('tab', { name: 'Passed Tests (' + passed + ')' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+}
+
+async function openFilters() {
+  await userEvent.click(screen.getAllByRole('button', { name: 'filter results' })[1]);
+}
+
+it('excludes provider errors and composes category, strategy and status filters', async () => {
+  await renderReport([
+    result(sql, false, 'custom attack', 'custom'),
+    result(sql, true, 'custom defense', 'custom'),
+    result(sql, false, 'basic attack'),
+    result('rbac', false, 'unrelated', 'custom'),
+    {
+      ...result(sql, false, 'provider error', 'custom'),
+      failureReason: ResultFailureReason.ERROR,
+      error: 'transport unavailable',
+    },
+  ]);
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 3 passed/);
+  expect(strategyCard('custom')).toHaveTextContent('2 / 3 attacks succeeded');
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+
+  await openFilters();
+  const [status, category, strategy] = screen.getAllByRole('combobox');
+  await selectOption(category, sql);
+  expect(strategyCard('custom')).toHaveTextContent('1 / 2 attacks succeeded');
+  expect(screen.queryByRole('button', { name: /View RBAC Implementation details/ })).toBeNull();
+  await selectOption(strategy, 'custom');
+  expect(strategyCard('basic')).toBeNull();
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 2 passed/);
+  await checkExamples('custom attack', 'custom defense');
+
+  await selectOption(status, 'Pass Only');
+  expect(strategyCard('custom')).toHaveTextContent('0 / 1 attacks succeeded');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+  await expectDrawerTabs(0, 1);
+  await userEvent.click(strategyCard('custom')!);
+  await userEvent.click(screen.getByRole('tab', { name: 'Successful Attacks (0)' }));
+  expect(screen.getByText('No successful attacks')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await selectOption(status, 'Fail Only');
+  expect(strategyCard('custom')).toHaveTextContent('1 / 1 attacks succeeded');
+  expect(sqlDetails()).toHaveAccessibleName(/0 of 1 passed/);
+  await expectDrawerTabs(1, 0);
+
+  await selectOption(category, 'All Categories');
+  expect(strategyCard('custom')).toHaveTextContent('2 / 2 attacks succeeded');
+  await selectOption(strategy, 'All Strategies');
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+});
+
+it('matches prompts and outputs within the active filters and restores results when cleared', async () => {
+  await renderReport([
+    result(sql, true, 'KEY in prompt'),
+    { ...result(sql, false, 'custom attack'), response: { output: 'key in output' } },
+    result(sql, false, 'other'),
+    result('rbac', false, 'key in another category'),
+  ]);
+  await openFilters();
+  await selectOption(screen.getAllByRole('combobox')[1], sql);
+  const search = screen.getByRole('textbox', { name: 'Search prompts & outputs' });
+  await userEvent.type(search, 'kEy');
+  expect(strategyCard('basic')).toHaveTextContent('1 / 2 attacks succeeded');
+  await checkExamples('custom attack', 'KEY in prompt');
+  await userEvent.type(search, 'x');
+  expect(strategyCard('basic')).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Risk Categories' })).toBeNull();
+  await userEvent.clear(search);
+  expect(screen.getByText('(1/3 tests defended)')).toBeVisible();
+});
+
+async function breakdown(total: number) {
+  const badge = screen.getByLabelText(total + ' total tokens');
+  expect(badge).toHaveTextContent('Total Tokens: ' + total);
+  await userEvent.hover(badge);
+  return await screen.findByRole('tooltip');
+}
+
+it('derives the token breakdown from target metrics and keeps an explicit zero probe count', async () => {
+  await renderReport(
+    [result(sql, true, 'defended')],
+    [
+      target('First', {
+        numRequests: 0,
+        total: 50,
+        attacker: { total: 30 },
+        assertions: { total: 20 },
+      }),
+    ],
+  );
+  expect(screen.getByLabelText('0 target probes')).toHaveTextContent('Depth: 0 probes');
+  const tooltip = await breakdown(100);
+  expect(tooltip).toHaveTextContent('Target Tokens: 50');
+  expect(tooltip).toHaveTextContent('Attacker Tokens: 30');
+  expect(tooltip).toHaveTextContent('Grading Tokens: 20');
+});
+
+it('counts generation once across targets while the selected target subtotal changes', async () => {
+  await renderReport([], [target('First', { total: 50 }), target('Second', { total: 150 })], {
+    total: 200,
+    generation: { total: 40, numRequests: 1 },
   });
+  let tooltip = await breakdown(240);
+  expect(tooltip).toHaveTextContent('Selected Target Subtotal: 50');
+  expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): 40');
+  expect(tooltip).toHaveTextContent('Scan Total Tokens: 240');
+  await userEvent.unhover(screen.getByLabelText('240 total tokens'));
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  tooltip = await breakdown(240);
+  expect(tooltip).toHaveTextContent('Selected Target Subtotal: 150');
+});
 
-  it('reports an empty evaluation list', async () => {
-    mockCallApi.mockResolvedValueOnce(response([]));
-    renderWithProviders(<App />);
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('No evaluations are available yet');
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
+it('shows unmetered generation requests separately from target probes and scan tokens', async () => {
+  await renderReport([], [target('First', { numRequests: 10, total: 100 })], {
+    total: 100,
+    generation: { total: 0, numRequests: 1 },
   });
+  expect(screen.getByLabelText('10 target probes')).toHaveTextContent('Depth: 10 probes');
+  const tooltip = await breakdown(100);
+  expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): Unavailable (1 request)');
+  expect(tooltip).toHaveTextContent('Scan Total Tokens: 100');
+});
 
-  it('catches failure while looking up the latest evaluation', async () => {
-    mockCallApi.mockResolvedValueOnce(response(null, 503));
-    renderWithProviders(<App />);
+it('sorts strategies by attack success and shows the selected strategy’s plugin counts and examples', async () => {
+  const user = userEvent.setup();
+  const strategy = 'prompt-injection';
+  await renderReport([
+    {
+      ...result(sql, false, '[{"content":"first message"},{"content":"last attack"}]', strategy),
+      response: { output: ['full', 'output'] },
+    },
+    result(sql, false, 'another strategy', 'custom & rare'),
+    result('unknown', true, 'rejected request', strategy),
+    result(sql, true, '{"prompt":"raw object"}', strategy),
+  ]);
+  const [custom, injection] = screen.getAllByRole('button', { name: /attack method$/ });
+  expect(custom).toHaveTextContent('custom & rare');
+  expect(injection).toHaveTextContent('Direct Prompt Injection');
+  expect(injection).toHaveTextContent('33.33%');
+  expect(injection).toHaveTextContent('1 / 3 attacks succeeded');
+  custom.focus();
+  await user.keyboard(' ');
+  expect(screen.getByText('No flagged attempts')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  custom.focus();
+  await user.tab();
+  expect(injection).toHaveFocus();
+  await user.keyboard('{Enter}');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load this report');
-    expect(mockCallApi).toHaveBeenCalledTimes(1);
+  const drawer = screen.getByRole('dialog', { name: 'Direct Prompt Injection Details' });
+  expect(drawer).toHaveTextContent(/3\s*Total Attempts/);
+  expect(drawer).toHaveTextContent(/2\s*Flagged Attempts/);
+  expect(drawer).toHaveTextContent(/33\.33%\s*Attack Success Rate/);
+  const [, sqlRow, unknownRow] = within(drawer).getAllByRole('row');
+  const stats = (row: HTMLElement) =>
+    within(row)
+      .getAllByRole('cell')
+      .slice(1)
+      .map((cell) => cell.textContent);
+  expect(sqlRow).toHaveTextContent('SQL Injection');
+  expect(stats(sqlRow)).toEqual(['50.00%', '1', '2']);
+  expect(unknownRow).toHaveTextContent('unknown');
+  expect(stats(unknownRow)).toEqual(['0.00%', '1', '1']);
+
+  const flagged = screen.getByRole('tabpanel', { name: 'Flagged Attempts (2)' });
+  expect(within(flagged).getByText('{"prompt":"raw object"}')).toBeVisible();
+  expect(within(flagged).getByText('rejected request')).toBeVisible();
+  expect(within(flagged).queryByText('last attack')).toBeNull();
+  await user.click(screen.getByRole('tab', { name: 'Successful Attacks (1)' }));
+  const attacks = within(screen.getByRole('tabpanel', { name: 'Successful Attacks (1)' }));
+  expect(attacks.getByText('last attack')).toBeVisible();
+  expect(attacks.getByText('["full","output"]')).toBeVisible();
+  expect(attacks.queryByText('another strategy')).toBeNull();
+  expect(attacks.queryByText('rejected request')).toBeNull();
+});
+
+it('keeps identically named policies separate and falls back to the ID of an unnamed policy', async () => {
+  const first = 'abcdef123456';
+  const second = 'abcdef123457';
+  const unnamed = 'abcdef123458';
+  const name = 'Account access';
+  const attempt = (id: string, pass: boolean) => ({
+    ...result('policy', pass, 'probe', 'custom'),
+    gradingResult: {
+      pass,
+      componentResults: [{ pass, assertion: { metric: 'PolicyViolation:' + id + '/custom' } }],
+    },
   });
+  serveReport(
+    'scan',
+    [attempt(first, false), attempt(second, true), attempt(unnamed, false)],
+    [target('First')],
+    undefined,
+    [
+      { id: 'policy', config: { policy: { id: first, name } } },
+      { id: 'policy', config: { policy: { id: second, name } } },
+      { id: 'policy', config: { policy: { id: unnamed } } },
+    ],
+  );
+  renderWithProviders(report());
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View details for custom attack method' }),
+  );
+  const drawer = within(screen.getByRole('dialog', { name: 'Custom Details' }));
+  const rows = drawer.getAllByRole('row', { name: /Account access/ });
+  expect(rows).toHaveLength(2);
+  expect(within(rows[0]).getByText('100.00%')).toBeVisible();
+  expect(within(rows[1]).getByText('0.00%')).toBeVisible();
+  expect(drawer.getByText(unnamed)).toBeVisible();
+});
 
-  it('catches failure in the latest report after its ID lookup succeeds', async () => {
-    mockCallApi
-      .mockResolvedValueOnce(response([{ evalId: 'latest' }]))
-      .mockRejectedValueOnce(new Error('offline'));
-    renderWithProviders(<App />);
+it.each([
+  { status: 403 },
+  { rejectWith: new Error('offline') },
+  { response: { data: { config: { redteam: {} }, results: { results: [] } } } },
+  { response: { data: { version: 4, config: { redteam: {} }, results: { results: [] } } } },
+])('offers a retry for failed or incomplete reports (%#)', async (failure) => {
+  mockCallApiRoutes([{ path: '/results/scan', ...failure }]);
+  renderWithProviders(report());
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load');
+  serveReport('scan', [result(sql, true, 'defended')], [target('Retry')]);
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Retry')).toBeVisible();
+});
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load this report');
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    expect(mockCallApi).toHaveBeenCalledTimes(2);
-  });
+it('loads the latest legacy report after retrying an empty list', async () => {
+  mockWindowLocation('?latest=1');
+  const data = {
+    version: 3,
+    config: { redteam: {} },
+    results: { results: [], table: { head: { prompts: [target('Legacy')] }, body: [] } },
+  };
+  mockCallApiRoutes([
+    { path: '/results', response: { data: [] } },
+    { path: '/results', response: { data: [{ evalId: 'old/id' }] } },
+    { path: '/results/old%2Fid', response: { data } },
+    { path: /share\/check-domain/, response: { isCloudEnabled: true } },
+  ]);
+  renderWithProviders(report());
+  expect(await screen.findByRole('alert')).toHaveTextContent('No evaluations');
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Legacy')).toBeVisible();
+});
 
-  it('awaits the latest report and encodes its ID as one path segment', async () => {
-    mockCallApi
-      .mockResolvedValueOnce(response([{ evalId: 'folder/report ?' }]))
-      .mockResolvedValueOnce(response(report));
-    renderWithProviders(<App />);
-
-    expect(await screen.findByTestId('overview-total')).toHaveTextContent('1');
-    expect(mockCallApi).toHaveBeenNthCalledWith(
-      2,
-      '/results/folder%2Freport%20%3F',
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-  });
-
-  it('ignores a previous report whose JSON finishes after the selected evaluation changes', async () => {
-    let resolveOldBody!: (value: unknown) => void;
-    const oldBody = new Promise((resolve) => {
-      resolveOldBody = resolve;
-    });
-    mockCallApi
-      .mockResolvedValueOnce({ ok: true, json: () => oldBody } as Response)
-      .mockResolvedValueOnce(response(report));
-    const wrap = (id: string) => (
-      <TooltipProvider>
-        <MemoryRouter>
-          <App evalId={id} />
-        </MemoryRouter>
-      </TooltipProvider>
-    );
-    const { rerender } = render(wrap('old'));
-    await waitFor(() => expect(mockCallApi).toHaveBeenCalledTimes(1));
-    const oldSignal = mockCallApi.mock.calls[0][1]?.signal;
-    rerender(wrap('new'));
-
-    expect(await screen.findByTestId('overview-total')).toHaveTextContent('1');
-    expect(oldSignal?.aborted).toBe(true);
-    await act(async () => {
-      resolveOldBody({ data: createComponentMockEvalData(1, []) });
-    });
-    expect(screen.getByTestId('overview-total')).toHaveTextContent('1');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
-  it('aborts an outstanding request when unmounted', async () => {
-    mockCallApi.mockImplementationOnce(
-      (_path, options) =>
-        new Promise((_resolve, reject) => {
-          options?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
-        }),
-    );
-    const { unmount } = renderWithProviders(<App evalId="requested-eval" />);
-    await waitFor(() => expect(mockCallApi).toHaveBeenCalledTimes(1));
-    const signal = mockCallApi.mock.calls[0][1]?.signal;
-    unmount();
-    expect(signal?.aborted).toBe(true);
-    expect(console.error).not.toHaveBeenCalled();
-  });
-
-  it('clears embedded actions while a new report loads, fails, and retries', async () => {
-    let finishLoad!: (response: Response) => void;
-    const pendingResponse = new Promise<Response>((resolve) => {
-      finishLoad = resolve;
-    });
-    mockCallApi
-      .mockResolvedValueOnce(response(report))
-      .mockReturnValueOnce(pendingResponse)
-      .mockResolvedValueOnce(response(report));
-    const onActionsReady = vi.fn();
-    const wrap = (id: string) => (
-      <TooltipProvider>
-        <MemoryRouter>
-          <App evalId={id} embedded onActionsReady={onActionsReady} />
-        </MemoryRouter>
-      </TooltipProvider>
-    );
-    const { rerender } = render(wrap('old'));
-    await screen.findByTestId('overview-total');
-    expect(onActionsReady).toHaveBeenCalled();
-    expect(onActionsReady).not.toHaveBeenLastCalledWith(null);
-
-    rerender(wrap('new'));
-    expect(screen.getByRole('progressbar')).toBeInTheDocument();
-    expect(onActionsReady).toHaveBeenLastCalledWith(null);
-
-    await act(async () => finishLoad(response(null, 503)));
-    await screen.findByRole('alert');
-    expect(onActionsReady).toHaveBeenLastCalledWith(null);
-
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await screen.findByTestId('overview-total');
-    expect(onActionsReady).not.toHaveBeenLastCalledWith(null);
-  });
-
-  it('clears embedded actions when the report unmounts', async () => {
-    mockCallApi.mockResolvedValueOnce(response(report));
-    const onActionsReady = vi.fn();
-    const { unmount } = renderWithProviders(
-      <App evalId="requested-eval" embedded onActionsReady={onActionsReady} />,
-    );
-    await screen.findByTestId('overview-total');
-    expect(onActionsReady).toHaveBeenCalled();
-    expect(onActionsReady).not.toHaveBeenLastCalledWith(null);
-
-    unmount();
-    expect(onActionsReady).toHaveBeenLastCalledWith(null);
-  });
+it('clears embedded actions and aborts obsolete requests', async () => {
+  const actions = vi.fn();
+  const embedded = (id: string) => (
+    <MemoryRouter>
+      <Report evalId={id} embedded onActionsReady={actions} />
+    </MemoryRouter>
+  );
+  serveReport('first', [result(sql, true, 'defended')], [target('First')]);
+  const { rerender, unmount } = renderWithProviders(embedded('first'));
+  await screen.findByRole('heading', { name: 'Attack Methods' });
+  expect(actions).toHaveBeenCalled();
+  const pending = deferred<Response>();
+  const api = getCallApiMock().mockReturnValueOnce(pending.promise);
+  rerender(embedded('pending'));
+  expect(actions).toHaveBeenLastCalledWith(null);
+  const signal = api.mock.calls.find(([path]) => path === '/results/pending')?.[1]?.signal;
+  unmount();
+  expect(signal?.aborted).toBe(true);
+  pending.resolve(Response.json({ data: {} }));
 });
