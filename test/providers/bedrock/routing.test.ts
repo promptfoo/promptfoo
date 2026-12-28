@@ -14,6 +14,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'openai.gpt-daybreak-blue-6-luna',
     'openai.gpt-5.6-sol',
   ])('rejects unsupported profiles for the known model %s', (model) => {
+    expect(getBedrockModelRouteError(mode, model)).toContain(`us.${model}`);
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {
       const id = `${prefix}${model}`;
       for (const selector of [
