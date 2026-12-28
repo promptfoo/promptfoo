@@ -277,7 +277,10 @@ function getCacheInstance(backend = getCacheBackend(), ttl = getCacheTtlMs()) {
 
 /** Reuse a cache view for this backend and TTL only while its namespace is active. */
 export function getCache(): Cache {
-  const backend = getCacheBackend();
+  return getCacheView(getCacheBackend());
+}
+
+function getCacheView(backend: CacheBackend): Cache {
   const cache = getCacheInstance(backend);
   const scope = cacheNamespaceStorage.getStore();
   if (!scope) {
@@ -356,18 +359,23 @@ export function getCacheClearGeneration() {
 
 /** Capture the cache scope that requests and provider-local entries depend on. */
 export function getCacheWriteContext() {
-  const backend = getCacheBackend();
-  const ttl = getCacheTtlMs();
+  const enabled = getEffectiveCacheEnabled();
+  // Disabled callers can share in-flight requests, but never response storage.
+  const backend = getCacheBackend(enabled, undefined, true);
+  const view = enabled ? getCacheView(backend) : undefined;
   const generationState = getCacheGeneration(backend);
   const generation = generationState.clearGeneration;
   const namespace = getCurrentCacheNamespace() ?? '';
   return {
     // Local entries and in-flight calls belong to this captured scope, even when
     // a subscriber joins or publishes from a different async environment.
-    localKey: (key: string) => `${generation}:${getScopedCacheKey(key, namespace)}`,
+    localKey: (key: string) => `${enabled}:${generation}:${getScopedCacheKey(key, namespace)}`,
     isCurrent: () => generationState.clearGeneration === generation,
     async get<T>(key: string, signal?: AbortSignal | null): Promise<T | undefined> {
       throwIfAborted(signal);
+      if (!view) {
+        return;
+      }
       const scopedKey = getScopedCacheKey(key, namespace);
       const clearing = getPendingCacheClears(backend, scopedKey);
       if (clearing.length > 0) {
@@ -377,17 +385,20 @@ export function getCacheWriteContext() {
       if (generationState.clearGeneration !== generation) {
         return undefined;
       }
-      const value = await waitForPromiseWithAbort(
-        getCacheInstance(backend, ttl).get<T>(scopedKey),
-        signal,
-      );
+      const value = await waitForPromiseWithAbort(view.get<T>(key), signal);
       throwIfAborted(signal);
       return generationState.clearGeneration === generation ? value : undefined;
     },
     set: (key: string, value: unknown) => {
-      const scopedKey = getScopedCacheKey(key, namespace);
-      return mutateCacheIfCurrent(backend, generationState, generation, scopedKey, () =>
-        getCacheInstance(backend, ttl).set(scopedKey, value),
+      if (!view) {
+        return Promise.resolve();
+      }
+      return mutateCacheIfCurrent(
+        backend,
+        generationState,
+        generation,
+        getScopedCacheKey(key, namespace),
+        () => view.set(key, value),
       );
     },
   };

@@ -137,6 +137,10 @@ describe('invocation-scoped cache settings', () => {
     });
     await cliState.withEnv(disk(path.join(tempDir, 'disabled')), () =>
       cache.withCacheEnabled(false, async () => {
+        const context = cache.getCacheWriteContext();
+        expect(context.localKey('shared')).toBe(cache.getCacheWriteContext().localKey('shared'));
+        await context.set('shared', 'ignored');
+        expect(await context.get('shared')).toBeUndefined();
         const handle = cache.getCache();
         expect(await handle.get('shared')).toBeUndefined();
         await handle.set('shared', 'disabled');

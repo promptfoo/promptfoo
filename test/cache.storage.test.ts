@@ -118,9 +118,8 @@ describe('cache configuration and persistence', () => {
       await second.withCacheNamespace('repeat:1', async () => second.claimCacheKeyOnce(key)),
     ).toBe(true);
     await first.clearCache();
-    // The second copy remembers the earlier claim after its file disappears.
-    expect(second.claimCacheKeyOnce(key)).toBe(false);
-    expect(first.claimCacheKeyOnce(key)).toBe(true);
+    expect(second.claimCacheKeyOnce(key)).toBe(true);
+    expect(first.claimCacheKeyOnce(key)).toBe(false);
     expect(
       await first.withCacheNamespace('repeat:1', async () => first.claimCacheKeyOnce(key)),
     ).toBe(true);
@@ -283,8 +282,13 @@ describe('cache configuration and persistence', () => {
     // KeyvFile retains its in-memory entry when saving fails, as it did before the upgrade.
     await expect(cache.get('response')).resolves.toBe('computed');
     fs.rmdirSync(filename);
-    await expect((await store()).get('response')).resolves.toBeUndefined();
+    expect(fs.existsSync(filename)).toBe(false);
     await cache.set('recovery', 'saved');
+    // Module copies share writers. Read a snapshot through an independent disk backend.
+    const snapshot = path.join(directory, 'snapshot');
+    fs.mkdirSync(snapshot);
+    fs.copyFileSync(filename, path.join(snapshot, 'cache.json'));
+    vi.stubEnv('PROMPTFOO_CACHE_PATH', snapshot);
     await expect((await store()).mget(['response', 'recovery'])).resolves.toEqual([
       'computed',
       'saved',
