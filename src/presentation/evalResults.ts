@@ -15,12 +15,12 @@ function displayVariables(result: EvaluateResult) {
   const vars: Vars = Object.assign(Object.create(null), result.vars);
   const actualPrompt =
     getActualPrompt(result.response) || (result.metadata?.redteamFinalPrompt as string);
-  if (actualPrompt) {
+  if (actualPrompt && result.prompt?.raw !== '[prompt stripped]') {
     // Without an injection variable, prefer the sole input or the first populated prompt field.
     const keys = Object.keys(vars);
     const key =
       keys.length === 1 ? keys[0] : ['prompt', 'query', 'question'].find((name) => vars[name]);
-    if (key && key !== 'harmCategory' && key !== 'sessionId') {
+    if (key && key !== 'harmCategory' && key !== 'sessionId' && vars[key] !== '[prompt stripped]') {
       vars[key] = actualPrompt;
     }
   }
@@ -45,23 +45,17 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
     `Prompts are required in this version of the results file, this needs to be results file version >= 4, version: ${eval_.version}`,
   );
   const results = eval_.results;
-  // Guard against malformed payloads where `vars` is present but not an array
-  // (corrupt store, schema skew across server versions). Warn so the bad
-  // writer is visible instead of silently rendering an alphabetized fallback.
   const rawPersistedVars = eval_.vars;
   if (rawPersistedVars !== undefined && !Array.isArray(rawPersistedVars)) {
     logger.warn(
       `[convertResultsToTable] eval.vars is ${typeof rawPersistedVars}, not string[]; falling back to alphabetical ordering`,
     );
   }
-  // Dedup via Set construction. Persisted vars should already be unique
-  // (Eval.setVars and the evaluator's Set guarantee this), but a corrupt
-  // payload would otherwise render duplicate header columns and row cells.
   const varsForHeader = new Set<string>(Array.isArray(rawPersistedVars) ? rawPersistedVars : []);
   const persistedVars = Array.from(varsForHeader);
-  const varValuesForRow = new Map<number, Vars>();
+  const varValuesForRow: Record<number, Vars> = Object.create(null);
 
-  const rowMap: Record<number, EvaluateTableRow> = {};
+  const rowMap: Record<number, EvaluateTableRow> = Object.create(null);
   for (const result of results.results) {
     const vars = displayVariables(result);
     for (const varName of Object.keys(vars)) {
@@ -82,7 +76,12 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
     }
 
     invariant(result.promptId, 'Prompt ID is required');
-    varValuesForRow.set(result.testIdx, { ...varValuesForRow.get(result.testIdx), ...vars });
+    // Each display dictionary belongs to this projection, never to the persisted test.
+    if (varValuesForRow[result.testIdx]) {
+      Object.assign(varValuesForRow[result.testIdx], vars);
+    } else {
+      varValuesForRow[result.testIdx] = vars;
+    }
     row.outputs[result.promptIdx] = tableCell(result);
     rowMap[result.testIdx] = row;
   }
@@ -93,14 +92,8 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   const additionalVars = [...varsForHeader].slice(persistedVars.length).sort();
   const orderedVars = [...persistedVars, ...additionalVars];
   for (const row of rows) {
-    row.vars = tableVariables(row, orderedVars, varValuesForRow.get(row.testIdx), 2);
+    row.vars = tableVariables(row, orderedVars, varValuesForRow[row.testIdx], 2);
   }
 
-  return {
-    head: {
-      prompts: eval_.prompts,
-      vars: orderedVars,
-    },
-    body: rows,
-  };
+  return { head: { prompts: eval_.prompts, vars: orderedVars }, body: rows };
 }

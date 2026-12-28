@@ -125,3 +125,10 @@ it('aligns display variables named like object properties without inheriting mis
   expect(table.head.vars).toEqual(['constructor']);
   expect(table.body.map((row) => row.vars)).toEqual([['a'], ['']]);
 });
+
+it('keeps stripped input cells private when response metadata contains a final prompt', () => {
+  const table = convert([
+    { vars: { prompt: '[prompt stripped]' }, metadata: { redteamFinalPrompt: 'private' } },
+  ]);
+  expect(table.body[0].vars).toEqual(['[prompt stripped]']);
+});
