@@ -2202,16 +2202,17 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   ): Promise<ThreadHandle> {
     const canPersistThread = allowThreadPersistence && config.persist_threads === true;
 
-    if (config.thread_id) {
+    const signal = callOptions?.abortSignal;
+    const variantKey = config.thread_id
+      ? this.generateExplicitThreadCacheKey(connection.instanceId, config.thread_id, config)
+      : undefined;
+    const cacheKey = canPersistThread
+      ? (variantKey ?? this.generateThreadCacheKey(connectionKey, promptCacheBasis, config))
+      : undefined;
+    if (variantKey && config.thread_id) {
       const prefix = this.generateExplicitThreadCachePrefix(config.thread_id);
-      const variantKey = this.generateExplicitThreadCacheKey(
-        connection.instanceId,
-        config.thread_id,
-        config,
-      );
-      const cacheKey = canPersistThread ? variantKey : undefined;
       const stickyTurnSettings = this.getStickyTurnSettings(config);
-      await this.settleOtherExplicitThreadVariants(prefix, variantKey, callOptions?.abortSignal);
+      await this.settleOtherExplicitThreadVariants(prefix, variantKey, signal);
       this.checkThreadAccess(config.thread_id, variantKey);
       const autoThread = await this.prepareExplicitThread(
         variantKey,
@@ -2227,70 +2228,57 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       // existing matching subscription, but must not take ownership of its cleanup.
       const cachedOrPending = this.getCachedOrPendingThread(variantKey);
       if (cachedOrPending !== undefined) {
-        const handle = await this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
+        const handle = await this.waitForThreadHandle(cachedOrPending, signal);
         if (handle.cacheKey && !canPersistThread) {
           checkBorrowedTurn(handle, stickyTurnSettings);
         }
         return handle;
       }
-
-      this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-      const threadPromise = this.cacheThreadPromise(variantKey, connection.instanceId, async () => {
-        const response = await connection.request(
-          'thread/resume',
-          { threadId: config.thread_id, ...this.buildThreadParams(config) },
-          { timeoutMs: this.getRequestTimeoutMs(config) },
-        );
-        return this.acceptThread(connection, connectionKey, cacheKey, response, config);
-      });
-      return cacheKey
-        ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-        : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-            onAbortResolvedThread: (threadHandle) =>
-              this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-                skipIfProtected: true,
-              }),
-            onAbortCleanupScheduled: (cleanup) =>
-              this.trackExplicitThreadAbortCleanup(variantKey, cleanup),
-          });
-    }
-
-    const cacheKey = canPersistThread
-      ? this.generateThreadCacheKey(connectionKey, promptCacheBasis, config)
-      : undefined;
-    const cachedOrPending = this.getCachedOrPendingThread(cacheKey);
-    if (cachedOrPending !== undefined) {
-      return this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
-    }
-
-    this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-    const threadPromise = this.cacheThreadPromise(cacheKey, connection.instanceId, async () => {
-      const poolSize = config.thread_pool_size ?? 1;
-      if (cacheKey && this.threads.size >= poolSize) {
-        await this.evictOldestInactiveCachedThread(
-          connection,
-          connectionKey,
-          this.getRequestTimeoutMs(config),
-        );
+    } else {
+      const cachedOrPending = this.getCachedOrPendingThread(cacheKey);
+      if (cachedOrPending !== undefined) {
+        return this.waitForThreadHandle(cachedOrPending, signal);
       }
+    }
 
-      const response = await connection.request(
-        'thread/start',
-        this.buildThreadStartParams(config),
-        {
-          timeoutMs: this.getRequestTimeoutMs(config),
-        },
-      );
-      return this.acceptThread(connection, connectionKey, cacheKey, response, config);
-    });
-    return cacheKey
-      ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-      : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-          onAbortResolvedThread: (threadHandle) =>
-            this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-              skipIfProtected: true,
-            }),
-        });
+    this.throwIfThreadWaitAborted(signal);
+    const threadPromise = this.cacheThreadPromise(
+      variantKey ?? cacheKey,
+      connection.instanceId,
+      async () => {
+        const poolSize = config.thread_pool_size ?? 1;
+        if (!variantKey && cacheKey && this.threads.size >= poolSize) {
+          await this.evictOldestInactiveCachedThread(
+            connection,
+            connectionKey,
+            this.getRequestTimeoutMs(config),
+          );
+        }
+
+        const timeout = { timeoutMs: this.getRequestTimeoutMs(config) };
+        const response = config.thread_id
+          ? await connection.request(
+              'thread/resume',
+              { threadId: config.thread_id, ...this.buildThreadParams(config) },
+              timeout,
+            )
+          : await connection.request('thread/start', this.buildThreadStartParams(config), timeout);
+        return this.acceptThread(connection, connectionKey, cacheKey, response, config);
+      },
+    );
+    return this.waitForThreadHandle(
+      threadPromise,
+      signal,
+      cacheKey
+        ? undefined
+        : {
+            onAbortResolvedThread: (handle) =>
+              this.cleanupThreadAfterTurn(connection, handle, config, { skipIfProtected: true }),
+            onAbortCleanupScheduled: variantKey
+              ? (cleanup) => this.trackExplicitThreadAbortCleanup(variantKey, cleanup)
+              : undefined,
+          },
+    );
   }
 
   private async acceptThread(
