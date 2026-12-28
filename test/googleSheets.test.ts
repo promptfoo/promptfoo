@@ -1,5 +1,6 @@
 import { GoogleAuth, OAuth2Client } from 'google-auth-library';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import cliState from '../src/cliState';
 import {
   fetchCsvFromGoogleSheet,
   fetchCsvFromGoogleSheetAuthenticated,
@@ -247,6 +248,19 @@ it('keeps reserved title characters in one segment at the matching credential un
     href: host + '/values/Sales%20%2F%20Q1%3F%23',
     method: 'GET',
   });
+});
+
+it('uses invocation-local credentials and never falls back to a masked host identity', async () => {
+  vi.mocked(GoogleAuth.prototype.getClient).mockRestore();
+  vi.stubEnv('GOOGLE_APPLICATION_CREDENTIALS', 'ambient-missing.json');
+  const write = (file: string) =>
+    cliState.withEnvFileOverrides({ GOOGLE_APPLICATION_CREDENTIALS: file }, () =>
+      writeCsvToGoogleSheet([{ result: 'private' }], edit),
+    );
+  await expect(write('scoped-missing.json')).rejects.toThrow('scoped-missing.json');
+  await expect(write('')).rejects.toThrow('GOOGLE_APPLICATION_CREDENTIALS is empty');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(process.env.GOOGLE_APPLICATION_CREDENTIALS).toBe('ambient-missing.json');
 });
 
 it('rejects traversal and mismatched credential universes before sending requests', async () => {

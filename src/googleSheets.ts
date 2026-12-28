@@ -1,3 +1,4 @@
+import { getEnvString } from './envars';
 import logger from './logger';
 import { fetchWithProxy } from './util/fetch/index';
 import { isMissingPackageImportError } from './util/packageImportErrors';
@@ -15,7 +16,11 @@ class GoogleSheetAuthenticationRequiredError extends Error {
 async function createSheetsAuth(scope: string): Promise<GoogleAuth> {
   try {
     const { GoogleAuth } = await import('google-auth-library');
-    return new GoogleAuth({ scopes: [`https://www.googleapis.com/auth/${scope}`] });
+    const keyFilename = getEnvString('GOOGLE_APPLICATION_CREDENTIALS');
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      throw new Error('GOOGLE_APPLICATION_CREDENTIALS is empty.');
+    }
+    return new GoogleAuth({ keyFilename, scopes: [`https://www.googleapis.com/auth/${scope}`] });
   } catch (error) {
     if (isMissingPackageImportError(error, 'google-auth-library')) {
       throw new Error(

@@ -1,12 +1,15 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { GoogleAuth } from 'google-auth-library';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
   getEffectiveGeminiApiModel,
+  getGoogleAccessToken,
   getGoogleApiBaseUrl,
   loadGoogleTools,
   mergeParts,
@@ -20,6 +23,26 @@ import type { CallApiContextParams } from '../../../src/types/providers';
 
 const http = mockHttp('GOOGLE_');
 beforeEach(() => mockProcessEnv({}, { clearPrefixes: ['PALM_'] }));
+
+it('isolates ADC clients across simultaneous Live invocations', async () => {
+  const getToken = vi.spyOn(GoogleAuth.prototype, 'getAccessToken').mockResolvedValue('token');
+  onTestFinished(() => getToken.mockRestore());
+  const token = (file: string) =>
+    cliState.withEnvFileOverrides({ GOOGLE_APPLICATION_CREDENTIALS: file }, () =>
+      getGoogleAccessToken(),
+    );
+  expect(await Promise.all([token('one.json'), token('two.json'), token('')])).toEqual([
+    'token',
+    'token',
+    undefined,
+  ]);
+  expect(getToken.mock.contexts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ keyFilename: 'one.json' }),
+      expect.objectContaining({ keyFilename: 'two.json' }),
+    ]),
+  );
+});
 
 async function request(
   prompt: string,
