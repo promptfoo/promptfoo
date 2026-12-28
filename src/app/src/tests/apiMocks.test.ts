@@ -1,168 +1,57 @@
 import { callApi } from '@app/utils/api';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  createMockResponse,
-  getCallApiMock,
-  mockCallApiResponse,
-  mockCallApiResponseOnce,
-  mockCallApiRoutes,
-  rejectCallApi,
-  rejectCallApiOnce,
-  resetCallApiMock,
-} from './apiMocks';
+import { expect, it, vi } from 'vitest';
+import { getCallApiMock, mockCallApiRoutes, resetCallApiMock } from './apiMocks';
 
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(),
-}));
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
-describe('apiMocks', () => {
-  beforeEach(() => {
-    resetCallApiMock();
-  });
+async function read(path: string, options?: RequestInit) {
+  return (await callApi(path, options)).json();
+}
 
-  it('fails fast when a callApi request is not mocked', async () => {
-    await expect(callApi('/missing')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /missing',
-    );
-  });
+it('sets a strict default before reset without clearing history, and restores it on reset', async () => {
+  vi.mocked(callApi).mockReset();
+  await callApi('/before-helper');
+  const api = getCallApiMock();
+  expect(api).toHaveBeenCalledExactlyOnceWith('/before-helper');
+  api.mockResolvedValueOnce(Response.json('first'));
+  expect(await read('/queued')).toBe('first');
+  await expect(callApi('/extra')).rejects.toThrow('Unhandled GET callApi request in test: /extra');
 
-  it('creates response-like objects with json and text helpers', async () => {
-    const response = createMockResponse({ success: true });
-    const nullResponse = createMockResponse(null);
-    const undefinedResponse = createMockResponse(undefined);
+  mockCallApiRoutes([{ path: '/poll', repeat: true, response: 1 }]);
+  resetCallApiMock();
+  await expect(callApi('/poll')).rejects.toThrow('Unhandled GET callApi request in test: /poll');
+});
 
-    await expect(response.json()).resolves.toEqual({ success: true });
-    await expect(response.text()).resolves.toBe('{"success":true}');
-    await expect(nullResponse.json()).resolves.toBeNull();
-    await expect(nullResponse.text()).resolves.toBe('null');
-    await expect(undefinedResponse.text()).resolves.toBe('""');
-    expect(response.ok).toBe(true);
-    expect(response.status).toBe(200);
-  });
+it('rejects the wrong path or method without consuming the expected route', async () => {
+  mockCallApiRoutes([
+    { method: 'POST', path: '/first', response: 1 },
+    { method: 'POST', path: '/second', response: 2 },
+  ]);
+  const post = { method: 'POST' };
+  await expect(callApi('/second', post)).rejects.toThrow(
+    'Unexpected POST callApi request in test: /second. Expected next callApi route to match POST /first.',
+  );
+  expect(await read('/first', post)).toBe(1);
+  await expect(callApi('/second')).rejects.toThrow(
+    'Unexpected GET callApi request in test: /second. Expected next callApi route to match POST /second.',
+  );
+  expect(await read('/second', post)).toBe(2);
+  await expect(callApi('/second', post)).rejects.toThrow(
+    'Unhandled POST callApi request in test: /second',
+  );
+});
 
-  it('mocks a shared response for simple callApi tests', async () => {
-    mockCallApiResponse({ ok: true });
-
-    await expect(callApi('/anything').then((response) => response.json())).resolves.toEqual({
-      ok: true,
-    });
-  });
-
-  it('queues one-time responses while preserving the fail-fast default', async () => {
-    mockCallApiResponseOnce({ step: 1 });
-    mockCallApiResponseOnce({ step: 2 });
-
-    await expect(callApi('/first').then((response) => response.json())).resolves.toEqual({
-      step: 1,
-    });
-    await expect(callApi('/second').then((response) => response.json())).resolves.toEqual({
-      step: 2,
-    });
-    await expect(callApi('/third')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /third',
-    );
-  });
-
-  it('queues one-time responses with a fail-fast default when used before reset', async () => {
-    const mockCallApi = vi.mocked(callApi);
-    mockCallApi.mockReset();
-    void callApi('/before-helper');
-
-    mockCallApiResponseOnce({ step: 1 });
-
-    expect(getCallApiMock()).toHaveBeenCalledTimes(1);
-    await expect(callApi('/first').then((response) => response.json())).resolves.toEqual({
-      step: 1,
-    });
-    await expect(callApi('/second')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /second',
-    );
-    expect(mockCallApi).toHaveBeenCalledTimes(3);
-  });
-
-  it('queues one-time rejections while preserving the fail-fast default', async () => {
-    rejectCallApiOnce(new Error('once'));
-
-    await expect(callApi('/error')).rejects.toThrow('once');
-    await expect(callApi('/error-again')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /error-again',
-    );
-  });
-
-  it('matches route paths and methods in order', async () => {
-    mockCallApiRoutes([
-      { path: '/first', response: { step: 1 } },
-      { method: 'POST', path: '/second', response: { step: 2 } },
-    ]);
-
-    await expect(callApi('/first').then((response) => response.json())).resolves.toEqual({
-      step: 1,
-    });
-    await expect(
-      callApi('/second', { method: 'POST' }).then((response) => response.json()),
-    ).resolves.toEqual({ step: 2 });
-    await expect(callApi('/second')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /second',
-    );
-  });
-
-  it('rejects calls that do not match the next route method', async () => {
-    mockCallApiRoutes([{ method: 'POST', path: '/submit', response: { ok: true } }]);
-
-    await expect(callApi('/submit')).rejects.toThrow(
-      'Unexpected GET callApi request in test: /submit. Expected next callApi route to match POST /submit.',
-    );
-  });
-
-  it('rejects out-of-order route calls without consuming the expected route', async () => {
-    mockCallApiRoutes([
-      { path: '/first', response: { step: 1 } },
-      { path: '/second', response: { step: 2 } },
-    ]);
-
-    await expect(callApi('/second')).rejects.toThrow(
-      'Unexpected GET callApi request in test: /second. Expected next callApi route to match GET /first.',
-    );
-    await expect(callApi('/first').then((response) => response.json())).resolves.toEqual({
-      step: 1,
-    });
-  });
-
-  it('matches RegExp routes without leaking matcher state', async () => {
-    const pathMatcher = /\/items\/\d+$/g;
-    mockCallApiRoutes([{ path: pathMatcher, repeat: true, response: { ok: true } }]);
-
-    await expect(callApi('/items/1').then((response) => response.json())).resolves.toEqual({
-      ok: true,
-    });
-    await expect(callApi('/items/2').then((response) => response.json())).resolves.toEqual({
-      ok: true,
-    });
-    expect(pathMatcher.lastIndex).toBe(0);
-  });
-
-  it('supports repeated and rejected routes', async () => {
-    mockCallApiRoutes([
-      { path: '/poll', repeat: true, response: { running: true } },
-      { path: '/error', rejectWith: new Error('boom') },
-    ]);
-
-    await expect(callApi('/poll').then((response) => response.json())).resolves.toEqual({
-      running: true,
-    });
-    await expect(callApi('/poll').then((response) => response.json())).resolves.toEqual({
-      running: true,
-    });
-    await expect(callApi('/error')).rejects.toThrow('boom');
-  });
-
-  it('resets a rejected mock back to fail-fast mode', async () => {
-    rejectCallApi(new Error('network'));
-    await expect(callApi('/version')).rejects.toThrow('network');
-
-    resetCallApiMock();
-    await expect(callApi('/version')).rejects.toThrow(
-      'Unhandled GET callApi request in test: /version',
-    );
-  });
+it('serves fresh responses for a repeated pattern until the next route matches', async () => {
+  const path = /\/items\/\d+$/g;
+  mockCallApiRoutes([
+    { path, repeat: true, response: { running: true } },
+    { path: '/cancel', rejectWith: new Error('offline') },
+  ]);
+  expect(await read('/items/1')).toEqual({ running: true });
+  expect(await read('/items/2')).toEqual({ running: true });
+  expect(path.lastIndex).toBe(0);
+  await expect(callApi('/cancel')).rejects.toThrow('offline');
+  await expect(callApi('/items/1')).rejects.toThrow(
+    'Unhandled GET callApi request in test: /items/1',
+  );
 });

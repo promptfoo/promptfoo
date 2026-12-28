@@ -2,7 +2,7 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -57,6 +57,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    throwIfAborted(callApiOptions?.abortSignal);
     if (this.requiresApiKey() && !this.getApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
@@ -89,7 +90,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       frequency_penalty:
         this.config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY', 0),
       best_of: this.config.best_of ?? getEnvInt('OPENAI_BEST_OF', 1),
-      ...(callApiOptions?.includeLogProbs ? { logprobs: callApiOptions.includeLogProbs } : {}),
+      ...(callApiOptions?.includeLogProbs ? { logprobs: 0 } : {}),
       ...(stop ? { stop } : {}),
       ...(effectivePassthrough || {}),
       ...(requestServiceTier === undefined ? {} : { service_tier: requestServiceTier }),
@@ -127,7 +128,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: prompt,
       },
-      () => this.callApiInternal(body, context),
+      () => this.callApiInternal(body, context, callApiOptions?.abortSignal),
       extractProviderResponseAttributes,
     );
   }
@@ -135,6 +136,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   private async callApiInternal(
     body: Record<string, unknown>,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     let data,
       cached = false,
@@ -150,6 +152,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
             ...this.getOpenAiRequestHeaders(),
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
@@ -157,6 +160,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         this.config.maxRetries,
       )) as unknown as any);
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
@@ -168,6 +172,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         error: formatOpenAiError(data),
       };
     }
+    throwIfAborted(signal);
     if (!data?.choices?.[0]) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
@@ -180,11 +185,19 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         passthrough: { model: body.model },
       });
       const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
+      const tokenLogProbs: unknown = data.choices[0].logprobs?.token_logprobs;
       return {
         output: data.choices[0].text,
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,
+        // Compatible servers may omit or mis-shape this optional metadata.
+        // With echo, the first prompt token is represented as null.
+        logProbs:
+          Array.isArray(tokenLogProbs) &&
+          tokenLogProbs.every((value) => value === null || Number.isFinite(value))
+            ? tokenLogProbs.filter((value): value is number => value !== null)
+            : undefined,
         cost: calculateOpenAIUsageCost(billingLookupModel, this.config, data.usage, {
           cachedResponse: cached,
           serviceTier: data.service_tier ?? body.service_tier,

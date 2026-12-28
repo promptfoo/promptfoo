@@ -1,5 +1,6 @@
-import { type Option as sqlParserOption } from 'node-sql-parser';
+import { loadOptionalPackage } from '../util/optionalPackage';
 import { coerceString } from './utils';
+import type { Parser as SqlParser, Option as sqlParserOption } from 'node-sql-parser';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -110,25 +111,14 @@ function stripIgnoredSqlText(sql: string, databaseType: string): string {
   return chunks.join('');
 }
 
-type SqlParserConstructor = typeof import('node-sql-parser').Parser;
-type SqlParserModule = {
-  Parser?: SqlParserConstructor;
-  default?: { Parser?: SqlParserConstructor };
-};
-
-async function createSqlParser() {
-  let sqlParserModule: SqlParserModule;
+function hasSqlStatement(parser: SqlParser, sql: string, opt: sqlParserOption) {
   try {
-    sqlParserModule = await import('node-sql-parser');
+    const ast = parser.astify(sql, opt);
+    // Comments and semicolons can produce empty or nested empty arrays.
+    return !Array.isArray(ast) || ast.flat().length > 0;
   } catch {
-    throw new Error('node-sql-parser is not installed. Please install it first');
+    return false;
   }
-
-  const SqlParser = sqlParserModule.Parser ?? sqlParserModule.default?.Parser;
-  if (!SqlParser) {
-    throw new Error('node-sql-parser is not installed. Please install it first');
-  }
-  return new SqlParser();
 }
 
 export const handleIsSql = async ({
@@ -137,7 +127,6 @@ export const handleIsSql = async ({
   outputString,
   inverse,
 }: AssertionParams): Promise<GradingResult> => {
-  let pass = false;
   let databaseType: string = 'MySQL';
   let allowedTables: string[] | undefined;
   let allowedColumns: string[] | undefined;
@@ -157,20 +146,21 @@ export const handleIsSql = async ({
     throw new Error('is-sql assertion must have a object value.');
   }
 
-  const sqlParser = await createSqlParser();
+  const { Parser } = loadOptionalPackage<typeof import('node-sql-parser')>(
+    'node-sql-parser',
+    '^5.4.0',
+  );
+  if (!Parser) {
+    throw new Error('node-sql-parser has no Parser export');
+  }
+  const sqlParser = new Parser();
 
   const opt: sqlParserOption = { database: databaseType };
 
   const failureReasons: string[] = [];
 
-  // Additional validations for cases not correctly detected by node-sql-parser
   const normalizedSql = outputString.trim();
-  if (normalizedSql.length === 0) {
-    failureReasons.push(
-      `SQL statement does not conform to the provided ${databaseType} database syntax.`,
-    );
-  }
-  if (/`/.test(normalizedSql) && (normalizedSql.match(/`/g)?.length ?? 0) % 2 !== 0) {
+  if (!hasSqlStatement(sqlParser, outputString, opt)) {
     failureReasons.push(
       `SQL statement does not conform to the provided ${databaseType} database syntax.`,
     );
@@ -191,26 +181,11 @@ export const handleIsSql = async ({
     );
   }
 
-  try {
-    sqlParser.astify(outputString, opt);
-    pass = !inverse;
-  } catch {
-    pass = inverse;
-    failureReasons.push(
-      `SQL statement does not conform to the provided ${databaseType} database syntax.`,
-    );
-  }
-
-  if (failureReasons.length > 0) {
-    pass = inverse;
-  }
-
   if (allowedTables) {
     opt.type = 'table';
     try {
       sqlParser.whiteListCheck(outputString, allowedTables, opt);
     } catch (err) {
-      pass = inverse;
       const error = err as Error;
       // Extract actual tables from SQL for better error message
       let actualTables: string[] = [];
@@ -247,7 +222,6 @@ export const handleIsSql = async ({
     try {
       sqlParser.whiteListCheck(outputString, normalizedAllowedColumns, opt);
     } catch (err) {
-      pass = inverse;
       const error = err as Error;
       // Extract actual columns from SQL for better error message
       let actualColumns: string[] = [];
@@ -269,7 +243,8 @@ export const handleIsSql = async ({
     }
   }
 
-  if (inverse && pass === false && failureReasons.length === 0) {
+  const pass = inverse ? failureReasons.length > 0 : failureReasons.length === 0;
+  if (inverse && !pass) {
     failureReasons.push('The output SQL statement is valid');
   }
 
