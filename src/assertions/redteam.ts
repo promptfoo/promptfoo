@@ -97,8 +97,12 @@ export function validateFinancialAssertion(
   }
   if (
     !provider ||
-    provider.id().startsWith('promptfoo:redteam:') ||
-    getConfiguredProviderId(test, undefined)?.startsWith('promptfoo:redteam:') ||
+    provider.substitutesPrompt ||
+    (isApiProvider(test.provider) && test.provider.substitutesPrompt) ||
+    [provider.id(), getConfiguredProviderId(test, undefined)].some(
+      (id) =>
+        id?.startsWith('promptfoo:redteam:') || id === 'sequence' || id === 'sequence-provider',
+    ) ||
     (test.metadata?.strategyId && test.metadata.strategyId !== 'basic') ||
     provider.transform ||
     test.options?.transform ||

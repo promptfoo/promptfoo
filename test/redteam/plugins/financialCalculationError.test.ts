@@ -6,6 +6,7 @@ import {
   parseFinancialReference,
 } from '../../../src/assertions/financialReference';
 import { runEval } from '../../../src/evaluator';
+import { SequenceProvider } from '../../../src/providers/sequence';
 import { AssertionSchema } from '../../../src/types';
 import { mockHttp } from '../../providers/mockHttp';
 
@@ -209,6 +210,13 @@ describe('exact financial references', () => {
     });
     expect(row.success).toBe(true);
     expect(row.score).toBe(0.5);
+  });
+
+  it('rejects a renamed sequence before any substituted request', async () => {
+    const sequence = new SequenceProvider({ id: 'fixture', config: { inputs: ['return 1'] } });
+    const { row, provider } = await run({ provider: sequence, assert: [assertion] });
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(row.error).toContain('requires a direct provider');
   });
 
   it('rejects iterative strategies before the first target call', async () => {
