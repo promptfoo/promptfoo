@@ -64,7 +64,10 @@ function acquire(sdk: OtelSdk): () => Promise<void> {
 const inactive = new ProxyTracerProvider();
 const registration: ApiTracerProvider = {
   getTracer(...scope) {
-    const current = () => (sdk?.provider ?? inactive).getTracer(...scope);
+    const current = () => {
+      const active = globalDelegate();
+      return (active === registration ? (sdk?.provider ?? inactive) : active).getTracer(...scope);
+    };
     return {
       startSpan: (...args) => current().startSpan(...args),
       startActiveSpan(...args: unknown[]) {
@@ -114,7 +117,7 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
 
   const routingKey = getOtelRoutingKey(config);
   if (sdk) {
-    if (!ownsGlobalTracerProvider()) {
+    if (globalDelegate() !== registration) {
       throw new Error(
         'The active OpenTelemetry provider was replaced by the host. Finish the current traced evaluations before starting another.',
       );
@@ -249,7 +252,7 @@ function shutdownGeneration(generation: OtelSdk): Promise<void> {
   pendingShutdowns.add(drain);
 
   sdk = undefined;
-  if (ownsGlobalTracerProvider()) {
+  if (globalDelegate() === registration) {
     trace.disable();
   }
   return drain;
@@ -301,16 +304,18 @@ export function isOtelInitialized(): boolean {
   return sdk !== undefined;
 }
 
-function ownsGlobalTracerProvider(): boolean {
-  // OTel leaves the first global provider registered if the host app already set one.
+// Global proxies are shared even when the host loads another copy of the API.
+function globalDelegate(): ApiTracerProvider {
   const active = trace.getTracerProvider();
-  return (active instanceof ProxyTracerProvider ? active.getDelegate() : active) === registration;
+  return 'getDelegate' in active && typeof active.getDelegate === 'function'
+    ? active.getDelegate()
+    : active;
 }
 
 /** Follow this row's writes on the SDK that originally recorded its provider call. */
 export function trackLocalTrace(traceId: string) {
   const generation = sdk;
-  if (!generation?.localExporter || !ownsGlobalTracerProvider()) {
+  if (!generation?.localExporter || globalDelegate() !== registration) {
     return undefined;
   }
   const exporter = generation.localExporter;
@@ -319,12 +324,12 @@ export function trackLocalTrace(traceId: string) {
     seal: () => exporter.sealTrace(traceId),
     isReliable: () => exporter.isReliable(traceId),
     isComplete: () =>
-      !generation.shutdown && ownsGlobalTracerProvider() && exporter.isComplete(traceId),
+      !generation.shutdown && globalDelegate() === registration && exporter.isComplete(traceId),
     release: exporter.trackTrace(traceId),
   };
 }
 
 /** Whether the running SDK exports provider invocation spans to the local TraceStore. */
 export function hasLocalSpanExporter(): boolean {
-  return !!sdk?.localExporter && ownsGlobalTracerProvider();
+  return !!sdk?.localExporter && globalDelegate() === registration;
 }
