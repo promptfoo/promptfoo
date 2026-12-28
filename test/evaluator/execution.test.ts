@@ -28,6 +28,7 @@ import {
 import { JsonlFileWriter } from '../../src/util/exportToFile/writeToFile';
 import { sleep } from '../../src/util/time';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
+import { transform } from '../../src/util/transform';
 import { createDeferred } from '../util/utils';
 import { toPrompt } from './helpers';
 import { describeEvaluator } from './lifecycle';
@@ -1172,6 +1173,29 @@ describeEvaluator('evaluator execution control', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])(
+    'withholds private variable transformation errors (inherited %s)',
+    async (inherited) => {
+      const checks = {
+        assert: [{ type: 'promptfoo:redteam:coding-agent:trace-redaction' as const }],
+      };
+      const test = {
+        vars: { task: 'PRIVATE_SETUP' },
+        options: { transformVars: 'JSON.parse(vars.task)' },
+      };
+      const suite: TestSuite = {
+        providers: [{ id: () => 'echo', callApi: vi.fn() }],
+        prompts: [toPrompt('{{task}}')],
+        defaultTest: inherited ? checks : undefined,
+        tests: [inherited ? test : { ...test, ...checks }],
+      };
+      vi.mocked(transform).mockRejectedValueOnce(new Error('PRIVATE_SETUP'));
+      await expect(evaluate(suite, new Eval({}), {})).rejects.toThrow(
+        /^Private suite setup failed\.$/,
+      );
+    },
+  );
 
   it('includes unstarted timeout rows in copied private prompt metrics', async () => {
     const started = createDeferred<void>();

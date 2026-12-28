@@ -496,7 +496,13 @@ function createPluginFactory<T extends PluginConfig>(
         };
       }
 
-      if ((PluginClass as any).canGenerateRemote === false || !shouldGenerateRemote()) {
+      // Coding-agent remote drafts supply one literal string. Only local
+      // generation validates and materializes declared input maps.
+      if (
+        (PluginClass as any).canGenerateRemote === false ||
+        (isCodingAgentPlugin(key) && Object.keys(configWithDefaults?.inputs ?? {}).length > 0) ||
+        !shouldGenerateRemote()
+      ) {
         logger.debug(`Using local redteam generation for ${key}`);
         return new PluginClass(
           provider,

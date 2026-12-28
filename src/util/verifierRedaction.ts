@@ -458,7 +458,9 @@ export function sanitizeRedactionGrade(result: GradingResult): GradingResult {
       score: validScore(grade.score),
       reason: 'Grading details omitted for trace/artifact redaction.',
       ...(grade.assertion &&
-        privateId(grade.assertion.type) && { assertion: { type: grade.assertion.type } }),
+        (privateId(grade.assertion.type) || grade.assertion.type === 'human') && {
+          assertion: { type: grade.assertion.type },
+        }),
       ...(grade.metadata && { metadata: gradeMetadata(grade.metadata) }),
       ...(Array.isArray(grade.componentResults) && {
         componentResults: grade.componentResults.map((child) => visit(child, depth + 1)),

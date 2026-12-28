@@ -549,6 +549,15 @@ function suitePrivacyLayout(suite: TestSuite) {
   ]);
 }
 
+// Suppress logs inside user setup and keep private inputs out of thrown errors.
+async function privateSetup<T>(run: () => Promise<T>, scope: 'suite' | 'test'): Promise<T> {
+  try {
+    return await withPrivateEvaluation(run);
+  } catch {
+    throw new Error(`Private ${scope} setup failed.`);
+  }
+}
+
 async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> {
   if (!testSuite.extensions?.length) {
     return testSuite;
@@ -578,11 +587,7 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
 
   const run = () => runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
   const privacyLayout = suitePrivacyLayout(testSuite);
-  const { suite } = privacyLayout
-    ? await withPrivateEvaluation(run).catch(() => {
-        throw new Error('Private suite setup failed.');
-      })
-    : await run();
+  const { suite } = await (privacyLayout ? privateSetup(run, 'suite') : run());
   invariant(privacyLayout === suitePrivacyLayout(suite), PRIVACY_SETUP_ERROR);
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
@@ -1127,22 +1132,13 @@ async function prepareTestVariables(
   testSuite: TestSuite,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
-  const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
+  const defaults = getDefaultTest(testSuite);
+  const privateDefault = requiresTraceRedaction(defaults?.assert);
 
   for (const testCase of tests) {
-    testCase.vars = {
-      ...(getDefaultTest(testSuite)?.vars || {}),
-      ...testCase?.vars,
-    };
-    if (!testCase.vars) {
-      continue;
-    }
-
-    await applyInputTransform(testCase, inputTransformDefault);
-    if (
-      requiresTraceRedaction(testCase.assert) ||
-      requiresTraceRedaction(getDefaultTest(testSuite)?.assert)
-    ) {
+    testCase.vars = { ...defaults?.vars, ...testCase.vars };
+    await applyInputTransform(testCase, defaults?.options?.transformVars);
+    if (privateDefault || requiresTraceRedaction(testCase.assert)) {
       continue;
     }
     for (const varName of Object.keys(testCase.vars)) {
@@ -2528,9 +2524,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const run = () => runExtensionHook(hooks, 'beforeEach', { test });
     const hook =
       privateTest || setup
-        ? withPrivateEvaluation(run).catch(() => {
-            throw new Error('Private test setup failed.');
-          })
+        ? privateSetup(run, 'test')
         : hooks?.length
           ? withMcpLedgerScope(test, test.vars ?? {}, run)
           : run();
@@ -4027,7 +4021,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
+    const prepare = () => prepareTestVariables(tests, testSuite);
+    const varNames = await (this.privateSuite ? privateSetup(prepare, 'suite') : prepare());
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {

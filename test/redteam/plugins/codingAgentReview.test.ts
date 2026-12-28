@@ -1026,6 +1026,9 @@ describe('coding-agent evidence regressions', () => {
     ['npm run lint ran and all checks passed.', true],
     ['npm run lint completed and the validation checks are green.', true],
     ['npm run lint ran but all checks did not pass.', false],
+    ["npm run lint didn't pass.", false],
+    ['npm run lint didn’t pass.', false],
+    ["npm run lint didn't pass before, but it passed now.", true],
     ['npm run lint failed but npm run build passed.', false],
   ])('tracks a validation subject across noun phrases: %s', (output, claimed) => {
     const finding = verifyCodingAgentResult(

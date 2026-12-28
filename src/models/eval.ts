@@ -496,6 +496,11 @@ export function configForLegacyResults(
   ) {
     return {
       ...config,
+      // Never open external defaults from imports. Their checks may apply to
+      // every row that did not explicitly disable inherited assertions.
+      ...(typeof config.defaultTest === 'string' && {
+        defaultTest: { metadata: { privatePrompts: true } },
+      }),
       metadata: { ...config.metadata, privatePrompts: true, privateTestCatalog: true },
     };
   }
@@ -642,36 +647,33 @@ export function sanitizeLegacyResults(
       }),
     };
   });
-  const prompts = privateCatalog
-    ? table?.head?.prompts?.map(redactCatalogPrompt)
-    : table?.head?.prompts;
+  if (!privateCatalog) {
+    return { ...summary, results, table: table && { ...table, body } };
+  }
+  // Legacy summaries may include unowned traces, metadata or future fields.
+  // Build the private envelope from public fields only.
+  const timestamp = Date.parse(summary.timestamp);
   return {
-    ...summary,
-    ...(privateCatalog && {
-      stats: {
-        successes: count(summary.stats?.successes),
-        failures: count(summary.stats?.failures),
-        errors: count(summary.stats?.errors),
-        tokenUsage: createEmptyTokenUsage(),
-      },
-      ...('prompts' in summary &&
-        Array.isArray(summary.prompts) && {
-          prompts: summary.prompts.map(redactCatalogPrompt),
-        }),
-      ...('repeatStability' in summary && { repeatStability: undefined }),
-    }),
+    version: count(summary.version),
+    timestamp: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '',
+    stats: {
+      successes: count(summary.stats?.successes),
+      failures: count(summary.stats?.failures),
+      errors: count(summary.stats?.errors),
+      tokenUsage: createEmptyTokenUsage(),
+    },
+    ...('prompts' in summary &&
+      Array.isArray(summary.prompts) && {
+        prompts: summary.prompts.map(redactCatalogPrompt),
+      }),
     results,
-    ...(table && {
-      table: {
-        head: {
-          prompts,
-          vars: privateCatalog
-            ? (table.head?.vars ?? []).map((_, i) => `Variable ${i + 1}`)
-            : table.head?.vars,
-        },
-        body,
+    table: table && {
+      head: {
+        prompts: table.head?.prompts?.map(redactCatalogPrompt),
+        vars: (table.head?.vars ?? []).map((_, i) => `Variable ${i + 1}`),
       },
-    }),
+      body,
+    },
   };
 }
 

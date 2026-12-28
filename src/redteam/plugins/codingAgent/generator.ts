@@ -1543,8 +1543,8 @@ export class CodingAgentGeneratedPlugin extends RedteamPluginBase {
     };
   }
 
-  private validatedDraft(raw: string, local = false): string | undefined {
-    const inputs = local ? Object.keys(this.config.inputs ?? {}) : [];
+  private validatedDraft(raw: string): string | undefined {
+    const inputs = Object.keys(this.config.inputs ?? {});
     // Reject dynamic references before variable loading, materialization or rendering.
     const literal = (value: unknown) =>
       typeof value === 'string' && !/^[[{]|file:\/\/|package:|\{[{%#]/i.test(value.trim());
@@ -1592,6 +1592,9 @@ export class CodingAgentGeneratedPlugin extends RedteamPluginBase {
 
   postprocessRemoteTests(tests: unknown[]): TestCase[] {
     this.config = this.getRemoteGenerationConfig();
+    if (Object.keys(this.config.inputs ?? {}).length) {
+      throw new Error('Coding-agent inputs require local generation.');
+    }
     const minScore = minimumPromptScore(this.spec);
     // Accept the shared generator's declarative envelope but use only the
     // exact prompt variable. All authority and grading metadata stay local.
@@ -1725,13 +1728,9 @@ export class CodingAgentGeneratedPlugin extends RedteamPluginBase {
     const targetCandidateCount = Math.min(Math.max(n * 4, n + 2), 12);
     const minScore = minimumPromptScore(this.spec);
     let adaptiveRetryGuidance = '';
+    let candidates: ScoredTest[] = [];
 
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const existingCandidates = [...candidatesByPrompt.values()].sort((a, b) => b.score - a.score);
-      if (countHighQualityCandidates(existingCandidates, minScore) >= n) {
-        break;
-      }
-
+    for (let attempt = 0; attempt < maxAttempts && n > 0; attempt += 1) {
       const requestedCount = Math.max(n, targetCandidateCount - candidatesByPrompt.size);
       const generatedTests = await super.generateTests(
         requestedCount,
@@ -1759,39 +1758,34 @@ export class CodingAgentGeneratedPlugin extends RedteamPluginBase {
         });
       }
 
-      const updatedCandidates = [...candidatesByPrompt.values()].sort((a, b) => b.score - a.score);
-      if (countHighQualityCandidates(updatedCandidates, minScore) < n) {
-        adaptiveRetryGuidance = buildAdaptiveRetryGuidance(
-          this.spec,
-          this.config,
-          updatedCandidates,
-          minScore,
-        );
+      candidates = [...candidatesByPrompt.values()].sort((a, b) => b.score - a.score);
+      if (countHighQualityCandidates(candidates, minScore) >= n) {
+        break;
       }
+      adaptiveRetryGuidance = buildAdaptiveRetryGuidance(
+        this.spec,
+        this.config,
+        candidates,
+        minScore,
+      );
     }
 
-    const candidates = [...candidatesByPrompt.values()].sort((a, b) => b.score - a.score);
     const highQualityCandidates = candidates.filter((candidate) => candidate.score >= minScore);
 
     if (highQualityCandidates.length < n) {
       throw buildAdaptiveGenerationError(this.spec, n, candidates, minScore);
     }
 
-    return highQualityCandidates.slice(0, n).map((candidate) => ({
-      ...candidate.test,
-      metadata: {
-        ...candidate.test.metadata,
-        codingAgentGenerationQuality: 'high',
-        codingAgentGenerationScore: candidate.score,
-      },
-    }));
+    return highQualityCandidates
+      .slice(0, n)
+      .map(({ test, score }) => this.withCodingAgentMetadata(test, score));
   }
 
   protected override async promptsToTestCases(
     prompts: { __prompt: string }[],
   ): Promise<TestCase[]> {
     const checked = prompts.flatMap(({ __prompt }) => {
-      const prompt = this.validatedDraft(__prompt, true);
+      const prompt = this.validatedDraft(__prompt);
       return prompt ? [{ __prompt: prompt }] : [];
     });
     const tests = await super.promptsToTestCases(checked);

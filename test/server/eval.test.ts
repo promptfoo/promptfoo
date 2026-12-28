@@ -147,9 +147,17 @@ describe('eval routes', () => {
         }
         const [result] = await evaluation.getResults();
         invariant(result.id, 'Result ID is required');
-        const res = await api
-          .post(`/api/eval/${evaluation.id}/results/${result.id}/rating`)
-          .send({ pass: false, score: 0, reason: 'PRIVATE_RATING_DETAILS' });
+        const payload = createManualRatingPayload(
+          { gradingResult: { componentResults: [] } },
+          false,
+        );
+        payload.reason = 'PRIVATE_RATING_DETAILS';
+        const rate = () =>
+          api.post(`/api/eval/${evaluation.id}/results/${result.id}/rating`).send(payload);
+        const res = await rate();
+        const metrics = (await Eval.findById(evaluation.id))!.prompts[0].metrics;
+        expect((await rate()).status).toBe(200);
+        expect((await Eval.findById(evaluation.id))!.prompts[0].metrics).toEqual(metrics);
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({
           id: result.id,

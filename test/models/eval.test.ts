@@ -2072,6 +2072,29 @@ describe('evaluator', () => {
       },
     );
 
+    it.each([false, true])(
+      'protects unowned legacy data with external defaults (opt out %s)',
+      async (disableDefaultAsserts) => {
+        const summary = createLegacyRedactionSummary(
+          'promptfoo:redteam:coding-agent:trace-redaction',
+        );
+        Object.assign(summary, {
+          metadata: { receipt: 'PRIVATE_ENVELOPE' },
+          traces: [{ output: 'PRIVATE_ENVELOPE' }],
+        });
+        summary.results[1].testCase = { options: { disableDefaultAsserts } };
+        const id = await writeResultsToDatabase(summary, { defaultTest: 'file://unknown.yaml' });
+        const db = await getDb();
+        const stored = await db.select().from(evalsTable).where(eq(evalsTable.id, id)).get();
+        const evaluation = (await Eval.findById(id))!;
+        for (const data of [stored, await evaluation.toResultsFile()]) {
+          const json = JSON.stringify(data);
+          expect(json).not.toContain('PRIVATE_ENVELOPE');
+          expect(json.includes('ordinary output')).toBe(disableDefaultAsserts);
+        }
+      },
+    );
+
     it('does not treat expanded result indices as catalog positions', async () => {
       const summary = createLegacyRedactionSummary(
         'promptfoo:redteam:coding-agent:trace-redaction',
