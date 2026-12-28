@@ -4,7 +4,7 @@ import { type PromptfooSpanRole, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 import type { Span } from '@opentelemetry/api';
 import type { SpanProcessor } from '@opentelemetry/sdk-trace';
 
-import type { ParsedTrace } from './store';
+import type { ParsedTrace } from '../types/tracing';
 
 // A collector may return wrappers long after export, including when the host owns
 // the exporter. Bind each role to one wrapper without retaining completed spans.

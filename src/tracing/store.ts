@@ -20,21 +20,8 @@ interface StoreTraceData extends Omit<TraceData, 'spans'> {
   metadata?: Record<string, any>;
 }
 
-export interface SpanData {
-  spanId: string;
-  parentSpanId?: string;
-  name: string;
-  startTime: number;
-  endTime?: number;
-  attributes?: Record<string, any>;
-  statusCode?: number;
-  statusMessage?: string;
-}
-
-export interface ParsedTrace {
-  traceId: string;
-  span: SpanData;
-}
+export type SpanData = TraceData['spans'][number];
+export type { ParsedTrace } from '../types/tracing';
 
 export interface TraceAttributeSanitizationOptions {
   sanitizeAttributes?: boolean;
