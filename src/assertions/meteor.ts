@@ -29,14 +29,17 @@ interface MeteorAssertion {
 }
 
 function tokenize(candidate: string): string[] {
-  return candidate.split(/\s+/).map((word) => {
-    // Scan backward to avoid regex backtracking on long runs of non-trailing periods.
-    let end = word.length;
-    while (end > 0 && word[end - 1] === '.') {
-      end--;
-    }
-    return word.slice(0, end).toLowerCase();
-  });
+  return candidate
+    .split(/\s+/)
+    .map((word) => {
+      // Scan backward to avoid regex backtracking on long runs of non-trailing periods.
+      let end = word.length;
+      while (end > 0 && word[end - 1] === '.') {
+        end--;
+      }
+      return word.slice(0, end).toLowerCase();
+    })
+    .filter(Boolean);
 }
 
 function referencePositions(words: string[], used: Uint8Array, key: (word: string) => string) {
@@ -180,16 +183,14 @@ export async function handleMeteorAssertion({
     throw error;
   }
 
-  const dependencies = natural;
   const candidate = tokenize(outputString);
   const options = assertion as MeteorAssertion;
   const threshold = options.threshold ?? 0.5;
-  const scores = await Promise.all(
-    references.map((reference) =>
-      calculateSingleMeteorScore(tokenize(reference), candidate, dependencies, options),
-    ),
-  );
-  const score = Math.max(...scores);
+  let score = -Infinity;
+  for (const reference of references) {
+    const next = await calculateSingleMeteorScore(tokenize(reference), candidate, natural, options);
+    score = Math.max(score, next);
+  }
 
   const pass = inverse ? score < threshold : score >= threshold;
 

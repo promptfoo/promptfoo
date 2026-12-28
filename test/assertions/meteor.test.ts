@@ -56,6 +56,11 @@ describe('METEOR matching', () => {
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
+  it('does not award matches for whitespace or period-only tokens', async () => {
+    expect((await score('  ...  ', '  ...  ')).score).toBe(0);
+    expect((await score('  cat  ', 'cat')).score).toBe(0.5);
+  });
+
   it('trims trailing periods but preserves long runs inside words', async () => {
     const word = `a${'.'.repeat(100_000)}b`;
     expect((await score(`${word}...`, word)).pass).toBe(true);
