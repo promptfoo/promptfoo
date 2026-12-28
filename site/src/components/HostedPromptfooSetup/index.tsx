@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 import HomepageDialog from '../HomepageDialog';
 import styles from './styles.module.css';
@@ -16,23 +16,25 @@ export default function HostedPromptfooSetup({
   const message = useRef<HTMLTextAreaElement>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
 
-  useEffect(() => {
-    if (copyState === 'copied') {
-      const timer = window.setTimeout(() => setCopyState('idle'), 2600);
-      return () => window.clearTimeout(timer);
-    }
-  }, [copyState]);
+  const attempt = useRef(0);
 
   async function copyRequest() {
+    const current = ++attempt.current;
+    let copied = false;
     try {
       await navigator.clipboard.writeText(request);
-      if (dialog.current?.open) setCopyState('copied');
+      copied = true;
     } catch {
-      if (!dialog.current?.open) return;
+      /* The Clipboard API may be unavailable or blocked. */
+    }
+    if (current !== attempt.current || !dialog.current?.open) {
+      return;
+    }
+    if (!copied) {
       message.current?.focus();
       message.current?.select();
-      setCopyState('manual');
     }
+    setCopyState(copied ? 'copied' : 'manual');
   }
 
   return (
@@ -40,7 +42,10 @@ export default function HostedPromptfooSetup({
       dialog={dialog}
       category="Hosted access"
       title="OpenAI-hosted Promptfoo"
-      onClose={() => setCopyState('idle')}
+      onClose={() => {
+        attempt.current++;
+        setCopyState('idle');
+      }}
       actions={
         <>
           <a
@@ -68,8 +73,8 @@ export default function HostedPromptfooSetup({
       </p>
       <div className={styles.request}>
         <h3>1. Request access</h3>
-        <button type="button" onClick={copyRequest} aria-live="polite">
-          {copyState === 'copied' ? 'Copied ✓' : 'Copy request'}
+        <button type="button" onClick={copyRequest}>
+          Copy request
         </button>
       </div>
       <textarea
@@ -81,6 +86,7 @@ export default function HostedPromptfooSetup({
         rows={4}
       />
       <p className={styles.hint} role="status">
+        {copyState === 'copied' && 'Request copied. '}
         {copyState === 'manual'
           ? 'Copy the selected text, then fill in the details.'
           : 'Fill in the details for each project and send to your account team.'}{' '}
