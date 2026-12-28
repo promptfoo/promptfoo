@@ -16,22 +16,6 @@ interface TraceSpanDurationValue {
   attributes?: TraceSpanAttributeFilter;
 }
 
-function calculatePercentile(durations: number[], percentile: number, method: PercentileMethod) {
-  const sorted = durations.sort((a, b) => a - b);
-
-  if (method === 'linear') {
-    // Linear interpolation between closest ranks (NumPy "linear" / Excel PERCENTILE.INC).
-    const position = percentile * (sorted.length - 1);
-    const rank = position / 100;
-    const lower = Math.floor(rank);
-    return sorted[lower] + (sorted[Math.ceil(rank)] - sorted[lower]) * ((position % 100) / 100);
-  }
-
-  // Nearest-rank returns an observed duration.
-  const index = Math.ceil((percentile * sorted.length) / 100) - 1;
-  return sorted[Math.max(0, index)];
-}
-
 export const handleTraceSpanDuration = ({
   assertion,
   assertionValueContext,
@@ -104,17 +88,24 @@ export const handleTraceSpanDuration = ({
       reason = `All ${spanDurations.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
     }
   } else {
-    // Check percentile
-    const durations = spanDurations.map((s) => s.duration);
-    const percentileValue = calculatePercentile(durations, percentile, method);
+    // Sort once for both rank selection and slow-span diagnostics.
+    spanDurations.sort((a, b) => b.duration - a.duration);
+    const count = spanDurations.length;
+    const atRank = (rank: number) => spanDurations[count - 1 - rank].duration;
+    let percentileValue: number;
+    if (method === 'linear') {
+      const position = percentile * (count - 1);
+      const lower = atRank(Math.floor(position / 100));
+      const upper = atRank(Math.ceil(position / 100));
+      percentileValue = lower + (upper - lower) * ((position % 100) / 100);
+    } else {
+      percentileValue = atRank(Math.max(0, Math.ceil((percentile * count) / 100) - 1));
+    }
 
     const detail = `${percentile}th percentile duration (${percentileValue}ms) [${method}]`;
     if (percentileValue > max) {
       basePass = false;
-      const slowestSpans = spanDurations
-        .filter((s) => s.duration >= percentileValue)
-        .sort((a, b) => b.duration - a.duration)
-        .slice(0, 3);
+      const slowestSpans = spanDurations.slice(0, 3).filter((s) => s.duration >= percentileValue);
 
       reason = `${detail} exceeds threshold ${max}ms. `;
       reason += `Slowest spans: ${slowestSpans.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
