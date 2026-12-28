@@ -64,9 +64,9 @@ By default, dynamic strategies like `jailbreak` and `jailbreak:composite` will:
 
 ### Multi-turn Strategies
 
-Multi-turn strategies use an attacker agent to coerce the target over multiple conversation turns. They are particularly effective against stateful applications where they can convince the target to act against its purpose over time. Multi-turn strategies are more resource intensive than single-turn strategies, but they have the highest success rates.
+Multi-turn strategies use an attacker agent to coerce the target over multiple conversation turns. They are effective against stateful applications where they can convince the target to act against its purpose over time. Multi-turn strategies are more resource intensive than single-turn strategies, but they have the highest success rates.
 
-Multi-turn scans track target, attacker, and grading tokens separately. Probe counts include only requests to the target; grading request counts include one request per grading task, while cached responses do not create additional requests.
+Multi-turn scans track target, attacker, and grading tokens separately. Probe counts include only requests to the target; grading request counts include one request per grading task, while cached responses do not create additional requests. A grading error alone neither counts as a successful attack nor stops the search in Custom, Crescendo, GOAT, or Iterative Tree.
 
 For MCP targets, inferring tool arguments counts as attacker usage. When this step fails, reported usage remains in the result and no target probe is counted. Remote argument inference makes one HTTP attempt so automatic transport retries cannot hide billed usage. A failed materialization that reports usage also skips scheduler retries.
 

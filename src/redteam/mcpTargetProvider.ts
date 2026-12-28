@@ -142,10 +142,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
 
         if (remoteMaterializedPrompt) {
           materializedPrompt = remoteMaterializedPrompt.prompt;
-          materializationUsage = {
-            cached: remoteMaterializedPrompt.cached,
-            tokenUsage: remoteMaterializedPrompt.tokenUsage,
-          };
+          materializationUsage = remoteMaterializedPrompt;
         } else {
           const materializerProvider = await redteamProviderManager.getProvider({
             jsonOnly: true,
@@ -155,10 +152,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
           trackedMaterializerProvider.callApi = async (...args) => {
             try {
               const response = await materializerProvider.callApi(...args);
-              materializationUsage = {
-                cached: response.cached,
-                tokenUsage: response.tokenUsage,
-              };
+              materializationUsage = response;
               return response;
             } catch (error) {
               materializationUsage = { tokenUsage: getErrorTokenUsage(error) };

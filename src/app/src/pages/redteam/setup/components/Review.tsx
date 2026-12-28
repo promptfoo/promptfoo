@@ -982,22 +982,9 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {config.purpose && (
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      'text-xs',
-                      config.purpose.length < 100
-                        ? 'border-amber-500 text-amber-600'
-                        : 'border-green-500 text-green-600',
-                    )}
-                  >
-                    {config.purpose.length < 100 ? 'Needs more detail' : 'Configured'}
-                  </Badge>
-                )}
-                {!config.purpose && (
-                  <Badge variant="outline" className="border-destructive text-xs text-destructive">
-                    Not configured
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                  <Badge variant="outline" className="text-xs">
+                    No details added
                   </Badge>
                 )}
               </div>
@@ -1032,14 +1019,12 @@ export default function Review({
                   </div>
                 )}
 
-                {(!config.purpose?.trim() || config.purpose.length < 100) &&
-                !isFoundationModelProvider(config.target.id) ? (
+                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>
                         <AlertDescription>
-                          Application details are required to generate a high quality red team. Go
-                          to the Application Details section and add a purpose.{' '}
+                          Describe what your application does so Promptfoo can tailor its tests.{' '}
                           <Link
                             className="underline"
                             target="_blank"

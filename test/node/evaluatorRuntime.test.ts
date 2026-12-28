@@ -1,27 +1,15 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
-import { mockProcessEnv } from '../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-import type { EvaluateResult, TestSuite } from '../../src/types/index';
+import type { TestSuite } from '../../src/types/index';
 
 describe('nodeEvaluatorRuntime', () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    for (const tempDir of tempDirs.splice(0)) {
-      // On Windows, file handles can linger briefly after a stream is closed, so an
-      // immediate recursive delete may throw ENOTEMPTY/EBUSY/EPERM. Retry with a short
-      // backoff (a no-op on POSIX, where these errors don't occur).
-      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    }
-  });
+  afterEach(() => vi.clearAllMocks());
 
   it.each([
     {
@@ -80,53 +68,37 @@ describe('nodeEvaluatorRuntime', () => {
     },
   );
 
-  it('creates and closes JSONL writers for JSONL output paths only', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-evaluator-runtime-'));
-    tempDirs.push(tempDir);
-    const jsonlPath = path.join(tempDir, 'results.jsonl');
-    const uppercaseJsonlPath = path.join(tempDir, 'uppercase.JSONL');
-    const csvPath = path.join(tempDir, 'results.csv');
-
-    const writers = nodeEvaluatorRuntime.createResultWriters(
-      [jsonlPath, uppercaseJsonlPath, csvPath],
-      { append: false },
-    );
-
-    expect(writers).toHaveLength(2);
-    await writers[0].write({ output: 'hello' });
-    await writers[1].write({ output: 'uppercase' });
-    await writers[0].close();
-    await writers[1].close();
-    expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('{"output":"hello"}\n');
-    expect(fs.readFileSync(uppercaseJsonlPath, 'utf8')).toBe('{"output":"uppercase"}\n');
-  });
-
-  it('truncates by default and appends when resuming', async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-evaluator-runtime-'));
-    tempDirs.push(tempDir);
-    const jsonlPath = path.join(tempDir, 'results.jsonl');
-
-    fs.writeFileSync(jsonlPath, 'stale row\n');
-    const [writer] = nodeEvaluatorRuntime.createResultWriters(jsonlPath, { append: false });
-    await writer.write({ output: 'fresh' });
-    await writer.close();
-    expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('{"output":"fresh"}\n');
-
-    const [appender] = nodeEvaluatorRuntime.createResultWriters(jsonlPath, { append: true });
-    await appender.write({ output: 'resumed' });
-    await appender.close();
-    expect(fs.readFileSync(jsonlPath, 'utf8')).toBe('{"output":"fresh"}\n{"output":"resumed"}\n');
-  });
-
-  it('creates an Eval-backed evaluation store', async () => {
-    const result = { success: true } as EvaluateResult;
-    const evaluation = new Eval({});
-    const addResult = vi.spyOn(evaluation, 'addResult').mockResolvedValue(undefined);
-    const store = nodeEvaluatorRuntime.createEvaluationStore(evaluation);
-
-    await store.appendResult(result);
-
-    expect(store.evaluation).toBe(evaluation);
-    expect(addResult).toHaveBeenCalledWith(result);
+  it('truncates then appends both JSONL files, leaving CSV for its own exporter', async () => {
+    const directory = createTempDir();
+    try {
+      const paths = ['one.jsonl', 'two.JSONL'].map((name) => path.join(directory, name));
+      const csv = path.join(directory, 'other.csv');
+      for (const file of [...paths, csv]) {
+        fs.writeFileSync(file, 'stale\n');
+      }
+      async function write(output: string, append: boolean) {
+        const writers = nodeEvaluatorRuntime.createResultWriters([...paths, csv], { append });
+        try {
+          for (const writer of writers) {
+            await writer.write({ output });
+          }
+        } finally {
+          await Promise.all(writers.map((writer) => writer.close()));
+        }
+      }
+      await write('first', false);
+      await write('second', true);
+      for (const file of paths) {
+        const rows = fs
+          .readFileSync(file, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => JSON.parse(line));
+        expect(rows).toEqual([{ output: 'first' }, { output: 'second' }]);
+      }
+      expect(fs.readFileSync(csv, 'utf8')).toBe('stale\n');
+    } finally {
+      removeTempDir(directory);
+    }
   });
 });

@@ -7,11 +7,7 @@ import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import invariant from '../../util/invariant';
-import {
-  getErrorTokenUsage,
-  getHttpRateLimitErrorDetails,
-  parseReportedTokenUsage,
-} from '../../util/tokenUsageUtils';
+import { getErrorTokenUsage, getHttpRateLimitErrorDetails } from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { normalizeMcpToolCall, stringifyMcpToolCall } from '../mcpToolCall';
 import {
@@ -157,7 +153,7 @@ export async function materializeMcpToolCallRemote(
       // An automatic HTTP retry would discard any usage billed on the first attempt.
       0,
     );
-    tokenUsage = parseReportedTokenUsage(response.data?.tokenUsage);
+    tokenUsage = getErrorTokenUsage(response.data);
 
     if (response.status !== 200) {
       throw new Error(`API call failed with status ${response.status}: ${response.statusText}`);

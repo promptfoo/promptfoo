@@ -7,12 +7,6 @@ import {
 } from '../types/shared';
 import { isHttpRateLimitError } from './fetch/errors';
 
-/** Validate an externally reported token usage payload. */
-export function parseReportedTokenUsage(value: unknown): TokenUsage | undefined {
-  const parsed = BaseTokenUsageSchema.safeParse(value);
-  return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : undefined;
-}
-
 /**
  * Safely extract token usage carried by a thrown value.
  */
@@ -21,7 +15,24 @@ export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
     if (!error || typeof error !== 'object' || !('tokenUsage' in error)) {
       return undefined;
     }
-    return parseReportedTokenUsage(error.tokenUsage);
+    const parsed = BaseTokenUsageSchema.safeParse(error.tokenUsage);
+    if (!parsed.success) {
+      return undefined;
+    }
+    // Usage can contain nested breakdowns. Empty objects do not establish billing.
+    const values: unknown[] = Object.values(parsed.data);
+    let reported = false;
+    for (const value of values) {
+      if (typeof value === 'number') {
+        if (!Number.isSafeInteger(value) || value < 0) {
+          return undefined;
+        }
+        reported = true;
+      } else if (value && typeof value === 'object') {
+        values.push(...Object.values(value));
+      }
+    }
+    return reported ? parsed.data : undefined;
   } catch {
     return undefined;
   }
