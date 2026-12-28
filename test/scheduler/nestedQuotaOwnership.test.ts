@@ -90,7 +90,6 @@ describe('nested quota ownership', () => {
     registry = createRegistry();
     registry.on('ratelimit:learned', ({ rateLimitKey }) => learned.push(rateLimitKey));
     redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(registry);
     await redteamProviderManager.setGradingProvider(local('judge', rating));
     return restore;
   });
@@ -102,7 +101,6 @@ describe('nested quota ownership', () => {
     await advance(0);
     await Promise.allSettled(pending.splice(0));
     redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(undefined);
     for (const current of registries.splice(0)) {
       current.dispose();
     }
@@ -389,9 +387,8 @@ describe('nested quota ownership', () => {
     return sent;
   }
 
-  it.each(['attacker', 'judge'])(
-    'only delays the %s whose pool exhausted its quota',
-    async (origin) => {
+  it.each(['attacker', 'judge'])('only delays the %s whose pool exhausted its quota', (origin) =>
+    withProviderCallExecutionContext({ rateLimitRegistry: registry }, async () => {
       const attacker = await chat('attacker-a');
       const judge = await chat('judge-a');
       const nextAttacker = await chat('attacker-b');
@@ -413,10 +410,9 @@ describe('nested quota ownership', () => {
 
       await advance(500);
       await redteamProviderManager.setGradingProvider(nextJudge);
-      const managed =
-        origin === 'attacker'
-          ? await redteamProviderManager.getProvider({ provider: child })
-          : await redteamProviderManager.getGradingProvider({ provider: child });
+      const managed = await (origin === 'attacker'
+        ? redteamProviderManager.getProvider({ provider: child })
+        : redteamProviderManager.getGradingProvider({ provider: child }));
       const delayed = call(managed);
       expect(metrics(child)).toMatchObject({
         totalRequests: 2,
@@ -444,13 +440,16 @@ describe('nested quota ownership', () => {
         output: origin === 'attacker' ? attack : rating,
       });
       expect(metrics(child)).toMatchObject({ completedRequests: 2 });
-      const pools = new Set([first, attacker, judge, nextAttacker, nextJudge].map(getRateLimitKey));
+      expect(metrics(target).completedRequests).toBe(2);
+      const pools = new Set(
+        [first, target, attacker, judge, nextAttacker, nextJudge].map(getRateLimitKey),
+      );
       expect(new Set(Object.keys(registry.getMetrics()))).toEqual(pools);
       expectDrained();
-    },
+    }),
   );
 
-  it.each(['raw', 'wrapped', 'stale manager', 'disabled'])(
+  it.each(['raw', 'wrapped', 'stale outer context', 'disabled'])(
     'runEval attributes quota to its target (%s)',
     async (mode) => {
       const disabled = mode === 'disabled';
@@ -460,15 +459,18 @@ describe('nested quota ownership', () => {
         registry.on('ratelimit:learned', ({ rateLimitKey }) => learned.push(rateLimitKey));
       }
       const stale = createRegistry();
-      if (mode === 'stale manager') {
-        redteamProviderManager.setRateLimitRegistry(stale);
-      }
       const a = await chat('target-a');
       const b = await chat('target-b');
       const sent = limitFirstRequest('target-a');
       const parent = strategy();
       const run = (target: ApiProvider, outer: ApiProvider) =>
-        track(evaluate(mode === 'wrapped' ? wrap(target) : target, outer));
+        track(
+          mode === 'stale outer context'
+            ? withProviderCallExecutionContext({ rateLimitRegistry: stale }, () =>
+                evaluate(target, outer),
+              )
+            : evaluate(mode === 'wrapped' ? wrap(target) : target, outer),
+        );
       const success = { success: true, response: { output: greeting } };
       await expect(run(a, parent)).resolves.toMatchObject(success);
       expect(sent).toEqual([['target-a', 0]]);

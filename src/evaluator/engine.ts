@@ -2578,7 +2578,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     derivedMetrics: PreparedDerivedMetrics,
   ): Promise<void> {
     const row = this.store.toEvaluateResult(result, true);
-    let test = step.test;
+    let test = { ...step.test };
     const previousNamedScores = row.namedScores;
     const metadataChanged =
       result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingMetadataChanged;
@@ -2629,10 +2629,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
                 },
               },
               async () => {
+                resolveRuntimeGradingProviderReferences(
+                  test,
+                  buildConfiguredProviderMap(testSuite.providers),
+                );
                 const inputs = await this.store.resolveGradingInputs?.(
                   result.response!,
                   result.testCase,
-                  step.test,
+                  test,
                   (provider) => getGradingProvider('text', provider, null),
                   { testIdx: result.testIdx, promptIdx: result.promptIdx },
                 );

@@ -356,6 +356,8 @@ describeEvaluator('interrupted grading context', () => {
     };
     const grader: ApiProvider = {
       id: () => 'offline-resume-delay-grader',
+      label: 'judge',
+      config: { apiKey: 'fixture-grading-key' },
       callApi: vi.fn(async () => {
         observed.push(getProviderDelay(target));
         started.resolve();
@@ -365,9 +367,14 @@ describeEvaluator('interrupted grading context', () => {
       }),
     };
     const suite: TestSuite = {
-      providers: [target],
+      providers: [target, grader],
       prompts: [toPrompt('hello')],
-      tests: [{ assert: [{ type: 'llm-rubric', value: 'fixture', provider: grader }] }],
+      tests: [
+        {
+          providers: [target.id()],
+          assert: [{ type: 'llm-rubric', value: 'fixture', provider: 'judge' }],
+        },
+      ],
     };
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
     const options = { maxConcurrency: 1, timeoutMs: 0, maxEvalTimeMs: 0, delay };

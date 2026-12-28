@@ -2,10 +2,11 @@ import { getEventListeners } from 'node:events';
 
 import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import RedteamIterativeProvider from '../../src/redteam/providers/iterative';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
@@ -51,6 +52,16 @@ function reply(content: string | null, ...names: string[]) {
 describe('selected tool failure through the scheduler', () => {
   let controller: AbortController;
   let registry: RateLimitRegistry;
+  aroundEach((run) =>
+    withProviderCallExecutionContext(
+      {
+        get rateLimitRegistry() {
+          return registry;
+        },
+      },
+      run,
+    ),
+  );
   let tracerProvider: TracerProvider;
   let errors: ReadableSpan[];
 
@@ -66,7 +77,6 @@ describe('selected tool failure through the scheduler', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
     redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(registry);
 
     controller = new AbortController();
     errors = [];
@@ -93,7 +103,6 @@ describe('selected tool failure through the scheduler', () => {
 
   afterEach(async () => {
     redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(undefined);
     registry.dispose();
     await tracerProvider.shutdown();
     trace.disable();

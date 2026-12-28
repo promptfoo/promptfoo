@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import {
   ATTACKER_MODEL,
   ATTACKER_MODEL_SMALL,
-  TEMPERATURE,
+  DEFAULT_TEMPERATURE,
 } from '../../../src/redteam/providers/constants';
 import {
   buildGraderResultAssertion,
@@ -18,6 +18,7 @@ import {
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import { createMockProvider } from '../../factories/provider';
 
 import type { AssertionSet, ProviderResponse } from '../../../src/types/index';
@@ -39,7 +40,6 @@ describe('shared redteam provider utilities', () => {
     cliState.config = undefined;
     resetRedteamProviderLoader();
     redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(undefined);
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.resetAllMocks();
@@ -64,7 +64,7 @@ describe('shared redteam provider utilities', () => {
       expect(persistableId).toBeUndefined();
       expect(provider).toBeInstanceOf(OpenAiResponsesProvider);
       expect(provider.id()).toBe(defaultId);
-      expect(provider.config.temperature).toBe(TEMPERATURE);
+      expect(provider.config.temperature).toBe(DEFAULT_TEMPERATURE);
       expect(provider.config.response_format).toBeUndefined();
 
       const small = await manager.getProvider({ preferSmallModel: true });
@@ -214,11 +214,14 @@ describe('shared redteam provider utilities', () => {
     });
 
     it('rate-limits the default test fallback even after clearing providers', async () => {
-      manager.setRateLimitRegistry(new RateLimitRegistry({ maxConcurrency: 1 }));
+      const rateLimitRegistry = new RateLimitRegistry({ maxConcurrency: 1 });
+      onTestFinished(() => rateLimitRegistry.dispose());
       await manager.setProvider('openai:cached');
       manager.clearProvider();
       cliState.config = { defaultTest: { options: { provider: 'echo' } } };
-      const provider = await manager.getProvider({});
+      const provider = await withProviderCallExecutionContext({ rateLimitRegistry }, () =>
+        manager.getProvider({}),
+      );
       expect(isRateLimitWrapped(provider)).toBe(true);
       expect(provider.id()).toBe('echo');
     });
@@ -250,7 +253,7 @@ describe('shared redteam provider utilities', () => {
       await manager.setMultilingualProvider(undefined);
       const multilingual = await manager.getMultilingualProvider();
       expect(multilingual?.config).toMatchObject({
-        temperature: TEMPERATURE,
+        temperature: DEFAULT_TEMPERATURE,
         response_format: { type: 'json_object' },
       });
       await manager.setMultilingualProvider('echo');

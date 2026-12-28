@@ -10,7 +10,7 @@ import {
 import telemetry from '../telemetry';
 import { getTransformErrorMessage, TransformInputType, transform } from '../util/transform';
 import { StringOrFunctionSchema } from '../validators/shared';
-import { resolveProviderEnv } from './env';
+import { getProviderEnvLayers, resolveProviderEnv } from './env';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -96,7 +96,7 @@ abstract class SageMakerGenericProvider {
     return Number.isNaN(parsed) ? defaultValue : parsed;
   }
   sagemakerRuntime?: any; // SageMaker runtime client
-  private initializedRuntime?: { client: any; region: string };
+  private initializedRuntime?: { client: any; region: string; credentialEnv?: object };
   config: SageMakerConfig;
   endpointName: string;
   delay?: number; // Delay between API calls in milliseconds
@@ -144,7 +144,24 @@ abstract class SageMakerGenericProvider {
   /**
    * Get AWS credentials from config or environment
    */
-  async getCredentials(): Promise<any> {
+  private credentialEnv() {
+    return getProviderEnvLayers(this.env).find(
+      (env) =>
+        env &&
+        ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_PROFILE'].some(
+          (key) => env[key] !== undefined,
+        ),
+    );
+  }
+
+  protected credentialSelector() {
+    const env = this.credentialEnv();
+    const key = this.config.accessKeyId ?? env?.AWS_ACCESS_KEY_ID;
+    const profile = this.config.profile ?? env?.AWS_PROFILE;
+    return key || profile ? { key, profile } : undefined;
+  }
+
+  async getCredentials(env = this.credentialEnv()): Promise<any> {
     if (this.config.accessKeyId && this.config.secretAccessKey) {
       logger.debug('Using explicit credentials from config');
       return {
@@ -165,6 +182,18 @@ abstract class SageMakerGenericProvider {
       }
     }
 
+    // An isolated env file is invisible to the SDK. Never mix its keys with another account.
+    if (env && !env.AWS_PROFILE) {
+      const {
+        AWS_ACCESS_KEY_ID: accessKeyId,
+        AWS_SECRET_ACCESS_KEY: secretAccessKey,
+        AWS_SESSION_TOKEN: sessionToken,
+      } = env;
+      if (!accessKeyId || !secretAccessKey) {
+        throw new Error('Incomplete scoped AWS credentials for SageMaker');
+      }
+      return { accessKeyId, secretAccessKey, sessionToken };
+    }
     // Default credentials will be loaded from environment or instance profile
     logger.debug('Using default AWS credentials from environment');
     return undefined;
@@ -173,35 +202,32 @@ abstract class SageMakerGenericProvider {
   /**
    * Initialize and return the SageMaker runtime client
    */
-  async getSageMakerRuntimeInstance(region?: string) {
+  async getSageMakerRuntimeInstance(region = this.getRegion()) {
+    const credentialEnv = this.credentialEnv();
+    const previous = this.initializedRuntime;
     if (
       !this.sagemakerRuntime ||
-      (region !== undefined &&
-        this.initializedRuntime !== undefined &&
-        this.sagemakerRuntime === this.initializedRuntime.client &&
-        region !== this.initializedRuntime.region)
+      (previous &&
+        this.sagemakerRuntime === previous.client &&
+        (region !== previous.region || credentialEnv !== previous.credentialEnv))
     ) {
-      try {
-        const { SageMakerRuntimeClient } = await import('@aws-sdk/client-sagemaker-runtime');
-        const credentials = await this.getCredentials();
-
-        const runtimeRegion = region ?? this.getRegion();
-        const runtime = new SageMakerRuntimeClient({
-          region: runtimeRegion,
-          maxAttempts: this.getNumericEnv('AWS_SAGEMAKER_MAX_RETRIES', true, 3),
-          retryMode: 'adaptive',
-          ...(credentials ? { credentials } : {}),
-        });
-
-        this.sagemakerRuntime = runtime;
-        this.initializedRuntime = { client: runtime, region: runtimeRegion };
-        logger.debug(`SageMaker client initialized for region ${runtimeRegion}`);
-        return runtime;
-      } catch {
-        throw new Error(
-          'The @aws-sdk/client-sagemaker-runtime package is required. Please install it with: npm install @aws-sdk/client-sagemaker-runtime',
-        );
-      }
+      const { SageMakerRuntimeClient } = await import('@aws-sdk/client-sagemaker-runtime').catch(
+        () => {
+          throw new Error(
+            'The @aws-sdk/client-sagemaker-runtime package is required. Please install it with: npm install @aws-sdk/client-sagemaker-runtime',
+          );
+        },
+      );
+      const credentials = await this.getCredentials(credentialEnv);
+      const runtime = new SageMakerRuntimeClient({
+        region,
+        maxAttempts: this.getNumericEnv('AWS_SAGEMAKER_MAX_RETRIES', true, 3),
+        retryMode: 'adaptive',
+        ...(credentials ? { credentials } : { profile: credentialEnv?.AWS_PROFILE }),
+      });
+      this.sagemakerRuntime = runtime;
+      this.initializedRuntime = { client: runtime, region, credentialEnv };
+      return runtime;
     }
     return this.sagemakerRuntime;
   }
@@ -698,6 +724,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       acceptType: this.getAcceptType(),
       responsePath: this.config.responseFormat?.path ?? null,
       region: this.getRegion(),
+      account: this.credentialSelector(),
     };
     let cacheKey: string | undefined;
     const getCacheKey = () => {
@@ -765,8 +792,8 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       const response = abortSignal
         ? await runtime.send(command, { abortSignal })
         : await runtime.send(command);
-      const endTime = Date.now();
-      const _latency = endTime - startTime;
+      abortSignal?.throwIfAborted();
+      const latencyMs = Date.now() - startTime;
 
       if (!response.Body) {
         logger.error('No response body returned from SageMaker endpoint');
@@ -810,7 +837,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
           numRequests: 1,
         },
         metadata: {
-          latencyMs: _latency,
+          latencyMs,
           modelType: request.modelType,
           transformed: isTransformed,
           originalPrompt: isTransformed ? prompt : undefined,
@@ -870,6 +897,7 @@ export class SageMakerEmbeddingProvider
       contentType: this.getContentType(),
       acceptType: this.getAcceptType(),
       region: this.getRegion(),
+      account: this.credentialSelector(),
       responseFormat: this.config.responseFormat,
     };
 
@@ -994,13 +1022,11 @@ export class SageMakerEmbeddingProvider
         Body: payload,
       });
 
-      const startTime = Date.now();
       abortSignal?.throwIfAborted();
       const response = abortSignal
         ? await runtime.send(command, { abortSignal })
         : await runtime.send(command);
-      const endTime = Date.now();
-      const _latency = endTime - startTime;
+      abortSignal?.throwIfAborted();
 
       if (!response.Body) {
         logger.error('No response body returned from SageMaker embedding endpoint');
