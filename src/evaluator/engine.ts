@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
+  cloneTest,
   getAssertionBaseType,
   MODEL_GRADED_ASSERTION_TYPES,
   runCompareAssertion,
@@ -2557,8 +2558,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         : undefined;
     // Suite-wide snapshots protect existing files. Run setup next to the
     // target so the next hook cannot reset its workspace or session first.
-    const test =
-      (privateTest || setup) && hooks?.length ? cloneSettings(evalStep.test) : evalStep.test;
+    const test = (privateTest || setup) && hooks?.length ? cloneTest(evalStep.test) : evalStep.test;
     const run = () => runExtensionHook(hooks, 'beforeEach', { test });
     const hook =
       privateTest || setup

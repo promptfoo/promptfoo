@@ -127,6 +127,8 @@ import type {
   ScoringFunction,
 } from '../types/index';
 
+export { cloneTest } from './utils';
+
 const DEFAULT_ASSERTIONS_MAX_CONCURRENCY = 3;
 const DEFAULT_TRACE_FETCH_MAX_ATTEMPTS = 6;
 const DEFAULT_TRACE_FETCH_RETRY_DELAY_MS = 250;

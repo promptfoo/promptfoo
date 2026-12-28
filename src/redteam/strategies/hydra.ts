@@ -72,35 +72,24 @@ export function addHydra(
   injectVar: string,
   config: Record<string, any>,
 ): TestCase[] {
-  const { redteamProvider: _redteamProvider, ...providerConfig } = config;
   const transformed = createAdaptiveMultiTurnStrategy({
     providerName: 'promptfoo:redteam:hydra',
     metricSuffix: 'Hydra',
     strategyId: 'jailbreak:hydra',
-  })(testCases, injectVar, providerConfig);
+  })(testCases, injectVar, config);
 
-  return transformed.map((testCase) => {
-    const agenticAttackProfile = getAgenticAttackProfile(testCase.metadata);
-    if (!agenticAttackProfile) {
-      return testCase;
+  // The adapter creates fresh config and metadata objects for each test.
+  for (const test of transformed) {
+    const settings = (test.provider as ProviderOptions).config;
+    delete settings.redteamProvider;
+    const profile = getAgenticAttackProfile(test.metadata);
+    if (profile) {
+      test.metadata!.agenticAttackProfile ??= profile;
+      const hint = profile.strategyHints?.hydra?.sendCurrentTurnOnly;
+      if (hint !== undefined) {
+        settings.sendCurrentTurnOnly ??= hint;
+      }
     }
-    const provider = testCase.provider as ProviderOptions;
-    const sendCurrentTurnOnly =
-      config.sendCurrentTurnOnly ?? agenticAttackProfile.strategyHints?.hydra?.sendCurrentTurnOnly;
-
-    return {
-      ...testCase,
-      provider: {
-        ...provider,
-        config: {
-          ...provider.config,
-          ...(sendCurrentTurnOnly === undefined ? {} : { sendCurrentTurnOnly }),
-        },
-      },
-      metadata: {
-        ...testCase.metadata,
-        ...(testCase.metadata?.agenticAttackProfile ? {} : { agenticAttackProfile }),
-      },
-    };
-  });
+  }
+  return transformed;
 }

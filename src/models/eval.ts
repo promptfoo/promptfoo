@@ -524,7 +524,9 @@ export function configForLegacyResults(
 ): Partial<UnifiedConfig> {
   if (
     configRequiresTraceRedaction(config) ||
-    summary.results?.some(configRequiresTraceRedaction) ||
+    (Array.isArray(summary.results)
+      ? summary.results.some(configRequiresTraceRedaction)
+      : configRequiresTraceRedaction(summary.results)) ||
     summary.table?.body?.some(configRequiresTraceRedaction)
   ) {
     return {
@@ -589,7 +591,8 @@ export function sanitizeLegacyResults(
       }
     }
   }
-  for (const [index, result] of (summary.results ?? []).entries()) {
+  const rows = Array.isArray(summary.results) ? summary.results : [];
+  for (const [index, result] of rows.entries()) {
     remember(result.testIdx ?? Math.floor(index / promptCount), result.testCase, result);
   }
   // Expanded indices cannot recover ownership from the source catalog. If none of a
@@ -640,7 +643,7 @@ export function sanitizeLegacyResults(
       },
     });
   };
-  const results = summary.results?.map((result, index) =>
+  const results = rows.map((result, index) =>
     redact(result, result.testIdx ?? Math.floor(index / promptCount)),
   );
   const body = table?.body?.map((row, index) => {
@@ -1066,7 +1069,7 @@ export default class Eval {
     const updateObj: Record<string, unknown> = {
       config,
       isRedteam: this.config.redteam !== undefined,
-      prompts: this.getPrompts(),
+      prompts: this.useOldResults() ? this.prompts : this.getPrompts(),
       description: config.description ?? null,
       author: this.author,
       updatedAt: getCurrentTimestamp(),
@@ -1078,7 +1081,11 @@ export default class Eval {
       invariant(this.oldResults, 'Old results not found');
       const legacy = sanitizeLegacyResults(this.oldResults, this.config);
       updateObj.results = legacy;
-      updateObj.prompts = legacy.table?.head.prompts || [];
+      // Ordinary legacy runs resume from their saved provider columns. For
+      // verifier runs only persist the sanitized table's catalog.
+      if (legacy !== this.oldResults) {
+        updateObj.prompts = legacy.table?.head.prompts || [];
+      }
     } else if (
       this.durationMs !== undefined ||
       this.generationDurationMs !== undefined ||

@@ -472,6 +472,7 @@ describe('evaluator assertions', () => {
           if (phase === 'beforeEach' && 'test' in context) {
             const index = Number(context.test.vars?.index);
             fs.writeFileSync(receipts[index], secrets[index]);
+            expect(context.test.options?.provider).toBe(mockApiProvider);
             events.push(`hook-${index}`);
           } else if (phase === 'afterEach' && 'result' in context) {
             events.push(`after-${context.result.testIdx}`);
@@ -489,6 +490,7 @@ describe('evaluator assertions', () => {
           prompts: [toPrompt('Inspect protected receipts')],
           extensions: ['file://initialize-receipts.js'],
           tests: receipts.map((receipt, index) => ({
+            options: { provider: mockApiProvider },
             vars: { index },
             assert: [{ type: `promptfoo:redteam:${plugin}`, value: { rawReceiptPath: receipt } }],
           })),

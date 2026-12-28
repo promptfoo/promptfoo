@@ -20,10 +20,11 @@ function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | Assert
     };
   }
   const { provider, ...rest } = assertion;
-  if (typeof provider !== 'object' || provider === null) {
-    return clone(assertion);
-  }
-  const copiedProvider = isApiProvider(provider)
+  return provider ? { ...clone(rest), provider: cloneGradingProvider(provider) } : clone(assertion);
+}
+
+function cloneGradingProvider(provider: NonNullable<Assertion['provider']>) {
+  return typeof provider !== 'object' || isApiProvider(provider)
     ? provider
     : Object.fromEntries(
         Object.entries(provider).map(([key, value]) => [
@@ -31,29 +32,25 @@ function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | Assert
           isApiProvider(value) ? value : clone(value),
         ]),
       );
-  return { ...clone(rest), provider: copiedProvider };
 }
 
-export function getFinalTest(test: TestCase, assertion: Assertion) {
-  // Deep copy. Omit live ApiProvider instances: rfdc does not copy prototype
-  // methods, and SDK clients (e.g. Anthropic) contain circular refs that make
-  // the default clone recurse until it blows the stack.
-  const ret = clone({
-    ...test,
-    ...(test.options &&
-      test.options.provider && {
-        options: {
-          ...test.options,
-          provider: undefined,
-        },
-      }),
-    ...(test.provider && {
-      provider: undefined,
-    }),
-    ...(test.assert && {
-      assert: undefined,
-    }),
-  });
+// Preserve live providers: SDK clients can have circular state and prototype methods.
+export function cloneTest<T extends TestCase>(test: T): T {
+  const { provider, options, assert, ...rest } = test;
+  const ret = clone(rest) as T;
+  if (provider) {
+    ret.provider = isApiProvider(provider) ? provider : clone(provider);
+  }
+  if (options) {
+    const { provider: grader, ...settings } = options;
+    ret.options = clone(settings);
+    if (grader) {
+      ret.options.provider = cloneGradingProvider(grader);
+    }
+  }
+  if (assert) {
+    ret.assert = assert.map(cloneAssertion);
+  }
 
   // rfdc omits symbol keys, including loaded-media metadata used by graders.
   // Clone their values too so assertions retain independent variable ownership.
@@ -70,15 +67,12 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
     }
   }
 
-  // Assertion provider overrides test provider
-  ret.options = ret.options || {};
-  // NOTE: Clone does not copy functions so we set the provider again
-  if (test.provider) {
-    ret.provider = test.provider;
-  }
-  if (test.assert) {
-    ret.assert = test.assert.map(cloneAssertion);
-  }
+  return ret;
+}
+
+export function getFinalTest(test: TestCase, assertion: Assertion) {
+  const ret = cloneTest(test);
+  ret.options ??= {};
   ret.options.provider = assertion.provider || test?.options?.provider;
   ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;
   return Object.freeze(ret);
