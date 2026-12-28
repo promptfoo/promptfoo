@@ -145,6 +145,14 @@ describe('scoped credential-process response caching', () => {
     expect(first).not.toContain('first-secret');
   });
 
+  it('tracks literal apostrophes in shared token filenames', () => {
+    const token = path.join(dir, "token'");
+    fs.appendFileSync(configFilepath, '\nweb_identity_token_file = ' + token + ' # comment\n');
+    const before = getAwsCredentialCacheNamespace({}, selected());
+    fs.writeFileSync(token, 'fixture');
+    expect(getAwsCredentialCacheNamespace({}, selected())).not.toBe(before);
+  });
+
   it('retains public profile/file-only namespaces without introducing an opaque process selector', () => {
     const expected = getCredentialCacheNamespace(
       [undefined, 'fixture', undefined, undefined, undefined],

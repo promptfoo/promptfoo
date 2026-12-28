@@ -377,12 +377,11 @@ function getScopedCredentialCacheNamespace(
       flag: constants.O_RDONLY | constants.O_NONBLOCK,
     });
     for (const [, value] of ini.matchAll(/^\s*web_identity_token_file\s*=([^\r\n]+)/gim)) {
-      files.push(
-        value
-          .trim()
-          .split(/\s+[;#]/, 1)[0]
-          .replace(/^["']|["']$/g, ''),
-      );
+      // Smithy's INI parser strips comments and whitespace, not quotes in values.
+      const tokenFile = value.split(/\s[;#]/, 1)[0].trim();
+      if (tokenFile) {
+        files.push(tokenFile);
+      }
     }
   }
   files.push(webIdentityTokenFile);
