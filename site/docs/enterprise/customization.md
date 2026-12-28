@@ -59,11 +59,12 @@ To shape the attacks, edit **Test Generation → Instructions** in the target's 
 Open a result in the eval's results view. Red team evals use **Mark as safe** (check) and **Mark as vulnerable** (X). If prompted, enter the reason the result is safe. Ordinary evals use **Mark test passed** (thumbs up) and **Mark test failed** (thumbs down).
 
 - Manual PASS sets the score to 1 and FAIL to 0. **Set score** preserves PASS or FAIL. In release 125, editing an execution error can turn it into a manual FAIL. Clearing that rating can restore ERROR at score 0.
-- Click the active rating again to clear the override. The reset averages scores from saved automatic assertions with usable verdicts and requires all of those assertions to pass. With no such assertions, the score resets to 0 and the result can show FAIL or ERROR. The reset ignores the original test's `threshold` and assertion weights, so the verdict and score can change.
+- Click the active rating again to clear the override. The reset uses saved automatic assertions with usable verdicts. It averages their scores and requires all to pass, ignoring the original test's `threshold` and weights. If none are usable, the score resets to 0 and the verdict can be FAIL or ERROR.
 
-Both releases require a red team eval to save an example from a result. In release 136, save the rating and select **Use as grading example**. All providers must identify the same saved target. If an eval spans multiple targets, add the example from the intended target's **Grading Examples** page.
+Only red team evals support saving an example from a result. **Cancel** leaves the saved rating in place.
 
-In release 125, submitting a rating or score opens **Create Grading Example** using the eval's first target, if it identifies a saved target. Wait for confirmation before saving. **Cancel** leaves the saved rating in place in both releases.
+- **Release 136** — Save the rating, then select **Use as grading example**. All providers must identify the same saved target. For multiple targets, use the intended target's **Grading Examples** page.
+- **Release 125** — Submitting a rating or score opens **Create Grading Example** if the first target is a saved target. Wait for confirmation before saving.
 
 Check the output, **Result**, score, and reason. Changing **Result** affects only the example. Choose a plugin to limit the rule, or **All** to apply it to every plugin for that target.
 
