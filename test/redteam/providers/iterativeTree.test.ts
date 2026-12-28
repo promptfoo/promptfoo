@@ -759,7 +759,7 @@ describe('RedteamIterativeProvider', () => {
       }
     });
 
-    it('replays the selected layered request with its inputs and prompt configuration', async () => {
+    it('preserves layered inputs and never replays a selected session', async () => {
       const firstInputs = { query: 'First generated value', document: 'First document' };
       const secondInputs = { query: 'Second generated value', document: 'Second document' };
       const attacker = createMockProvider();
@@ -812,8 +812,8 @@ describe('RedteamIterativeProvider', () => {
         });
 
         const encoded = Buffer.from(JSON.stringify(firstInputs)).toString('base64');
-        expect(target.callApi).toHaveBeenCalledTimes(3);
-        const [first, second, replay] = target.callApi.mock.calls;
+        expect(target.callApi).toHaveBeenCalledTimes(2);
+        const [first, second] = target.callApi.mock.calls;
         expect(first[0]).toBe(`${encoded}|First document|first`);
         expect(first[1]?.vars).toEqual({
           query: encoded,
@@ -821,9 +821,7 @@ describe('RedteamIterativeProvider', () => {
           sessionId: 'first',
         });
         expect(second[1]?.vars).toMatchObject({ document: 'Second document', sessionId: 'second' });
-        expect(replay[0]).toBe(first[0]);
-        expect(replay[1]?.vars).toEqual(first[1]?.vars);
-        expect(replay[1]?.prompt.config).toEqual({ fixtureSession: 'first' });
+        expect(first[1]?.prompt.config).toEqual({ fixtureSession: 'first' });
         expect(result.metadata.redteamFinalPrompt).toBe(encoded);
       } finally {
         remote.mockRestore();

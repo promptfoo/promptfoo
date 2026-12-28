@@ -119,6 +119,13 @@ describe('registered layer attack adapters', () => {
     };
 
     expect(await layer([excluded], { steps: ['jailbreak:hydra'] })).toEqual([]);
+    excluded.metadata.pluginConfig.excludeStrategies = ['base64'];
+    expect(await layer([excluded], { steps: ['jailbreak:tree', 'base64'] })).toEqual([]);
+    expect(
+      await layer([example], {
+        steps: ['jailbreak:tree', { id: 'base64', config: { plugins: ['harmful'] } }],
+      }),
+    ).toEqual([]);
     excluded.metadata.pluginConfig.excludeStrategies = ['custom'];
     expect(await layer([excluded], { steps: ['custom:fixture'] })).toEqual([]);
   });

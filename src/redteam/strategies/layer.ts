@@ -95,7 +95,16 @@ export async function addLayerTestCases(
     }
 
     const stepTargets = stepObj.config?.plugins ?? config?.plugins;
+    const perTurnLayers = attackProvider ? steps.slice(i + 1) : [];
     const applicable = current.filter((test) => {
+      // Every transform is required. Match it before the runtime loses the original plugin.
+      for (const layer of perTurnLayers) {
+        const { id, config: options } =
+          typeof layer === 'string' ? { id: layer, config: undefined } : layer;
+        if (!pluginMatchesStrategyTargets(test, id, options?.plugins as string[] | undefined)) {
+          return false;
+        }
+      }
       if (!pluginMatchesStrategyTargets(test, stepObj.id, stepTargets as string[] | undefined)) {
         return false;
       }
@@ -114,13 +123,6 @@ export async function addLayerTestCases(
     });
 
     if (attackProvider) {
-      const perTurnLayers: LayerConfig[] = steps
-        .slice(i + 1)
-        .map((remaining) =>
-          typeof remaining === 'string'
-            ? remaining
-            : { id: remaining.id, config: remaining.config },
-        );
       // The other registered adapters that persist a generation provider do so themselves.
       const persistProvider = actionId === 'jailbreak' || actionId === 'jailbreak:meta';
       const scanId = crypto.randomUUID();
