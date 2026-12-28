@@ -448,6 +448,7 @@ export class GeminiImageProvider implements ApiProvider {
         } as RequestInit,
         getRequestTimeoutMs(),
         'json',
+        // Express has no non-secret principal identifier for a persistent cache key.
         true,
       )) as { data: any; cached: boolean };
       const latencyMs = Date.now() - startTime;

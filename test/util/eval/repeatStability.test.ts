@@ -144,3 +144,25 @@ it('bounds Wilson intervals at zero and one and rejects impossible counts', () =
   expect(getWilsonScoreInterval(4, 3)).toBeUndefined();
   expect(getWilsonScoreInterval(-1, 3)).toBeUndefined();
 });
+
+it('keeps missing fields, literal strings and embedded delimiters distinct', () => {
+  const providers = [
+    {},
+    { id: 'undefined' },
+    { id: 'p' },
+    { id: 'p', label: 'undefined' },
+    { id: 'a\u0000b', label: 'c' },
+    { id: 'a', label: 'b\u0000c' },
+  ];
+  expect(
+    calculateRepeatStability(providers.map((provider) => repeat(0, { provider })))?.totalGroups,
+  ).toBe(providers.length);
+});
+
+it.each([NaN, Infinity, -Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+  'rejects invalid Wilson count %s',
+  (count) => {
+    expect(getWilsonScoreInterval(count, 3)).toBeUndefined();
+    expect(getWilsonScoreInterval(1, count)).toBeUndefined();
+  },
+);
