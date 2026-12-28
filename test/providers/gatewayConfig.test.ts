@@ -124,12 +124,15 @@ it('keeps colons in the llama model name', async () => {
   expect(provider.id()).toContain('llama3:8b');
 });
 
-it.each([undefined, '', '  '])('rejects missing Cloudera domain %j', async (domain) => {
-  vi.stubEnv('CDP_DOMAIN', domain === undefined ? undefined : 'ambient.example');
-  await expect(
-    loadApiProvider('cloudera:model', { options: { config: { domain } } }),
-  ).rejects.toThrow('Cloudera provider requires a domain');
-});
+it.each([undefined, '', '  ', 'first.example@other.example', 'example.com/path'])(
+  'rejects invalid Cloudera domain %j',
+  async (domain) => {
+    vi.stubEnv('CDP_DOMAIN', domain === undefined ? undefined : 'ambient.example');
+    await expect(
+      loadApiProvider('cloudera:model', { options: { config: { domain } } }),
+    ).rejects.toThrow('Cloudera provider requires a domain');
+  },
+);
 
 it.each([{ apiBaseUrl: 'https://proxy.example/v1' }, { apiHost: 'proxy.example' }])(
   'accepts an explicit Cloudera endpoint %j without a domain',

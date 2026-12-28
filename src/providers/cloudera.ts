@@ -25,7 +25,7 @@ export class ClouderaAiChatCompletionProvider extends OpenAiChatCompletionProvid
         getProviderEnvString(env, 'CDP_DOMAIN') ??
         getEnvString('CDP_DOMAIN')
       )?.trim();
-      if (!domain) {
+      if (!domain || /[@/?#\\\s]/.test(domain) || !URL.canParse(`https://${domain}`)) {
         throw new Error(
           'Cloudera provider requires a domain. Set CDP_DOMAIN environment variable or specify domain, apiBaseUrl, or apiHost in config.',
         );
