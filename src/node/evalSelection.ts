@@ -44,7 +44,10 @@ function resolveGraders(
   configuredProviders: TestSuite['providers'],
   used?: Set<TestSuite['providers'][number]>,
 ) {
-  const providerMap = buildConfiguredProviderMap(configuredProviders);
+  const providerMap = Object.assign(
+    buildConfiguredProviderMap(configuredProviders),
+    buildConfiguredProviderMap(testSuite.providers),
+  );
   function withGraders<T extends Partial<TestCase>>(test: T): T {
     const copy = { ...test };
     resolveRuntimeGradingProviderReferences(copy, providerMap, used);
@@ -69,7 +72,6 @@ export function applyTestSelection(
   testSuite: TestSuite,
   config: Partial<UnifiedConfig>,
   prepareTestSuite: (suite: TestSuite) => TestSuite,
-  providerConfigs: UnifiedConfig['providers'] = [],
 ) {
   const originalProviders = testSuite.providers;
   const originalPrompts = testSuite.prompts;
@@ -80,8 +82,13 @@ export function applyTestSelection(
       ? new Map(originalTests.map((test, index) => [test, testConfigs[index]]))
       : undefined;
   testSuite = prepareTestSuite(testSuite);
-  testSuite.providers = selectEligibleProviders(testSuite);
-  const configs = Array.isArray(providerConfigs) ? providerConfigs : [providerConfigs];
+  // beforeAll may rewrite prompt routing. Keep explicit selections until then.
+  if (!testSuite.extensions?.length) {
+    testSuite.providers = selectEligibleProviders(testSuite);
+  }
+  // Persist source references, never the credentials expanded from provider files.
+  const configs = config.providers;
+  invariant(Array.isArray(configs), 'Expected provider references.');
   if (configs.length !== originalProviders.length) {
     throw new Error('Could not preserve the selected provider configurations.');
   }
@@ -172,9 +179,10 @@ export function restoreEvalSelection(
       }) ?? items
     );
   }
-  return {
-    ...(selection.generationProviderIndices ? resolveGraders(testSuite, providers) : testSuite),
+  const selected = {
+    ...testSuite,
     prompts: select(prompts, selection.promptIndices),
     providers: select(providers, selection.generationProviderIndices),
   };
+  return selection.generationProviderIndices ? resolveGraders(selected, providers) : selected;
 }

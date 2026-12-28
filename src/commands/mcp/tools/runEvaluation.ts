@@ -260,6 +260,10 @@ export function registerRunEvaluationTool(server: McpServer) {
           eval: {
             id: evalResult.id,
             status: 'completed',
+            ...(share && {
+              shared: Boolean(evalResult.shareableUrl),
+              shareableUrl: evalResult.shareableUrl ?? null,
+            }),
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
           },

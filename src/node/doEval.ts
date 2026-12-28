@@ -394,9 +394,6 @@ async function doEvalWithEnv(
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
-    let selectedProviderConfigs: Awaited<
-      ReturnType<typeof resolveConfigs>
-    >['selectedProviderConfigs'];
     telemetry.record('command_used', {
       name: 'eval - started',
       watch: Boolean(cmdObj.watch),
@@ -562,7 +559,6 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-        selectedProviderConfigs,
       } = await resolveConfigs(cmdObj, defaultConfig));
     }
 
@@ -579,12 +575,7 @@ async function doEvalWithEnv(
     // Keep this callback separate from options loaded from user configuration.
     let selection: EvalRuntimeOptions['selection'];
     if (prepareTestSuite) {
-      ({ testSuite, config, selection } = applyTestSelection(
-        testSuite,
-        config,
-        prepareTestSuite,
-        selectedProviderConfigs ?? config.providers,
-      ));
+      ({ testSuite, config, selection } = applyTestSelection(testSuite, config, prepareTestSuite));
     }
 
     const describeReplayAction = (isRetryErrors: boolean | undefined) =>
@@ -1188,37 +1179,29 @@ async function doEvalWithEnv(
         ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
         : '';
 
-      // Only show spinner in TTY (not CI)
-      if (process.stdout.isTTY && !isCI()) {
-        const spinner = ora({
-          text: `Sharing${orgSuffix}...`,
-          prefixText: chalk.dim('»'),
-          spinner: 'dots',
-        }).start();
-
-        try {
-          shareableUrl = await sharePromise;
-          if (shareableUrl) {
-            evalRecord.shared = true;
-            spinner.succeed(shareableUrl);
-          } else {
-            spinner.fail(chalk.red('Share failed'));
-          }
-        } catch (error) {
-          spinner.fail(chalk.red('Share failed'));
-          logger.debug(`Share error: ${error}`);
+      const spinner =
+        process.stdout.isTTY && !isCI()
+          ? ora({
+              text: `Sharing${orgSuffix}...`,
+              prefixText: chalk.dim('»'),
+              spinner: 'dots',
+            }).start()
+          : undefined;
+      try {
+        shareableUrl = await sharePromise;
+      } catch (error) {
+        logger.debug(`Share error: ${error}`);
+      }
+      if (shareableUrl) {
+        evalRecord.shared = true;
+        ret.shareableUrl = shareableUrl;
+        if (spinner) {
+          spinner.succeed(shareableUrl);
+        } else {
+          logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
         }
       } else {
-        // CI mode - just await and log result
-        try {
-          shareableUrl = await sharePromise;
-          if (shareableUrl) {
-            evalRecord.shared = true;
-            logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
-          }
-        } catch (error) {
-          logger.debug(`Share error: ${error}`);
-        }
+        spinner?.fail(chalk.red('Share failed'));
       }
     }
 

@@ -247,6 +247,12 @@ async function sendEvalRecord(
     evalRecord.config,
     stripFlags,
   );
+  if (evalRecord.runtimeOptions?.selection?.promptIndices) {
+    // Local replay needs the full source list. Share only executed prompts.
+    redactedConfig.prompts = evalRecord.prompts.map(({ raw, label }) =>
+      projectPrompt({ raw, label }, stripFlags.shouldStripPromptText),
+    );
+  }
   redactedConfig.providers = stripProviderPaths(redactedConfig.providers);
   if (typeof redactedConfig.prompts === 'string') {
     redactedConfig.prompts = stripFilePaths(redactedConfig.prompts);

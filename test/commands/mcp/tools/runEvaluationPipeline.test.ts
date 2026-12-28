@@ -413,9 +413,10 @@ describe('MCP evaluation execution contract', () => {
       vi.mocked(input).mockReset().mockRejectedValue(new Error('Unexpected interactive prompt'));
       process.stdout.isTTY = true;
       const requests: string[] = [];
+      let uploaded = '';
       server = createServer(async (request, response) => {
-        for await (const _chunk of request) {
-          /* Consume upload before responding. */
+        for await (const chunk of request) {
+          uploaded += chunk;
         }
         requests.push(request.url!);
         response.setHeader('Content-Type', 'application/json');
@@ -429,18 +430,20 @@ describe('MCP evaluation execution contract', () => {
       const localUrl = `http://127.0.0.1:${address.port}`;
       await writeConfig({
         providers: ['echo'],
-        prompts: ['Hello'],
+        prompts: filtered ? ['Hello', 'private-canary'] : ['Hello'],
         tests: [{ assert: [{ type: 'equals', value: 'Hello' }] }],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
       const response = await run({
-        ...(filtered ? { testCaseIndices: 0 } : {}),
+        ...(filtered ? { promptFilter: '0' } : {}),
         share: true,
         write: false,
       });
       expect(response.success, response.error).toBe(true);
       expect(input).not.toHaveBeenCalled();
       expect(requests).toContain('/api/eval');
+      expect(uploaded).not.toContain('private-canary');
+      expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });
     },
   );
 

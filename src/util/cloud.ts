@@ -689,7 +689,7 @@ function permissionCheckId(id: string): string {
   }
   // An endpoint can carry credentials in any path segment or query parameter.
   // Only the transport is needed for a local target, even inside a display name.
-  const transport = /\b(https?|wss?|webhook):/i.exec(id);
+  const transport = /\b(https?|wss?|webhook|exec|file):/i.exec(id);
   return transport ? transport[1].toLowerCase() : sanitizeProviderIdForLog(id);
 }
 
