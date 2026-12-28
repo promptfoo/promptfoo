@@ -2,18 +2,19 @@ import { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
 import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AwsBedrockCompletionProvider } from '../../../src/providers/bedrock';
+import * as identity from '../../../src/providers/bedrock/cacheIdentity';
 import { AwsBedrockConverseProvider } from '../../../src/providers/bedrock/converse';
 import { mockProcessEnv } from '../../util/utils';
 import type { HttpRequest } from '@smithy/types';
 
 const fixtures = vi.hoisted(() => ({ cache: new Map<string, string>() }));
-vi.mock('../../../src/cache', () => ({
-  isCacheEnabled: () => true,
-  getCache: async () => ({
+vi.mock('../../../src/cache', () => {
+  const store = {
     get: async (key: string) => fixtures.cache.get(key),
     set: async (key: string, value: string) => fixtures.cache.set(key, value),
-  }),
-}));
+  };
+  return { isCacheEnabled: () => true, getCache: () => store };
+});
 const credentials = { accessKeyId: 'configured-access', secretAccessKey: 'configured-secret' };
 let restore: () => void;
 let authorizations: string[];
@@ -77,7 +78,10 @@ function createProvider(kind: string, configuredBearer: boolean) {
 
 // Released clients applied a bearer header after SDK signing, and used no added namespace.
 function useReleasedClient(provider: ReturnType<typeof createProvider>) {
-  Object.defineProperty(provider, 'responseCacheNamespace', { get: () => undefined });
+  vi.spyOn(identity, 'prepareClientForCache').mockImplementationOnce(async (client, cache) => ({
+    client,
+    cache,
+  }));
   const handler = new NodeHttpHandler();
   const options = {
     region: 'us-east-1',

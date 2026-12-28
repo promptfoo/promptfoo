@@ -34,7 +34,17 @@ import type { TransformContext, TransformFunction } from '../types/transform';
  * @param ms Milliseconds to sleep
  * @returns Promise that resolves after the specified delay
  */
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+async function sleep(ms: number, signal?: AbortSignal) {
+  if (!signal) {
+    return new Promise<void>((resolve) => setTimeout(resolve, ms));
+  }
+  try {
+    await delayWithSignal(ms, undefined, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
+  }
+}
 
 function stringifyTransformResult(result: unknown): string | undefined {
   if (result === undefined || result === null) {
@@ -708,8 +718,10 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _options?: CallApiOptionsParams,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     // Import cache functions dynamically to avoid circular dependencies
     const { isCacheEnabled, getCache } = await import('../cache');
 
@@ -761,6 +773,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
 
       // Try to get from cache
       const cachedResult = await cache.get<string>(getCacheKey());
+      signal?.throwIfAborted();
       if (cachedResult) {
         logger.debug(`Using cached SageMaker response for ${request.endpoint}`);
 
@@ -792,7 +805,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       logger.debug(
         `Applying delay of ${delayMs}ms before calling SageMaker endpoint ${request.endpoint}`,
       );
-      await sleep(delayMs);
+      await sleep(delayMs, signal);
     }
 
     // Not in cache or cache disabled, make the actual API call
@@ -814,9 +827,10 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       });
 
       const startTime = Date.now();
-      const response = await runtime.send(command);
-      const endTime = Date.now();
-      const _latency = endTime - startTime;
+      signal?.throwIfAborted();
+      const response = await runtime.send(command, { abortSignal: signal });
+      signal?.throwIfAborted();
+      const latencyMs = Date.now() - startTime;
 
       if (!response.Body) {
         logger.error('No response body returned from SageMaker endpoint');
@@ -860,13 +874,14 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
           numRequests: 1,
         },
         metadata: {
-          latencyMs: _latency,
+          latencyMs,
           modelType: request.modelType,
           transformed: isTransformed,
           originalPrompt: isTransformed ? prompt : undefined,
         },
       };
 
+      signal?.throwIfAborted();
       // Save result to cache if successful and caching enabled
       if (
         isCacheEnabled() &&
@@ -890,6 +905,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
 
       return result;
     } catch (error: any) {
+      signal?.throwIfAborted();
       logger.error(`SageMaker API error: ${error}`);
       return {
         error: `SageMaker API error: ${error.message || String(error)}`,
@@ -937,6 +953,7 @@ export class SageMakerEmbeddingProvider
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
     const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     // Import cache functions dynamically to avoid circular dependencies
     const { isCacheEnabled, getCache } = await import('../cache');
 
@@ -963,13 +980,18 @@ export class SageMakerEmbeddingProvider
     }
 
     // Check if we should use cache - use the transformed text for cache key
-    const bustCache = context?.debug === true; // If debug mode is on, bust the cache
-    if (isCacheEnabled() && !bustCache && this.canShareResponse()) {
-      const cacheKey = this.getCacheKey(transformedText);
-      const cache = await getCache();
-
+    const region = this.getRegion();
+    const metadata = { transformed: isTransformed, originalText: isTransformed ? text : undefined };
+    const bustCache = context?.bustCache ?? context?.debug === true;
+    const cacheKey =
+      isCacheEnabled() && !bustCache && this.canShareResponse()
+        ? this.getCacheKey(transformedText)
+        : undefined;
+    const cache = cacheKey ? await getCache() : undefined;
+    if (cache && cacheKey) {
       // Try to get from cache
       const cachedResult = await cache.get<string>(cacheKey);
+      signal?.throwIfAborted();
       if (cachedResult) {
         logger.debug(`Using cached SageMaker embedding response for ${this.getEndpointName()}`);
 
@@ -982,7 +1004,7 @@ export class SageMakerEmbeddingProvider
             parsedResult.tokenUsage.cached = parsedResult.tokenUsage.prompt || 0;
           }
 
-          return { ...parsedResult, cached: true };
+          return { ...parsedResult, cached: true, metadata };
         } catch (_) {
           logger.warn(`Failed to parse cached SageMaker embedding response: ${_}`);
           // Continue with API call if parsing fails
@@ -995,16 +1017,11 @@ export class SageMakerEmbeddingProvider
       logger.debug(
         `Applying delay of ${delayMs}ms before calling SageMaker embedding endpoint ${this.getEndpointName()}`,
       );
-      await (signal
-        ? delayWithSignal(delayMs, undefined, { signal }).catch((error) => {
-            signal.throwIfAborted();
-            throw error;
-          })
-        : sleep(delayMs));
+      await sleep(delayMs, signal);
     }
 
     // Not in cache or cache disabled, make the actual API call
-    const runtime = await this.getSageMakerRuntimeInstance();
+    const runtime = await this.getSageMakerRuntimeInstance(region);
 
     let payload;
     const modelType = this.config.modelType || 'custom';
@@ -1049,12 +1066,9 @@ export class SageMakerEmbeddingProvider
         Body: payload,
       });
 
-      const startTime = Date.now();
-      const response = signal
-        ? await runtime.send(command, { abortSignal: signal })
-        : await runtime.send(command);
-      const endTime = Date.now();
-      const _latency = endTime - startTime;
+      signal?.throwIfAborted();
+      const response = await runtime.send(command, { abortSignal: signal });
+      signal?.throwIfAborted();
 
       if (!response.Body) {
         logger.error('No response body returned from SageMaker embedding endpoint');
@@ -1076,11 +1090,11 @@ export class SageMakerEmbeddingProvider
       }
 
       // Try various common embedding response formats first
-      const embedding =
+      let embedding =
         responseJson.embedding ||
         responseJson.embeddings ||
         responseJson.data?.[0]?.embedding ||
-        (Array.isArray(responseJson) ? responseJson[0] : responseJson);
+        (Array.isArray(responseJson?.[0]) ? responseJson[0] : responseJson);
 
       // If response format specifies a path, extract it using JavaScript expression evaluation
       if (this.config.responseFormat?.path) {
@@ -1092,29 +1106,7 @@ export class SageMakerEmbeddingProvider
 
           // Validate that the extracted data is an array of numbers (embedding)
           if (Array.isArray(extracted) && extracted.every((val) => typeof val === 'number')) {
-            const result = {
-              embedding: extracted,
-              tokenUsage: {
-                prompt: Math.ceil(text.length / 4), // Approximate token count
-                cached: 0,
-                numRequests: 1,
-              },
-              metadata: {
-                transformed: isTransformed,
-                originalText: isTransformed ? text : undefined,
-              },
-            };
-
-            // Cache the result if caching is enabled
-            await this.cacheEmbeddingResult(
-              result,
-              transformedText,
-              context,
-              isTransformed,
-              isTransformed ? text : undefined,
-            );
-
-            return result;
+            embedding = extracted;
           } else {
             logger.warn(
               'Extracted data is not a valid embedding array, trying other extraction methods',
@@ -1131,7 +1123,8 @@ export class SageMakerEmbeddingProvider
         }
       }
 
-      if (!embedding || !Array.isArray(embedding)) {
+      signal?.throwIfAborted();
+      if (!Array.isArray(embedding) || !embedding.length || !embedding.every(Number.isFinite)) {
         return {
           error: `Invalid embedding response format. Could not find embedding array in: ${JSON.stringify(responseJson).substring(0, 100)}...`,
         };
@@ -1144,76 +1137,22 @@ export class SageMakerEmbeddingProvider
           cached: 0,
           numRequests: 1,
         },
-        metadata: {
-          transformed: isTransformed,
-          originalText: isTransformed ? text : undefined,
-        },
       };
-
-      // Cache the result if caching is enabled
-      await this.cacheEmbeddingResult(
-        result,
-        transformedText,
-        context,
-        isTransformed,
-        isTransformed ? text : undefined,
-      );
-
-      return result;
+      // Distinct inputs can transform to the same text. Never cache the original input.
+      if (cache && cacheKey && isCacheEnabled() && this.canShareResponse()) {
+        try {
+          await cache.set(cacheKey, JSON.stringify(result));
+        } catch (error) {
+          logger.warn(`Failed to store SageMaker embedding response in cache: ${error}`);
+        }
+      }
+      return { ...result, metadata };
     } catch (error: any) {
       signal?.throwIfAborted();
       logger.error(`SageMaker embedding API error: ${error}`);
       return {
         error: `SageMaker embedding API error: ${error.message || String(error)}`,
       };
-    }
-  }
-
-  /**
-   * Helper method to cache embedding results
-   */
-  private async cacheEmbeddingResult(
-    result: ProviderEmbeddingResponse,
-    text: string, // This is the transformed text
-    context?: CallApiContextParams,
-    isTransformed: boolean = false,
-    originalText?: string,
-  ): Promise<void> {
-    const { isCacheEnabled, getCache } = await import('../cache');
-    const bustCache = context?.debug === true;
-
-    // Save result to cache if successful and caching enabled
-    if (
-      isCacheEnabled() &&
-      !bustCache &&
-      this.canShareResponse() &&
-      result.embedding &&
-      !result.error
-    ) {
-      const cacheKey = this.getCacheKey(text);
-      const cache = await getCache();
-
-      // Add metadata about transformation
-      if (isTransformed && originalText && !result.metadata) {
-        result.metadata = {
-          transformed: true,
-          originalText,
-        };
-      } else if (isTransformed && originalText && result.metadata) {
-        result.metadata.transformed = true;
-        result.metadata.originalText = originalText;
-      }
-
-      const resultToCache = JSON.stringify(result);
-
-      try {
-        await cache.set(cacheKey, resultToCache);
-        logger.debug(
-          `Stored SageMaker embedding response in cache with key: ${cacheKey.substring(0, 100)}...`,
-        );
-      } catch (_) {
-        logger.warn(`Failed to store SageMaker embedding response in cache: ${_}`);
-      }
     }
   }
 }

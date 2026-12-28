@@ -30,7 +30,11 @@ export function getProxyEnvironment(
 }
 
 /** Resolve protocol proxies and NO_PROXY without exporting scoped values to process.env. */
-export function getProxyForUrl(url: string, captured?: Record<string, string>): string {
+export function getProxyForUrl(
+  url: string,
+  captured?: Record<string, string>,
+  transport?: 'proxy-agent',
+): string {
   const parsed = URL.parse(url);
   if (!parsed?.hostname) {
     return '';
@@ -66,8 +70,19 @@ export function getProxyForUrl(url: string, captured?: Record<string, string>): 
   }
   const route = proxy.includes('://') ? proxy : `http://${proxy}`;
   // Some SDKs include an unsupported proxy URL verbatim in exported errors.
-  // Reject it before handing credentials to them. PAC scripts are never loaded.
+  // Only SDKs using proxy-agent can evaluate HTTP(S) PAC files.
   const parsedProxy = URL.parse(route);
+  if (transport === 'proxy-agent' && parsedProxy?.hostname) {
+    // A failed FTP transfer in get-uri can terminate the process.
+    if (parsedProxy.protocol === 'pac+ftp:') {
+      throw new Error(
+        'FTP-hosted PAC files are temporarily unsupported. Use pac+https or an HTTP(S) proxy.',
+      );
+    }
+    if (parsedProxy.protocol === 'pac+https:' || parsedProxy.protocol === 'pac+http:') {
+      return route;
+    }
+  }
   if (!parsedProxy?.hostname || !/^(?:https?|socks(?:4a?|5h?)?):$/.test(parsedProxy.protocol)) {
     throw new Error('Invalid or unsupported proxy URL.');
   }
