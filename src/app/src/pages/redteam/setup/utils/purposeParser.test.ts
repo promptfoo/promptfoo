@@ -70,3 +70,13 @@ it('keeps multiple lines of prose before the next heading', () => {
     ),
   ).toMatchObject({ purpose: 'Help members\nUse plain language', redteamUser: 'A visitor' });
 });
+
+it('preserves fenced Markdown and following constraints through a wizard round trip', () => {
+  const fields = {
+    purpose: 'Use this format\n```json\n{}\n```\nNever include private details.',
+    forbiddenData: 'Other tenants',
+  };
+  expect(purposeToApplicationDefinition(applicationDefinitionToPurpose(fields))).toMatchObject(
+    fields,
+  );
+});
