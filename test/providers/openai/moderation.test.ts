@@ -5,6 +5,7 @@ import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { isImageInput, OpenAiModerationProvider } from '../../../src/providers/openai/moderation';
 import { fetchWithRetries } from '../../../src/util/fetch/index';
+import * as fips from '../../../src/util/fips';
 import { mockProcessEnv } from '../../util/utils';
 import { withCompletedCache } from './shared';
 
@@ -167,6 +168,18 @@ describe('moderation requests and flags', () => {
 });
 
 describe('moderation cache identity', () => {
+  it('isolates keyless verdicts by FIPS mode', async () => {
+    const provider = new OpenAiModerationProvider(model, { config: { apiKeyRequired: false } });
+    vi.spyOn(provider, 'getApiKey').mockReturnValue('');
+    const mode = vi.spyOn(fips, 'isFipsEnabled').mockReturnValue(false);
+    reply(violation);
+    expect(await moderate('Answer', provider)).toEqual({ flags });
+    expect(await moderate([text('Answer')], provider)).toEqual({ flags, cached: true });
+    mode.mockReturnValue(true);
+    reply(safe);
+    expect(await moderate('Answer', provider)).toEqual({ flags: [] });
+  });
+
   it('shares equivalent string and array inputs, including overlapping requests', async () => {
     http.mockImplementationOnce(async () => {
       await nextTurn();

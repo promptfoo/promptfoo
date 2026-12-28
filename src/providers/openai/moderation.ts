@@ -2,6 +2,7 @@ import { createHmac } from 'crypto';
 
 import { fetchWithCache, getCache, getScopedCacheKey, isCacheEnabled } from '../../cache';
 import logger from '../../logger';
+import { fingerprintCacheIdentity } from '../cacheFingerprint';
 import { getRequestTimeoutMs } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { appendOpenAiApiPath, assertOpenAiApiModel, RETIRED_OPENAI_MODEL_IDS } from './util';
@@ -84,10 +85,6 @@ type OpenAIModerationFetchResult = {
 function hashModerationCacheValue(value: unknown): string {
   const serialized = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value));
   return createHmac('sha256', OPENAI_MODERATION_CACHE_HASH_KEY).update(serialized).digest('hex');
-}
-
-function getOpenAIModerationAuthCacheNamespace(apiKey: string): string {
-  return createHmac('sha256', apiKey).update(OPENAI_MODERATION_CACHE_HASH_KEY).digest('hex');
 }
 
 function fetchOpenAIModerationWithDedupe(
@@ -191,7 +188,11 @@ function getModerationCacheKey(
         : undefined,
   };
 
-  return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${identity.apiKey ? getOpenAIModerationAuthCacheNamespace(identity.apiKey) : 'no-api-key'}:${hashModerationCacheValue(content)}`;
+  const namespace = fingerprintCacheIdentity(
+    identity.apiKey || undefined,
+    OPENAI_MODERATION_CACHE_HASH_KEY,
+  );
+  return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${namespace}:${hashModerationCacheValue(content)}`;
 }
 
 export function supportsImageInput(modelName: string): boolean {
