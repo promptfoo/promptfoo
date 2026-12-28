@@ -440,6 +440,8 @@ describe('foreground Responses streams', () => {
         expect(onResponseHeaders).toHaveBeenCalledOnce();
       } else {
         expect(result.output).toBe('Partial answer');
+        expect(result.latencyMs).toBeLessThan(2000);
+        expect(result.latencyMs).toBeGreaterThanOrEqual(1000);
         expect(http).toHaveBeenCalledTimes(2);
         expect(onResponseHeaders).toHaveBeenCalledTimes(2);
         expect(headerReceiptTimes.get(onResponseHeaders.mock.calls[1][0])).toBeLessThan(

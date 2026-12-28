@@ -290,12 +290,12 @@ export async function readResponsesStream(
     outputText = '';
     const status =
       latestResponse?.status ?? (snapshotType === 'response.completed' ? 'completed' : undefined);
-    const isLengthLimited =
+    const confirmedIncomplete =
       status === 'incomplete' &&
-      latestResponse.incomplete_details?.reason === 'max_output_tokens' &&
+      ['max_output_tokens', 'content_filter'].includes(latestResponse.incomplete_details?.reason) &&
       hasTerminalResponse;
     const confirmed =
-      isLengthLimited ||
+      confirmedIncomplete ||
       ((status === 'completed' || (status === 'failed' && latestResponse.error)) &&
         (!snapshotType || snapshotType === `response.${status}`));
     if (!confirmed) {

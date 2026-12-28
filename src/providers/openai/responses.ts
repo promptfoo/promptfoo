@@ -1767,6 +1767,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         const [observeResponse, observeBackoff] = observers;
         let observerFailure: { error: unknown } | undefined;
         try {
+          const fetchStart = Date.now();
           const response = await fetchWithRetries(
             url,
             { ...request, signal, omitResponseBodyFromLogs: true },
@@ -1783,6 +1784,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 }
               }),
           );
+          latencyMs = Date.now() - fetchStart;
           const result = await readStream(response, signal);
           data = result.data;
           if (response.ok) {

@@ -158,13 +158,14 @@ describe('Responses stream transport', () => {
     },
   );
 
-  it.each(['completed', 'incomplete'])(
+  it.each(['completed', 'max_output_tokens', 'content_filter'])(
     'keeps the confirmed %s output after a malformed trailing frame',
-    async (status) => {
+    async (reason) => {
+      const status = reason === 'completed' ? reason : 'incomplete';
       const terminal = {
         ...completed,
         status,
-        ...(status === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+        ...(status === 'incomplete' ? { incomplete_details: { reason } } : {}),
       };
       const response = new Response(
         [
