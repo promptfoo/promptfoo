@@ -1198,7 +1198,10 @@ function recordedCopyProvenance(
             // filtered out. When a source slot itself is gone,
             // the surviving positions go to the earliest
             // originating copies and the rest stay genuine.
-            const maxOrigin = Math.max(...group.map((record) => record.originChildIndex ?? 0));
+            let maxOrigin = 0;
+            for (const record of group) {
+              maxOrigin = Math.max(maxOrigin, record.originChildIndex ?? 0);
+            }
             for (let rank = 0; rank < group.length; rank++) {
               const record = group[rank];
               const position =
@@ -2842,6 +2845,7 @@ function recordableSubtrees(
   resolveIdentity: ResolveIdentity,
   nestedMapAddressed: Set<GradingResult>,
   nestedMapStaleAddressed: Set<GradingResult>,
+  nestedMapRecordedIndexes: Map<GradingResult, number[]> = new Map(),
   savedCopyOriginals: Map<GradingResult, GradingResult>,
   changedListOwners: Set<GradingResult> = new Set(),
   receivedOwners: Set<GradingResult> = new Set(),
@@ -3012,17 +3016,25 @@ function recordableSubtrees(
     // a scorer relocated it under a wrapper no record reaches, or
     // a saved copy in it lost the supporting occurrence elsewhere
     // in the tree that its recorded role depends on.
+    // A list an ancestor record addresses with no copy indexes
+    // holds genuine per occurrence roles. Recomputing it from
+    // identity rewrites a genuine additional copy to skipped
+    // when its owner is repeated through serialization, so the
+    // recorded empty role stands.
+    const recordedGenuineList = nestedMapRecordedIndexes.get(node)?.length === 0;
     const authoritativeSavedList =
-      savedCopy &&
-      !freshCopy &&
-      receivedOwners.has(resolveIdentity(node)) &&
-      !changedListOwners.has(resolveIdentity(node)) &&
-      !nestedMapStaleAddressed.has(node) &&
-      savedCopiesSupported(node, components) &&
-      ((Array.isArray(node.metadata?.componentResultsCopyEntries) &&
-        node.metadata.componentResultsCopyEntries.length > 0) ||
-        nestedMapAddressed.has(node));
-    const recognizedCopy = freshCopy || (savedCopy && !authoritativeSavedList);
+      recordedGenuineList ||
+      (savedCopy &&
+        !freshCopy &&
+        receivedOwners.has(resolveIdentity(node)) &&
+        !changedListOwners.has(resolveIdentity(node)) &&
+        !nestedMapStaleAddressed.has(node) &&
+        savedCopiesSupported(node, components) &&
+        ((Array.isArray(node.metadata?.componentResultsCopyEntries) &&
+          node.metadata.componentResultsCopyEntries.length > 0) ||
+          nestedMapAddressed.has(node)));
+    const recognizedCopy =
+      (freshCopy && !recordedGenuineList) || (savedCopy && !authoritativeSavedList);
     // A list that already carries recorded copy roles needs them
     // refreshed when its structure changed, even if the change
     // removed its last recognized copy and it carries no assert-set
@@ -3040,10 +3052,11 @@ function recordableSubtrees(
     // otherwise rebase from the ancestor.
     const isRecordable =
       recognizedCopy ||
-      nestedMapStaleAddressed.has(node) ||
-      ((node.metadata?.assertionSet != null ||
-        (Array.isArray(savedCopyIndexes) && savedCopyIndexes.length > 0) ||
-        nestedMapAddressed.has(node)) &&
+      (nestedMapStaleAddressed.has(node) && !recordedGenuineList) ||
+      (!recordedGenuineList &&
+        (node.metadata?.assertionSet != null ||
+          (Array.isArray(savedCopyIndexes) && savedCopyIndexes.length > 0) ||
+          nestedMapAddressed.has(node)) &&
         subtreeChanged.has(resolveIdentity(node)));
     let indexes = components.map((_component, index) => index);
     if (isRecordable) {
@@ -3109,6 +3122,7 @@ function nestedCopyEntryIndexes(
   // supplied flattened list and the aggregate recorded only the
   // nested map for the wrapper.
   const nestedMapAddressed = new Set<GradingResult>();
+  const nestedMapRecordedIndexes = new Map<GradingResult, number[]>();
   // Addressed entries whose saved path may no longer point at the
   // entry it was recorded for, because a list on that path
   // changed: reordering the aggregate's list moves another entry
@@ -3129,7 +3143,7 @@ function nestedCopyEntryIndexes(
     addressedSeen.add(node);
     const savedNested = node.metadata?.componentResultsNestedCopyEntries;
     if (savedNested && typeof savedNested === 'object' && !Array.isArray(savedNested)) {
-      for (const savedPath of Object.keys(savedNested)) {
+      for (const [savedPath, savedIndexes] of Object.entries(savedNested)) {
         let target: GradingResult | undefined = node;
         let pathChanged = changedListOwners.has(resolveIdentity(node));
         for (const segment of savedPath.split('.')) {
@@ -3150,6 +3164,10 @@ function nestedCopyEntryIndexes(
         }
         if (target && typeof target === 'object') {
           nestedMapAddressed.add(target);
+          const indexes = savedCopyIndexes(savedIndexes);
+          if (indexes) {
+            nestedMapRecordedIndexes.set(target, indexes);
+          }
           if (pathChanged) {
             nestedMapStaleAddressed.add(target);
           }
@@ -3171,6 +3189,7 @@ function nestedCopyEntryIndexes(
     resolveIdentity,
     nestedMapAddressed,
     nestedMapStaleAddressed,
+    nestedMapRecordedIndexes,
     savedCopyOriginals,
     changedListOwners,
     receivedOwners,
@@ -4287,9 +4306,23 @@ function stampComponentProvenance(
               // list signature non unique, so each occurrence
               // preserves its internal copy roles as a whole list
               // repeat. A lone clone stays unmarked above.
+              // An owner whose recorded nested roles include a
+              // genuine additional occurrence keeps those roles
+              // unmarked: blanket repeat marking recomputes them
+              // from identity and rewrites the genuine role to
+              // skipped.
+              const recordedNested = node.metadata?.componentResultsNestedCopyEntries;
+              const hasGenuineNestedRole =
+                recordedNested !== null &&
+                typeof recordedNested === 'object' &&
+                !Array.isArray(recordedNested) &&
+                Object.values(recordedNested).some(
+                  (indexes) => Array.isArray(indexes) && indexes.length === 0,
+                );
               if (
                 node.componentResults.length >= 2 &&
-                (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2
+                (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2 &&
+                !hasGenuineNestedRole
               ) {
                 wholeListRepeatLists.set(node.componentResults, [...node.componentResults]);
                 for (const entry of node.componentResults) {
@@ -4743,9 +4776,15 @@ export class AssertionsResult {
     >();
     const flattenedComponentResults = this.componentResults.flatMap((result) => {
       if (result.componentResults) {
+        // Rank among matching source slots, so a copy retained
+        // after its sibling copies were filtered still names its
+        // own original occurrence in the returned parent.
+        const matchingRanks = new Map<GradingResult, number>();
         return [
           result,
-          ...result.componentResults.map((subResult, childIndex) => {
+          ...result.componentResults.map((subResult) => {
+            const childIndex = matchingRanks.get(subResult) ?? 0;
+            matchingRanks.set(subResult, childIndex + 1);
             const copy = {
               ...subResult,
               assertion: subResult.assertion || result.assertion,
