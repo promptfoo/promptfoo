@@ -71,6 +71,18 @@ describe('Databricks chat endpoints', () => {
     expect(await sent.json()).toMatchObject({ model });
   });
 
+  it.each([null, '', ' system.ai.gpt-6-3-astra'])(
+    'rejects invalid service %s before routing',
+    async (model) => {
+      await expect(
+        loadApiProvider('databricks:private', {
+          options: { env: providerEnv, config: { passthrough: { model } } },
+        }),
+      ).rejects.toThrow('nonempty model name');
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
   it('applies GPT request rules without changing the service name', async () => {
     const model = 'system.ai.gpt-6-3-astra';
     const provider = await loadApiProvider('databricks:' + model, {

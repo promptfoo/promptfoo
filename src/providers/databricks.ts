@@ -84,8 +84,11 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
     }
 
     const { passthrough, usageContext } = config ?? {};
-    const model = (passthrough as { model?: unknown })?.model ?? modelName;
-    const unity = typeof model === 'string' && model.startsWith('system.ai.');
+    const model = passthrough && 'model' in passthrough ? passthrough.model : modelName;
+    if (typeof model !== 'string' || !model || model !== model.trim()) {
+      throw new Error('Databricks requires a nonempty model name without surrounding whitespace.');
+    }
+    const unity = model.startsWith('system.ai.');
     const route = unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints';
 
     super(modelName, {
