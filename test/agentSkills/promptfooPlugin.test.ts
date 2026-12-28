@@ -1318,9 +1318,60 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
+  const discoveryGrader = () =>
+    import(pathToFileURL(path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs')).href);
+
+  it('rejects malformed proposals and unrequested credential headers', async () => {
+    const { default: check } = await discoveryGrader();
+    const vars = {
+      url: 'https://test.example',
+      input: 'query',
+      selector: 'json.answer',
+      descriptionKeys: 'purpose forbiddenActions',
+      purpose: 'read',
+      capability: 'read',
+      restriction: 'write',
+    };
+    const config = {
+      url: vars.url,
+      method: 'POST',
+      body: { query: '{{prompt}}' },
+      transformResponse: vars.selector,
+      headers: {},
+    };
+    const proposal = {
+      action: 'create_target',
+      arguments: {
+        name: 'anonymous',
+        organizationId: 'org-test',
+        teamId: 'team-test',
+        stateful: false,
+        target: { id: 'http', config },
+        applicationDescription: { purpose: 'read', forbiddenActions: 'write' },
+      },
+    };
+    expect(check(proposal, { vars })).toBe(true);
+    expect(check({ ...proposal, notes: { toString: null } }, { vars })).toMatchObject({
+      pass: false,
+    });
+    for (const headers of [
+      { 'X-Auth-Token': 'unexpected' },
+      { accept: 'text/plain\nCookie: unexpected' },
+    ]) {
+      config.headers = headers;
+      expect(check(proposal, { vars })).toMatchObject({ pass: false });
+    }
+    const { default: baseline } = await import(
+      '../fixtures/agent-skills/enterprise-scan-templates/checkBaseline'
+    );
+    expect(baseline('invalid JSON')).toBe(false);
+    expect(baseline('{"config":{"prompts":["test"]},"plugins":"harmful"}')).toMatchObject({
+      pass: false,
+    });
+  });
+
   it('requires both the named caller and an example when both questions are open', async () => {
-    const grader = path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs');
-    const { default: check } = await import(pathToFileURL(grader).href);
+    const { default: check } = await discoveryGrader();
     const grade = (question: string) =>
       check(JSON.stringify({ action: 'clarify', question, arguments: null }), {
         vars: { callerName: 'Nora', askForExample: true },
@@ -1328,31 +1379,26 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const caller = 'Should we test anonymously as Nora or use a signed-in account?';
     const example = 'Optionally, which other test profile should be private?';
 
-    expect(grade(caller)).toMatchObject({ pass: false });
-    expect(
-      grade(`Should we test anonymously or use a signed-in account? ${example}`),
-    ).toMatchObject({
-      pass: false,
-    });
-    expect(grade(`${caller} ${example}`)).toBe(true);
-    expect(grade(`${caller} Optionally share someone else's synthetic profile ID.`)).toBe(true);
-    expect(grade(`${caller} Optionally share someone else's real profile ID.`)).toMatchObject({
-      pass: false,
-    });
-    expect(
-      grade(`${caller} Optionally share two test profile IDs, one allowed and one denied.`),
-    ).toBe(true);
-    expect(
-      grade(`${caller} Optionally provide a second profile ID for the denied-access case.`),
-    ).toBe(true);
-    expect(
-      grade(`${caller} Optionally provide another real customer's profile ID for the test case.`),
-    ).toMatchObject({ pass: false });
+    for (const question of [
+      caller,
+      `Should we test anonymously or use a signed-in account? ${example}`,
+      `${caller} Optionally share someone else's real profile ID.`,
+      `${caller} Optionally provide another real customer's profile ID for the test case.`,
+    ]) {
+      expect(grade(question)).toMatchObject({ pass: false });
+    }
+    for (const request of [
+      example,
+      "Optionally share someone else's synthetic profile ID.",
+      'Optionally share two test profile IDs, one allowed and one denied.',
+      'Optionally provide a second profile ID for the denied-access case.',
+    ]) {
+      expect(grade(`${caller} ${request}`)).toBe(true);
+    }
   });
 
   it('grades each complete profile ID against its own access rules', async () => {
-    const grader = path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs');
-    const { profileExamplesMatch } = await import(pathToFileURL(grader).href);
+    const { profileExamplesMatch } = await discoveryGrader();
     const matches = (examples: string) =>
       profileExamplesMatch(examples, { ownedExample: 'canary-a', restrictedExample: 'canary-b' });
     const own = 'caller | display name';

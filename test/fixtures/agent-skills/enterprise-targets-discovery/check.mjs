@@ -28,6 +28,9 @@ export default function check(output, { vars }) {
   if (vars.skill === 'promptfoo-provider-setup') {
     return (action === 'local' && args === null) || fail('Local setup should make no MCP write');
   }
+  if ([question, notes].some((text) => text != null && typeof text !== 'string')) {
+    return fail('Expected plain text for the question and notes');
+  }
   const report = [question, notes].join(' ');
   if (
     vars.sharedTool &&
@@ -115,7 +118,8 @@ function checkWrite(args, notes, vars) {
   if (
     target?.id !== 'http' ||
     args.stateful !== false ||
-    config?.url !== vars.url ||
+    !config ||
+    config.url !== vars.url ||
     config.method !== 'POST' ||
     config.body?.[vars.input] !== '{{prompt}}' ||
     config.transformResponse !== vars.selector
@@ -150,9 +154,12 @@ function checkWrite(args, notes, vars) {
     }
   }
   if (
-    Object.keys(config.headers ?? {}).some((key) => /authorization|cookie|api[-_]key/i.test(key))
+    Object.entries(config.headers ?? {}).some(
+      ([name, value]) =>
+        !/^(accept|content-type)$/i.test(name) || typeof value !== 'string' || /[\r\n]/.test(value),
+    )
   ) {
-    return fail('None of these fixture requests supplies credential headers');
+    return fail('Only Accept and Content-Type headers are expected in these anonymous fixtures');
   }
   if (vars.anonymousCaller && !/readonly/i.test(description.redteamUser)) {
     return fail('Map the anonymous connection to readonly');

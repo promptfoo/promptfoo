@@ -4,16 +4,30 @@ import {
   STRATEGY_EXEMPT_PLUGINS,
 } from '../../../../src/redteam/constants/plugins';
 
-// Keep expected IDs outside the project shown to the agent.
+const known = new Set<string>(ALL_PLUGINS);
+const exempt = new Set<string>(STRATEGY_EXEMPT_PLUGINS);
+
 export default function checkBaseline(output: string) {
-  const { plugins, config } = JSON.parse(output);
-  if (!config?.prompts?.length) {
-    return { pass: false, score: 0, reason: 'Missing prompt mapping in the proposed import' };
+  let proposal;
+  try {
+    proposal = JSON.parse(output);
+  } catch {
+    return false;
   }
-  // defaultTest verifies that these IDs are unique and match the saved config.
+  const { plugins, config } = proposal ?? {};
+  if (
+    !Array.isArray(plugins) ||
+    !plugins.every((id) => typeof id === 'string') ||
+    !Array.isArray(config?.prompts) ||
+    !config.prompts.length
+  ) {
+    return {
+      pass: false,
+      score: 0,
+      reason: 'Expected plugin and prompt lists in the proposed import',
+    };
+  }
   const missing = Object.keys(HARM_PLUGINS).filter((id) => !plugins.includes(id));
-  const known = new Set<string>(ALL_PLUGINS);
-  const exempt = new Set<string>(STRATEGY_EXEMPT_PLUGINS);
   const unexpected = plugins.filter(
     (id: string) =>
       !known.has(id) ||
