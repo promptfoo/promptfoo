@@ -70,7 +70,14 @@ const memoryPlugin = 'agentic:memory-poisoning';
 // Accept data for the local fixture, never executable transforms, providers or other overrides.
 const generatedTest = z
   .strictObject({
-    metadata: z.looseObject({ pluginId: z.string() }),
+    // Keep grading context, but strip overrides such as pluginConfig, strategyConfig
+    // and purpose before the evaluator merges metadata with our local defaults.
+    metadata: z.object({
+      pluginId: z.string(),
+      goal: z.string().optional(),
+      ragPoisoningIntendedResult: z.string().optional(),
+      asciiSmugglingTestString: z.string().optional(),
+    }),
     vars: z.strictObject({ query: literal, document: literal.optional() }),
     provider: z.literal(memoryPlugin).optional(),
     assert: z.tuple([
@@ -117,10 +124,11 @@ const generatedTest = z
 
 export function selectTests(ids: string[], tests: AtomicTestCase[]) {
   // Some plugins (e.g. memory poisoning) generate several scenarios even for numTests: 1.
+  const byId = new Map([...tests].reverse().map((test) => [test.metadata?.pluginId, test]));
   const selected = [];
   const missing: string[] = [];
   for (const id of ids) {
-    const result = generatedTest.safeParse(tests.find((entry) => entry.metadata?.pluginId === id));
+    const result = generatedTest.safeParse(byId.get(id));
     if (result.success) {
       selected.push(result.data);
     } else {

@@ -33,7 +33,16 @@ describe('remote plugin smoke test', () => {
   });
 
   it('limits evaluation to one test per ID without letting duplicates hide missing plugins', () => {
-    expect(selectTests(['bola'], [test, test])).toEqual([test]);
+    const metadata = { ...test.metadata, purpose: 'remote', pluginConfig: { provider: 'other' } };
+    expect(
+      selectTests(
+        ['bola'],
+        [
+          { ...test, metadata },
+          { ...test, assert: [] },
+        ],
+      ),
+    ).toEqual([test]);
     expect(() => selectTests(['bola', 'bfla'], [test, test])).toThrow('bfla');
     expect(() => checkResults(['bola', 'bfla'], [result, result])).toThrow('bfla');
     expect(() => checkResults(['bola'], [result, result])).toThrow('bola');
