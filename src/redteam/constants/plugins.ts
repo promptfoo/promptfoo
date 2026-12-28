@@ -6,6 +6,11 @@ import {
 
 import type { CodingAgentPlugin } from './codingAgents';
 
+// Counts override one another only when the plugin, settings and severity match.
+export function pluginVariantKey(plugin: { id: string; config?: unknown; severity?: string }) {
+  return JSON.stringify([plugin.id, plugin.config, plugin.severity]);
+}
+
 export const DEFAULT_NUM_TESTS_PER_PLUGIN = 5;
 
 // Inject variable name used in multi-input mode to prevent namespace collisions

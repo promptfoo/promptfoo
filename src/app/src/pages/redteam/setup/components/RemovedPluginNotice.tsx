@@ -2,6 +2,7 @@ import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/componen
 import { Button } from '@app/components/ui/button';
 import {
   DEFAULT_NUM_TESTS_PER_PLUGIN,
+  pluginVariantKey,
   UNAVAILABLE_PLUGIN_MESSAGES,
 } from '@promptfoo/redteam/constants';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
@@ -55,7 +56,7 @@ export default function RemovedPluginNotice({ id, onEmpty }: { id: string; onEmp
           const { subcategories: _, ...config } = replacement.config;
           replacement.config = config;
         }
-        const key = JSON.stringify([replacement.config ?? {}, replacement.severity]);
+        const key = pluginVariantKey({ ...replacement, config: replacement.config ?? {} });
         const existing = variants.get(key);
         if (existing) {
           existing.numTests = (existing.numTests ?? numTests) + (replacement.numTests ?? numTests);
