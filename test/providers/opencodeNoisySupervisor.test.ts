@@ -450,31 +450,27 @@ async function runCancelledSnapshot(query: FixtureChild, closes: boolean) {
   return JSON.parse(report.mock.calls[0][0]);
 }
 
-it('fails an unreaped supplemental diagnostic even after exact case success', async () => {
-  const query = child(ROOT_PID + 19);
-  const summary = await runCancelledSnapshot(query, false);
-  expect(summary).toMatchObject({
-    selectedPassed: true,
-    cleanupConfirmed: false,
-    windowsSnapshot: { status: 'timeout', utilityTerminal: false, utilityPid: query.pid },
-    remaining: [query.pid],
-  });
-});
-
-it('releases pipes without signalling an already exited diagnostic', async () => {
-  const query = child(ROOT_PID + 19);
-  query.exitCode = 0;
-  query.stderr.once('close', () => query.emit('close', 0, null));
-  const summary = await runCancelledSnapshot(query, true);
-  expect(query.kill).not.toHaveBeenCalled();
-  expect(summary).toMatchObject({
-    selectedPassed: true,
-    cleanupConfirmed: true,
-    windowsSnapshotConfirmed: false,
-    windowsSnapshot: { status: 'timeout', utilityTerminal: true },
-    remaining: [],
-  });
-});
+it.each(['running', 'exited', 'signalled'])(
+  'disposes a %s diagnostic without assuming process cleanup',
+  async (state) => {
+    const query = child(ROOT_PID + 19);
+    const ended = state !== 'running';
+    query.exitCode = state === 'exited' ? 0 : null;
+    query.signalCode = state === 'signalled' ? 'SIGTERM' : null;
+    if (ended) {
+      query.stderr.once('close', () => query.emit('close', query.exitCode, query.signalCode));
+    }
+    const summary = await runCancelledSnapshot(query, ended);
+    expect(query.kill).toHaveBeenCalledTimes(ended ? 0 : 1);
+    expect(summary).toMatchObject({
+      selectedPassed: true,
+      cleanupConfirmed: ended,
+      windowsSnapshotConfirmed: false,
+      windowsSnapshot: { status: 'timeout', utilityTerminal: ended, utilityPid: query.pid },
+      remaining: ended ? [] : [query.pid],
+    });
+  },
+);
 
 it.each([true, false])(
   'disposes cancelled pipes and requires child close (emitted: %s)',
