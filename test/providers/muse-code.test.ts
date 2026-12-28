@@ -1061,28 +1061,23 @@ describe('MuseCodeProvider', () => {
     expect(wrongWorkspace.error).toContain('Invalid Muse Code config');
     expect(spawn).toHaveBeenCalledTimes(1);
     onSpawn = () => {};
-    const first = instance.callApi(prompt, {
-      prompt: { raw: prompt, label: 'prompt', config: { session_id: sessionId } },
-      vars: {},
-    });
+    const resume = () =>
+      instance.callApi(prompt, {
+        prompt: { raw: prompt, label: 'prompt', config: { session_id: sessionId } },
+        vars: {},
+      });
+    const first = resume();
     await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
-    expect(
-      (
-        await instance.callApi('overlap', {
-          prompt: { raw: 'overlap', label: 'overlap', config: { session_id: sessionId } },
-          vars: {},
-        })
-      ).error,
-    ).toContain('already in use');
+    expect((await resume()).error).toContain('already in use');
     expect(spawn).toHaveBeenCalledTimes(2);
     const args = vi.mocked(spawn).mock.calls[1][1]!;
     expect(args).toEqual(expect.arrayContaining(['--session-id', sessionId]));
     expect(args).not.toContain('--no-session-log');
     children[1].stdout.write(fixture);
     children[1].close();
-    await first;
+    expect((await first).error).toBeUndefined();
     replay(fixture);
-    expect((await instance.callApi(prompt)).error).toBeUndefined();
+    expect((await resume()).error).toBeUndefined();
     expect(spawn).toHaveBeenCalledTimes(3);
   });
 
