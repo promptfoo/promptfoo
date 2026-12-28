@@ -30,7 +30,7 @@ it('reports evaluated and comparison rows to GitHub Actions', async () => {
       tests: [{ assert: [{ type: 'contains', value: 'output' }, { type: 'max-score' }] }],
     },
     new Eval({}),
-    {},
+    { eventSource: 'cli' },
   );
   expect(info).toHaveBeenCalledWith(expect.stringContaining('Starting 2 test cases'));
   expect(workflow).toHaveBeenCalledWith(

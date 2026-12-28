@@ -20,6 +20,7 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  * @param options.cache Set false to bypass cached provider responses for this call
  * @param options.maxConcurrency Maximum number of eval rows to run concurrently
  * @param options.progressCallback Receives progress counts, row context and aggregate metrics
+ * @param options.selectPrompt Approves each generated variant when generateSuggestions is enabled
  *
  * @returns Eval record. Call `toEvaluateSummary()` to read the completed results.
  *

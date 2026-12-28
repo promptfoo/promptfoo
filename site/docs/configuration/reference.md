@@ -187,7 +187,7 @@ For output files, `-o` takes precedence, followed by a nonempty top-level `outpu
 | **Prompt Modifications** |                    |                                                                                                                                                                                                     |
 | promptPrefix             | string             | Text to prepend to every prompt                                                                                                                                                                     |
 | promptSuffix             | string             | Text to append to every prompt                                                                                                                                                                      |
-| generateSuggestions      | boolean            | Generate new prompts and append them to the prompt list                                                                                                                                             |
+| generateSuggestions      | boolean            | Generate prompt variants and evaluate the approved ones                                                                                                                                             |
 | suggestionsCount         | integer            | Number of prompt variations to generate when `generateSuggestions` is enabled (default `1`, max `50`). May also be set under `evaluateOptions`; the CLI flag `--suggest-prompts <n>` is equivalent. |
 | **Test Execution**       |                    |                                                                                                                                                                                                     |
 | maxConcurrency           | number             | Maximum number of concurrent requests                                                                                                                                                               |
@@ -1128,12 +1128,15 @@ interface PromptMetrics {
 
 EvaluateOptions is an object that includes options for how the evaluation should be performed. It includes the maximum concurrency for API calls, whether to show a progress bar, a callback for progress updates, the number of times to repeat each test, and a delay between tests.
 
+Node API callers that enable `generateSuggestions` must pass `selectPrompt` in the options argument to `evaluate()`. Return `true` to approve a generated prompt for template rendering. The CLI asks for approval interactively.
+
 ```typescript
 interface EvaluateOptions {
   cache?: boolean;
   delay?: number;
   generateSuggestions?: boolean;
   suggestionsCount?: number;
+  selectPrompt?: (prompt: string) => boolean | Promise<boolean>;
   /** Deprecated: use maxConcurrency: 1 or -j 1 instead. */
   interactiveProviders?: boolean;
   maxConcurrency?: number;

@@ -15,7 +15,6 @@ import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { generatePrompts } from '../../src/suggestions';
 import { ResultFailureReason } from '../../src/types/index';
-import { promptYesNo } from '../../src/util/readline';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createEvaluateResult } from '../factories/eval';
 import { createMockProvider } from '../factories/provider';
@@ -24,7 +23,6 @@ import { toPrompt } from './helpers';
 import type { CompletedPrompt, Prompt, TestSuite } from '../../src/types/index';
 
 vi.mock('../../src/suggestions', () => ({ generatePrompts: vi.fn() }));
-vi.mock('../../src/util/readline', () => ({ promptYesNo: vi.fn() }));
 beforeAll(() => runDbMigrations());
 afterEach(() => {
   vi.restoreAllMocks();
@@ -396,8 +394,15 @@ it('generates initial suggestions before any columns were saved', async () => {
     prompts: ['generated'],
     tokensUsed: createEmptyTokenUsage(),
   });
-  vi.mocked(promptYesNo).mockResolvedValueOnce(true);
-  const record = await resume([], {}, { ...restore, generateSuggestions: true });
+  cliState.resume = true;
+  const { evaluation, runtime } = memory([]);
+  const record = await evaluate(
+    singleStep(),
+    evaluation,
+    { ...restore, generateSuggestions: true },
+    { ...runtime, selectPrompt: () => true },
+  );
+
   expect(generatePrompts).toHaveBeenCalledWith('original', 1, undefined);
   expect(record.prompts.map((p) => p.raw)).toEqual(['original', 'generated']);
   expect(successfulIndices(record)).toEqual([0, 1]);
