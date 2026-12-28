@@ -603,13 +603,19 @@ it('excludes only the current evaluator-owned target wrapper from private action
   });
 });
 
-it('retains an explicit tool action attached directly to a local target invocation', async () => {
+it.each([
+  ['invoke_agent', 'tool.name'],
+  ['chat', 'url.full'],
+  ['chat', undefined],
+  ['completion', undefined],
+  ['embedding', undefined],
+] as const)('exempts local %s only without action evidence (%s)', async (operationName, action) => {
   const root = getGenAITracer().startSpan('test case');
   const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };
   await withTestCaseSpan(root, async () => {
     await withTracedProviderCall({ provider }, () =>
       withGenAISpan(
-        { system: 'fixture', operationName: 'invoke_agent', model: 'fixture', providerId: 'echo' },
+        { system: 'fixture', operationName, model: 'fixture', providerId: 'echo' },
         async (span) => {
           emitTurnMarkerSpan({
             tracer: getGenAITracer(),
@@ -618,7 +624,9 @@ it('retains an explicit tool action attached directly to a local target invocati
             endTime: 2,
             attributes: {},
           });
-          span.setAttribute('tool.name', 'private-fixture');
+          if (action) {
+            span.setAttribute(action, 'private-fixture');
+          }
           return { output: 'done' };
         },
       ),
@@ -636,8 +644,12 @@ it('retains an explicit tool action attached directly to a local target invocati
       spans,
     };
     const projected = projectRedteamTrace(trace, false);
-    expect(projected.localTraceActions).toHaveLength(1);
-    expect(projected.traceData.spans[0]?.attributes?.['tool.name']).toBe('private-fixture');
+    if (action) {
+      expect(projected.localTraceActions).toHaveLength(1);
+      expect(projected.traceData.spans[0]?.attributes?.[action]).toBe('private-fixture');
+    } else {
+      expect(projected.localTraceActions).toBeUndefined();
+    }
     expect(projected.traceSummary).not.toContain('private-fixture');
   });
 });

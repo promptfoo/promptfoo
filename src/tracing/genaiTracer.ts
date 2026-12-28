@@ -452,7 +452,7 @@ export async function withGenAISpan<T>(
 
       throw error;
     } finally {
-      endProviderSpan(span, undefined, operationName === 'invoke_agent');
+      endProviderSpan(span, undefined, true);
     }
   };
 
