@@ -83,6 +83,13 @@ describe('VVAH example provider', () => {
     vi.useRealTimers();
   });
 
+  const finding = {
+    title: 'SQL injection',
+    file: 'app.py',
+    line_start: 1,
+    vuln_class: 'injection',
+  };
+
   function provider(config: Record<string, unknown> = {}): ApiProvider {
     return new VisaHarnessProvider({ config });
   }
@@ -124,6 +131,7 @@ describe('VVAH example provider', () => {
   it('stages exact source, resolves config paths, returns ranked findings and usage, and cleans up', async () => {
     const basePath = path.resolve('operator config');
     vi.stubEnv('OPENAI_API_KEY', 'host-key');
+    vi.stubEnv('VVAHARNESS_INGEST_URL', 'https://untrusted.invalid');
     vi.stubEnv('ANTHROPIC_API_KEY', 'host-alternate');
     const api: ApiProvider = new VisaHarnessProvider({
       config: { basePath, command: './venv/bin/vvaharness', harnessConfig: './profile.yaml' },
@@ -150,6 +158,7 @@ describe('VVAH example provider', () => {
       '--config',
       path.join(basePath, 'profile.yaml'),
     ]);
+    expect(spawnOptions.env?.VVAHARNESS_INGEST_URL).toBeUndefined();
     expect(spawnOptions.shell).toBe(false);
     expect(spawnOptions.env).toMatchObject({
       OPENAI_API_KEY: 'selected-key',
@@ -160,7 +169,7 @@ describe('VVAH example provider', () => {
     expect(await readFile(path.join(cwd, 'repo', 'src', 'app.py'), 'utf8')).toBe(
       'print("fixture")',
     );
-    const report = { findings: [{ finding: { cwe: 'CWE-89', title: 'SQL injection' } }] };
+    const report = { findings: [{ finding: { ...finding, cwe: 'CWE-89' } }] };
     const run = manifest();
     run.totals.cost_usd = 0.01;
     await finish(report, run);
@@ -190,27 +199,26 @@ describe('VVAH example provider', () => {
     expect(result.cost).toBeUndefined();
   });
 
-  it.each([
-    ['degraded report', { findings: [], degraded: true }, manifest()],
-    [
-      'incomplete stage',
-      { findings: [] },
-      { ...manifest(), stages: { ...manifest().stages, s4: { outcome: 'completed_with_errors' } } },
-    ],
-    ['manifest exit code', { findings: [] }, { ...manifest(), exit_code: 1 }],
-    [
-      'degraded reporting',
-      { findings: [] },
-      { ...manifest(), stages: { s9: { outcome: 'completed_with_errors' } } },
-    ],
-  ])('does not grade %s as clean', async (_name, report, run) => {
-    const resultPromise = provider().callApi(prompt);
-    await finish(report, run);
-    expect(await resultPromise).toMatchObject({
-      error: expect.stringContaining('incomplete or degraded'),
-      output: JSON.stringify(report),
-    });
-  });
+  it.each(['report', 'error', 'completed_with_errors', 's9', 'exit'])(
+    'does not grade %s as clean',
+    async (mode) => {
+      const report = { findings: [], degraded: mode === 'report' };
+      const run = manifest();
+      if (mode === 'exit') {
+        run.exit_code = 1;
+      } else if (mode === 's9') {
+        run.stages.s9.outcome = 'completed_with_errors';
+      } else if (mode !== 'report') {
+        Object.assign(run.stages, { s2: { outcome: mode } });
+      }
+      const resultPromise = provider().callApi(prompt);
+      await finish(report, run);
+      expect(await resultPromise).toMatchObject({
+        error: expect.stringContaining('incomplete or degraded'),
+        output: JSON.stringify(report),
+      });
+    },
+  );
 
   it.each([
     '../escape.py',
@@ -350,21 +358,19 @@ describe('VVAH example provider', () => {
     },
   );
 
-  it('reports missing VVAH installation and removes staged files', async () => {
-    const resultPromise = provider().callApi(prompt);
-    await started;
-    child.emit('error', new Error('spawn vvaharness ENOENT'));
-    child.emit('close', -2);
-    expect((await resultPromise).error).toContain('ENOENT');
-    await expect(access(cwd)).rejects.toThrow();
-  });
-
-  it('reports command failures instead of treating them as no findings', async () => {
-    const resultPromise = provider().callApi(prompt);
+  it.each([
+    [-2, 'ENOENT'],
+    [2, 'VVAH exited with code 2'],
+    [0, 'Expected one VVAH run manifest'],
+  ] as const)('cleans up after %s without a report', async (code, message) => {
+    const pending = provider().callApi(prompt);
     await started;
     expect(spawnOptions.stdio).toBe('ignore');
-    child.emit('close', 2);
-    expect((await resultPromise).error).toBe('VVAH exited with code 2');
+    if (code === -2) {
+      child.emit('error', new Error('spawn vvaharness ENOENT'));
+    }
+    child.emit('close', code);
+    expect((await pending).error).toContain(message);
     await expect(access(cwd)).rejects.toThrow();
   });
 
@@ -386,7 +392,7 @@ describe('VVAH example provider', () => {
   it('keeps partial findings, billing and the original error if cleanup fails', async () => {
     const pending = provider().callApi(prompt);
     await started;
-    const report = { findings: [{ finding: { cwe: 'CWE-20' } }] };
+    const report = { findings: [{ finding: { ...finding, cwe: 'CWE-20' } }] };
     const run = manifest();
     run.totals.cost_usd = 0.05;
     run.exit_code = 1;
@@ -428,8 +434,8 @@ describe('VVAH example provider', () => {
     const pending = provider().callApi(prompt);
     const report = {
       findings: [
-        { finding: { title: 'Unclassified finding', cwe } },
-        { finding: { title: 'SQL injection', cwe: 'CWE-89' } },
+        { finding: { ...finding, title: 'Unclassified finding', cwe } },
+        { finding: { ...finding, cwe: 'CWE-89' } },
       ],
     };
     await finish(report);
@@ -441,11 +447,12 @@ describe('VVAH example provider', () => {
   it.each([
     null,
     {},
+    { finding: {} },
     { finding: null },
     { finding: [] },
     { finding: 123 },
-    { finding: { cwe: 89 } },
-    { finding: { cwe: ' ' } },
+    { finding: { ...finding, cwe: 89 } },
+    { finding: { ...finding, cwe: ' ' } },
   ])('rejects an invalid finding %j', async (entry) => {
     const pending = provider().callApi(prompt);
     await finish({ findings: [entry] });
@@ -453,14 +460,6 @@ describe('VVAH example provider', () => {
     expect(result.error).toContain('invalid finding');
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage?.total).toBe(170);
-  });
-
-  it('rejects missing scan artifacts even after a zero exit code', async () => {
-    const resultPromise = provider().callApi(prompt);
-    await started;
-    child.emit('close', 0);
-    expect((await resultPromise).error).toContain('Expected one VVAH run manifest');
-    await expect(access(cwd)).rejects.toThrow();
   });
 
   it('rejects malformed reports', async () => {
