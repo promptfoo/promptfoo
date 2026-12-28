@@ -15,12 +15,8 @@ interface TlsConfigUI {
   jksInputType?: 'upload' | 'path';
   pfxInputType?: 'upload' | 'path' | 'base64';
   caInputType?: 'upload' | 'path' | 'inline';
-  jksContent?: string;
   jksFileName?: string;
-  jksPath?: string;
-  keyAlias?: string;
-  jksExtractConfigured?: boolean;
-  certificateType?: 'pem' | 'pfx' | 'pkcs12' | 'jks';
+  certificateType?: 'none' | 'pem' | 'pfx' | 'pkcs12' | 'jks';
 }
 
 /**
@@ -124,7 +120,7 @@ export interface ProviderOptions {
   };
 }
 
-interface BrowserStep {
+export interface BrowserStep {
   action: 'navigate' | 'click' | 'type' | 'extract' | 'screenshot' | 'wait' | 'waitForNewChildren';
   args?: {
     url?: string;

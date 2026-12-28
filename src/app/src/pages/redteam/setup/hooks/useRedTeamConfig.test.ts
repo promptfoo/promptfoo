@@ -580,6 +580,8 @@ describe('useRedTeamConfig', () => {
     it.each([
       '[',
       'div:',
+      'button >> ',
+      'button:near(div,)',
       'button:has-text()',
       'button:has-text',
       'button:has-text(Submit)',
@@ -712,6 +714,7 @@ describe('useRedTeamConfig', () => {
         { action: 'navigate', args: { url: '{{url}}' } },
         { action: 'navigate', args: { url: 'https://{{ prompt }}.test' } },
         { action: 'click', args: { selector: 'button:has-text("Submit")' } },
+        { action: 'click', args: { selector: 'div >> button:has-text("left, right >> next")' } },
         { action: 'click', args: { selector: 'button:text("Submit")' } },
         { action: 'click', args: { selector: 'button:text-is("Submit")' } },
         { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i")' } },

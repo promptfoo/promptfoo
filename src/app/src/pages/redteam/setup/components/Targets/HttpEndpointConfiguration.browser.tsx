@@ -128,3 +128,30 @@ it('keeps Generate reachable while scrolling to the optional response on a short
   await expect.element(heading).toBeInViewport({ ratio: 1 });
   await expect.element(generate).toBeInViewport({ ratio: 1 });
 });
+
+it('shows imported TLS settings and drops them before testing a replacement raw request', async () => {
+  const tls = { jksPath: './client.jks', passphrase: 'test', rejectUnauthorized: false };
+  renderTarget('http', { id: 'http', config: { url, tls } });
+  await page.getByRole('tab', { name: 'TLS/HTTPS Config' }).click();
+  await expect.element(page.getByPlaceholder('/path/to/keystore.jks')).toHaveValue(tls.jksPath);
+  await expect
+    .element(page.getByLabelText(/Keystore Password/))
+    .toHaveAttribute('type', 'password');
+  await expect
+    .element(page.getByText(/Disabling certificate verification is dangerous/))
+    .toBeVisible();
+  expect(savedConfig().target.config.tls).toEqual(tls);
+
+  await page.getByRole('switch', { name: 'Use Raw HTTP Request' }).click();
+  const raw = page.getByPlaceholder(/Enter your HTTP request/);
+  await raw.fill('');
+  const test = page.getByRole('button', { name: 'Test Target' });
+  await expect.element(test).toBeDisabled();
+  const request = 'POST / HTTP/1.1\nHost: new.test\n\n{{prompt}}';
+  await raw.fill(request);
+  const api = mockCallApiRoutes([{ path: '/providers/test', method: 'POST', response: {} }]);
+  await test.click();
+  expect(JSON.parse(String(api.mock.lastCall?.[1]?.body)).providerOptions.config).toEqual({
+    request,
+  });
+});

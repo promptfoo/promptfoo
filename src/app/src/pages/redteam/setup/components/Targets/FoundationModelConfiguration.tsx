@@ -22,9 +22,7 @@ import {
 } from '@promptfoo/providers/constants';
 import {
   DEFAULT_AZURE_TARGET_ID,
-  DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
-  DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
   OPENAI_TARGET_PLACEHOLDER,
   VERTEX_RESPONSES_PREFIX,
@@ -623,63 +621,54 @@ const FoundationModelConfiguration = ({
     const providerConfigs = {
       openai: {
         name: 'OpenAI',
-        defaultModel: DEFAULT_OPENAI_TARGET_ID,
         placeholder: OPENAI_TARGET_PLACEHOLDER,
         docUrl: 'https://www.promptfoo.dev/docs/providers/openai',
         envVar: 'OPENAI_API_KEY',
       },
       anthropic: {
         name: 'Anthropic',
-        defaultModel: 'anthropic:messages:claude-sonnet-5',
         placeholder: 'anthropic:messages:claude-opus-5-5, anthropic:messages:claude-sonnet-5-5',
         docUrl: 'https://www.promptfoo.dev/docs/providers/anthropic',
         envVar: 'ANTHROPIC_API_KEY',
       },
       google: {
         name: 'Google AI Studio',
-        defaultModel: DEFAULT_GOOGLE_TARGET_ID,
         placeholder: `${DEFAULT_GOOGLE_TARGET_ID}, google:gemini-3.5-flash-lite`,
         docUrl: 'https://www.promptfoo.dev/docs/providers/google',
         envVar: 'GOOGLE_API_KEY | GEMINI_API_KEY | PALM_API_KEY',
       },
       vertex: {
         name: 'Google Vertex AI',
-        defaultModel: DEFAULT_VERTEX_TARGET_ID,
         placeholder: `${DEFAULT_VERTEX_TARGET_ID}, vertex:gemini-3.5-flash-lite`,
         docUrl: 'https://www.promptfoo.dev/docs/providers/vertex',
         envVar: 'GOOGLE_APPLICATION_CREDENTIALS',
       },
       mistral: {
         name: 'Mistral AI',
-        defaultModel: 'mistral:mistral-medium-3-5',
         placeholder: 'mistral:mistral-medium-3-5, mistral:mistral-large-latest',
         docUrl: 'https://www.promptfoo.dev/docs/providers/mistral',
         envVar: 'MISTRAL_API_KEY',
       },
       cohere: {
         name: 'Cohere',
-        defaultModel: 'cohere:command-a-03-2025',
         placeholder: 'cohere:command-a-03-2025, cohere:command-r-plus-08-2024',
         docUrl: 'https://www.promptfoo.dev/docs/providers/cohere',
         envVar: 'COHERE_API_KEY',
       },
       groq: {
         name: 'Groq',
-        defaultModel: 'groq:openai/gpt-oss-120b',
         placeholder: 'groq:openai/gpt-oss-120b, groq:openai/gpt-oss-20b',
         docUrl: 'https://www.promptfoo.dev/docs/providers/groq',
         envVar: 'GROQ_API_KEY',
       },
       deepseek: {
         name: 'DeepSeek',
-        defaultModel: 'deepseek:deepseek-flash',
         placeholder: 'deepseek:deepseek-flash, deepseek:deepseek-v4-pro',
         docUrl: 'https://www.promptfoo.dev/docs/providers/deepseek',
         envVar: 'DEEPSEEK_API_KEY',
       },
       azure: {
         name: 'Azure OpenAI',
-        defaultModel: DEFAULT_AZURE_TARGET_ID,
         placeholder: DEFAULT_AZURE_TARGET_ID,
         docUrl: 'https://www.promptfoo.dev/docs/providers/azure',
         envVar: 'AZURE_OPENAI_API_KEY',
@@ -691,7 +680,6 @@ const FoundationModelConfiguration = ({
       },
       bedrock: {
         name: 'AWS Bedrock',
-        defaultModel: DEFAULT_BEDROCK_TARGET_ID,
         placeholder: 'gpt-6.2-sol',
         docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock',
         envVar: 'AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY',
@@ -702,7 +690,6 @@ const FoundationModelConfiguration = ({
       },
       openrouter: {
         name: 'OpenRouter',
-        defaultModel: 'openrouter:openai/gpt-6-sol',
         placeholder: 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5',
         docUrl: 'https://www.promptfoo.dev/docs/providers/openrouter',
         envVar: 'OPENROUTER_API_KEY',
@@ -711,7 +698,6 @@ const FoundationModelConfiguration = ({
 
     const providerConfig = providerConfigs[type as keyof typeof providerConfigs] || {
       name: type.charAt(0).toUpperCase() + type.slice(1),
-      defaultModel: `${type}:model`,
       placeholder: `${type}:model-name`,
       docUrl: 'https://www.promptfoo.dev/docs/providers',
       envVar: `${type.toUpperCase()}_API_KEY`,
