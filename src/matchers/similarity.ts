@@ -148,20 +148,14 @@ async function calculateProviderSimilarity(
     throw new Error('Provider must implement callSimilarityApi or callEmbeddingApi');
   }
 
-  const [expectedEmbedding, outputEmbedding] = await Promise.all([
+  const embed = (input: string) =>
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      (context) => callEmbeddingProvider(finalProvider, expected, context),
+      (context) => callEmbeddingProvider(finalProvider, input, context),
       { operationName: 'embeddings', callContext },
-    ),
-    callGradingProvider(
-      finalProvider,
-      'similarity.embedding',
-      (context) => callEmbeddingProvider(finalProvider, output, context),
-      { operationName: 'embeddings', callContext },
-    ),
-  ]);
+    );
+  const [expectedEmbedding, outputEmbedding] = await Promise.all([embed(expected), embed(output)]);
 
   const mergedUsage = normalizeMatcherTokenUsage(undefined);
   accumulateTokenUsage(mergedUsage, expectedEmbedding.tokenUsage);
