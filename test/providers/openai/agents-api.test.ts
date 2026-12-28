@@ -14,6 +14,7 @@ import { mockHttp } from '../mockHttp';
 
 import type { Vars } from '../../../src/types';
 
+const invalidIds = [undefined, null, '', ' ', '.', '..'];
 const usage = {
   input_tokens: 100,
   output_tokens: 20,
@@ -815,8 +816,17 @@ describe('OpenAiAgentsApiProvider', () => {
       expect(result.output).toBeUndefined();
     });
 
-    it('reports a missing session ID without attempting cleanup', async () => {
-      respond = sessionApi({ 'POST /agents/sessions': () => ({ status: 'idle' }) });
+    it.each(invalidIds)('rejects root turn ID %j before reading its messages', async (id) => {
+      respond = sessionApi({ 'GET /turns': () => page([{ ...turn, id }]) });
+      const result = await provider({ retainSession: true }).callApi('hi');
+      expect(result.error).toContain('turn ID');
+      expect(result.output).toBeUndefined();
+      expect(result.metadata).toMatchObject({ sessionCancelled: true, sessionDeleted: true });
+      expect(requests().some(({ url }) => url.includes('/items'))).toBe(false);
+    });
+
+    it.each(invalidIds)('rejects session ID %j without attempting cleanup', async (id) => {
+      respond = sessionApi({ 'POST /agents/sessions': () => ({ id, status: 'idle' }) });
       expect((await provider().callApi('hi')).error).toContain('did not return a session ID');
       expect(send).toHaveBeenCalledTimes(1);
     });
@@ -1224,6 +1234,103 @@ describe('OpenAiAgentsApiProvider', () => {
   });
 
   describe('usage and pricing', () => {
+    function stall({ signal }: Request) {
+      return new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }
+
+    it.each([0, 25])(
+      'accepts totals after %i ms and cancels one stalled fallback',
+      async (delay) => {
+        let reads = 0;
+        const fallback = vi.fn(stall);
+        respond = sessionApi({
+          ...missingUsage,
+          'GET /': () => (++reads > 1 && Date.now() >= delay ? { usage } : missingUsage['GET /']()),
+          'GET /turns/turn_test': fallback,
+        });
+        const result = await runFor(100, { usageTimeoutMs: 100, pollIntervalMs: delay || 500 });
+        expect(fallback).toHaveBeenCalledTimes(1);
+        expect(fallback.mock.calls[0][0].signal.aborted).toBe(true);
+        expect(result).toMatchObject({
+          output: '42',
+          tokenUsage: expectedUsage,
+          metadata: { model: session.agent.model, sessionDeleted: true },
+        });
+      },
+    );
+
+    it.each(['session', 'turn'])('ignores empty optional %s reads', async (resource) => {
+      let reads = 0;
+      const empty = vi.fn(() => new Response(null, { status: resource === 'turn' ? 204 : 200 }));
+      respond = sessionApi({
+        'GET /': () => (++reads > 1 && resource === 'session' ? empty() : missingUsage['GET /']()),
+        'GET /turns/turn_test': () => (resource === 'turn' ? empty() : turn),
+      });
+      const result = await runFor(25, { usageTimeoutMs: 25 });
+      expect(empty).toHaveBeenCalled();
+      expect(result).toMatchObject({
+        output: '42',
+        tokenUsage: expectedUsage,
+        metadata: { sessionDeleted: true },
+      });
+      expect(result.metadata).not.toHaveProperty('sessionCancelled');
+    });
+
+    it('waits for an outstanding fallback if the session read fails', async () => {
+      vi.useFakeTimers();
+      let reads = 0;
+      const fallback = createDeferred<typeof turn>();
+      respond = sessionApi({
+        ...missingUsage,
+        'GET /': () => (++reads > 1 ? apiError(403, 'unavailable') : missingUsage['GET /']()),
+        'GET /turns/turn_test': () => fallback.promise,
+      });
+      const pending = provider().callApi('hi');
+      await vi.advanceTimersByTimeAsync(0);
+      fallback.resolve(turn);
+      await expect(pending).resolves.toMatchObject({
+        output: '42',
+        tokenUsage: expectedUsage,
+        metadata: { sessionDeleted: true },
+      });
+    });
+
+    it.each(['deadline', 'cancellation'])(
+      'interrupts a stalled session poll on %s',
+      async (reason) => {
+        vi.useFakeTimers();
+        let reads = 0;
+        const poll = vi.fn(stall);
+        respond = sessionApi({
+          ...missingUsage,
+          'GET /': (request) => (++reads > 1 ? poll(request) : missingUsage['GET /']()),
+          'GET /turns/turn_test': () => turn,
+        });
+        const controller = new AbortController();
+        const pending = provider({ usageTimeoutMs: 25 }).callApi('hi', undefined, {
+          abortSignal: controller.signal,
+        });
+        await vi.advanceTimersByTimeAsync(5);
+        expect(poll).toHaveBeenCalledOnce();
+        if (reason === 'cancellation') {
+          const rejected = expect(pending).rejects.toThrow('cancel eval');
+          controller.abort(new Error('cancel eval'));
+          await rejected;
+        } else {
+          await vi.advanceTimersByTimeAsync(20);
+          expect(await pending).toMatchObject({
+            output: '42',
+            tokenUsage: expectedUsage,
+            metadata: { sessionDeleted: true },
+          });
+        }
+        expect(poll.mock.calls[0][0].signal.aborted).toBe(true);
+        expect(requests().at(-1)).toMatchObject({ method: 'DELETE', signal: { aborted: false } });
+      },
+    );
+
     it('waits for session usage despite a failed root read, then prices the reported model and tier', async () => {
       const sessionUsage = { ...usage, input_tokens: 110, total_tokens: 130 };
       let deletedAt = 0;
@@ -1233,7 +1340,10 @@ describe('OpenAiAgentsApiProvider', () => {
           Date.now() === 1000 ? apiError(403, 'turn unavailable') : turn,
         'GET /': () => ({
           ...session,
-          agent: { ...session.agent, service_tier: 'priority' },
+          agent:
+            Date.now() >= 2_000
+              ? { ...session.agent, service_tier: 'priority' }
+              : { model: 'gpt-5.6' },
           usage: Date.now() >= 2_000 ? sessionUsage : null,
         }),
         'DELETE /': () => {
@@ -1363,6 +1473,9 @@ describe('OpenAiAgentsApiProvider', () => {
         expect(result.tokenUsage).toBeUndefined();
         expect(result.cost).toBeUndefined();
         if (config.usageTimeoutMs === 0) {
+          expect(
+            requests().filter(({ url, method }) => method === 'GET' && url.endsWith('/sess_test')),
+          ).toHaveLength(1);
           expect(
             requests().some(({ url }) => new URL(url).pathname.endsWith('/turns/turn_test')),
           ).toBe(false);
@@ -1572,6 +1685,25 @@ describe('OpenAiAgentsApiProvider', () => {
         expect(result.metadata).not.toHaveProperty('subagentUsage');
       },
     );
+
+    it.each(invalidIds)('skips history and usage requests for subagent ID %j', async (id) => {
+      respond = sessionApi({
+        'GET /items': () => page([createCall, message]),
+        'GET /subagents': () => page([{ id }]),
+      });
+      const result = await provider().callApi('hi');
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: {
+          subagentToolCallsUnavailable: true,
+          usageMayExcludeSubagents: true,
+          sessionDeleted: true,
+        },
+      });
+      expect(
+        requests().filter(({ url }) => /\/(items|turns)$/.test(new URL(url).pathname)),
+      ).toHaveLength(2);
+    });
 
     const denied = () => apiError(403, 'missing api.agents.read');
     it('keeps root tools and marks missing worker tools and usage on a subagent list denial', async () => {
