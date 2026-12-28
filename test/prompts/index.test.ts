@@ -184,7 +184,7 @@ describe('prompt files', () => {
   it.each([
     ['empty.txt', '---\n\n---'],
     ['header.csv', 'prompt\n'],
-    ['none.jsonl', '\n'],
+    ['none.jsonl', '\uFEFF\t\n \r\n'],
     ['unsupported.xyz', 'text'],
   ])('rejects %s even after an earlier prompt loaded', async (file, content) => {
     write(file, content);
@@ -233,8 +233,8 @@ describe('prompt files', () => {
   });
 
   it('removes the leading BOM from JSONL while preserving record text and ignoring empty lines', async () => {
-    write('rows.jsonl', '\uFEFF{ "first": "A" }\r\n\r\n{"second":"B"}\r\n');
-    write('one.jsonl', '{"last":1}\n');
+    write('rows.jsonl', '\uFEFF{ "first": "A" }\r\n \t\r\n{"second":"B"}\r\n');
+    write('one.jsonl', '  \n{"last":1}\n');
     expect(await load([{ raw: 'rows.jsonl', label: 'Row', config }, 'one.jsonl'])).toEqual([
       { raw: '{ "first": "A" }', label: 'Row: { "first": "A" }', config },
       { raw: '{"second":"B"}', label: 'Row: {"second":"B"}', config },

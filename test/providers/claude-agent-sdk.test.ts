@@ -373,7 +373,10 @@ function reply(...answers: string[]) {
   }
 }
 
-function promptContext(config: ClaudeCodeOptions, raw = 'Test prompt'): CallApiContextParams {
+function promptContext(
+  config: ClaudeCodeOptions | Record<string, unknown>,
+  raw = 'Test prompt',
+): CallApiContextParams {
   return { prompt: { raw, label: raw, config }, vars: {} };
 }
 
@@ -788,6 +791,187 @@ describe('ClaudeCodeSDKProvider', () => {
         ...expected,
         systemPromptSnapshot: false,
       });
+    },
+  );
+
+  describe('API key environment precedence', () => {
+    beforeEach(() => {
+      for (const key of [
+        'ANTHROPIC_API_KEY',
+        'ANTHROPIC_BASE_URL',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_CUSTOM_HEADERS',
+        'CLAUDE_CODE_OAUTH_TOKEN',
+        'CLAUDE_CODE_USE_BEDROCK',
+        'CLAUDE_CODE_USE_VERTEX',
+      ]) {
+        vi.stubEnv(key, undefined);
+      }
+    });
+
+    it('requires an explicit credential choice when a prompt changes gateway origin', async () => {
+      const provider = new ClaudeCodeSDKProvider({
+        config: {
+          apiKeyRequired: false,
+          env: { ANTHROPIC_API_KEY: 'original', ANTHROPIC_BASE_URL: 'https://first.invalid' },
+        },
+      });
+      const env = { ANTHROPIC_BASE_URL: 'https://second.invalid' };
+      await expect(provider.callApi('Test', promptContext({ env }))).rejects.toThrow(
+        'ANTHROPIC_BASE_URL origin',
+      );
+      expect(mockQuery).not.toHaveBeenCalled();
+      reply('new', 'same');
+      await provider.callApi('Test', promptContext({ env, apiKey: 'new' }));
+      expect(mockQuery.mock.lastCall![0].options.env).toMatchObject({
+        ...env,
+        ANTHROPIC_API_KEY: 'new',
+      });
+      await provider.callApi(
+        'Test',
+        promptContext({ env: { ANTHROPIC_BASE_URL: 'https://first.invalid:443/path' } }),
+      );
+      expect(mockQuery.mock.lastCall![0].options.env.ANTHROPIC_API_KEY).toBe('original');
+    });
+
+    it.each([
+      // Ambient, provider config, prompt config, provider env, explicit provider, explicit prompt.
+      [undefined, 'config', undefined, undefined, undefined, undefined, 'config'],
+      [undefined, undefined, 'prompt-env', undefined, undefined, undefined, 'prompt-env'],
+      ['ambient', 'config', undefined, undefined, undefined, undefined, 'config'],
+      ['ambient', 'config', 'prompt-env', undefined, undefined, undefined, 'prompt-env'],
+      ['ambient', 'config', 'prompt-env', 'override', undefined, undefined, 'override'],
+      ['ambient', 'config', 'prompt-env', 'override', 'provider', undefined, 'provider'],
+      ['ambient', 'config', 'prompt-env', 'override', 'provider', 'prompt', 'prompt'],
+      ['ambient', '', '', '', 'provider', undefined, 'provider'],
+    ])(
+      'resolves credential precedence in case %#',
+      async (ambient, configured, perPrompt, override, providerKey, promptKey, expected) => {
+        vi.stubEnv('ANTHROPIC_API_KEY', ambient);
+        reply('Authenticated response');
+        const provider = new ClaudeCodeSDKProvider({
+          config: {
+            apiKey: providerKey,
+            env: configured === undefined ? undefined : { ANTHROPIC_API_KEY: configured },
+          },
+          env: { ANTHROPIC_API_KEY: override },
+        });
+        await provider.callApi(
+          'Prompt',
+          promptContext({ apiKey: promptKey, env: { ANTHROPIC_API_KEY: perPrompt } }),
+        );
+        expect(mockQuery.mock.calls[0][0].options.env.ANTHROPIC_API_KEY).toBe(expected);
+      },
+    );
+
+    it('layers prompt environment values over provider values without removing undefined entries', async () => {
+      reply('Authenticated response');
+      const provider = new ClaudeCodeSDKProvider({
+        config: {
+          env: {
+            ANTHROPIC_API_KEY: 'config-env-key',
+            PROVIDER_ONLY: 'preserved',
+            PROMPT_OVERRIDE: 'provider-value',
+            EMPTY_OVERRIDE: 'provider-value',
+            UNDEFINED_OVERRIDE: 'provider-value',
+            ANTHROPIC_BASE_URL: 'https://provider.example',
+          },
+        },
+        env: { ANTHROPIC_BASE_URL: 'https://override.example' },
+      });
+
+      const result = await provider.callApi(
+        'Prompt',
+        promptContext({
+          env: {
+            ANTHROPIC_API_KEY: undefined,
+            PROMPT_ONLY: 'added',
+            PROMPT_OVERRIDE: 'prompt-value',
+            EMPTY_OVERRIDE: '',
+            UNDEFINED_OVERRIDE: undefined,
+            ANTHROPIC_BASE_URL: 'https://prompt.example',
+          },
+        }),
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('Authenticated response');
+      expect(mockQuery).toHaveBeenCalledOnce();
+      const env = mockQuery.mock.calls[0][0].options.env;
+      expect(env).toMatchObject({
+        ANTHROPIC_API_KEY: 'config-env-key',
+        PROVIDER_ONLY: 'preserved',
+        PROMPT_ONLY: 'added',
+        PROMPT_OVERRIDE: 'prompt-value',
+        EMPTY_OVERRIDE: '',
+        UNDEFINED_OVERRIDE: 'provider-value',
+        ANTHROPIC_BASE_URL: 'https://override.example',
+      });
+    });
+
+    it('keeps an explicit empty key in the subprocess when authentication is optional', async () => {
+      vi.stubEnv('ANTHROPIC_API_KEY', 'ambient');
+      reply('Response');
+      const provider = new ClaudeCodeSDKProvider({ config: { apiKeyRequired: false } });
+      provider.apiKey = '';
+      expect(provider.getApiKey()).toBe('');
+      await provider.callApi('Prompt');
+      expect(mockQuery.mock.calls[0][0].options.env.ANTHROPIC_API_KEY).toBe('');
+    });
+
+    it.each<{
+      name: string;
+      config?: ClaudeCodeOptions;
+      env?: EnvOverrides;
+      promptConfig?: ClaudeCodeOptions;
+    }>([
+      { name: 'provider apiKey', config: { apiKey: '' } },
+      { name: 'prompt apiKey', config: { apiKey: 'provider' }, promptConfig: { apiKey: '' } },
+      {
+        name: 'provider config.env',
+        config: { env: { ANTHROPIC_API_KEY: '' } },
+      },
+      {
+        name: 'provider env',
+        config: { env: { ANTHROPIC_API_KEY: 'config-env-key' } },
+        env: { ANTHROPIC_API_KEY: '' },
+      },
+      {
+        name: 'prompt config.env',
+        config: { env: { ANTHROPIC_API_KEY: 'config-env-key' } },
+        promptConfig: { env: { ANTHROPIC_API_KEY: '' } },
+      },
+    ])(
+      'rejects an empty $name key instead of reviving ambient credentials',
+      async ({ config, env, promptConfig }) => {
+        vi.stubEnv('ANTHROPIC_API_KEY', 'process-key');
+        const provider = new ClaudeCodeSDKProvider({ config, env });
+
+        await expect(provider.callApi('Prompt', promptContext(promptConfig ?? {}))).rejects.toThrow(
+          'Anthropic API key is not set',
+        );
+        expect(mockQuery).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each(['env', 'apiKey'])(
+    'retires cached responses when %s rotates on the same provider',
+    async (source) => {
+      const env = { ANTHROPIC_API_KEY: 'tenant-a-key' };
+      const provider = new ClaudeCodeSDKProvider({ env });
+      reply('Tenant A', 'Tenant B');
+      expect((await provider.callApi('Same prompt')).output).toBe('Tenant A');
+      if (source === 'env') {
+        env.ANTHROPIC_API_KEY = 'tenant-b-key';
+      } else {
+        provider.apiKey = 'tenant-b-key';
+      }
+      expect(provider.apiKey).toBe('tenant-b-key');
+      expect((await provider.callApi('Same prompt')).output).toBe('Tenant B');
+      expect(mockQuery.mock.calls[1][0].options.env.ANTHROPIC_API_KEY).toBe('tenant-b-key');
+      expect((await provider.callApi('Same prompt')).cached).toBe(true);
+      expect(mockQuery).toHaveBeenCalledTimes(2);
     },
   );
 

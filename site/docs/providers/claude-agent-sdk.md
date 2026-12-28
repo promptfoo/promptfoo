@@ -35,6 +35,8 @@ The provider checks for version `0.3.273` or later within `0.3.x` when called. I
 
 The easiest way to get started is with an Anthropic API key. You can set it with the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
 
+Promptfoo checks credentials for each prompt. An explicit prompt or provider `apiKey` takes precedence over `ANTHROPIC_API_KEY`. When a prompt changes the origin of `ANTHROPIC_BASE_URL`, it must supply each Anthropic key, auth token, Claude Code OAuth token, or custom header value that would be sent to the new origin. Use separate providers when your gateways use different credentials.
+
 Create Anthropic API keys [here](https://console.anthropic.com/settings/keys).
 
 Example of setting the environment variable:

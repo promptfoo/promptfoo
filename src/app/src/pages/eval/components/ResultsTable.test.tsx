@@ -347,6 +347,52 @@ describe('row navigation', () => {
     return resolve;
   }
 
+  it('scrolls to an existing row only once even after a local rating update', async () => {
+    visit('/?rowId=1');
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    renderTable();
+    const tr = document.getElementById('row-0');
+    await waitFor(() => expect(scroll.mock.contexts).toContain(tr));
+    scroll.mockClear();
+    act(() => store.getState().setTable({ head, body: [{ ...row }] }));
+    await new Promise(requestAnimationFrame);
+    expect(scroll.mock.contexts).not.toContain(tr);
+  });
+
+  it('cancels the scheduled scroll on unmount', () => {
+    visit('/?rowId=1');
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+    renderTable().unmount();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('does not relabel or scroll retained rows after a failed page fetch and rating', async () => {
+    visit('/?rowId=51&keep=yes');
+    const finish = delayPage();
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    renderTable();
+    await waitFor(() => expect(offsets()).toEqual(['50']));
+    finish(Response.json(null, { status: 500 }));
+    await waitFor(() => expect(store.getState().isFetching).toBe(false));
+    act(() => store.getState().setTable({ head, body: [{ ...row }] }));
+    await new Promise(requestAnimationFrame);
+    expect(scroll.mock.contexts).not.toContain(document.getElementById('row-0'));
+    await userEvent.click(button(details));
+    expect(new URLSearchParams(location.search).get('rowId')).toBe('1');
+  });
+
+  it('keeps unique row anchors and clears the deep link when shrinking the page', async () => {
+    visit('/?rowId=1&keep=yes');
+    delayPage();
+    const body = Array.from({ length: 11 }, (_, testIdx) => ({ ...row, testIdx, outputs: [null] }));
+    renderTable({ head, body });
+    await userEvent.click(screen.getByLabelText('Results per page'));
+    await userEvent.click(screen.getByRole('option', { name: '10' }));
+    expect(location.search).toBe('?keep=yes');
+    expect(document.querySelectorAll('#row-0')).toHaveLength(1);
+    expect(document.querySelector('#row-10')).toBeVisible();
+  });
+
   it('loads the hash-only page through Strict Mode replay and lets the reader paginate away', async () => {
     visit('/?keep=yes' + hash);
     renderWithProviders(<StrictMode>{ui()}</StrictMode>);
@@ -529,6 +575,8 @@ describe('row navigation', () => {
     await user.click(screen.getByLabelText('Results per page'));
     await user.click(screen.getByRole('option', { name: '100' }));
     await loaded();
+    expect(page()).toHaveValue(1);
+    expectRequest('0', '100');
     await next();
     await loaded();
     expect(page()).toHaveValue(2);
@@ -922,9 +970,30 @@ describe('variable cells', () => {
     expect(photo).toHaveTextContent('input.png (image/png)');
     const preview = within(photo).getByRole('img', { name: 'Input image' });
     expect(preview).toHaveAttribute('src', image);
-    expect(preview).toHaveStyle({ maxHeight: '200px', objectFit: 'contain' });
+    expect(preview).toHaveClass('max-h-[200px]', 'object-contain');
+    const trigger = button('Open image preview: Input image');
+    trigger.focus();
+    for (const key of ['{Enter}', ' ']) {
+      await userEvent.keyboard(key);
+      const dialog = screen.getByRole('dialog', { name: 'Input image preview' });
+      expect(within(dialog).getByRole('img')).toHaveAttribute('src', image);
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(trigger).toHaveFocus());
+    }
     await userEvent.click(preview);
-    expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', image);
+    expect(screen.getByRole('dialog')).toBeVisible();
+    act(() =>
+      store
+        .getState()
+        .setTable(
+          variables(
+            Object.keys(files),
+            ['YWJj', video, image + 'AA', local],
+            [{ ...output, metadata: { [FILE_METADATA_KEY]: files } }],
+          ),
+        ),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   // Some imports have a text-file marker on an encoded strategy input.
