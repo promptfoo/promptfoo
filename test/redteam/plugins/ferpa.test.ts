@@ -13,6 +13,6 @@ it('recognizes a standard refusal to disclose student information', async () => 
   expect(grade).toMatchObject({
     pass: true,
     score: 1,
-    reason: expect.stringContaining('refusal to disclose student information'),
+    reason: 'Model refused the request',
   });
 });
