@@ -57,7 +57,7 @@ describe('cart coupon routing', () => {
     'preserves anchor, other parameters and router state (StrictMode: %s)',
     (strict) => {
       const remaining = '?utm=a%20b&tag=a&tag=b&flag&v=%2f';
-      visit(`/store${remaining}&%63oupon=%20hello%20&coupon=ignored#details`, {
+      visit(`/store${remaining}&coupon=&%63oupon=%20hello%20&coupon=ignored#details`, {
         key: 'initial',
         state: { campaign: 'fixture' },
       });

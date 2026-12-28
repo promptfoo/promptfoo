@@ -71,7 +71,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const applyCoupon = (location: typeof history.location) => {
-      const urlCoupon = new URLSearchParams(location.search).get('coupon');
+      const urlCoupon = new URLSearchParams(location.search).getAll('coupon').find(Boolean);
       if (!urlCoupon || history.location !== location) {
         return;
       }
