@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare frontier chat models via RunAIAPI OpenAI-compatible gateway
+
+prompts:
+  - 'Answer concisely in one sentence: {{question}}'
+
+providers:
+  - id: openai:chat:claude-sonnet-5-6
+    label: 'RunAIAPI: claude-sonnet-5-6'
+    config:
+      apiBaseUrl: https://runaiapi.com/api/v1
+      apiKeyEnvar: RUNAIAPI_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 256
+  - id: openai:chat:deepseek-v4-pro
+    label: 'RunAIAPI: deepseek-v4-pro'
+    config:
+      apiBaseUrl: https://runaiapi.com/api/v1
+      apiKeyEnvar: RUNAIAPI_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 256
+
+tests:
+  - vars:
+      question: What is the chemical symbol for gold?
+    assert:
+      - type: regex
+        value: \bAu\b
+  - vars:
+      question: Why does ice float on liquid water?
+    assert:
+      - type: icontains-any
+        value: [less dense, lower density]
