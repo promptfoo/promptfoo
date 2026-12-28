@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePromptPassMetrics } from './hooks';
 import ResultsCharts from './ResultsCharts';
 import { useTableStore } from './store';
+
 vi.mock('chart.js', async (original) => ({
   ...(await original<typeof import('chart.js')>()),
   Chart: Object.assign(

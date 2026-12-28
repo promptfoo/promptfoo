@@ -621,15 +621,15 @@ describe('result charts', () => {
     expect(distribution.data.datasets.map((s) => s.data)).toEqual([
       [0, -4, 0.5],
       [0, 1, 1],
-      [0, -0.5, 0],
+      [null, -0.5, null],
     ]);
     expect(tooltip(distribution, 2, 1)).toEqual({
       title: 'third',
-      body: 'gain: -50.00% pass rate',
+      body: 'gain: -1.5 (-50.00% relative score)',
     });
   });
 
-  it('shows pass rates by provider and normalizes fractional metrics independently', () => {
+  it('shows pass rates by provider and normalizes fractional metrics independently', async () => {
     renderCharts(
       [
         prompt('first', {
@@ -650,7 +650,7 @@ describe('result charts', () => {
     );
     const { passRate, distribution } = charts();
     expect(passRate.getDatasetMeta(0).type).toBe('bar');
-    expect(passRate.options.plugins?.title?.text).toBe('Pass Rate');
+    await expect.element(page.getByRole('heading', { name: 'Pass rate' })).toBeVisible();
     expect(passRate.data).toMatchObject({
       labels: ['Pass Rate (%)'],
       datasets: [
