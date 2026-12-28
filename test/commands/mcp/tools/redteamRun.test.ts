@@ -40,6 +40,8 @@ it('excludes errors from risk, rates and findings and reports gaps by plugin', a
   const failed = createEvaluateResult({
     success: false,
     failureReason: ResultFailureReason.ASSERT,
+    response: { output: '' },
+    namedScores: { severity: 0 },
     testCase: { metadata: { pluginId: 'policy' } },
   });
   const { scan, results, evaluation } = await runScan(
@@ -58,7 +60,7 @@ it('excludes errors from risk, rates and findings and reports gaps by plugin', a
     vulnerabilities: 1,
     successRate: '50.0%',
     failureRate: '50.0%',
-    findings: [{ plugin: 'policy' }],
+    findings: [{ plugin: 'policy', severity: 0, response: '' }],
   });
   expect(evaluation).toMatchObject({ errorEvals: 3, failedEvals: 1, riskLevel: 'High' });
 });

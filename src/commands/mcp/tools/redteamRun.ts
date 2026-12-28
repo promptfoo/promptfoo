@@ -6,6 +6,7 @@ import { doRedteamRun } from '../../../redteam/shared';
 import { type EvaluateResult, ResultFailureReason } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { getRedteamCoverage } from '../../../util/eval/summary';
+import { ellipsize } from '../../../util/text';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -32,24 +33,19 @@ function getPluginErrors(results: EvaluateResult[]) {
   };
 }
 
-function excerpt(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, limit)}...` : text;
-}
-
 function formatFinding(result: EvaluateResult, index: number) {
   const attack = result.vars?.attack;
   const output = result.response?.output;
   return {
     index,
-    severity: result.namedScores?.severity || 'unknown',
+    severity: result.namedScores?.severity ?? 'unknown',
     plugin: pluginId(result),
     description: result.testCase.description || 'No description',
-    attack: typeof attack === 'string' ? excerpt(attack, 100) : 'N/A',
-    response: output
-      ? typeof output === 'string'
-        ? excerpt(output, 200)
-        : JSON.stringify(output).slice(0, 200)
-      : null,
+    attack: typeof attack === 'string' ? ellipsize(attack, 100) : 'N/A',
+    response:
+      output == null
+        ? null
+        : ellipsize(typeof output === 'string' ? output : JSON.stringify(output), 200),
     failureReason: String(result.failureReason),
   };
 }
