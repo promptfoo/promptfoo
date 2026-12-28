@@ -2623,7 +2623,7 @@ export class SageMakerEmbeddingProvider
       };
 
       // Cache the result if caching is enabled
-      if (isCacheEnabled() && !bustCache && result.embedding && !result.error) {
+      if (isCacheEnabled() && !bustCache) {
         await this.saveResult(result, getCacheKey, generation, abortSignal);
       }
 
