@@ -27,10 +27,18 @@ it('displays, copies and downloads the current config without its local path', a
   mockDocumentExecCommand().mockImplementation((command) => {
     if (command === 'copy') {
       void navigator.clipboard.writeText(text.value.slice(text.selectionStart, text.selectionEnd));
+      return true;
     }
+    return false;
   });
   await user.click(screen.getByRole('button', { name: 'Copy config to clipboard' }));
   expect(load(await navigator.clipboard.readText())).toEqual(config);
+
+  const copy = screen.getByRole('button', { name: 'Copy config to clipboard' });
+  expect(copy.querySelector('.lucide-check')).toBeTruthy();
+  vi.mocked(document.execCommand).mockReturnValueOnce(false);
+  await user.click(copy);
+  expect(copy.querySelector('.lucide-check')).toBeNull();
 
   const files = captureDownloads();
   await user.click(screen.getByRole('button', { name: 'Download config' }));

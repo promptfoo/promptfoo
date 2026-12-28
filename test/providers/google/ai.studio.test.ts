@@ -193,6 +193,10 @@ describe('AI Studio chat requests', () => {
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
     'gemini-4-hydrogen',
@@ -260,11 +264,30 @@ describe('AI Studio chat requests', () => {
     expect((await body()).generationConfig).toEqual(generationConfig);
   });
 
+  it.each([
+    'gemini-4-carbon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+  ])('rejects XHIGH before sending a request to %s', async (model) => {
+    for (const generationConfig of [
+      { thinkingConfig: { thinkingLevel: 'XHIGH' } },
+      { thinking_config: { thinking_level: 'xhigh' } },
+    ]) {
+      await expect(
+        chat({ passthrough: { generationConfig } }, model).callApi('hi'),
+      ).rejects.toThrow('does not support XHIGH thinking');
+    }
+    expect(http).not.toHaveBeenCalled();
+  });
+
   const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
   it.each([
+    ['gemini-4-carbon', minimal, budget],
+    ['gemini-4-neon', snakeMinimal, snakeBudget],
     ['gemini-4-argon', minimal, budget],
     ['gemini-4-argon-cyber-permissive', snakeMinimal, snakeBudget],
     ['gemini-4-hydrogen', snakeMinimal, { thinkingConfig: { thinkingBudget: 0 } }],
@@ -282,7 +305,9 @@ describe('AI Studio chat requests', () => {
       const send = (generationConfig: object) =>
         provider.callApi('hi', context({ passthrough: { generationConfig } }));
       const levels =
-        model === 'gemini-4-hydrogen' ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+        model === 'gemini-4-hydrogen' || model === 'gemini-4-neon'
+          ? 'LOW, MEDIUM, HIGH, or XHIGH'
+          : 'LOW, MEDIUM, or HIGH';
       await expect(send(levelConfig)).rejects.toThrow(
         `${model} does not support MINIMAL thinking. Use ${levels}.`,
       );
@@ -1374,6 +1399,18 @@ describe('AI Studio embeddings', () => {
 });
 
 it('routes default grading roles with the owning key and selects JSON for the JSON grader (#9108)', async () => {
+  const interactions = `${host}/v1beta/interactions`;
+  const generateContent = `${host}/v1beta/models/gemini-3.8-flash:generateContent`;
+  http.mockImplementation(async ({ url }) =>
+    Response.json(
+      url === interactions
+        ? {
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'text', text: 'answer' }] }],
+          }
+        : textChunk('answer'),
+    ),
+  );
   const defaults = getGoogleAiStudioProviders({ GOOGLE_API_KEY: '{{ "first" | upper }}' });
   const other = getGoogleAiStudioProviders({ GOOGLE_API_KEY: 'other' });
   for (const role of [
@@ -1387,10 +1424,13 @@ it('routes default grading roles with the owning key and selects JSON for the JS
     expect(Object.fromEntries(request().headers)).toMatchObject({ 'x-goog-api-key': 'other' });
     expect((await defaults[role].callApi(role)).output).toBe('answer');
     const { url, headers } = request();
-    expect(url).toBe(`${host}/v1beta/models/gemini-3.8-flash:generateContent`);
+    expect(url).toBe(role === 'gradingJsonProvider' ? generateContent : interactions);
     expect(headers.get('x-goog-api-key')).toBe('FIRST');
-    expect((await body()).generationConfig.response_mime_type).toBe(
-      role === 'gradingJsonProvider' ? 'application/json' : undefined,
-    );
+    const payload = await body();
+    if (role === 'gradingJsonProvider') {
+      expect(payload.generationConfig.response_mime_type).toBe('application/json');
+    } else {
+      expect(payload.model).toBe('gemini-3.8-flash');
+    }
   }
 });

@@ -11,13 +11,9 @@ const runConsent = new Function(script);
 const loaders = ['/js/scripts.js', 'https://www.googletagmanager.com/gtag/js?id=G-3TS8QLZQ93'];
 const settings = '/docs/?lang=en#manage-cookies';
 
-function scripts() {
-  return Array.from(document.scripts, (s) => s.getAttribute('src')).sort();
-}
+const scripts = () => Array.from(document.scripts, (s) => s.getAttribute('src')).sort();
 
-function banner() {
-  return screen.queryByRole('dialog', { name: 'Cookie consent' });
-}
+const banner = () => screen.queryByRole('dialog', { name: 'Cookie consent' });
 
 function visit(country?: string, choice?: '0' | '1') {
   if (country) document.cookie = `pf_country=${country}; Path=/`;
@@ -111,16 +107,20 @@ it.each(['never accepted', 'accepted this visit', 'accepted last visit'])(
   },
 );
 
-it('keeps scripts off on a return visit with a stored decline', () => {
-  visit('DE', '0');
+it.each(['DE', 'US', undefined])('respects a prior decline in %s', (country) => {
+  visit(country, '0');
   expect(banner()).toBeNull();
   expect(scripts()).toEqual([]);
 });
 
-it('opens explicit settings before US tracking and removes only the fragment', () => {
-  history.replaceState(null, '', settings);
-  visit('US');
-  expect(banner()).toBeVisible();
-  expect(scripts()).toEqual([]);
-  expect(location.href).toMatch(/\/docs\/\?lang=en$/);
-});
+it.each(['0', '1', undefined] as const)(
+  'preserves the choice %s while settings are open',
+  (choice) => {
+    history.replaceState(null, '', settings);
+    visit('US', choice);
+    if (choice) expect(document.cookie.split('; ')).toContain(`pf_consent=${choice}`);
+    expect(banner()).toBeVisible();
+    expect(scripts()).toEqual([]);
+    expect(location.href).toMatch(/\/docs\/\?lang=en$/);
+  },
+);

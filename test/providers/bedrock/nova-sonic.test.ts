@@ -120,7 +120,7 @@ async function stream(
   provider: NovaSonicProvider,
   response: object[] = [],
   prompt = 'AQI=',
-  systemPrompt = '',
+  systemPrompt?: string,
 ) {
   let headers!: http2.IncomingHttpHeaders;
   let maxConcurrentStreams: number | undefined;
@@ -315,6 +315,51 @@ describe.each([sonic, sonic2, sonic25])('%s inference settings', (model) => {
   });
 });
 
+it.each([
+  ['Use short answers', undefined, 'Use short answers'],
+  [
+    [
+      { type: 'input_text', text: 'Be concise' },
+      { type: 'text', text: 'Use French' },
+    ],
+    undefined,
+    'Be concise\nUse French',
+  ],
+  ['Use short answers', 'Use full sentences', 'Use full sentences'],
+  ['Use short answers', '', ''],
+] as const)(
+  'sends system content %j with override %j before history and audio',
+  async (content, override, expected) => {
+    const prompt = JSON.stringify([
+      { role: 'system', content },
+      { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Hi' }] },
+      { role: 'user', content: [{ type: 'audio', text: 'YXVkaW8=' }] },
+    ]);
+    const { events, result } = await stream(
+      new NovaSonicProvider(),
+      [text('Ok')],
+      prompt,
+      override,
+    );
+    expect(result.error).toBeUndefined();
+    expect(events.filter((e) => e.contentStart).map((e) => e.contentStart.role)).toEqual([
+      'SYSTEM',
+      'USER',
+      'ASSISTANT',
+      'USER',
+    ]);
+    expect(events.filter((e) => e.textInput).map((e) => e.textInput.content)).toEqual([
+      expected,
+      'Hello',
+      'Hi',
+    ]);
+    expect(events.filter((e) => e.audioInput).map((e) => e.audioInput.content)).toEqual([
+      'YXVkaW8=',
+    ]);
+  },
+);
+
 it('keeps system and history roles separate and sends the complete final audio on the next turn', async () => {
   const audioInputConfiguration = { ...pcm, sampleRateHertz: 16000 };
   const audioOutputConfiguration = { ...pcm, sampleRateHertz: 24000, voiceId: 'matthew' };
@@ -408,6 +453,7 @@ it.each([
           },
         },
       },
+      { toolSpec: { name: 'time', inputSchema: { json: '{"type":"object"}' } } },
     ],
   };
   const toolUseOutputConfiguration = { mediaType: 'application/json' };
@@ -427,7 +473,17 @@ it.each([
   expect(events[0].sessionStart.inferenceConfiguration).toEqual(customInference);
   const { promptName } = events[1].promptStart;
   expect(events[1].promptStart).toMatchObject({
-    toolConfiguration: toolConfig,
+    toolConfiguration: {
+      tools: [
+        {
+          toolSpec: {
+            name: 'weather',
+            inputSchema: { json: JSON.stringify(toolConfig.tools[0].toolSpec.inputSchema.json) },
+          },
+        },
+        { toolSpec: { name: 'time', inputSchema: { json: '{"type":"object"}' } } },
+      ],
+    },
     toolUseOutputConfiguration,
   });
   expect(
@@ -615,8 +671,20 @@ it.each([true, false])(
   'preserves reported usage on a failed stream (usage reported: %s)',
   async (reported) => {
     const provider = new NovaSonicProvider();
-    const { result } = await stream(provider, reported ? [count(20, 10), malformed] : [malformed]);
-    expect(result.error).toBeDefined();
+    let authorization: string | undefined;
+    server.once(
+      'stream',
+      (channel: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+        authorization = headers.authorization;
+        channel.respond({ ':status': 200, 'content-type': 'application/vnd.amazon.eventstream' });
+        // A malformed response aborts the upload, so the server may never see request EOF.
+        channel.resume();
+        reply(reported ? [count(20, 10), malformed] : [malformed]).pipe(channel);
+      },
+    );
+    const result = await provider.callApi('AQI=');
+    expect(authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+    expect(result.error).toContain('Failed to parse response');
     expect(result.output).toBeUndefined();
     expect(result.tokenUsage).toEqual(reported ? billed : { numRequests: 1 });
     expect(result.cost).toBeUndefined();

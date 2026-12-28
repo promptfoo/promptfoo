@@ -19,9 +19,11 @@ import { mockHttp } from '../providers/mockHttp';
 import { clearEvalTables } from '../util/evalDb';
 import { readUpload } from '../util/shareHttp';
 import { createTempDir, removeTempDir, stripAnsi } from '../util/utils';
+import { mcpSession } from './mcp/session';
 
 vi.mock('@inquirer/confirm');
 vi.mock('../../src/logger');
+const tool = 'share_evaluation';
 const send = mockHttp('PROMPTFOO_CLOUD_');
 
 const api = 'https://reports.example';
@@ -54,9 +56,7 @@ function useCloud() {
   cloudConfig.setCurrentTeamId('foreign', 'other');
 }
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
+beforeAll(() => runDbMigrations());
 
 beforeEach(async () => {
   directory = createTempDir();
@@ -108,12 +108,9 @@ function messages(level: 'info' | 'error' = 'info') {
 }
 
 async function expectEvalUpload(id: string, url: string) {
-  expect(await uploads()).toEqual([
-    { url, body: expect.objectContaining({ id }) },
-    {
-      url: url + '/remote-eval/results',
-      body: [expect.objectContaining({ response: expect.objectContaining({ output: id }) })],
-    },
+  expect(await uploads()).toMatchObject([
+    { url, body: { id } },
+    { url: url + '/remote-eval/results', body: [{ response: { output: id } }] },
   ]);
 }
 
@@ -142,10 +139,10 @@ describe('share', () => {
     await saveEval('eval-middle', 2000);
     await saveScan('scan-old', 1000);
     await share(...args);
-    expect(await uploads()).toEqual([
+    expect(await uploads()).toMatchObject([
       {
         url: api + '/api/v1/model-audits/share',
-        body: expect.objectContaining({ scanId: selected, modelPath: selected + '.pkl' }),
+        body: { scanId: selected, modelPath: selected + '.pkl' },
       },
     ]);
     expect(messages()).toContain(`View ModelAudit Scan Results: ${base}/model-audit/remote-scan`);
@@ -181,46 +178,66 @@ describe('share', () => {
     { args: ['eval-missing'], reason: 'Could not find eval with ID eval-missing' },
     { args: ['scan-missing'], reason: 'Could not find model audit with ID scan-missing' },
     { args: [], reason: 'eval-running cannot be shared' },
-  ])(
-    'refuses to upload for $args when the selection is missing or incomplete',
-    async ({ args, reason }) => {
-      await saveScan('scan-ok', 1000);
-      await saveEval('eval-ok', 2000);
-      await saveEval('eval-running', 3000, { complete: false });
-      await share(...args);
-      expect(messages('error')).toContain(reason);
-      expect(process.exitCode).toBe(1);
-      expect(await uploads()).toEqual([]);
-    },
-  );
+  ])('refuses $args with $reason', async ({ args, reason }) => {
+    await saveScan('scan-ok', 1000);
+    await saveEval('eval-ok', 2000);
+    await saveEval('eval-running', 3000, { complete: false });
+    await share(...args);
+    expect(messages('error')).toContain(reason);
+    expect(process.exitCode).toBe(1);
+    expect(await uploads()).toEqual([]);
+  });
 
-  it.each(['eval-local', 'scan-local'])(
-    'shows the signup destination when %s cannot be shared',
-    async (id) => {
-      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
-      vi.stubEnv('PROMPTFOO_SHARING_APP_BASE_URL', app);
-      await saveScan('scan-local', 1000);
-      await saveEval('eval-local', 2000, { sharing: true });
-      await share(id);
-      expect(messages()).toContain('You need to have a cloud account');
-      expect(messages()).toContain(app + '/welcome');
-      expect(process.exitCode).toBe(1);
-      expect(await uploads()).toEqual([]);
-    },
-  );
+  it.each(['eval-local', 'scan-local'])('shows signup for disabled %s', async (id) => {
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
+    vi.stubEnv('PROMPTFOO_SHARING_APP_BASE_URL', app);
+    await saveScan('scan-local', 1000);
+    await saveEval('eval-local', 2000, { sharing: true });
+    await share(id);
+    expect(messages()).toContain('You need to have a cloud account');
+    expect(messages()).toContain(app + '/welcome');
+    expect(process.exitCode).toBe(1);
+    expect(await uploads()).toEqual([]);
+  });
 
-  it.each(['eval-local', 'scan-local'])(
-    'fails without a link when the upload of %s is rejected',
-    async (id) => {
-      await saveScan('scan-local', 1000);
-      await saveEval('eval-local', 2000);
-      send.mockResolvedValue(new Response(null, { status: 403 }));
-      await share(id);
-      expect(messages('error')).toMatch(new RegExp(`Failed to create shareable URL for .* ${id}`));
-      expect(messages()).not.toMatch(/View (results|ModelAudit Scan Results):/);
-      expect(process.exitCode).toBe(1);
-    },
-  );
+  it.each(['eval-local', 'scan-local'])('rejects %s without a link', async (id) => {
+    await saveScan('scan-local', 1000);
+    await saveEval('eval-local', 2000);
+    send.mockResolvedValue(new Response(null, { status: 403 }));
+    await share(id);
+    expect(messages('error')).toMatch(new RegExp(`Failed to create shareable URL for .* ${id}`));
+    expect(messages()).not.toMatch(/View (results|ModelAudit Scan Results):/);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('sharing saved evaluations over MCP', () => {
+  const session = mcpSession();
+  const evalId = 'eval-local';
+
+  it('refuses missing, unfinished and disabled shares before sending any requests', async () => {
+    expect(await session.error(tool)).toContain('No evaluations found');
+    await saveEval('eval-running', 1000, { complete: false });
+    await saveEval(evalId, 2000);
+    expect(await session.error(tool, { evalId: 'missing' })).toContain('ID: missing');
+    expect(await session.error(tool, { evalId: 'eval-running' })).toContain('cannot be shared');
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
+    expect(await session.error(tool)).toContain('Sharing is not enabled');
+    expect(send).not.toHaveBeenCalled();
+
+    writeFileSync(
+      join(directory, 'promptfooconfig.yaml'),
+      `sharing: { apiBaseUrl: "${api}", appBaseUrl: "${withCredentials}" }`,
+    );
+    vi.stubEnv('PROMPTFOO_DISABLE_SHARING', 'true');
+    expect(await session.error(tool)).toContain('Failed to create shareable URL');
+    expect(send).not.toHaveBeenCalled();
+    vi.stubEnv('PROMPTFOO_DISABLE_SHARING', undefined);
+    const shared = await session.call(tool);
+    expect(JSON.stringify(shared)).not.toContain('canary');
+    expect(shared).toMatchObject({ evalId, shareUrl: app + '/eval/remote-eval' });
+    await expectEvalUpload(evalId, api + '/api/eval');
+  });
 });
 
 describe('sharing an existing cloud eval', () => {
@@ -232,6 +249,22 @@ describe('sharing an existing cloud eval', () => {
         ? Response.json({ id: 'eval-shared' })
         : receive(req),
     );
+  });
+
+  describe('MCP', () => {
+    const session = mcpSession();
+    it('reuses a team share without credentials or writes unless explicitly asked to overwrite', async () => {
+      const evalId = 'eval-shared';
+      const existing = await session.call(tool, { evalId });
+      expect(existing).toMatchObject({ evalId, url: app + '/eval/' + evalId, isExisting: true });
+      expect(JSON.stringify(existing)).not.toContain('canary');
+      const unmasked = await session.call(tool, { evalId, showAuth: true });
+      expect(unmasked.url).toBe(withCredentials + '/eval/' + evalId);
+      expect(await uploads()).toEqual([]);
+      const updated = await session.call(tool, { evalId, overwrite: true, showAuth: true });
+      expect(updated.shareUrl).toBe(withCredentials + '/eval/remote-eval');
+      await expectEvalUpload(evalId, api + '/api/v1/results');
+    });
   });
 
   it.each([200, 404])(
@@ -297,11 +330,8 @@ it('confirms the selected team’s existing audit and reuses the scan ID for a l
   vi.mocked(confirm).mockResolvedValue(true);
   await share('scan-local');
   expect(confirm).toHaveBeenCalledOnce();
-  expect(await uploads()).toEqual([
-    {
-      url: audits + '/share',
-      body: expect.objectContaining({ scanId: 'scan-local', teamId: 'team' }),
-    },
+  expect(await uploads()).toMatchObject([
+    { url: audits + '/share', body: { scanId: 'scan-local', teamId: 'team' } },
   ]);
   expect(messages()).toContain('View ModelAudit Scan Results: ' + app + '/model-audit/scan-local');
 });

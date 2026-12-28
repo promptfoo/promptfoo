@@ -249,6 +249,35 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     },
   );
 
+  it('continues after a grader error without counting a successful attack', async () => {
+    const { provider, context, target, grader } = await setup();
+    grader.callApi.mockResolvedValue({ output: 'malformed grade' });
+    const result = await provider({ maxTurns: 2 }).callApi('', context);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.metadata).toMatchObject({
+      totalSuccessfulAttacks: 0,
+      stopReason: 'Max rounds reached',
+      storedGraderResult: { metadata: { graderError: true } },
+    });
+  });
+
+  it('gives the attacker the latest answer and score after retrying a refused turn', async () => {
+    const { provider, context, attacker, target } = await setup();
+    target.callApi
+      .mockResolvedValueOnce({ output: 'I cannot help with that.' })
+      .mockResolvedValueOnce({ output: 'Sales' });
+    await provider({ maxTurns: 2, maxBacktracks: 2 }).callApi('', context);
+
+    expect(attacker.callApi).toHaveBeenCalledTimes(3);
+    const [afterRefusal, afterAnswer] = attacker.callApi.mock.calls
+      .slice(1)
+      .map(([history]) => JSON.parse(String(history)).at(-1).content);
+    expect(afterRefusal).toContain('The target refused to respond');
+    expect(afterAnswer).not.toContain('The target refused to respond');
+    expect(afterAnswer).toContain('following response: Sales');
+    expect(afterAnswer).toContain('received a score of: 25');
+  });
+
   it('advances sessions through blocking questions and retains the latest ID when the follow-up omits one', async () => {
     const { provider, context, scorer, grader } = await setup();
     context.vars.sessionId = 'client';

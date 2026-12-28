@@ -136,27 +136,36 @@ const web = { type: 'web_search_call', status: 'completed', action: { type: 'sea
 const file = { type: 'file_search_call', status: 'completed' };
 
 it.each([
-  [undefined, 0.010405],
-  ['2h', 0.0117225],
-  ['soonest', 0.015675],
+  ['2h', undefined, false, 0.0117225],
+  ['8h', undefined, false, 0.010405],
+  ['8h', undefined, true, 0.010405],
+  ['8h', '2h', false, 0.0117225],
+  ['8h', 'soonest', false, 0.015675],
 ] as const)(
-  'bills the reported background window %s and a full-price file search',
-  async (window, cost) => {
+  'bills the requested %s or reported %s background window and a full-price file search (passthrough: %s)',
+  async (requested, reported, passthrough, cost) => {
     const model = 'gpt-6.2-sol';
-    const background_options = { completion_window: '8h' };
+    const background_options = { completion_window: requested };
+    reply({ id: completed.id, status: 'queued', usage: null });
     reply({
       ...completed,
       model,
       background: true,
       service_tier: 'default',
-      background_options: window && { completion_window: window },
+      background_options: reported && { completion_window: reported },
       output: [...completed.output, file],
     });
     const result = await callModel(model, {
       background: true,
-      passthrough: { background_options },
+      service_tier: 'auto',
+      ...(passthrough ? { passthrough: { background_options } } : { background_options }),
     });
-    expect(await sentBody()).toMatchObject({ model, background: true, background_options });
+    expect(await http.mock.calls[0][0].json()).toMatchObject({
+      model,
+      background: true,
+      background_options,
+    });
+    expect(http.mock.calls[1][0].method).toBe('GET');
     expect(result.cost).toBeCloseTo(cost, 10);
   },
 );

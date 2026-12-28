@@ -1,30 +1,34 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
 import type { Assertion } from '../../src/types';
 
 const loadDatabase = vi.hoisted(() => vi.fn());
 
-vi.mock('natural', () => ({
-  PorterStemmer: {
-    stem(word: string) {
-      const stems: Record<string, string> = { cats: 'cat', running: 'run' };
-      return stems[word] ?? word;
-    },
-  },
-  WordNet: class {
-    constructor() {
-      loadDatabase();
-    }
+vi.mock('../../src/util/optionalPackage', () => ({
+  loadOptionalPackage: (_name: string, _range: string, path: string) =>
+    path === './stemmers/porter_stemmer'
+      ? {
+          stem(word: string) {
+            const stems: Record<string, string> = { cats: 'cat', running: 'run' };
+            return stems[word] ?? word;
+          },
+        }
+      : {
+          WordNet: class {
+            constructor() {
+              loadDatabase();
+            }
 
-    lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
-      const synonyms: Record<string, string[]> = {
-        feline: ['cat', 'house_cat'],
-        canine: ['dog'],
-      };
-      callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
-    }
-  },
+            lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
+              const synonyms: Record<string, string[]> = {
+                feline: ['cat', 'house_cat'],
+                canine: ['dog'],
+              };
+              callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
+            }
+          },
+        },
 }));
 
 interface MeteorOptions {
@@ -48,21 +52,22 @@ function score(
 }
 
 describe('METEOR matching', () => {
-  // Prime the lazy mock before the multiple-reference case can import it concurrently.
-  beforeAll(() => score('cat', 'cat'));
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
-  it('reports missing WordNet data when Natural loads but its constructor fails', async () => {
+  it('trims trailing periods but preserves long runs inside words', async () => {
+    const word = `a${'.'.repeat(100_000)}b`;
+    expect((await score(`${word}...`, word)).pass).toBe(true);
+    expect((await score(word, 'ab')).pass).toBe(false);
+  });
+
+  it('preserves the missing WordNet data error when Natural is installed', async () => {
+    const failure = new Error("Cannot find module 'wordnet-db'");
     loadDatabase.mockImplementationOnce(() => {
-      throw new Error("Cannot find module 'wordnet-db'");
+      throw failure;
     });
 
-    await expect(score('feline', 'cat')).resolves.toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('npm install natural'),
-    });
+    await expect(score('feline', 'cat')).rejects.toBe(failure);
   });
 
   it.each([
@@ -93,6 +98,31 @@ describe('METEOR matching', () => {
     expect(result.pass).toBe(true);
   });
 
+  it('retains rightmost duplicate alignment when the word order differs', async () => {
+    // The reverse greedy matches form four chunks, not a more favorable alignment.
+    const result = await score('cat dog cat cat', 'cat cat dog cat');
+    expect(result.score).toBe(0.5);
+  });
+
+  it('gives exact matches priority over stems with the same root', async () => {
+    // Both words match exactly in reverse order, so stemming cannot join the chunks.
+    const result = await score('cats cat', 'cat cats');
+    expect(result.score).toBe(0.5);
+  });
+
+  it('preserves sparse original positions through all matching stages', async () => {
+    // dog matches the last reference exactly, cats matches its stem, then canine
+    // takes the remaining dog. Three matches in separate chunks give 15/31.
+    const result = await score('feline cats dog canine', 'cat dog dog');
+    expect(result.score).toBeCloseTo(15 / 31, 12);
+  });
+
+  it('keeps a shared suffix separate from reordered prefix matches', async () => {
+    // All four words match, but the reversed prefix splits the alignment into three chunks.
+    const result = await score('dog cat run cat', 'cat dog run cat');
+    expect(result.score).toBe(101 / 128);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 
@@ -120,6 +150,12 @@ describe('METEOR matching', () => {
 
     expect(result.score).toBe(0.5);
     expect(result.pass).toBe(!inverse);
+    // An inverse failure means the score reached the threshold, not that it missed it.
+    expect(result.reason).toBe(
+      inverse
+        ? 'METEOR score 0.5000 is greater than or equal to threshold 0.5'
+        : 'METEOR assertion passed',
+    );
   });
 
   it.each([{ value: 42 }, { value: ['cat', 42] }])(

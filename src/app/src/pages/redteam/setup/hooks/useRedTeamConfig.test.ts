@@ -55,6 +55,31 @@ function writeStoredTarget(target: Config['target']) {
   window.localStorage.setItem('redTeamConfig', JSON.stringify(saved));
 }
 
+// A newer draft can have the same text as the old one but a different token.
+function raceInvalidMarker(draft: string, save: () => void) {
+  const old = window.localStorage.getItem(markerKey);
+  let newer: string | null = null;
+  const write = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    write.call(this, key, value);
+    if (this === window.localStorage && key === 'redTeamConfig') {
+      const validation = useRedTeamTargetConfigValidation.getState();
+      validation.setTargetConfigDraft('["other-tab"]');
+      validation.setTargetConfigDraft(draft);
+      newer = window.localStorage.getItem(markerKey);
+    }
+  });
+  save();
+  spy.mockRestore();
+  expect(newer).toMatch(nonObjectMarkerPattern);
+  expect(newer).not.toBe(old);
+  expect(window.localStorage.getItem(markerKey)).toBe(newer);
+}
+
 function onMarkerClear(storage: 'local' | 'quota-fallback', edit: () => void) {
   const write = Storage.prototype.setItem;
   const destination = storage === 'local' ? window.localStorage : window.sessionStorage;
@@ -231,11 +256,7 @@ describe('useRedTeamConfig', () => {
     ['scalar', 'invalid-config', '"invalid-config"'],
     ['YAML timestamp', new Date('2024-01-01T00:00:00.000Z'), '"2024-01-01T00:00:00.000Z"'],
   ])('keeps an imported %s target configuration blocked', (_case, invalidConfig, draft) => {
-    importTarget({
-      id: 'openinterpreter',
-      label: 'Imported coding target',
-      config: invalidConfig as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openinterpreter', invalidConfig);
 
     expectDraft(nonObjectError, draft);
     expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
@@ -247,13 +268,7 @@ describe('useRedTeamConfig', () => {
     const clearMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Imported foundation target',
-        config: [] as unknown as Config['target']['config'],
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importMalformedConfig('openai:gpt-5', [])).toThrow('The quota has been exceeded.');
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
@@ -267,11 +282,7 @@ describe('useRedTeamConfig', () => {
   });
 
   it('rotates the durable marker for repeated non-object target imports', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Foundation target',
-      config: [] as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openai:gpt-5', []);
     const firstMarker = window.localStorage.getItem(markerKey);
     expect(firstMarker).toMatch(nonObjectMarkerPattern);
 
@@ -296,22 +307,14 @@ describe('useRedTeamConfig', () => {
   });
 
   it('only clears a blocked target after a valid full import successfully persists', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Foundation target',
-      config: [] as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openai:gpt-5', []);
     const persisted = window.localStorage.getItem('redTeamConfig');
     const invalidMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Valid foundation target',
-        config: { temperature: 0.3 },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createFoundationProvider(0.3))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
     expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
@@ -333,13 +336,9 @@ describe('useRedTeamConfig', () => {
     const persisted = window.localStorage.getItem('redTeamConfig');
     mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openinterpreter',
-        label: 'Imported coding target',
-        config: { sandbox_mode: 'danger-full-access' },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createCodingTarget('danger-full-access'))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
     expectDraft(invalidJsonError, JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2));
     expect(window.localStorage.getItem(markerKey)).toMatch(/^invalid-import-json:[a-z0-9-]+$/);
@@ -377,21 +376,13 @@ describe('useRedTeamConfig', () => {
   );
 
   it('recovers a valid foundation import that fails while an older non-object draft is blocked', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Persisted target',
-      config: { temperature: 0.2 },
-    });
+    importTarget(createFoundationProvider(0.2));
     useRedTeamTargetConfigValidation.getState().replaceTargetConfigValidation(nonObjectError, '[]');
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Imported target',
-        config: { temperature: 0.3 },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createFoundationProvider(0.3))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     setItem.mockRestore();
 
@@ -778,11 +769,7 @@ describe('useRedTeamConfig', () => {
   ])(
     'recovers an imported non-object %s without duplicating the provider-ID endpoint',
     (_case, id, targetConfig) => {
-      importTarget({
-        id,
-        label: 'Imported URL target',
-        config: null as unknown as Config['target']['config'],
-      });
+      importMalformedConfig(id);
 
       replaceTargetConfig(targetConfig);
 
@@ -854,13 +841,7 @@ describe('useRedTeamConfig', () => {
   it('clears a failed non-object full import when a later structured target replacement successfully persists', () => {
     importTarget(createFoundationProvider(0.3));
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Invalid foundation target',
-        config: [] as unknown as Config['target']['config'],
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importMalformedConfig('openai:gpt-5', [])).toThrow('The quota has been exceeded.');
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
     expectDraft(nonObjectError, '[]');
     setItem.mockRestore();
@@ -879,45 +860,27 @@ describe('useRedTeamConfig', () => {
   ] as const)(
     'does not clear a %s when an unrelated update persists a corrected in-memory target',
     (_case, interference) => {
-      importMalformedConfig('openai:gpt-5');
-      const originalSetItem = Storage.prototype.setItem;
-      const quotaSetItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-      expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow(
-        'The quota has been exceeded.',
-      );
-      quotaSetItem.mockRestore();
-
+      failFirstCorrection();
       if (interference === 'draft') {
         useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
       }
       if (interference === 'persisted-target') {
-        const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-        persistedConfig.state.config.target.config = { temperature: 0.9 };
-        window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
+        writeStoredTarget({ ...readStoredConfig().target, config: { temperature: 0.9 } });
       }
-      const expectedDraft = interference === 'draft' ? '[]' : 'null';
-      let expectedMarker = window.localStorage.getItem(markerKey);
-      const racingSetItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        const result = originalSetItem.call(this, key, value);
-        if (interference === 'marker' && this === window.localStorage && key === 'redTeamConfig') {
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('null');
-          expectedMarker = window.localStorage.getItem(markerKey);
-        }
-        return result;
-      });
-      useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
-      racingSetItem.mockRestore();
+      const retry = () =>
+        useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
+      if (interference === 'marker') {
+        raceInvalidMarker('null', retry);
+      } else {
+        const marker = window.localStorage.getItem(markerKey);
+        retry();
+        expect(window.localStorage.getItem(markerKey)).toBe(marker);
+      }
 
       const durableConfig = readStoredConfig();
       expect(durableConfig.description).toBe('retry after freeing storage');
       expect(durableConfig.target.config).toEqual({ temperature: 0.3 });
-      expectDraft(nonObjectError, expectedDraft);
-      expect(window.localStorage.getItem(markerKey)).toBe(expectedMarker);
+      expectDraft(nonObjectError, interference === 'draft' ? '[]' : 'null');
     },
   );
 
@@ -927,33 +890,15 @@ describe('useRedTeamConfig', () => {
       importTarget(createFoundationProvider(0.3));
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
       useRedTeamTargetConfigValidation.getState().setTargetConfigError(nonObjectError);
-      const originalMarker = window.localStorage.getItem(markerKey);
-      let newerMarker: string | null = null;
-      const originalSetItem = Storage.prototype.setItem;
-      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        const result = originalSetItem.call(this, key, value);
-        if (this === window.localStorage && key === 'redTeamConfig') {
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-          newerMarker = window.localStorage.getItem(markerKey);
+      raceInvalidMarker('[]', () => {
+        if (update === 'valid full import') {
+          importTarget(createFoundationProvider(0.4));
+        } else {
+          useRedTeamConfig.getState().resetConfig();
         }
-        return result;
       });
-      if (update === 'valid full import') {
-        importTarget(createFoundationProvider(0.4));
-      } else {
-        useRedTeamConfig.getState().resetConfig();
-      }
-      setItem.mockRestore();
 
-      expect(newerMarker).toMatch(nonObjectMarkerPattern);
-      expect(newerMarker).not.toBe(originalMarker);
       expectDraft(nonObjectError, '[]');
-      expect(window.localStorage.getItem(markerKey)).toBe(newerMarker);
       await expectReloadedError(nonObjectError);
     },
   );
@@ -1055,11 +1000,7 @@ describe('useRedTeamConfig', () => {
   );
 
   it('does not clear a newer raw non-object draft when a structured replacement persists after quota recovers', () => {
-    importMalformedConfig('openai:gpt-5');
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow('The quota has been exceeded.');
-    setItem.mockRestore();
+    failFirstCorrection();
     useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
     const newerInvalidMarker = window.localStorage.getItem(markerKey);
 

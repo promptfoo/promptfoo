@@ -495,7 +495,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
     region: 'global',
     ...googleAuth,
     projectId: 'another-preview-project',
-    max_tokens: 48,
+    maxOutputTokens: 48,
   });
 });
 

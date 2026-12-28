@@ -62,6 +62,7 @@ import {
 } from './evalMutation';
 import {
   getCachedResultsCount,
+  getCachedResultsCounts,
   getTotalResultRowCount,
   queryTestIndicesOptimized,
 } from './evalPerformance';
@@ -101,7 +102,7 @@ interface MetadataKeyResult {
 }
 
 export function createEvalId(createdAt: Date = new Date()) {
-  return `eval-${randomSequence(3)}-${createdAt.toISOString().slice(0, 19)}`;
+  return `eval-${randomSequence(6)}-${createdAt.toISOString().slice(0, 19)}`;
 }
 
 type EvalInsertDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
@@ -849,10 +850,24 @@ export default class Eval {
     return reconstructed;
   }
 
-  async *fetchResultsBatched(batchSize: number = 100) {
+  async *fetchResultsBatched(batchSize = 100, { groupByTest = false } = {}) {
     if (!this.persisted) {
-      for (let offset = 0; offset < this.results.length; offset += batchSize) {
-        yield this.results.slice(offset, offset + batchSize);
+      // CSV needs whole tests. Other consumers can stream in completion order.
+      const results = groupByTest
+        ? [...this.results].sort((a, b) => a.testIdx - b.testIdx)
+        : this.results;
+      let start = 0;
+      while (start < results.length) {
+        let end = start + batchSize;
+        while (
+          groupByTest &&
+          end < results.length &&
+          results[end].testIdx === results[end - 1].testIdx
+        ) {
+          end++;
+        }
+        yield results.slice(start, end);
+        start = end;
       }
       return;
     }
@@ -874,7 +889,7 @@ export default class Eval {
    * This may be higher than getResultsCount() when there are multiple prompts/providers.
    */
   async getTotalResultRowCount(): Promise<number> {
-    return getTotalResultRowCount(this.id);
+    return this.persisted ? getTotalResultRowCount(this.id) : this.results.length;
   }
 
   /**
@@ -1102,20 +1117,14 @@ export default class Eval {
               WHERE json_each.key = ${field}
                 AND json_each.value = ${value}
             )`;
-          } else if (operator === 'contains') {
-            condition = sql`EXISTS (
+          } else if (operator === 'contains' || operator === 'not_contains') {
+            const contains = sql`EXISTS (
               SELECT 1
               FROM json_each(metadata)
               WHERE json_each.key = ${field}
-                AND json_each.value LIKE ${`%${value}%`}
+                AND instr(lower(json_each.value), lower(${String(value)})) > 0
             )`;
-          } else if (operator === 'not_contains') {
-            condition = sql`NOT EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND json_each.value LIKE ${`%${value}%`}
-            )`;
+            condition = operator === 'contains' ? contains : sql`NOT ${contains}`;
           } else if (operator === 'exists') {
             // For exists, check if the field is present AND not empty
             condition = sql`EXISTS (
@@ -1552,7 +1561,7 @@ export default class Eval {
 
     const calculator = new RepeatStabilityCalculator();
     const results = this.results.map((result) => {
-      const exported = result.toEvaluateResult(stripFlags);
+      const exported = result.toEvaluateResult(stripFlags, { forExport: true });
       // Output stripping must not turn cached grading into independent samples.
       // Keep projected labels in the summary while using the original cache evidence.
       calculator.addResult({ ...exported, gradingResult: result.gradingResult });
@@ -1573,7 +1582,7 @@ export default class Eval {
   async getTraces(): Promise<TraceData[]> {
     try {
       const traceStore = getTraceStore();
-      const tracesData = await traceStore.getTracesByEvaluation(this.id);
+      const tracesData = await traceStore.getTracesByEvaluation(this);
 
       // Transform trace data to match the expected schema
       return tracesData.map((trace: TraceData) => ({
@@ -1770,6 +1779,11 @@ export default class Eval {
   }
 }
 
+function normalizeSummaryCount(value: unknown): number {
+  // Legacy manual ratings can leave signed integers whose sum still reflects the run count.
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+}
+
 /**
  * Queries summaries of all evals, optionally for a given dataset.
  *
@@ -1817,37 +1831,27 @@ export async function getEvalSummaries(
     .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .all();
 
-  /**
-   * Deserialize the evals. A few things to note:
-   *
-   * - Test statistics are derived from the prompt metrics as this is the only reliable source of truth
-   * that's written to the evals table.
-   */
+  // V4 prompt metrics count outcomes; persisted test indices distinguish cases from runs.
+  const distinctCounts = await getCachedResultsCounts(results.map((result) => result.evalId));
   return results.map((result) => {
-    const passCount =
-      result.prompts?.reduce((memo, prompt) => {
-        return memo + (prompt.metrics?.testPassCount ?? 0);
-      }, 0) ?? 0;
+    let passCount = 0;
+    let failCount = 0;
+    let testRunCount = 0;
+    let testCount = distinctCounts.get(result.evalId) ?? 0;
 
-    const failCount =
-      result.prompts?.reduce((memo, prompt) => {
-        return memo + (prompt.metrics?.testFailCount ?? 0);
-      }, 0) ?? 0;
-
-    // All prompts should have the same number of test cases:
-    const testCounts = result.prompts?.map((p) => {
-      return (
-        (p.metrics?.testPassCount ?? 0) +
-        (p.metrics?.testFailCount ?? 0) +
-        (p.metrics?.testErrorCount ?? 0)
-      );
-    }) ?? [0];
-
-    // Derive the number of tests from the first prompt.
-    const testCount = testCounts.length > 0 ? testCounts[0] : 0;
-
-    // Test count * prompt count
-    const testRunCount = testCount * (result.prompts?.length ?? 0);
+    // Provider selection can give each column a different number of runs.
+    // Before all V4 result chunks arrive, column counts provide only a lower bound
+    // on distinct tests: overlapping and disjoint selections can have identical metrics.
+    for (const prompt of result.prompts ?? []) {
+      const passes = normalizeSummaryCount(prompt.metrics?.testPassCount);
+      const failures = normalizeSummaryCount(prompt.metrics?.testFailCount);
+      const errors = normalizeSummaryCount(prompt.metrics?.testErrorCount);
+      const runs = passes + failures + errors;
+      passCount += passes;
+      failCount += failures;
+      testRunCount += runs;
+      testCount = Math.max(testCount, runs);
+    }
 
     // Construct an array of providers
     const deserializedProviders = [];

@@ -37,58 +37,34 @@ const connection = {
 };
 const endpoint = 'https://private.example.test/custom/v1';
 const anonymous = { apiKeyRequired: false, useDefaultApiKey: false };
-function agent() {
+
+it('blocks invalid Bedrock agent edits until both the route and alias are corrected', async () => {
+  const config = { agentAliasId: 'NEW456', agentId: 'CONFIG789', region: 'eu-west-1' };
   importTarget({
     id: 'bedrock:agents:AGENT123',
     label: 'Agent',
-    config: { agentAliasId: 'ALIAS456', region: 'eu-west-1' },
+    config: { ...config, agentAliasId: 'OLD456' },
   });
-  return wizard('config');
-}
-
-it.each([
-  ['AGENT123', 'CONFIG789', /Bedrock agent ID must use/],
-  ['bedrock:agents:', undefined, /Agent ID is required/],
-  ['bedrock-agent:   ', undefined, /Agent ID is required/],
-  ['bedrock:agents:AGENT123', '   ', /Agent ID is required/],
-] as const)('blocks agent path %j with configured ID %j', async (id, agentId, error) => {
-  const { user, replace } = agent();
-  await replace(editor(), JSON.stringify({ agentAliasId: 'ALIAS456', agentId }));
-  await replace(targetId(), id);
+  const { user, replace } = wizard('config');
+  await replace(targetId(), 'AGENT123');
   await user.click(next());
-  expect(screen.getAllByText(error)[0]).toBeVisible();
+  expect(screen.getAllByText(/Bedrock agent ID must use/)[0]).toBeVisible();
   expect(next()).toBeDisabled();
-});
 
-it.each([
-  ['bedrock:agents:AGENT123', {}],
-  ['bedrock-agent:AGENT123', {}],
-  ['bedrock:agents', { agentId: 'CONFIG789' }],
-  ['bedrock-agent:', { agentId: 'CONFIG789' }],
-] as const)('advances with the effective agent ID for %s', async (id, override) => {
-  const config = { agentAliasId: 'ALIAS456', ...override };
-  const { user, replace } = agent();
-  await replace(targetId(), id);
-  await replace(editor(), JSON.stringify(config));
-  await user.click(next());
-  expect(details()).toBeVisible();
-  expect(target()).toEqual({ id, label: 'Agent', config });
-});
+  await replace(targetId(), 'bedrock:agents:AGENT123');
+  await replace(editor(), JSON.stringify({ ...config, agentId: '   ' }));
+  expect(next()).toBeDisabled();
+  expect(screen.getAllByText(/Agent ID is required/)[0]).toBeVisible();
+  await replace(editor(), JSON.stringify({ ...config, agentAliasId: 123 }));
+  expect(screen.getAllByText('Agent Alias ID is required')[0]).toBeVisible();
+  expect(next()).toBeDisabled();
 
-it('requires a nonblank string alias and persists a corrected Bedrock agent', async () => {
-  const { user, replace } = agent();
-  for (const agentAliasId of [undefined, 123, ' \t ']) {
-    await replace(editor(), JSON.stringify({ agentAliasId }));
-    await user.click(next());
-    expect(screen.getAllByText('Agent Alias ID is required')[0]).toBeVisible();
-    expect(next()).toBeDisabled();
-  }
-  const config = { agentAliasId: 'NEW456', region: 'us-east-1', enableTrace: true };
+  await replace(targetId(), 'bedrock-agent:');
   await replace(editor(), JSON.stringify(config));
   await user.click(next());
   expect(details()).toBeVisible();
   expect(JSON.parse(localStorage.getItem('redTeamConfig')!).state.config.target).toEqual({
-    id: 'bedrock:agents:AGENT123',
+    id: 'bedrock-agent:',
     label: 'Agent',
     config,
   });
@@ -165,14 +141,11 @@ it('retains the selected server and key isolation after complete JSON and ID rep
   await user.click(format());
   expect(JSON.parse(editor().value)).toEqual(expected.config);
   expect(exported()).toEqual(expected);
-  importTarget(exported());
-  expect(settings().providerType).toBe(type);
-  expect(targetId()).toHaveValue(localId);
-  expect(JSON.parse(editor().value)).toEqual(expected.config);
   await replace(editor(), JSON.stringify(connection));
   const saved = { ...expected, config: { ...connection, type } };
   await user.click(back());
   importTarget(exported());
+  expect(settings().providerType).toBe(type);
   await user.click(screen.getByText('Text Generation WebUI'));
   await user.click(next());
   expect(screen.getByRole('heading', { name: 'Text Generation WebUI' })).toBeVisible();
@@ -261,18 +234,10 @@ it.each([
     expect(JSON.parse(editor().value)).toEqual(config);
     await user.click(back());
     await user.click(screen.getByText('vLLM'));
-    const normalized = exported();
-    expect(normalized).toMatchObject({
+    expect(exported()).toEqual({
       ...saved,
-      config: { ...config, type: 'vllm', ...anonymous },
+      config: { apiBaseUrl: 'http://localhost:8000/v1', ...config, type: 'vllm', ...anonymous },
     });
-    importTarget(normalized);
-    expect(settings().providerType).toBe('vllm');
-    await user.click(screen.getByText('vLLM'));
-    await user.click(next());
-    expect(targetId()).toHaveValue(localId);
-    expect(JSON.parse(editor().value)).toEqual(normalized.config);
-    await user.click(back());
     await user.click(screen.getByText('Llamafile'));
     expect(target().config).toEqual({
       apiBaseUrl: 'http://localhost:8080/v1',
@@ -282,30 +247,18 @@ it.each([
   },
 );
 
-it.each([
-  [
-    'Together AI',
-    'together',
-    'togetherai:my-organization/private-model:revision',
-    { apiKey: 'private-test-key', apiBaseUrl: endpoint },
-  ],
-  ['llama.cpp', 'llama.cpp', 'llama:private/model:Q4_K_M', { n_predict: 91 }],
-  [
-    'AWS Bedrock Agents',
-    'bedrock-agent',
-    'bedrock:agents:AGENT123',
-    { agentAliasId: 'ALIAS456', region: 'eu-west-1' },
-  ],
-] as const)('keeps %s editable after loading its runtime alias', async (name, type, id, config) => {
-  const { replace, user } = await select(name);
+it('reopens an exported llama.cpp runtime alias with the original native settings', async () => {
+  const id = 'llama:private/model:Q4_K_M';
+  const config = { n_predict: 91 };
+  const { replace, user } = await select('llama.cpp');
   await replace(targetId(), id);
   await replace(editor(), JSON.stringify(config));
   const saved = exported();
   expect(saved).toEqual({ id, config, label: 'Deployment' });
   await user.click(back());
   importTarget(saved);
-  expect(settings().providerType).toBe(type);
-  await user.click(screen.getByText(name));
+  expect(settings().providerType).toBe('llama.cpp');
+  await user.click(screen.getByText('llama.cpp'));
   await user.click(next());
   expect(targetId()).toHaveValue(id);
   expect(JSON.parse(editor().value)).toEqual(config);

@@ -1073,3 +1073,21 @@ it('keeps an explicit zero rate for long-context Sol requests', async () => {
   const result = await provider.callApi('hello');
   expect(result).toMatchObject({ output: 'Paris', cost: 0 });
 });
+
+it.each(['openai.gpt-oss-20b', 'openai.gpt-oss-120b'])(
+  'sends bare %s to Mantle Responses with the provider region and credentials',
+  async (model) => {
+    const id = 'bedrock:' + model;
+    const provider = await loadApiProvider(id, {
+      env: { AWS_BEDROCK_REGION: 'us-east-1' },
+      options: { env: { AWS_REGION: 'us-west-2', AWS_BEARER_TOKEN_BEDROCK: 'scoped-key' } },
+    });
+    const result = await provider.callApi('hello');
+    expect(provider.id()).toBe(id);
+    expect(result.output).toBe('Paris');
+    expect(result.cost).toBeGreaterThan(0);
+    expect(sent().url).toBe('https://bedrock-mantle.us-west-2.api.aws/v1/responses');
+    expect((await sentBody()).model).toBe(model);
+    expect(sent().headers.get('authorization')).toBe('Bearer scoped-key');
+  },
+);

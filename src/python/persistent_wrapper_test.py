@@ -1,3 +1,4 @@
+import importlib.util
 import io
 import json
 import os
@@ -11,6 +12,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from python import persistent_wrapper
+
+NUMPY_INSTALLED = importlib.util.find_spec("numpy") is not None
 
 
 class TestMissingCallable(unittest.TestCase):
@@ -109,6 +112,39 @@ class TestTracing(unittest.TestCase):
         self.assertNotIn("gen_ai.request.model", attribute_names)
         self.assertNotIn("gen_ai.usage.total_tokens", attribute_names)
 
+    def test_records_numpy_like_output_and_calls_provider_once(self):
+        trace = SimpleNamespace(
+            SpanKind=SimpleNamespace(CLIENT="client"),
+            Status=MagicMock(),
+            StatusCode=SimpleNamespace(OK="ok", ERROR="error"),
+        )
+        tracer = MagicMock()
+        span = tracer.start_as_current_span.return_value.__enter__.return_value
+        # NumPy scalars are not JSON serializable, but have tolist().
+        score = SimpleNamespace(tolist=lambda: 0.75)
+        provider = MagicMock(
+            return_value={"output": {"label": "positive", "score": score}}
+        )
+        args = [
+            "prompt",
+            {},
+            {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"},
+        ]
+        modules = {"opentelemetry.propagate": MagicMock(), "opentelemetry.trace": trace}
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(sys.modules, modules))
+            stack.enter_context(
+                patch.multiple(
+                    persistent_wrapper, _tracer=tracer, _tracing_enabled=True
+                )
+            )
+            persistent_wrapper._traced_call(provider, args, "call_api")
+
+        provider.assert_called_once()
+        span.set_attribute.assert_any_call(
+            "promptfoo.response.body", '{"label": "positive", "score": 0.75}'
+        )
+
 
 class TestWorkerProtocol(unittest.TestCase):
     def setUp(self):
@@ -137,6 +173,27 @@ def unserializable(a, b):
 
 def fail(a, b):
     raise ValueError("provider failed")
+
+
+def numpy_like(a, b):
+    from types import SimpleNamespace
+
+    # NumPy scalars and arrays are not JSON serializable, but have tolist().
+    return {
+        "tokenUsage": {"total": SimpleNamespace(tolist=lambda: a)},
+        "metadata": {"probs": SimpleNamespace(tolist=lambda: [0.25, 0.75])},
+    }
+
+
+def numpy_values(a, b):
+    import numpy as np
+
+    return {
+        "pass": np.bool_(True),
+        "score": np.float32(0.25),
+        "tokenUsage": {"total": np.int64(a)},
+        "metadata": {"probs": np.array([0.25, 0.75], dtype=np.float32)},
+    }
 """
         )
         self.stdout = io.StringIO()
@@ -223,6 +280,32 @@ def fail(a, b):
         self.assertIn("not JSON serializable", response["error"])
         self.assertIn(response["error"], response["traceback"])
         self.assertIn(response["error"], self.stderr.getvalue())
+
+    def test_writes_numpy_like_values_as_json(self):
+        self.run_worker(f"CALL|numpy_like|{self.request}|{self.response}")
+        self.assertEqual(
+            self.read_response(),
+            {
+                "type": "result",
+                "data": {
+                    "tokenUsage": {"total": 5},
+                    "metadata": {"probs": [0.25, 0.75]},
+                },
+            },
+        )
+
+    @unittest.skipUnless(NUMPY_INSTALLED, "numpy is not installed")
+    def test_writes_numpy_values_as_json(self):
+        self.run_worker(f"CALL|numpy_values|{self.request}|{self.response}")
+        self.assertEqual(
+            self.read_response()["data"],
+            {
+                "pass": True,
+                "score": 0.25,
+                "tokenUsage": {"total": 5},
+                "metadata": {"probs": [0.25, 0.75]},
+            },
+        )
 
     def test_reports_provider_error_in_response(self):
         self.run_worker(f"CALL|fail|{self.request}|{self.response}")

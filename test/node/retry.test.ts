@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
   deleteErrorResults,
@@ -25,9 +25,11 @@ import { ResultFailureReason } from '../../src/types/index';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 import type { Prompt, UnifiedConfig } from '../../src/types/index';
+
+vi.mock('../../src/telemetry');
 
 const { ERROR, ASSERT, NONE } = ResultFailureReason;
 const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
@@ -185,6 +187,75 @@ it('reports missing evaluations and skips config loading if only assertions fail
   ]);
 });
 
+it('uses the original range and repetition to identify the requested error', async () => {
+  const record = await create({
+    tests: ['hidden', 'intended', 'pending'].map((name) => ({ vars: { name } })),
+  });
+  record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
+  await record.save();
+  await seed(record, ERROR, 1);
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { testIdx: 1, success: true, response: { output: 'Hello intended' } },
+  ]);
+});
+
+it.each([
+  { useConfig: false, filterFirstN: 1 },
+  { useConfig: true, filterFirstN: 1 },
+  { useConfig: false, filterPattern: '^keep$' },
+  { useConfig: true, filterPattern: '^keep$' },
+])(
+  'preserves retry indices across filtered tests and scenarios (%j)',
+  async ({ useConfig, ...filters }) => {
+    const tests = [
+      { description: 'keep', vars: { name: 'first' } },
+      { vars: { name: 'excluded' } },
+    ];
+    const last = { config: [{}], tests: [{ ...testCase, description: 'keep' }] };
+    const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
+    record.runtimeOptions = filters;
+    await record.save();
+    await seed(record, ERROR, 2);
+    const config = useConfig
+      ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
+      : undefined;
+    await retryCommand(record.id, { ...flags, config });
+    expect(await record.getResults()).toMatchObject([
+      { testIdx: 2, success: true, response: { output: 'Hello World' } },
+    ]);
+  },
+);
+
+it.each([
+  ['absent', /recorded ERROR/],
+  ['[', /Invalid regex/],
+  ['', /Invalid stored/],
+] as const)(
+  'preserves errors if a saved pattern cannot match (%s)',
+  async (filterPattern, error) => {
+    const record = await create();
+    record.runtimeOptions = { filterPattern };
+    await record.save();
+    const id = await seed(record);
+    const config = override({ providers: ['echo'] });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(error);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('preserves errors when a replacement config excludes a recorded pair', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const config = override({ providers: ['echo'], tests: [{ ...testCase, providers: [] }] });
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(/recorded ERROR/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
 it('replays default, case and scenario prompt IDs in their saved columns', async () => {
   const prompts = [
     { id: 'other-id', raw: 'other text', label: 'Other' },
@@ -302,6 +373,36 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  { first: { output: 'recovered' }, code: undefined, expected: 100, remaining: 1 },
+  { first: { error: 'offline' }, code: '42', expected: 42, remaining: 2 },
+])('exits with $expected for remaining errors', async ({ first, code, expected, remaining }) => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_FAILED_TEST_EXIT_CODE: code }));
+  const record = await create({ tests: [testCase, testCase] });
+  await seed(record, ERROR, 0);
+  await seed(record, ERROR, 1);
+  vi.spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue({ error: 'offline' });
+  const error = vi.spyOn(logger, 'error');
+  const info = vi.spyOn(logger, 'info');
+  await cli(record.id, '--no-share');
+  expect(await getErrorResultIds(record.id)).toHaveLength(remaining);
+  expect(process.exitCode).toBe(expected);
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(`${remaining} error`));
+  expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/Retry completed|No errors remain/));
+});
+
+it('returns unresolved retries to library callers without setting an exit code', async () => {
+  const record = await create();
+  await seed(record);
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  const result = await retryCommand(record.id, flags);
+  expect(result.id).toBe(record.id);
+  expect(result.getStats().errors).toBe(1);
+  expect(process.exitCode).toBeUndefined();
+});
 
 it('reports an interrupted evaluation in verbose mode and releases retry state', async () => {
   const record = await create();

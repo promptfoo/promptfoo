@@ -1,5 +1,7 @@
+import { setImmediate } from 'node:timers/promises';
+
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../src/cache';
+import * as cache from '../../src/cache';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import {
@@ -8,8 +10,10 @@ import {
   OllamaEmbeddingProvider,
 } from '../../src/providers/ollama';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import * as util from '../../src/util/index';
+import { createDeferred } from '../util/utils';
 import { mockHttp } from './mockHttp';
-import { withCompletedCache } from './openai/shared';
+import { holdRequest, withCompletedCache } from './openai/shared';
 import { installTracerSpy } from './openai/tracing';
 
 const http = mockHttp('OLLAMA_');
@@ -180,6 +184,73 @@ describe.each([
     expect(await new Provider('qwen3').callApi('hi')).toEqual({ output: '', cached: false });
   });
 
+  it('skips a request canceled before dispatch', async () => {
+    const fetch = vi.spyOn(cache, 'fetchWithCache');
+    const abortSignal = AbortSignal.abort(new Error('canceled before dispatch'));
+    await expect(new Provider(model).callApi('hi', undefined, { abortSignal })).rejects.toThrow(
+      'canceled before dispatch',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('propagates cancellation to the active request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('canceled during dispatch');
+    const held = holdRequest(http);
+    const fetch = vi.spyOn(cache, 'fetchWithCache');
+    const call = cache.withCacheEnabled(false, () =>
+      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+    );
+    const signal = await held.started;
+    controller.abort(reason);
+    await expect(call).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+    expect(fetch.mock.calls[0][1]?.signal).toBe(controller.signal);
+    expect(signal.aborted).toBe(true);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('honors cancellation as the response arrives', async () => {
+    const controller = new AbortController();
+    const reason = new Error('canceled on delivery');
+    vi.spyOn(cache, 'fetchWithCache').mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return {
+        data: JSON.stringify({ ...text('hi'), done: true }),
+        cached: false,
+        status: 200,
+        statusText: 'OK',
+      };
+    });
+    await expect(
+      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+  });
+
+  it('stops waiting for cache eviction after cancellation', async () => {
+    const controller = new AbortController();
+    const reason = new Error('canceled during cache eviction');
+    const eviction = createDeferred<void>();
+    const remove = vi.fn(() => eviction.promise);
+    vi.spyOn(cache, 'fetchWithCache').mockResolvedValueOnce({
+      data: '{"error":"generation failed"}',
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+      deleteFromCache: remove,
+    });
+    const call = new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal });
+    try {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      controller.abort(reason);
+      await expect(Promise.race([call, setImmediate()])).rejects.toMatchObject({
+        name: 'AbortError',
+        cause: reason,
+      });
+    } finally {
+      eviction.resolve();
+    }
+  });
+
   it('reports transport failures', async () => {
     http.mockRejectedValueOnce(new Error('unreachable'));
     expect((await new Provider('qwen3').callApi('hi')).error).toContain('unreachable');
@@ -239,7 +310,7 @@ describe('Ollama completion', () => {
   ] as const)('reports HTTP %i with a non-JSON body', async (status, statusText, data, error) => {
     reply(data, { status, statusText });
     const provider = new OllamaCompletionProvider('qwen3');
-    const result = await withCacheEnabled(false, () => provider.callApi('hi'));
+    const result = await cache.withCacheEnabled(false, () => provider.callApi('hi'));
     expect(result.error).toBe(error);
   });
 
@@ -264,6 +335,19 @@ describe('Ollama completion', () => {
 });
 
 describe('Ollama chat', () => {
+  it('stops waiting for tool definitions before sending a request', async () => {
+    const controller = new AbortController();
+    const loader = vi
+      .spyOn(util, 'maybeLoadToolsFromExternalFile')
+      .mockReturnValueOnce(new Promise(() => {}));
+    const provider = new OllamaChatProvider(model, { config: { tools: [] } });
+    const call = provider.callApi('hi', undefined, { abortSignal: controller.signal });
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledWith([], undefined, controller.signal));
+    controller.abort(new Error('canceled tool loader'));
+    await expect(call).rejects.toThrow('canceled tool loader');
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('merges passthrough options and preserves top-level passthrough fields', async () => {
     stream({ message: { content: 'hi' } });
     const provider = new OllamaChatProvider('qwen3', {

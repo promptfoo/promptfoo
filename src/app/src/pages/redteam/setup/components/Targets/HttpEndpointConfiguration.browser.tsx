@@ -2,38 +2,33 @@
 
 import '@app/index.css';
 
+import { renderTarget, savedConfig } from '@app/pages/redteam/setup/components/Targets/testutils';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { cleanup, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import HttpEndpointConfiguration from './HttpEndpointConfiguration';
+import ProviderConfigEditor from './ProviderConfigEditor';
 
-function renderEndpoint() {
-  renderWithProviders(
-    <HttpEndpointConfiguration
-      selectedTarget={{
-        id: 'http',
-        config: {
-          method: 'POST',
-          sessionSource: 'endpoint',
-          session: { url: 'https://test.example/auth' },
-          headers: { Authorization: 'Bearer ' + 'x'.repeat(128) },
-        },
-      }}
-      updateCustomTarget={vi.fn()}
-      bodyError={null}
-      setBodyError={vi.fn()}
-      urlError={null}
-      setUrlError={vi.fn()}
-    />,
-  );
-}
+vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
 
+const url = 'https://example.test/chat';
 afterEach(cleanup);
 
 it('keeps the raw request, URL and long header controls usable on a phone and inline on desktop', async () => {
   await page.viewport(320, 600);
-  renderEndpoint();
+  const provider = {
+    id: 'http',
+    config: {
+      method: 'POST',
+      sessionSource: 'endpoint' as const,
+      session: { url: 'https://test.example/auth' },
+      headers: { Authorization: 'Bearer ' + 'x'.repeat(128) },
+    },
+  };
+  renderWithProviders(
+    <ProviderConfigEditor providerType="http" provider={provider} setProvider={vi.fn()} />,
+  );
   const name = screen.getByPlaceholderText('Name');
   const value = screen.getByPlaceholderText('Value');
   const controls = [
@@ -67,13 +62,20 @@ it('keeps the raw request, URL and long header controls usable on a phone and in
   }
 });
 
-it('keeps the advanced tabs in view across phone, tablet and desktop widths', async () => {
-  renderEndpoint();
+it('keeps advanced tabs reachable and lets a phone user remove previous OAuth credentials', async () => {
+  const client = {
+    type: 'oauth',
+    clientId: 'agent',
+    clientSecret: 'synthetic',
+    tokenUrl: url + '/token',
+  };
+  const auth = { ...client, grantType: 'password', username: 'old-user', password: 'old-password' };
+  renderTarget('http', { id: 'http', config: { url, auth } });
   const tabs = screen.getAllByRole('tab');
   for (const [width, rows] of [
-    [375, 3],
-    [768, 2],
     [1280, 1],
+    [768, 2],
+    [375, 3],
   ]) {
     await page.viewport(width, 720);
     const bounds = tabs.map((tab) => tab.getBoundingClientRect());
@@ -83,11 +85,37 @@ it('keeps the advanced tabs in view across phone, tablet and desktop widths', as
       expect(box.height).toBeGreaterThan(0);
     }
   }
+  await page.getByRole('tab', { name: 'Authorization' }).click();
+  const password = page.getByLabelText(/^Password/);
+  await expect.element(password).toHaveValue('old-password');
+  await expect.element(password).toHaveAttribute('type', 'password');
+  await page.getByRole('combobox', { name: 'Grant Type' }).click();
+  await page.getByRole('option', { name: 'Client Credentials' }).click();
+  await page.getByLabelText(/Scopes/).fill('read, write, ');
+
+  const api = mockCallApiRoutes([
+    { path: '/providers/test', method: 'POST', repeat: true, response: {} },
+  ]);
+  const test = page.getByRole('button', { name: 'Test Target' });
+  await test.click();
+  await page.getByRole('combobox', { name: 'Authentication Type' }).click();
+  await page.getByRole('option', { name: 'No Auth' }).click();
+  await test.click();
+  expect(
+    api.mock.calls.map(([path, options]) => {
+      expect([path, options?.method]).toEqual(['/providers/test', 'POST']);
+      return JSON.parse(String(options?.body)).providerOptions.config;
+    }),
+  ).toEqual([
+    { url, auth: { ...client, grantType: 'client_credentials', scopes: ['read', 'write'] } },
+    { url },
+  ]);
+  expect(savedConfig().target.config).not.toHaveProperty('auth');
 });
 
 it('keeps Generate reachable while scrolling to the optional response on a short screen', async () => {
   await page.viewport(375, 568);
-  renderEndpoint();
+  renderTarget('http', { id: 'http', config: { url } });
   await userEvent.click(screen.getByRole('button', { name: 'Import' }));
   await userEvent.click(screen.getByRole('menuitem', { name: 'Auto-fill from Example' }));
   const generate = page.getByRole('button', { name: 'Generate' });

@@ -194,11 +194,12 @@ describe('output details', () => {
     ];
     for (const [title, text] of items) {
       expect(screen.getByRole('heading', { name: title })).toBeVisible();
-      const label = 'Copy ' + title.toLowerCase();
-      expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+      const copy = button('Copy ' + title.toLowerCase());
+      expect(copy).toHaveClass('opacity-0', 'focus-visible:opacity-100');
       await user.hover(within(screen.getByRole('dialog')).getByText(text));
-      await userEvent.click(button(label));
+      await user.click(copy);
       expect(writeText).toHaveBeenLastCalledWith(text);
+      expect(copy).not.toHaveClass('opacity-0');
     }
   });
 

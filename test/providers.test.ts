@@ -322,8 +322,8 @@ describe('native OpenAI routes', () => {
         'gpt-5-chat-latest has been retired',
       );
       expect(http).not.toHaveBeenCalled();
-      const fast = await request('openai:gpt-5-mini', { options });
-      expect(fast.url).toBe(url + '/chat/completions');
+      const fast = await request('openai:gpt-5-mini', { options }, 'responses');
+      expect(fast.url).toBe(url + '/responses');
       expect(fast.body.service_tier).toBe('priority');
 
       const config = {
@@ -343,6 +343,18 @@ describe('native OpenAI routes', () => {
 
   it.each([
     ...[
+      'gpt-35',
+      'gpt-35-turbo-0125',
+      'gpt-4.1',
+      'gpt-5.5-2026-04-23',
+      'gpt-5.6custom',
+      'GPT-5.6',
+      'custom-gpt-6-astra',
+      'gpt-oss-120b',
+      'gpt-daybreak-blue-latest-custom',
+      'custom-gpt-daybreak-red-latest',
+      'openai/gpt-daybreak-blue-latest',
+      'future-model',
       'o3-pro',
       'o3-pro-2025-06-10',
       'gpt-5-pro',
@@ -370,24 +382,12 @@ describe('native OpenAI routes', () => {
       'responses:gpt-6-astra',
     ].map((id) => [id, 'responses'] as const),
     ...[
-      'gpt-35',
-      'gpt-35-turbo-0125',
-      'gpt-4.1',
-      'gpt-5.5-2026-04-23',
-      'gpt-5.6custom',
-      'GPT-5.6',
-      'custom-gpt-6-astra',
-      'gpt-oss-120b',
-      'gpt-daybreak-blue-latest-custom',
-      'custom-gpt-daybreak-red-latest',
-      'openai/gpt-daybreak-blue-latest',
       'chat:gpt-daybreak-red-latest',
       'chat:gpt-daybreak-blue-latest',
       'chat:gpt-6.1-sol',
       'chat:gpt-7-mini',
       'gpt-5-search-api',
       'gpt-5-search-api-2025-10-14',
-      'future-model',
       'gpt-audio',
       'chat:gpt-5.5-2026-04-23',
       'chat:gpt-5.6',
@@ -405,10 +405,10 @@ describe('native OpenAI routes', () => {
       'tts-1-hd-1106',
       'speech:gpt-4o-mini-tts',
     ].map((id) => [id, 'audio/speech'] as const),
-    ['gpt-5.4-mini', chat, 0.003],
-    ['gpt-5.4-mini-2026-03-17', chat, 0.003],
-    ['gpt-5.4-nano', chat, 0.000825],
-    ['gpt-5.4-nano-2026-03-17', chat, 0.000825],
+    ['gpt-5.4-mini', 'responses', 0.001065],
+    ['gpt-5.4-mini-2026-03-17', 'responses', 0.001065],
+    ['gpt-5.4-nano', 'responses', 0.000289],
+    ['gpt-5.4-nano-2026-03-17', 'responses', 0.000289],
     ['gpt-5.6', 'responses', 0.00528],
     ['gpt-5.6-sol', 'responses', 0.00528],
     ['gpt-5.6-terra', 'responses', 0.00284],
@@ -428,7 +428,7 @@ describe('native OpenAI routes', () => {
     ['embedding', {}, 'text-embedding-3-large', 'embeddings'],
     ['chat', {}, 'gpt-6-sol', 'chat/completions'],
     ['chat', { model: 'gpt-5.6' }, 'gpt-5.6', 'chat/completions'],
-    ['gpt-4.1', { model: 'gpt-transcribe' }, 'gpt-4.1', 'chat/completions'],
+    ['gpt-4.1', { model: 'gpt-transcribe' }, 'gpt-4.1', 'responses'],
     ['chat:gpt-4.1', { model: 'gpt-transcribe' }, 'gpt-4.1', 'chat/completions'],
     [
       'gpt-3.5-turbo-instruct-0914',

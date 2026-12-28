@@ -235,7 +235,10 @@ describe('Hugging Face single-input inference', () => {
         options: { config: options },
       });
       reply(values);
-      expect(await embedder.callEmbeddingApi!(inputs)).toEqual({ embedding: vector });
+      expect(await embedder.callEmbeddingApi!(inputs)).toEqual({
+        embedding: vector,
+        cached: false,
+      });
       await routed({ inputs, options });
     },
   );
@@ -296,7 +299,10 @@ describe('Hugging Face token classification labels', () => {
     },
   ])('keeps the highest score per label for $shape', async ({ data, classification }) => {
     reply(data);
-    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({ classification });
+    expect(await tokens.callClassificationApi('Alice visits Paris')).toEqual({
+      classification,
+      cached: false,
+    });
   });
 
   it('preserves labels that are also object property names', async () => {
@@ -345,5 +351,18 @@ describe('Native text generation payloads', () => {
     reply(body);
     const provider = await loadApiProvider('huggingface:text-generation:fixture/generator');
     expect(await provider.callApi('Test prompt')).toEqual(expected);
+  });
+});
+
+it('sends explicit inference flags outside the native generation parameters', async () => {
+  reply({ generated_text: 'Output' });
+  const provider = await loadApiProvider('huggingface:text-generation:fixture/generator', {
+    options: { config: { temperature: 0.5, use_cache: false, wait_for_model: true } },
+  });
+  await provider.callApi('prompt');
+  expect(await request().json()).toEqual({
+    inputs: 'prompt',
+    parameters: { return_full_text: false, temperature: 0.5 },
+    options: { use_cache: false, wait_for_model: true },
   });
 });

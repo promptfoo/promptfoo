@@ -22,6 +22,7 @@ import {
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
+import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
 import { sleep } from './util/time';
@@ -70,6 +71,16 @@ export function getCacheTtlMs(): number {
 }
 
 /**
+ * Resolve the on-disk cache directory from configuration.
+ *
+ * Independent of whether caching is currently enabled so maintenance
+ * operations (such as clearing) can still reach persisted responses.
+ */
+function getCacheDirectory() {
+  return getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+}
+
+/**
  * Get the cache instance with optional namespace isolation.
  *
  * @returns The current cache instance (namespace-aware if inside withCacheNamespace)
@@ -96,8 +107,7 @@ function getCacheInstance() {
     let diskCache: Cache | undefined;
 
     if (cacheType === 'disk' && enabled) {
-      cachePath =
-        getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+      cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
         logger.info(`Creating cache folder at ${cachePath}.`);
@@ -317,6 +327,7 @@ export type FetchWithCacheResult<T> = {
 type SerializedFetchResponse = string;
 
 type PreparedFetchResponse = {
+  receivedAt: number;
   response: SerializedFetchResponse;
   cacheable: boolean;
 };
@@ -629,8 +640,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
   }
 
   if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
@@ -670,15 +680,21 @@ function serializeFetchResponse(
   headers: Record<string, string> | undefined,
   latencyMs: number | undefined,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  validatedJson?: string,
 ): SerializedFetchResponse {
   const sanitized = getSanitizedResponse(data, statusText, headers, sanitizeResponse);
-  return JSON.stringify({
-    data: sanitized.data,
+  const metadata = {
     status,
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs,
-  });
+  };
+  if (validatedJson !== undefined && !sanitizeResponse) {
+    // The body already passed JSON.parse. Embed it in the same cache envelope:
+    // re-stringifying its numbers would turn an overflowing exponent into null.
+    return `{"data":${validatedJson},${JSON.stringify(metadata).slice(1)}`;
+  }
+  return JSON.stringify({ data: sanitized.data, ...metadata });
 }
 
 function deserializeFetchResponse<T>(
@@ -728,6 +744,20 @@ function deserializeFetchResponse<T>(
   };
 }
 
+// Callers can handle a failed response by status even when its body was unreadable.
+export class FetchResponseError extends Error {
+  readonly status: number;
+  readonly cfRay: string | null;
+  readonly cause?: unknown;
+
+  constructor(response: Response, message: string, cause?: unknown) {
+    super(message);
+    this.cause = cause;
+    this.status = response.status;
+    this.cfRay = response.headers.get('cf-ray');
+  }
+}
+
 async function fetchAndReadBody(
   url: RequestInfo,
   options: FetchOptions,
@@ -736,7 +766,7 @@ async function fetchAndReadBody(
   isIdempotent: boolean,
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
-): Promise<{ respText: string; resp: Response; fetchLatencyMs: number }> {
+): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
   const retryBudget = Math.max(0, maxRetries ?? getFetchRetryContextMaxRetries() ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
@@ -745,11 +775,11 @@ async function fetchAndReadBody(
     const fetchStart = Date.now();
     // fetchWithRetries errors propagate directly — not caught by body retry
     const resp = await fetchWithRetries(url, options, timeout, maxRetries, onRateLimitBackoff);
-    const fetchLatencyMs = Date.now() - fetchStart;
+    const receivedAt = Date.now();
 
     try {
       const respText = await readWithResponseDeadline(resp, () => resp.text());
-      return { respText, resp, fetchLatencyMs };
+      return { respText, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
     } catch (err) {
       if (
         !options.signal?.aborted &&
@@ -780,13 +810,13 @@ async function fetchAndReadBody(
       // (e.g. "TypeError: terminated" from a Cloudflare-originated 403) include
       // actionable diagnostics instead of a bare platform error. Sanitize the URL so
       // credential-bearing userinfo / query params are not leaked into logs.
-      const wrappedError = new Error(
+      throw new FetchResponseError(
+        resp,
         `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
-      ) as Error & { cause?: unknown };
-      wrappedError.cause = err;
-      throw wrappedError;
+        err,
+      );
     }
   }
   // Unreachable: loop always returns or throws, but TypeScript needs this
@@ -809,7 +839,8 @@ function parseFetchResponse(
       // and statusText can all contain escaped credentials, so omit them entirely.
       throw new Error(`${message} Invalid JSON. HTTP ${response.status}.`);
     }
-    throw new Error(
+    throw new FetchResponseError(
+      response,
       `${message} ${(err as Error).message}. HTTP ${response.status} ${response.statusText}. Received text: ${responseText}`,
     );
   }
@@ -837,7 +868,7 @@ async function prepareFetchResponse(
   );
   const response = result.resp;
   const responseText = result.respText;
-  const fetchLatencyMs = result.fetchLatencyMs;
+  const { fetchLatencyMs, receivedAt } = result;
   const parsedData = parseFetchResponse(url, response, responseText, format, sanitizeResponse);
   // Capture cacheability before a sanitizer can remove or change an upstream error.
   const responseError =
@@ -856,10 +887,11 @@ async function prepareFetchResponse(
     Object.fromEntries(response.headers.entries()),
     fetchLatencyMs,
     sanitizeResponse,
+    format === 'json' ? responseText : undefined,
   );
 
   if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
-    return { response: serializedResponse, cacheable: false };
+    return { receivedAt, response: serializedResponse, cacheable: false };
   }
 
   if (responseError) {
@@ -868,7 +900,7 @@ async function prepareFetchResponse(
         `Not caching ${sanitizeUrlForLogging(getRequestUrlString(url))} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
       );
     }
-    return { response: serializedResponse, cacheable: false };
+    return { receivedAt, response: serializedResponse, cacheable: false };
   }
 
   if (logEnabled) {
@@ -876,7 +908,7 @@ async function prepareFetchResponse(
       `Storing ${sanitizeUrlForLogging(getRequestUrlString(url))} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
     );
   }
-  return { response: serializedResponse, cacheable: true };
+  return { receivedAt, response: serializedResponse, cacheable: true };
 }
 
 /**
@@ -1002,7 +1034,7 @@ export async function fetchWithCache<T = unknown>(
       logEnabled,
       notifyRateLimitBackoff,
     );
-    const { respText, resp, fetchLatencyMs } = await (observerFailure
+    const { respText, resp, fetchLatencyMs, receivedAt } = await (observerFailure
       ? Promise.race([response, observerFailure])
       : response);
     const parsedData = parseFetchResponse(url, resp, respText, format, sanitizeResponse);
@@ -1021,6 +1053,7 @@ export async function fetchWithCache<T = unknown>(
       latencyMs: fetchLatencyMs,
       deleteFromCache: async () => {},
     };
+    recordHeaderReceipt(result.headers, receivedAt);
     onResponsePrepared?.(result);
     return result;
   }
@@ -1107,7 +1140,7 @@ export async function fetchWithCache<T = unknown>(
   try {
     // Transport and body reading already own the signal. Race only this caller's
     // observer failure; an abort race here would discard completed diagnostics.
-    const { response, cacheable } = await (observerFailure
+    const { response, cacheable, receivedAt } = await (observerFailure
       ? Promise.race([inflightResponse.response, observerFailure])
       : inflightResponse.response);
     const result: FetchWithCacheResult<T> = deserializeFetchResponse<T>(
@@ -1122,6 +1155,7 @@ export async function fetchWithCache<T = unknown>(
     }
     // Each consumer owns its observation, including callers sharing the transport.
     // Stored cache hits never represent a fresh completion or a new quota window.
+    recordHeaderReceipt(result.headers, receivedAt);
     onResponsePrepared?.(result);
     if (cacheable) {
       // Keep publication alive for other callers while this caller can stop waiting.
@@ -1190,8 +1224,10 @@ export async function clearCache() {
   const result = await getCacheInstance().clear();
   claimedCacheKeys.clear();
   if (cacheType === 'disk') {
-    const cachePath =
-      getEnvString('PROMPTFOO_CACHE_PATH') || path.join(getConfigDirectoryPath(), 'cache');
+    const cachePath = getCacheDirectory();
+    // The active instance may be a memory cache when caching is disabled, so
+    // its clear() does not touch persisted responses. Remove the disk file too.
+    fs.rmSync(path.join(cachePath, 'cache.json'), { force: true });
     fs.rmSync(path.join(cachePath, 'claims'), { force: true, recursive: true });
   }
   return result;

@@ -33,9 +33,9 @@ it.each([{ protocols: ' json, , events ' }, { protocols: [' json, ', ' events'] 
   'negotiates $protocols and renders each request on the wire',
   async ({ protocols }) => {
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-    const { server, url } = await websocketPeer((offered) =>
-      offered.has('events') ? 'events' : false,
-    );
+    const { server, url } = await websocketPeer({
+      handleProtocols: (offered) => (offered.has('events') ? 'events' : false),
+    });
     const requests: unknown[] = [];
     server.on('connection', (socket, req) => {
       socket.on('message', (data) => {

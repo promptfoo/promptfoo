@@ -417,7 +417,7 @@ def call_api(prompt, options, context):
             "prompt": len(prompt.split()),
             "completion": len(response.split())
         },
-        "cost": mock_tokens * 0.00001
+        "cost": mock_tokens * config.get("cost", 0)
     }
 ```
 
@@ -492,7 +492,7 @@ Python providers use persistent worker processes that stay alive between calls, 
 
 #### Parallelism
 
-Control the number of workers per provider:
+Control the number of workers per provider. Set `workers` to a positive integer; non-numeric, fractional, and non-finite values are rejected before any worker process starts:
 
 ```yaml
 providers:
