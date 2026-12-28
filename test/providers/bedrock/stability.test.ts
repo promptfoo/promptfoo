@@ -114,7 +114,13 @@ it('rejects invalid profiles, missing inputs and guardrails before invocation', 
   expect((await bare.callApi('{}')).error).toContain('bedrock:' + edit);
   const provider = await loadApiProvider('bedrock:' + edit);
   expect((await provider.callApi('{"image":}')).error).toContain('Invalid JSON');
-  for (const invalid of ['A forest', '{"image":true}', JSON.stringify({ init_image: png })]) {
+  for (const invalid of [
+    'A forest',
+    '{"image":true}',
+    '{"image":"PHN2Zy8+"}',
+    '{"image":"not an image!"}',
+    JSON.stringify({ init_image: png }),
+  ]) {
     expect((await provider.callApi(invalid)).error).toContain('JSON request with image');
   }
   const context = {

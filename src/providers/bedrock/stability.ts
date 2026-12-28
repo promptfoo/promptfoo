@@ -90,9 +90,9 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     if (usProfile && price !== undefined) {
       const required =
         this.modelName === STYLE_TRANSFER ? ['init_image', 'style_image'] : ['image'];
-      if (required.some((key) => typeof params[key] !== 'string' || !params[key].trim())) {
+      if (required.some((key) => !imageType(params[key]))) {
         return {
-          error: `${this.modelName} requires a JSON request with ${required.join(' and ')}.`,
+          error: `${this.modelName} requires a JSON request with ${required.join(' and ')} encoded as PNG, JPEG or WebP.`,
         };
       }
     }
