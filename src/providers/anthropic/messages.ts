@@ -1347,7 +1347,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const message = err instanceof Error ? err.message : String(err);
       logger.error(`Anthropic Messages API call error: ${message}`);
       let error = `API call error: ${message}`;
-      const lastResponse = responses.at(-1);
+      const lastResponse = responses[responses.length - 1];
       const api = err instanceof APIError ? err : undefined;
       const veto = api?.headers?.get('x-should-retry') === 'false';
       if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
