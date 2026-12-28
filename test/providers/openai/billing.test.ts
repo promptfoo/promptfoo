@@ -275,6 +275,13 @@ describe('regional pricing', () => {
   const region = 'us-gov-east-1';
   const gov = { apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/v1' };
   const terra = 'gpt-5.6-terra';
+  it.each([terra, 'gpt-5.6-luna'])('declines unsupported Mantle prices for %s', (model) => {
+    expect(catalogCost(model, mixedCache, { ...bedrock, region: 'eu-central-1' })).toBeUndefined();
+    expect(
+      catalogCost(model, mixedCache, { ...bedrock, region: 'us-east-1', serviceTier: 'flex' }),
+    ).toBeUndefined();
+  });
+
   it('prices the full ledger at GovCloud Mantle rates on either side of the threshold', () => {
     expect(catalogCost('bedrock:gpt-5.6-terra', short, gov)).toBeCloseTo(0.6129, 10);
     expect(

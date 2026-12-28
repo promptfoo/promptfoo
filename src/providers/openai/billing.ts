@@ -612,34 +612,6 @@ const EMBEDDING_RATES = buildRateTable<OpenAITextRates>([
 const TEXT_MODELS_BY_ID = new Map(OPENAI_BILLING_MODELS.map((model) => [model.id, model]));
 
 const GPT_5_6_MODELS = new Set(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
-const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
-  {
-    models: ['gpt-5.6-terra'],
-    rates: {
-      input: perMillion(2.2),
-      cachedInput: perMillion(0.22),
-      cacheWriteInput: perMillion(2.75),
-      output: perMillion(13.2),
-    },
-  },
-  {
-    models: ['gpt-5.6-luna'],
-    rates: {
-      input: perMillion(0.22),
-      cachedInput: perMillion(0.022),
-      cacheWriteInput: perMillion(0.275),
-      output: perMillion(1.32),
-    },
-  },
-  {
-    models: ['grok-4.3'],
-    rates: {
-      input: perMillion(1.25),
-      cachedInput: perMillion(0.2),
-      output: perMillion(2.5),
-    },
-  },
-]);
 // Standard Global rates, including the 30-minute cache write.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
 // Ohio and US Geo cost 10% more than the Global CRIS rates below.
@@ -842,8 +814,9 @@ function getBedrockSolRates(inputTokens: number, createdAt?: number): OpenAIText
   };
 }
 
-function getBedrockDaybreakRates(model: string, input: number, route: BedrockPriceRoute) {
+function getBedrock56Rates(model: string, input: number, route: BedrockPriceRoute) {
   const cyber = model === 'gpt-5.6-cyber';
+  const terraOrLuna = model === 'gpt-5.6-terra' || model === 'gpt-5.6-luna';
   if (
     !route.standardTier ||
     route.unpricedCacheWrite ||
@@ -852,71 +825,47 @@ function getBedrockDaybreakRates(model: string, input: number, route: BedrockPri
     return null;
   }
   if (route.runtime) {
+    const { profile, region = '' } = route;
     const supported = route.govCloud
-      ? route.profile === 'us-gov'
-      : isBedrockGptProfileRegion(route.profile, route.region ?? '');
-    if (!supported) {
+      ? profile === 'us-gov'
+      : isBedrockGptProfileRegion(profile, region) ||
+        (profile === 'in' && terraOrLuna && /^ap-south-[12]$/.test(region));
+    if (!supported || model === 'gpt-5.6') {
       return null;
     }
   } else {
-    // Codex can summarize regular Sol usage without a region. Both Mantle regions cost the same.
+    if (model === 'gpt-5.6') {
+      model = 'gpt-5.6-sol';
+    }
+    // Codex summaries for regular models can omit the region.
     const regions = BEDROCK_OPENAI_MANTLE_REGIONS.get(`openai.${model}`);
-    if (route.region ? !regions?.includes(route.region) : model !== 'gpt-5.6-sol') {
+    if (route.region ? !regions?.includes(route.region) : DAYBREAK_5_6.has(model)) {
       return null;
     }
   }
   if (route.govCloud) {
     return getBedrockGovCloudTextRates(model, input) ?? null;
   }
-  const rates = cyber ? GPT_5_6_CYBER_RATES : getBedrockSolRates(input, route.createdAt);
-  return route.runtime && route.profile === 'global'
-    ? rates
-    : applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
+  const rates = terraOrLuna
+    ? getBaseTextRates(model, input)
+    : cyber
+      ? GPT_5_6_CYBER_RATES
+      : getBedrockSolRates(input, route.createdAt);
+  return commercialBedrockRates(rates, route);
 }
 
-// null prevents first-party price fallback when AWS has no published price for this route.
 function getBedrockGeoRates(
   model: string,
   usage: OpenAIBillingUsage,
   route: BedrockPriceRoute,
 ): OpenAITextRates | null | undefined {
-  if (!route.runtime && model === 'gpt-5.6') {
-    model = 'gpt-5.6-sol';
+  if (GPT_5_6_MODELS.has(model) || DAYBREAK_5_6.has(model)) {
+    return getBedrock56Rates(model, usage.totalInputTokens, route);
   }
-  if (model === 'gpt-5.6-sol' || DAYBREAK_5_6.has(model)) {
-    return getBedrockDaybreakRates(model, usage.totalInputTokens, route);
-  }
-  const terraOrLuna = model === 'gpt-5.6-terra' || model === 'gpt-5.6-luna';
-  if (route.profile === 'in') {
-    if (
-      !terraOrLuna ||
-      !route.runtime ||
-      !/^ap-south-[12]$/.test(route.region ?? '') ||
-      !route.standardTier ||
-      route.unpricedCacheWrite
-    ) {
-      return null;
-    }
-    // The Terra and Luna cards price India profiles at the Commercial Geo CRIS rate.
-    return applyRateMultiplier(
-      getBaseTextRates(model, usage.totalInputTokens)!,
-      OPENAI_REGIONAL_PROCESSING_MULTIPLIER,
-    );
-  }
-  if (route.profile === 'us-gov' && (!route.govCloud || !terraOrLuna)) {
+  if (route.profile === 'in' || route.profile === 'us-gov') {
     return null;
   }
-  if (!route.govCloud) {
-    return undefined;
-  }
-  if (terraOrLuna) {
-    return route.standardTier &&
-      !route.unpricedCacheWrite &&
-      (!route.runtime || route.profile === 'us-gov')
-      ? getBedrockGovCloudTextRates(model, usage.totalInputTokens)
-      : null;
-  }
-  if (model === 'gpt-5.4') {
+  if (route.govCloud && model === 'gpt-5.4') {
     return route.region === 'us-gov-west-1' &&
       !route.runtime &&
       route.standardTier &&
@@ -942,7 +891,7 @@ function getBedrockGptRates(
     route.unpricedCacheWrite ||
     !route.region ||
     route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    (isGpt62 && !isBedrockGptProfileRegion('global', route.region))
   ) {
     return null;
   }
@@ -962,6 +911,10 @@ function getBedrockGptRates(
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, route.createdAt)?.text
     : getBaseTextRates(model, inputTokens);
+  return commercialBedrockRates(rates, route);
+}
+
+function commercialBedrockRates(rates: OpenAITextRates | undefined, route: BedrockPriceRoute) {
   if (!rates) {
     return null;
   }
@@ -1023,9 +976,7 @@ function getBedrockTextRates(
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
     runtimeGptProfile &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
-      billingModelName,
-    )
+    !/^gpt-(?:6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(billingModelName)
   ) {
     // GPT-5.4 and GPT-5.5 publish Runtime profile IDs but only Mantle In-Region rates.
     return null;
@@ -1041,12 +992,9 @@ function getBedrockTextRates(
   if (runtime || tier !== 'standard' || (!endpoint && !hasBedrockBillingMarker)) {
     return undefined;
   }
-  const baseRates = BEDROCK_MANTLE_TEXT_RATES[billingModelName];
-  return baseRates &&
-    GPT_5_6_MODELS.has(billingModelName) &&
-    usage.totalInputTokens > GPT_LONG_CONTEXT_THRESHOLD
-    ? { ...applyRateMultiplier(baseRates, 2), output: (baseRates.output ?? 0) * 1.5 }
-    : baseRates;
+  return billingModelName === 'grok-4.3'
+    ? { input: perMillion(1.25), cachedInput: perMillion(0.2), output: perMillion(2.5) }
+    : undefined;
 }
 
 function applyRateMultiplier(rates: OpenAITextRates, multiplier: number): OpenAITextRates {
