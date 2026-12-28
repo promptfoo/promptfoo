@@ -1,4 +1,4 @@
-import { context, diag, propagation, trace } from '@opentelemetry/api';
+import { context, diag, ProxyTracerProvider, propagation, trace } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import {
   CompositePropagator,
@@ -14,18 +14,45 @@ import {
   ParentBasedSampler,
   TraceIdRatioBasedSampler,
 } from '@opentelemetry/sdk-trace';
-import type { TextMapPropagator, TracerProvider } from '@opentelemetry/api';
+import type { ContextManager, TextMapPropagator, TracerProvider } from '@opentelemetry/api';
 import type { SpanExporter, TracerProviderOptions } from '@opentelemetry/sdk-trace';
 
-export function registerTracerProvider(provider: TracerProvider, propagator?: TextMapPropagator) {
-  trace.setGlobalTracerProvider(provider);
-  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  propagation.setGlobalPropagator(
-    propagator ??
-      new CompositePropagator({
-        propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
-      }),
-  );
+export function registerTracerProvider(
+  provider: TracerProvider,
+  propagator: TextMapPropagator = new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+): () => void {
+  const installedProvider = trace.setGlobalTracerProvider(provider);
+  const contextManager = new AsyncLocalStorageContextManager().enable();
+  const installedContext = context.setGlobalContextManager(contextManager);
+  if (!installedContext) {
+    contextManager.disable();
+  }
+  const installedPropagator = propagation.setGlobalPropagator(propagator);
+
+  return () => {
+    const globalProvider = trace.getTracerProvider();
+    if (
+      installedProvider &&
+      globalProvider instanceof ProxyTracerProvider &&
+      globalProvider.getDelegate() === provider
+    ) {
+      trace.disable();
+    }
+    // OpenTelemetry has no public identity getters for these registrations.
+    // Leave the globals in place if ownership cannot be verified.
+    const contextApi = context as unknown as { _getContextManager?: () => ContextManager };
+    if (installedContext && contextApi._getContextManager?.() === contextManager) {
+      context.disable();
+    }
+    const propagationApi = propagation as unknown as {
+      _getGlobalPropagator?: () => TextMapPropagator;
+    };
+    if (installedPropagator && propagationApi._getGlobalPropagator?.() === propagator) {
+      propagation.disable();
+    }
+  };
 }
 
 function samplerFromEnv() {

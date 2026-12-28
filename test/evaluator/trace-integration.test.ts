@@ -310,7 +310,7 @@ it.each(['receiver', 'sdk'])(
         new Error('startup failed'),
       );
     } else {
-      vi.spyOn(sdk, 'initializeOtel').mockImplementation(() => {
+      vi.spyOn(sdk, 'acquireOtel').mockImplementation(() => {
         throw new Error('startup failed');
       });
     }
