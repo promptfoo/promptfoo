@@ -797,7 +797,15 @@ describe('Bedrock InvokeModel', () => {
       const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
       it.each([
         ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        ['system: Be brief\nUse French\nuser: Hello', [{ text: 'Be brief\nUse French' }]],
         [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+        [
+          JSON.stringify([
+            ...system.map(({ text }) => ({ role: 'system', content: text })),
+            ...messages,
+          ]),
+          system,
+        ],
       ] as const)('sends flat blocks for %s', async (prompt, expected) => {
         const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
         expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');

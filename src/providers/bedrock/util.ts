@@ -173,20 +173,17 @@ export function novaParseMessages(messages: string): {
   try {
     const parsed = JSON.parse(messages);
     if (Array.isArray(parsed)) {
-      const systemMessage = parsed.find((msg) => msg.role === 'system');
-      return {
-        extractedMessages: parsed
-          .filter((msg) => msg.role !== 'system')
-          .map((msg) => ({
-            role: msg.role,
-            content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-          })),
-        system: systemMessage
-          ? Array.isArray(systemMessage.content)
-            ? systemMessage.content
-            : [{ text: systemMessage.content }]
-          : undefined,
-      };
+      const extractedMessages: MessageParam[] = [];
+      let system: TextBlockParam[] | undefined;
+      for (const msg of parsed) {
+        const content = Array.isArray(msg.content) ? msg.content : [{ text: msg.content }];
+        if (msg.role === 'system') {
+          (system ??= []).push(...content);
+        } else {
+          extractedMessages.push({ role: msg.role, content });
+        }
+      }
+      return { system, extractedMessages };
     }
   } catch {
     // Not JSON, parse as plain text

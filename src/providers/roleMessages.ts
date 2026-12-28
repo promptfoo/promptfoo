@@ -4,40 +4,47 @@ export function parseRoleMessages<T>(
   textBlock: (text: string) => T,
   onThinking?: (value: string) => void,
 ) {
-  type Role = 'user' | 'assistant';
+  const extractedMessages: { role: 'user' | 'assistant'; content: T[] }[] = [];
   let system: T[] | undefined;
-  const extractedMessages: { role: Role; content: T[] }[] = [];
-  let role: Role = 'user';
-  let parts: string[] = [];
-
-  function flush() {
-    if (parts.length) {
-      extractedMessages.push({ role, content: [textBlock(parts.join('\n'))] });
-      parts = [];
-    }
+  // Untagged prompts can contain whitespace-sensitive code and blank lines.
+  if (
+    !/^\s*(system|user|assistant):/m.test(messages) &&
+    !(onThinking && /^\s*thinking:/m.test(messages))
+  ) {
+    extractedMessages.push({ role: 'user', content: [textBlock(messages)] });
+    return { system, extractedMessages };
   }
 
-  const lines = messages.split('\n');
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) {
-      continue;
+  let role: 'user' | 'assistant' | 'system' = 'user';
+  let parts: string[] = [];
+  function flush() {
+    if (!parts.length) {
+      return;
     }
-    if (line.startsWith('system:')) {
-      system = [textBlock(line.slice(7).trim())];
-    } else if (onThinking && line.startsWith('thinking:')) {
-      onThinking(line.slice(9).trim());
-    } else if (line.startsWith('user:') || line.startsWith('assistant:')) {
-      flush();
-      role = line.startsWith('user:') ? 'user' : 'assistant';
-      parts.push(line.slice(line.indexOf(':') + 1).trim());
+    const block = textBlock(parts.join('\n'));
+    if (role === 'system') {
+      (system ??= []).push(block);
     } else {
+      extractedMessages.push({ role, content: [block] });
+    }
+    parts = [];
+  }
+  for (const raw of messages.split('\n')) {
+    const line = raw.trim();
+    const colon = line.indexOf(':');
+    const tag = colon < 0 ? '' : line.slice(0, colon);
+    if (tag === 'system' || tag === 'user' || tag === 'assistant') {
+      flush();
+      role = tag;
+      parts.push(line.slice(colon + 1).trim());
+    } else if (onThinking && tag === 'thinking') {
+      onThinking(line.slice(colon + 1).trim());
+    } else if (line) {
       parts.push(line);
     }
   }
   flush();
-
-  if (extractedMessages.length === 0 && !system) {
+  if (!extractedMessages.length && !system) {
     extractedMessages.push({ role: 'user', content: [textBlock(messages.trim())] });
   }
   return { system, extractedMessages };

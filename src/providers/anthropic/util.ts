@@ -895,11 +895,6 @@ export function parseMessages(messages: string): {
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }
-  // Without role prefixes the prompt is a single user turn; keep its indentation and blank lines.
-  if (!/^\s*(?:system|user|assistant|thinking):/m.test(messages)) {
-    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
-  }
-
   let thinking: Anthropic.ThinkingConfigParam | undefined;
   const turns = parseRoleMessages(
     messages,
