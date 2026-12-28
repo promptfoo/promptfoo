@@ -384,7 +384,7 @@ describe('row navigation', () => {
   it('keeps unique row anchors and clears the deep link when shrinking the page', async () => {
     visit('/?rowId=1&keep=yes');
     delayPage();
-    const body = Array.from({ length: 11 }, (_, testIdx) => ({ ...row, testIdx, outputs: [null] }));
+    const body = Array.from({ length: 11 }, (_, testIdx) => ({ ...row, testIdx }));
     renderTable({ head, body });
     await userEvent.click(screen.getByLabelText('Results per page'));
     await userEvent.click(screen.getByRole('option', { name: '10' }));
