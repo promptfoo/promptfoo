@@ -9,6 +9,8 @@ import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatas
 import logger from '../../src/logger';
 import { fetchCsvFromSharepoint } from '../../src/microsoftSharepoint';
 import { runDbMigrations } from '../../src/migrate';
+import * as providers from '../../src/providers/index';
+import { withProviderCleanup } from '../../src/providers/lifecycle';
 import { readAzureBlobText } from '../../src/util/azureBlob';
 import { filterTests } from '../../src/util/eval/filterTests';
 import {
@@ -683,3 +685,32 @@ describe('remote tests', () => {
     await expect(result).rejects.not.toThrow('SECRETSIG');
   });
 });
+
+it.each(['string', 'options'] as const)(
+  'cleans an owned %s provider while preserving its scoped environment',
+  async (form) => {
+    const cleanup = vi.fn();
+    const provider = { ...createMockProvider({ id: 'mock-provider' }), cleanup };
+    const env = { OPENAI_API_KEY: 'suite-key' };
+    const previousEnv = cliState.env;
+    vi.spyOn(providers, 'loadApiProvider').mockImplementationOnce(async (_id, options) => {
+      expect(cliState.env).toEqual(env);
+      expect(options).not.toHaveProperty('env');
+      return provider;
+    });
+
+    await withProviderCleanup(async () => {
+      const result = await readTest(
+        { provider: form === 'string' ? 'mock-provider' : { id: 'mock-provider' } },
+        '',
+        false,
+        env,
+      );
+      expect(result.provider).toBe(provider);
+      expect(cliState.env).toBe(previousEnv);
+      expect(cleanup).not.toHaveBeenCalled();
+    });
+
+    expect(cleanup).toHaveBeenCalledOnce();
+  },
+);

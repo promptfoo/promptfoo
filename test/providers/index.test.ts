@@ -528,6 +528,7 @@ it.each([getProviderIds, loadApiProviders])(
     const bad = {
       config: { apiKey: 'sk-proj-invalid-provider-secret' },
       headers: { Authorization: 'Bearer invalid-provider-secret-token' },
+      endpoint: 'https://user:invalid-provider-secret@example.com',
     };
     // @ts-expect-error malformed input
     const error = Promise.resolve().then(() => read([bad]));

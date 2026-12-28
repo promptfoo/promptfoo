@@ -333,8 +333,37 @@ export async function evaluateWithSource(
   );
 }
 
+// Walk only authored provider slots, never vars, metadata or live SDK internals.
+function reserveSuppliedProviders(value: unknown): void {
+  if (Array.isArray(value)) {
+    value.forEach(reserveSuppliedProviders);
+  } else if (isRecord(value)) {
+    const refs = isProviderTypeMap(value.provider)
+      ? Object.values(value.provider)
+      : [value.provider];
+    for (const ref of refs) {
+      if (isApiProvider(ref)) {
+        providerRegistry.borrowProvider(ref);
+      }
+    }
+    for (const child of [value.options, value.assert]) {
+      if (child) {
+        reserveSuppliedProviders(child);
+      }
+    }
+  }
+}
+
 async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEvaluateOptions) {
   const { author: suiteAuthor, ...testSuiteConfig } = testSuite;
+  reserveSuppliedProviders([testSuite.defaultTest, testSuite.tests]);
+  if (Array.isArray(testSuite.scenarios)) {
+    for (const scenario of testSuite.scenarios) {
+      if (isRecord(scenario)) {
+        reserveSuppliedProviders([scenario.config, scenario.tests]);
+      }
+    }
+  }
 
   if (testSuiteConfig.writeLatestResults) {
     await runDbMigrations();
@@ -342,6 +371,7 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
 
   const loadedProviders = await loadApiProviders(testSuiteConfig.providers, {
     env: testSuiteConfig.env,
+    evaluationOwned: true,
   });
   options.abortSignal?.throwIfAborted();
   const providerMap = buildConfiguredProviderMap(loadedProviders);

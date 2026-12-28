@@ -1208,6 +1208,7 @@ async function resolveLoadedConfig(
   const parsedProviders = await loadApiProviders(filteredProviderConfigs, {
     env: runtimeEnv,
     basePath,
+    evaluationOwned: true,
   });
   if (excluded.length) {
     excludedProviderIdentities.set(parsedProviders, excluded);

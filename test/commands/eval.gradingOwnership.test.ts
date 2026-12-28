@@ -76,9 +76,16 @@ function suite(provider: ApiProvider, prompt = 'owner') {
   return { providers: [provider], prompts: [prompt], tests: [{ vars: {} }] };
 }
 
-// The CLI also accepts live providers loaded from JS configuration.
+// Construct the shared singleton through a file provider. An instance supplied
+// directly belongs to the caller and does not transfer cleanup to the CLI.
 function fileConfig(config: EvaluateTestSuite) {
-  return config as Partial<UnifiedConfig>;
+  return {
+    ...config,
+    providers: [config.providers].flat().map((provider) => ({
+      id: path.resolve('test/fixtures/providers/cleanup-provider.mjs'),
+      config: { create: () => provider },
+    })),
+  } as Partial<UnifiedConfig>;
 }
 
 function command(config: EvaluateTestSuite) {

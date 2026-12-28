@@ -1495,9 +1495,10 @@ describe('preflight', () => {
 });
 
 describe('exit status and provider cleanup', () => {
-  // loadApiProviders also accepts instances supplied programmatically.
+  // A file factory transfers ownership to the CLI. Supplied instances are borrowed.
   function providerConfig(...providers: ApiProvider[]) {
-    return { providers: providers as unknown as UnifiedConfig['providers'] };
+    const id = path.resolve('test/fixtures/providers/cleanup-provider.mjs');
+    return { providers: providers.map((provider) => ({ id, config: { create: () => provider } })) };
   }
 
   it.each([

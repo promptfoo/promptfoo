@@ -56,6 +56,79 @@ function inEvaluation<T>(run: () => Promise<T>) {
   return track(registry.withEvaluation(run));
 }
 
+it.each([true, false])(
+  'preserves parent cancellation in nested calls (child signal=%s)',
+  async (ownSignal) => {
+    const registry = new ProviderRegistry(false);
+    const parent = new AbortController();
+    const child = ownSignal ? new AbortController().signal : undefined;
+    const provider = {
+      id: () => 'shared',
+      callApi: async () => ({ output: 'ok' }),
+      cleanup: vi.fn(),
+    };
+    await registry.withProvider(
+      provider,
+      async () => {
+        await registry.withProvider(
+          provider,
+          async () => {
+            parent.abort(new Error('parent cancelled'));
+            expect(() => registry.throwIfResourceUseAborted()).toThrow('parent cancelled');
+          },
+          child,
+        );
+        await expect(registry.useProvider(provider, child)).rejects.toThrow('parent cancelled');
+      },
+      parent.signal,
+    );
+  },
+);
+
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  'reserves shared resources with borrower first %s and reversed completion %s',
+  async (borrowerFirst, reverse) => {
+    const registry = new ProviderRegistry(false);
+    const provider = {
+      id: () => 'shared',
+      callApi: async () => ({ output: 'ok' }),
+      cleanup: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    registry.register(provider);
+    const start = (borrow: boolean) => {
+      const done = createDeferred<void>();
+      const evaluation = registry.withEvaluation(async () => {
+        if (borrow) {
+          registry.borrowProvider(provider);
+        } else {
+          registry.ownProvider(provider);
+        }
+        await done.promise;
+        await registry.useProvider(provider);
+      });
+      return () => {
+        done.resolve();
+        return evaluation;
+      };
+    };
+    const first = start(borrowerFirst);
+    const second = start(!borrowerFirst);
+    try {
+      await (reverse ? second : first)();
+      expect(provider.shutdown).not.toHaveBeenCalled();
+    } finally {
+      await (reverse ? first : second)();
+    }
+    expect(provider.cleanup).not.toHaveBeenCalled();
+  },
+);
+
 it('keeps the registry reusable across nonterminal beforeExit events', async () => {
   const events = new EventEmitter();
   const registry = new ProviderRegistry();
@@ -457,6 +530,32 @@ it('delegates CLI cleanup to self-registered shutdown or its separate idle hook'
   await registry.shutdownAll();
   expect(idle.shutdown).toHaveBeenCalledOnce();
   expect(idle.cleanupAfterEvaluation).toHaveBeenCalledOnce();
+});
+
+it('reports setup failure even when an owned provider stalls during teardown', async () => {
+  const done = heldCall();
+  const failed = new Error('setup failed');
+  await expect(
+    registry.withEvaluation(async () => {
+      registry.ownProvider({ id, cleanup: done.run });
+      throw failed;
+    }),
+  ).rejects.toBe(failed);
+  expect(done.run).toHaveBeenCalledOnce();
+  done.finish();
+});
+
+it('keeps delegates alive when a cancelled evaluation returns before its strategy settles', async () => {
+  const registry = new ProviderRegistry(false);
+  const gate = createDeferred<void>();
+  const delegate = { id: () => 'delegate', cleanup: vi.fn() };
+  await registry.withEvaluation(async () => {
+    registry.ownProvider(delegate);
+    void registry.withProvider({ id: () => 'strategy' }, () => gate.promise);
+  });
+  expect(delegate.cleanup).not.toHaveBeenCalled();
+  gate.resolve();
+  await vi.waitFor(() => expect(delegate.cleanup).toHaveBeenCalledOnce());
 });
 
 async function startRegisteredTeardown() {

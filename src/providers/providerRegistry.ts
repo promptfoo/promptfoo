@@ -15,6 +15,7 @@ interface IdleCleanupProvider {
 
 interface EvaluationScope {
   active: boolean;
+  calls: number;
   closed: Promise<void>;
   close: () => void;
   providers: Set<ProviderState>;
@@ -26,6 +27,7 @@ interface ProviderState {
   users: Set<EvaluationScope>;
   resources: Set<ResourceState>;
   activeCalls: number;
+  callerOwned: boolean;
   cleanupRequested?: 'evaluation' | 'shutdown';
   cleanup?: Promise<void>;
   terminalCleanup?: Promise<void>;
@@ -45,7 +47,25 @@ interface ResourceState {
   };
 }
 
+/** Give in-flight work one second to settle after a failure without waiting forever. */
+export async function drainProviderCalls(pending: Iterable<Promise<unknown>>) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timeout = setTimeout(resolve, 1000);
+  });
+  try {
+    await Promise.race([Promise.allSettled(pending), deadline]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export class ProviderRegistry {
+  readonly cleanupScope = new AsyncLocalStorage<{
+    owned: Set<IdleCleanupProvider>;
+    cleaned: WeakMap<IdleCleanupProvider, Promise<void>>;
+    cleanup?: Promise<void>;
+  }>();
   private readonly evaluation = new AsyncLocalStorage<EvaluationScope>();
   private readonly currentProvider = new AsyncLocalStorage<{
     state: ProviderState;
@@ -82,24 +102,41 @@ export class ProviderRegistry {
     });
     const scope: EvaluationScope = {
       active: true,
+      calls: 0,
       closed,
       close,
       providers: new Set(),
       resources: new Set(),
     };
     return this.evaluation.run(scope, async () => {
+      let succeeded = false;
       try {
-        return await run();
+        const result = await run();
+        succeeded = true;
+        return result;
       } finally {
         scope.active = false;
         scope.close();
-        await this.releaseEvaluation(scope);
+        // A cancelled strategy may still use a delegate. The last physical
+        // call releases the scope if it outlives the evaluation.
+        if (!scope.calls) {
+          const release = this.releaseEvaluation(scope);
+          await (succeeded ? release : drainProviderCalls([release]));
+        }
       }
     });
   }
 
+  private callerSignal(signal?: AbortSignal): AbortSignal | undefined {
+    const parent = this.currentProvider.getStore()?.signal;
+    return signal && parent && signal !== parent
+      ? AbortSignal.any([signal, parent])
+      : (signal ?? parent);
+  }
+
   /** Reserve a known provider during setup without taking ownership of a caller-supplied instance. */
   useProvider(provider: IdleCleanupProvider, signal?: AbortSignal): Promise<void> | undefined {
+    signal = this.callerSignal(signal);
     const scope = this.evaluation.getStore();
     if (signal?.aborted) {
       return Promise.reject(signal.reason);
@@ -120,6 +157,7 @@ export class ProviderRegistry {
     run: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
+    signal = this.callerSignal(signal);
     const scope = this.evaluation.getStore();
     signal?.throwIfAborted();
     if (this.processShuttingDown) {
@@ -136,6 +174,9 @@ export class ProviderRegistry {
       finish = resolve;
     });
     this.activeCalls.add(finished);
+    if (scope) {
+      scope.calls++;
+    }
     return this.currentProvider.run({ state, signal }, async () => {
       try {
         if (ready) {
@@ -153,36 +194,75 @@ export class ProviderRegistry {
         state.activeCalls--;
         this.activeCalls.delete(finished);
         finish();
-        const cleanup = this.maybeCleanupProvider(state);
-        for (const resource of state.resources) {
-          void this.maybeReleaseResource(
-            resource,
-            resource.resource === provider ? cleanup : undefined,
-          );
+        if (scope && --scope.calls === 0 && !scope.active) {
+          void this.releaseEvaluation(scope);
         }
+        // A retired scope can still acquire resources through its outliving transport.
+        this.releaseIfIdle(state);
       }
     });
   }
 
-  /** The CLI owns its loaded targets; the eventual provider call waits for any earlier cleanup. */
-  async cleanupWhenIdle(
-    providers: Iterable<IdleCleanupProvider>,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  private releaseIfIdle(state: ProviderState) {
+    const cleanup = this.maybeCleanupProvider(state);
+    for (const resource of state.resources) {
+      void this.maybeReleaseResource(
+        resource,
+        resource.resource === state.provider ? cleanup : undefined,
+      );
+    }
+  }
+
+  /** A caller-supplied singleton takes precedence over factory ownership. */
+  borrowProvider(provider: IdleCleanupProvider) {
     const scope = this.evaluation.getStore();
     if (!scope?.active) {
       return;
     }
+    const state = this.getProvider(provider);
+    // Lending an already-owned CLI target to a grader cannot revoke its cleanup.
+    if (!state.cleanupRequested && !state.cleanup) {
+      state.callerOwned = true;
+    }
+    void this.claimProvider(scope, state);
+  }
+
+  hasCleanupOwner(provider: IdleCleanupProvider): boolean {
+    const state = this.providers.get(provider);
+    return Boolean(
+      state?.callerOwned || state?.cleanupRequested || state?.cleanup || state?.processCleanup,
+    );
+  }
+
+  ownProvider(provider: IdleCleanupProvider) {
+    const scope = this.evaluation.getStore();
+    if (!scope) {
+      return;
+    }
+    const state = this.getProvider(provider);
+    if (state.callerOwned) {
+      return this.borrowProvider(provider);
+    }
+    state.cleanupRequested ??= 'evaluation';
+    this.ownedProviders.add(state);
+    if (this.processShuttingDown) {
+      void this.forceProviderCleanup(state);
+    } else if (scope.active) {
+      void this.claimProvider(scope, state);
+    } else {
+      // A concurrent load may finish after another setup step failed.
+      this.releaseIfIdle(state);
+    }
+  }
+
+  /** The CLI owns its loaded targets except explicitly supplied instances. */
+  async cleanupWhenIdle(
+    providers: Iterable<IdleCleanupProvider>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    this.ensureShutdownHandlers();
     for (const provider of providers) {
-      const state = this.getProvider(provider);
-      state.cleanupRequested ??= 'evaluation';
-      this.ownedProviders.add(state);
-      if (this.processShuttingDown) {
-        void this.forceProviderCleanup(state);
-      } else {
-        this.ensureShutdownHandlers();
-        void this.claimProvider(scope, state);
-      }
+      this.ownProvider(provider);
     }
     signal?.throwIfAborted();
   }
@@ -219,11 +299,9 @@ export class ProviderRegistry {
     if (scope) {
       this.claimResource(scope, state);
     }
-    const callerSignal =
-      signal && current?.signal && signal !== current.signal
-        ? AbortSignal.any([signal, current.signal])
-        : (signal ?? current?.signal);
-    return state.release && this.waitForScope(scope, state.release.promise, callerSignal);
+    return (
+      state.release && this.waitForScope(scope, state.release.promise, this.callerSignal(signal))
+    );
   }
 
   register(resource: CleanupProvider): void {
@@ -453,6 +531,7 @@ export class ProviderRegistry {
         users: new Set(),
         resources: new Set(),
         activeCalls: 0,
+        callerOwned: false,
       };
       this.providers.set(provider, state);
     }

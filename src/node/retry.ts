@@ -8,6 +8,7 @@ import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
 import EvalResult from '../models/evalResult';
+import { providerRegistry } from '../providers/providerRegistry';
 import { createShareableUrl, isSharingEnabled } from '../share';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
@@ -301,15 +302,17 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
   logger.info(
     `Retrying ${errorResultIds.length} error${errorResultIds.length === 1 ? '' : 's'} in evaluation ${chalk.cyan(evalId)}`,
   );
-  const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
-  return cliState.withConfig(
-    resolvedConfig.config,
-    () =>
-      cliState.withEnv(resolvedConfig.testSuite.env, () =>
-        retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
-      ),
-    resolvedConfig.selectedProviderConfigs,
-  );
+  return providerRegistry.withEvaluation(async () => {
+    const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
+    return cliState.withConfig(
+      resolvedConfig.config,
+      () =>
+        cliState.withEnv(resolvedConfig.testSuite.env, () =>
+          retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
+        ),
+      resolvedConfig.selectedProviderConfigs,
+    );
+  });
 }
 
 async function retryWithConfig(
