@@ -11,6 +11,7 @@ import type {
 
 // USD per output image. Editing and upscaling use US inference profiles.
 // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+const STYLE_TRANSFER = 'us.stability.stable-style-transfer-v1:0';
 const PRICES = new Map([
   ['stability.stable-image-core-v1:1', 0.04],
   ['stability.stable-image-ultra-v1:1', 0.14],
@@ -27,7 +28,7 @@ const PRICES = new Map([
   ['us.stability.stable-image-search-recolor-v1:0', 0.07],
   ['us.stability.stable-image-search-replace-v1:0', 0.07],
   ['us.stability.stable-image-style-guide-v1:0', 0.07],
-  ['us.stability.stable-style-transfer-v1:0', 0.08],
+  [STYLE_TRANSFER, 0.08],
 ]);
 
 function imageType(value: unknown) {
@@ -84,10 +85,14 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
       }
     }
 
-    if (price !== undefined && usProfile && !params.image && !params.init_image) {
-      return {
-        error: 'Stability AI image services require a JSON request with image or init_image.',
-      };
+    if (usProfile && price !== undefined) {
+      const required =
+        this.modelName === STYLE_TRANSFER ? ['init_image', 'style_image'] : ['image'];
+      if (required.some((key) => typeof params[key] !== 'string' || !params[key].trim())) {
+        return {
+          error: `${this.modelName} requires a JSON request with ${required.join(' and ')}.`,
+        };
+      }
     }
 
     options?.abortSignal?.throwIfAborted();

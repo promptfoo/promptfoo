@@ -114,11 +114,26 @@ it('rejects invalid profiles, missing inputs and guardrails before invocation', 
   expect((await bare.callApi('{}')).error).toContain('bedrock:' + edit);
   const provider = await loadApiProvider('bedrock:' + edit);
   expect((await provider.callApi('{"image":}')).error).toContain('Invalid JSON');
-  expect((await provider.callApi('A forest')).error).toContain('JSON request with image');
+  for (const invalid of ['A forest', '{"image":true}', JSON.stringify({ init_image: png })]) {
+    expect((await provider.callApi(invalid)).error).toContain('JSON request with image');
+  }
   const context = {
     vars: {},
     prompt: { raw: '{}', label: 'edit', config: { guardrailIdentifier: 'test' } },
   };
   expect((await provider.callApi('{}', context)).error).toContain('guardrails');
   expect(send).not.toHaveBeenCalled();
+});
+
+it('requires both native style transfer images and strips both data URLs', async () => {
+  const provider = await loadApiProvider('bedrock:us.stability.stable-style-transfer-v1:0');
+  const partial = await provider.callApi(JSON.stringify({ init_image: data }));
+  expect(partial.error).toContain('init_image and style_image');
+  expect(send).not.toHaveBeenCalled();
+  const result = await provider.callApi(JSON.stringify({ init_image: data, style_image: data }));
+  expect(result.cost).toBe(0.08);
+  expect(JSON.parse(String(send.mock.lastCall![0].body))).toEqual({
+    init_image: png,
+    style_image: png,
+  });
 });
