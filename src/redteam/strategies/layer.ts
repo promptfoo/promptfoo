@@ -94,18 +94,15 @@ export async function addLayerTestCases(
       continue;
     }
 
-    const stepTargets = stepObj.config?.plugins ?? config?.plugins;
     const perTurnLayers = attackProvider ? steps.slice(i + 1) : [];
+    // Resolve selectors once, before the runtime loses the original plugin.
+    const targets = [stepObj, ...perTurnLayers].map((layer) => {
+      const { id, config: options } =
+        typeof layer === 'string' ? { id: layer, config: undefined } : layer;
+      return { id, plugins: (options?.plugins ?? config.plugins) as string[] | undefined };
+    });
     const applicable = current.filter((test) => {
-      // Every transform is required. Match it before the runtime loses the original plugin.
-      for (const layer of perTurnLayers) {
-        const { id, config: options } =
-          typeof layer === 'string' ? { id: layer, config: undefined } : layer;
-        if (!pluginMatchesStrategyTargets(test, id, options?.plugins as string[] | undefined)) {
-          return false;
-        }
-      }
-      if (!pluginMatchesStrategyTargets(test, stepObj.id, stepTargets as string[] | undefined)) {
+      if (!targets.every(({ id, plugins }) => pluginMatchesStrategyTargets(test, id, plugins))) {
         return false;
       }
       const excluded = test.metadata?.pluginConfig?.excludeStrategies;

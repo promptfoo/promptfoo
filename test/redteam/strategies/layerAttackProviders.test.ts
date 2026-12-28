@@ -158,6 +158,13 @@ describe('registered layer attack adapters', () => {
 
     expect(outer.map((test) => test.metadata?.pluginId)).toEqual(['policy']);
     expect(step.map((test) => test.metadata?.pluginId)).toEqual(['harmful:hate']);
+    // The downstream transform inherits the policy selector even when Hydra overrides it.
+    expect(
+      await layer(tests, {
+        plugins: ['policy'],
+        steps: [{ id: 'hydra', config: { plugins: ['harmful'] } }, 'base64'],
+      }),
+    ).toEqual([]);
   });
 
   it.each(['custom:aggressive', 'promptfoo:redteam:custom:aggressive'])(
