@@ -531,7 +531,7 @@ describe('chart availability', () => {
   it.each([
     { input: table([1, 1]), reason: /same binary edge value/ },
     { input: table([0, 0]), reason: /same binary edge value/ },
-    { input: table([NaN, NaN]), reason: /at least one valid numeric score/ },
+    { input: table([Infinity, NaN]), reason: /at least one valid numeric score/ },
   ])('explains $reason on demand', async ({ input, reason }) => {
     useTableStore.setState({ table: input });
     renderView();

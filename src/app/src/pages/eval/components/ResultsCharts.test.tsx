@@ -3,229 +3,107 @@ import { StrictMode } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Chart } from 'chart.js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import ResultsCharts from './ResultsCharts';
 import { useTableStore } from './store';
 
-// Mock Chart.js
-vi.mock('chart.js', () => {
-  const ChartMock = vi.fn().mockImplementation(function () {
-    return {
-      destroy: vi.fn(),
-    };
+vi.mock('chart.js', async (importOriginal) => {
+  const charts = await importOriginal<typeof import('chart.js')>();
+  const ChartMock = vi.fn(function () {
+    return { destroy: vi.fn() };
   });
-
-  // Add static properties to the mock constructor
-  (ChartMock as any).register = vi.fn();
-  (ChartMock as any).defaults = {
-    color: '#666',
-  };
-
-  return {
-    Chart: ChartMock,
-    BarController: vi.fn(),
-    LineController: vi.fn(),
-    ScatterController: vi.fn(),
-    CategoryScale: vi.fn(),
-    LinearScale: vi.fn(),
-    BarElement: vi.fn(),
-    LineElement: vi.fn(),
-    PointElement: vi.fn(),
-    Tooltip: vi.fn(),
-    Colors: vi.fn(),
-  };
+  return { ...charts, Chart: Object.assign(ChartMock, { register: vi.fn(), defaults: {} }) };
 });
 
-// Mock the store
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(),
-}));
+vi.mock('./store', () => ({ useTableStore: vi.fn() }));
 
-describe('active chart resource cleanup', () => {
-  const createTable = (metrics = false, empty = false) => ({
-    head: {
-      prompts: ['first', 'second'].map((provider) => ({
-        provider,
-        metrics: { namedScores: metrics ? { accuracy: 1, relevance: 2 } : {} },
-      })),
-      vars: [],
-    },
-    body: empty
-      ? []
-      : [
-          {
-            outputs: [
-              { score: 0.5, pass: true },
-              { score: 0.8, pass: true },
-            ],
-            vars: [],
-          },
-        ],
-  });
-
-  const createdCharts = () => vi.mocked(Chart).mock.results.map(({ value }) => value);
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(useTableStore).mockReturnValue({ table: createTable() });
-  });
-
-  it.each([false, true])('destroys every chart on unmount (metrics: %s)', (metrics) => {
-    vi.mocked(useTableStore).mockReturnValue({ table: createTable(metrics) });
-    const view = render(<ResultsCharts scores={[0.5, 0.8]} />);
-    expect(Chart).toHaveBeenCalledTimes(3);
-
-    view.unmount();
-
-    for (const chart of createdCharts()) {
-      expect(chart.destroy).toHaveBeenCalledOnce();
-    }
-  });
-
-  it('cleans both StrictMode lifetimes exactly once', () => {
-    const view = render(
-      <StrictMode>
-        <ResultsCharts scores={[0.5, 0.8]} />
-      </StrictMode>,
-    );
-    expect(Chart).toHaveBeenCalledTimes(6);
-
-    view.unmount();
-
-    for (const chart of createdCharts()) {
-      expect(chart.destroy).toHaveBeenCalledOnce();
-    }
-  });
-
-  it.each([false, true])(
-    'releases replaced charts and their final replacements (switch to metrics: %s)',
-    (metrics) => {
-      vi.mocked(useTableStore).mockReturnValue({ table: createTable(!metrics) });
-      const view = render(<ResultsCharts scores={[0.5, 0.8]} />);
-      const initialCharts = createdCharts();
-      vi.mocked(useTableStore).mockReturnValue({ table: createTable(metrics) });
-
-      view.rerender(<ResultsCharts scores={[0.5, 0.8]} />);
-
-      expect(Chart).toHaveBeenCalledTimes(6);
-      for (const chart of initialCharts) {
-        expect(chart.destroy).toHaveBeenCalledOnce();
-      }
-      view.unmount();
-      for (const chart of createdCharts()) {
-        expect(chart.destroy).toHaveBeenCalledOnce();
-      }
-    },
-  );
-
-  it('releases charts when scores disappear without double-destroying them on recovery', () => {
-    const view = render(<ResultsCharts scores={[0.5, 0.8]} />);
-    const initialCharts = createdCharts();
-    vi.mocked(useTableStore).mockReturnValue({ table: createTable(false, true) });
-
-    view.rerender(<ResultsCharts scores={[]} />);
-
-    expect(Chart).toHaveBeenCalledTimes(4);
-    for (const chart of initialCharts) {
-      expect(chart.destroy).toHaveBeenCalledOnce();
-    }
-    vi.mocked(useTableStore).mockReturnValue({ table: createTable() });
-    view.rerender(<ResultsCharts scores={[0.5, 0.8]} />);
-    view.unmount();
-    for (const chart of createdCharts()) {
-      expect(chart.destroy).toHaveBeenCalledOnce();
-    }
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
 });
 
-it.each([{}, { accuracy: 0.2, relevance: 0.8 }])(
-  'shows the score distribution for a single prompt with named scores %j',
-  (namedScores) => {
-    vi.clearAllMocks();
-    const scores = [0.3, 0.4, 0.7 + 0.1];
-    vi.mocked(useTableStore).mockReturnValue({
-      table: {
-        head: { prompts: [{ provider: 'first', metrics: { namedScores } }], vars: [] },
-        body: scores.map((score) => ({ outputs: [{ score }], vars: [] })),
-      },
-    });
-
-    render(<ResultsCharts scores={scores} />);
-
-    const histogram = vi
-      .mocked(Chart)
-      .mock.calls.map(([, config]) => config)
-      .find((config) => config.options?.plugins?.title?.text === 'Score Distribution');
-    expect(histogram?.data.datasets[0].data).toEqual([0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]);
-  },
-);
-
-describe('scatter prompt selection', () => {
-  function setPrompts(count: number) {
-    const table = {
+function chartView(rows = [[0.5, 0.75]], metrics = false) {
+  const namedScores = metrics ? { accuracy: 0.2, relevance: 0.8 } : {};
+  vi.mocked(useTableStore).mockReturnValue({
+    table: {
       head: {
-        prompts: Array.from({ length: count }, (_, index) => ({
-          provider: `provider-${index}`,
-          metrics: { namedScores: {} },
+        prompts: (rows[0] ?? [0, 0]).map((_, i) => ({
+          provider: String(i),
+          metrics: { namedScores },
         })),
         vars: [],
       },
-      body: [
-        {
-          outputs: Array.from({ length: count }, (_, index) => ({ score: 0.5 + index * 0.25 })),
-          vars: [],
-        },
-      ],
-    };
-    vi.mocked(useTableStore).mockReturnValue({ table, filteredMetrics: undefined });
-  }
+      body: rows.map((scores) => ({
+        outputs: scores.map((score) => ({ score, pass: true })),
+        vars: [],
+      })),
+    },
+  });
+  return <ResultsCharts scores={rows.flat()} />;
+}
 
-  function latestScatter() {
-    return vi
+const instances = () => vi.mocked(Chart).mock.results.map(({ value }) => value);
+function expectDestroyed(charts = instances()) {
+  for (const chart of charts) {
+    expect(chart.destroy).toHaveBeenCalledOnce();
+  }
+}
+
+it.each([false, true])('destroys each replaced and unmounted chart (metrics=%s)', (metrics) => {
+  const view = render(chartView(undefined, metrics));
+  expect(Chart).toHaveBeenCalledTimes(3);
+  const first = instances();
+  view.rerender(chartView(undefined, !metrics));
+  expect(Chart).toHaveBeenCalledTimes(6);
+  expectDestroyed(first);
+  view.unmount();
+  expectDestroyed();
+});
+
+it('destroys both StrictMode lifetimes exactly once', () => {
+  const view = render(<StrictMode>{chartView()}</StrictMode>);
+  expect(Chart).toHaveBeenCalledTimes(6);
+  view.unmount();
+  expectDestroyed();
+});
+
+it('releases charts when scores disappear without double-destroying them on recovery', () => {
+  const view = render(chartView());
+  const first = instances();
+  view.rerender(chartView([]));
+  expect(Chart).toHaveBeenCalledTimes(4);
+  expectDestroyed(first);
+  view.rerender(chartView());
+  view.unmount();
+  expectDestroyed();
+});
+
+it.each([false, true])('counts bin boundaries once for a single prompt (metrics=%s)', (metrics) => {
+  render(chartView([[0.3], [0.4], [0.7 + 0.1]], metrics));
+  const histogram = vi
+    .mocked(Chart)
+    .mock.calls.map(([, config]) => config)
+    .find((config) => config.options?.plugins?.title?.text === 'Score Distribution');
+  expect(histogram?.data.datasets[0].data).toEqual([0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]);
+});
+
+it('keeps scatter axes on available prompts as columns appear and disappear', async () => {
+  function expectPoint(y: number) {
+    const scatter = vi
       .mocked(Chart)
       .mock.calls.map(([, config]) => config)
       .reverse()
-      .find((config) => 'type' in config && config.type === 'scatter')!;
+      .find((config) => 'type' in config && config.type === 'scatter');
+    expect(scatter?.data.datasets[0].data).toEqual([expect.objectContaining({ x: 0.5, y })]);
   }
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('uses the available prompt on both axes for a single-prompt evaluation', async () => {
-    const user = userEvent.setup();
-    setPrompts(1);
-    const { container } = render(<ResultsCharts scores={[0.5]} />);
-    expect(latestScatter().data.datasets[0].data).toEqual([
-      expect.objectContaining({ x: 0.5, y: 0.5 }),
-    ]);
-    await user.click(container.querySelectorAll('canvas')[2]);
-    expect(screen.getAllByRole('combobox').map((select) => select.textContent)).toEqual([
-      'Prompt 1',
-      'Prompt 1',
-    ]);
-  });
-
-  it('uses an available axis after the prompt count shrinks', () => {
-    setPrompts(2);
-    const view = render(<ResultsCharts scores={[0.5, 0.75]} />);
-    expect(latestScatter().data.datasets[0].data).toEqual([
-      expect.objectContaining({ x: 0.5, y: 0.75 }),
-    ]);
-    setPrompts(1);
-    view.rerender(<ResultsCharts scores={[0.5]} />);
-    expect(latestScatter().data.datasets[0].data).toEqual([
-      expect.objectContaining({ x: 0.5, y: 0.5 }),
-    ]);
-  });
-
-  it('defaults to comparing two prompts when a second prompt becomes available', () => {
-    setPrompts(1);
-    const view = render(<ResultsCharts scores={[0.5]} />);
-    setPrompts(2);
-    view.rerender(<ResultsCharts scores={[0.5, 0.75]} />);
-    expect(latestScatter().data.datasets[0].data).toEqual([
-      expect.objectContaining({ x: 0.5, y: 0.75 }),
-    ]);
-  });
+  const view = render(chartView([[0.5]]));
+  expectPoint(0.5);
+  view.rerender(chartView());
+  expectPoint(0.75);
+  view.rerender(chartView([[0.5]]));
+  expectPoint(0.5);
+  await userEvent.click(view.container.querySelectorAll('canvas')[2]);
+  expect(screen.getAllByRole('combobox').map((select) => select.textContent)).toEqual([
+    'Prompt 1',
+    'Prompt 1',
+  ]);
 });

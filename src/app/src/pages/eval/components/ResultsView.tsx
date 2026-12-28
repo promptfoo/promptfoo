@@ -741,7 +741,7 @@ export default function ResultsView({
     }
     return table.body
       .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
+      .filter(Number.isFinite);
   }, [table]);
 
   // Determine if charts should be rendered based on score variance
