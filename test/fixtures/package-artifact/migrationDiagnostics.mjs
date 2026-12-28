@@ -281,6 +281,15 @@ function boundedField(value, pattern) {
     : undefined;
 }
 
+// A root-relative path such as \node.exe inherits the replay process's drive.
+function fullyQualified(value) {
+  return (
+    typeof value === 'string' &&
+    path.win32.isAbsolute(value) &&
+    path.win32.parse(value).root.length > 1
+  );
+}
+
 // Apply identical identity and time bounds to the native query and its results.
 function crashWindow(request) {
   const start = Date.parse(request?.startedAt);
@@ -293,8 +302,7 @@ function crashWindow(request) {
     !Number.isFinite(finish) ||
     finish < start ||
     finish - start > 120_000 ||
-    typeof request?.executable !== 'string' ||
-    !path.win32.isAbsolute(request.executable)
+    !fullyQualified(request?.executable)
   ) {
     return undefined;
   }
@@ -316,17 +324,15 @@ export function selectCrashEvents(events, request) {
       !Number.isFinite(eventTime) ||
       eventTime < window.start ||
       eventTime > window.end ||
-      typeof event?.AppPath !== 'string' ||
+      !fullyQualified(event?.AppPath) ||
       path.win32.normalize(event.AppPath).toLowerCase() !== executable
     ) {
       return [];
     }
     let modulePath;
     if (
-      typeof consumerRoot === 'string' &&
-      path.win32.isAbsolute(consumerRoot) &&
-      typeof event.ModulePath === 'string' &&
-      path.win32.isAbsolute(event.ModulePath) &&
+      fullyQualified(consumerRoot) &&
+      fullyQualified(event.ModulePath) &&
       event.ModulePath.length <= 1024
     ) {
       const relative = path.win32.relative(consumerRoot, event.ModulePath);

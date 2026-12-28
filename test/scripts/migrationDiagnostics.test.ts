@@ -107,6 +107,13 @@ describe('installed migration diagnostics', () => {
     expect(diagnostics.selectCrashEvents([event], { ...request, finishedAt: 'invalid' })).toEqual(
       [],
     );
+    const rooted = String.raw`\Node\node.exe`;
+    expect(
+      diagnostics.selectCrashEvents([{ ...event, AppPath: rooted }], {
+        ...request,
+        executable: rooted,
+      }),
+    ).toEqual([]);
     const unsafeModule = diagnostics.selectCrashEvents(
       [{ ...event, ModuleName: 'secret\nforged log' }],
       request,
@@ -123,6 +130,7 @@ describe('installed migration diagnostics', () => {
     });
     expect(outsideEvent[0]).not.toHaveProperty('modulePath');
     for (const ModulePath of [
+      String.raw`\consumer\node_modules\binding.node`,
       'node_modules\\binding.node',
       'C:node_modules\\binding.node',
       'C:\\consumer\\..\\private\\binding.node',
