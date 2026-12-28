@@ -163,8 +163,14 @@ it.each([
 it('reports rejection of a bounded request', async () => {
   fetch.mockResolvedValueOnce(error(403));
   await expect(run('?private=sensitive', 2)).rejects.toThrow(/HTTP 403$/);
-  fetch.mockResolvedValueOnce(Response.json({ rows: [] }));
-  await expect(run()).rejects.toThrow('Invalid page');
+  for (const page of [
+    { rows: [] },
+    { num_rows_total: 1, rows: [null] },
+    { num_rows_total: 1, rows: [{}] },
+  ]) {
+    fetch.mockResolvedValueOnce(Response.json(page));
+    await expect(run()).rejects.toThrow('Invalid page');
+  }
 });
 it('returns an empty dataset at its end', async () => {
   fetch.mockResolvedValueOnce(page(0, 0, 0));
@@ -207,7 +213,7 @@ it.each([105, 150])(
   },
 );
 
-it('preserves extra parameters while replacing every prefetch offset', async () => {
+it('preserves extra parameters without overriding the dataset or prefetch offset', async () => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
     return page(400, offset, length);
@@ -221,7 +227,7 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
     [0, 100, 200, 300].map(
       (offset) =>
-        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&dataset=legacy&offset=' +
+        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&offset=' +
         offset +
         '&tag=full+set',
     ),
@@ -236,4 +242,11 @@ it('fills short bounded pages and stops at the end when the limit exceeds the da
   expect((await run('', 90)).map((t) => t.vars?.n)).toEqual(numbers(90));
   expect((await run('', 1000)).map((t) => t.vars?.n)).toEqual(numbers(310));
   expect(fetch.mock.calls.every(([url]) => query(url).offset < 310)).toBe(true);
+});
+
+it('skips null records without replaying their offsets', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ num_rows_total: 2, rows: [{ row: null }] }));
+  fetch.mockResolvedValueOnce(page(2, 1, 1));
+  expect((await run()).map((t) => t.vars?.n)).toEqual([1]);
+  expect(query(fetch.mock.calls[1][0]).offset).toBe(1);
 });

@@ -41,7 +41,7 @@ function startProgress(total: number) {
 
 interface HuggingFaceResponse {
   num_rows_total: number;
-  rows: Array<{ row: Vars }>;
+  rows: Array<{ row: Vars | null }>;
 }
 
 export function parseDatasetPath(path: string): {
@@ -53,20 +53,12 @@ export function parseDatasetPath(path: string): {
   const [pathPart, queryPart] = path.replace('huggingface://datasets/', '').split('?');
   const [owner, repo] = pathPart.split('/');
 
-  // Start with default parameters
-  const queryParams = new URLSearchParams({
-    split: 'test',
-    config: 'default',
-  });
-
-  // Parse user query parameters
-  const userParams = new URLSearchParams(queryPart || '');
-
-  // Merge user params into defaults (user params override defaults)
-  for (const [key, value] of userParams) {
+  const queryParams = new URLSearchParams({ split: 'test', config: 'default' });
+  for (const [key, value] of new URLSearchParams(queryPart)) {
     queryParams.set(key, value);
   }
-
+  // The dataset in the path must match the one fetched with the caller's token.
+  queryParams.delete('dataset');
   return { owner, repo, queryParams };
 }
 
@@ -102,6 +94,7 @@ export async function fetchHuggingFaceDataset(
   const tests: TestCase[] = [];
   let total = rowLimit(queryParams.get('limit'), limit);
   let pageSize = MAX_PAGE_SIZE;
+  let offset = 0;
   let progress: cliProgress.SingleBar | undefined;
 
   async function requestPage(offset: number, length: number) {
@@ -119,7 +112,12 @@ export async function fetchHuggingFaceDataset(
       throw new Error(`[HF Dataset] Failed to fetch ${dataset}: HTTP ${response.status}${detail}`);
     }
     const { rows, num_rows_total: count } = response.data ?? {};
-    if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(rows)) {
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      !Array.isArray(rows) ||
+      rows.some((item) => typeof item?.row !== 'object' || Array.isArray(item.row))
+    ) {
       await response.deleteFromCache?.();
       throw new Error(`[HF Dataset] Invalid page at offset ${offset} for ${dataset}.`);
     }
@@ -132,20 +130,23 @@ export async function fetchHuggingFaceDataset(
 
   function appendRows(rows: HuggingFaceResponse['rows']) {
     for (const { row } of rows) {
-      if (tests.length >= total) {
+      if (offset >= total) {
         break;
       }
-      tests.push({ vars: row, options: { disableVarExpansion: true } });
+      offset++;
+      if (row !== null) {
+        tests.push({ vars: row, options: { disableVarExpansion: true } });
+      }
     }
-    progress?.update(tests.length);
+    progress?.update(offset);
   }
 
   async function prefetch() {
-    const pages = [tests.length, tests.length + pageSize].map((i) => requestPage(i, pageSize));
+    const pages = [offset, offset + pageSize].map((i) => requestPage(i, pageSize));
     // Consume only contiguous rows. Retry any gap through the normal request path.
     for (const result of await Promise.allSettled(pages)) {
       if (result.status === 'rejected' || !result.value) {
-        logger.warn(`[HF Dataset] Retrying failed prefetch at offset ${tests.length}`);
+        logger.warn(`[HF Dataset] Retrying failed prefetch at offset ${offset}`);
         break;
       }
       const rows = result.value.data.rows;
@@ -181,20 +182,17 @@ export async function fetchHuggingFaceDataset(
   }
 
   try {
-    while (tests.length < total) {
-      const rows = await fetchPage(tests.length);
+    while (offset < total) {
+      const rows = await fetchPage(offset);
       if (!rows) {
         continue;
       }
       appendRows(rows);
-      if (
-        total - tests.length > pageSize * 2 &&
-        tests.length < total * CONCURRENT_FETCH_PROGRESS_THRESHOLD
-      ) {
+      if (total - offset > pageSize * 2 && offset < total * CONCURRENT_FETCH_PROGRESS_THRESHOLD) {
         await prefetch();
       }
-      if (tests.length && tests.length % (pageSize * PROGRESS_LOG_FREQUENCY_PAGES) === 0) {
-        logger.info(`[HF Dataset] ${dataset}: ${tests.length}/${total} rows`);
+      if (offset && offset % (pageSize * PROGRESS_LOG_FREQUENCY_PAGES) === 0) {
+        logger.info(`[HF Dataset] ${dataset}: ${offset}/${total} rows`);
       }
     }
     return tests;
