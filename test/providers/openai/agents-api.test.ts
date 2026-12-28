@@ -371,6 +371,69 @@ describe('OpenAiAgentsApiProvider', () => {
     });
   });
 
+  it('removes sensitive MCP HTTP and stdio values from diagnostics but retains public context', async () => {
+    const filename = 'ledger.csv';
+    const secrets = [
+      'violet-bridge',
+      'amber-willow',
+      'coral-meadow',
+      'maple-stream',
+      'pine-garden',
+      'ruby-blossom',
+      'linden-blossom',
+      'orange-bloom',
+      'leaf-sky',
+      'misty-hill',
+    ];
+    respond = () => apiError(401, [filename, ...secrets].join(' '));
+    const result = await provider({
+      agent: {
+        tools: [
+          {
+            type: 'mcp',
+            server_label: 'ledger',
+            transport: {
+              type: 'stdio',
+              command: '/usr/bin/ledger',
+              cwd: '/workspace',
+              args: [
+                '--file',
+                filename,
+                '--api-key',
+                secrets[0],
+                `--password=${secrets[1]}`,
+                '-H',
+                `Authorization: Bearer ${secrets[2]}`,
+                `SERVICE_API_KEY=${secrets[3]}`,
+                '--header',
+                `X-Honeycomb-Team: ${secrets[4]}`,
+                '-H',
+                `Cookie: auth=${secrets[5]}`,
+                '-u',
+                `alice:${secrets[6]}`,
+                `--user=bob:${secrets[7]}`,
+              ],
+            },
+          },
+          {
+            type: 'mcp',
+            server_label: 'remote',
+            transport: {
+              type: 'http',
+              url: 'https://mcp.example/api',
+              authorization: `DPoP ${secrets[8]}`,
+              headers: { Cookie: `auth="${secrets[9]}"; count=1` },
+            },
+          },
+        ],
+      },
+    }).callApi('hi');
+    expect(result.error).toContain(filename);
+    for (const secret of secrets) {
+      expect(result.error).not.toContain(secret);
+    }
+  });
+
   it('renders nested settings once without interpreting literal braces in commands or substitutions', async () => {
     const setupCommands = [
       { command: "docker inspect -f '{{.State.Running}}' app" },
