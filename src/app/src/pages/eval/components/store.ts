@@ -537,7 +537,7 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
     return Boolean(filter.field);
   }
   // Legacy metric URLs omit the field entirely and put the name in value.
-  if (filter.type === 'metric' && filter.operator === 'equals' && filter.field === undefined) {
+  if (filter.type === 'metric' && filter.operator === 'equals' && !('field' in filter)) {
     return Boolean(filter.value);
   }
   if (filter.type === 'metadata' || filter.type === 'metric') {
@@ -831,8 +831,6 @@ export const useTableStore = create<TableState>()(
                 id: filterId,
                 // Use provided logicOperator, or inherit from existing filters, or default to 'and'
                 logicOperator: filter.logicOperator ?? inheritedLogicOperator,
-                // Include field for metadata filters
-                field: filter.field,
                 sortIndex: nextSortIndex,
               },
             },
