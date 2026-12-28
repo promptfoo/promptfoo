@@ -353,6 +353,7 @@ describe('addRetryTestCases', () => {
         numTests,
       });
 
+      expect(makeRequest).toHaveBeenCalledTimes(numTests ? 1 : 0);
       expect(retries.map((retry) => retry.metadata?.originalEvalId)).toEqual(
         numTests ? ['local', 'cloud-distinct'] : ['local'],
       );

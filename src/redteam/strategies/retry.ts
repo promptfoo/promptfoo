@@ -366,12 +366,22 @@ export async function addRetryTestCases(
   for (const targetId of targetIds) {
     for (const tests of testsByPlugin.values()) {
       const maxTests = typeof config.numTests === 'number' ? config.numTests : tests.length;
+      if (maxTests <= 0) {
+        continue;
+      }
       const saved = await getLocalFailedTestCases(tests[0].metadata.pluginId, targetId, maxTests);
-      const local = saved
-        .map(({ testCase, response, evalId }) =>
-          transformResult(testCase, response ?? null, evalId),
-        )
-        .filter((test) => test !== null);
+      const local = deduplicateTests(
+        saved
+          .map(({ testCase, response, evalId }) =>
+            transformResult(testCase, response ?? null, evalId),
+          )
+          .filter((test) => test !== null),
+      );
+      localRetries.push(...local.slice(0, maxTests));
+      if (local.length >= maxTests) {
+        continue;
+      }
+
       const cloud = await getCloudFailedTestCases(
         tests,
         injectVar,
@@ -380,10 +390,7 @@ export async function addRetryTestCases(
         saved,
         config.retryDefaults as TestCase | undefined,
       );
-      const savedCases = new Set(local);
-      for (const retry of deduplicateTests([...local, ...cloud]).slice(0, maxTests)) {
-        (savedCases.has(retry) ? localRetries : cloudRetries).push(retry);
-      }
+      cloudRetries.push(...deduplicateTests([...local, ...cloud]).slice(local.length, maxTests));
     }
   }
 
