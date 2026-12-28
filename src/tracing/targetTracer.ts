@@ -1,6 +1,5 @@
 import {
   context,
-  propagation,
   ROOT_CONTEXT,
   type Span,
   SpanKind,
@@ -15,6 +14,7 @@ import {
   sanitizeBody,
   withGenAISpan,
 } from './genaiTracer';
+import { extractTraceparentContext } from './otelContext';
 import {
   getActiveTraceparent,
   type PromptfooSpanRole,
@@ -107,7 +107,7 @@ export async function withTargetSpan<T>(
   const parentContext =
     activeTraceparent?.split('-')[1] === ctx.traceparent.split('-')[1]
       ? context.active()
-      : propagation.extract(ROOT_CONTEXT, { traceparent: ctx.traceparent });
+      : extractTraceparentContext(ctx.traceparent);
   const role = ctx.role ?? 'target';
   const attributes: Record<string, string | number> = {
     [PromptfooAttributes.PROVIDER_ID]: ctx.providerId,
@@ -278,16 +278,12 @@ function setEvaluationResultAttributes(span: Span, result: unknown): void {
 
 /** Instrument assertion dispatch and registered graders at their shared invocation boundaries. */
 export async function withGraderSpan<T>(ctx: GraderSpanContext, fn: () => Promise<T>): Promise<T> {
-  const traceparent = getActiveTraceparent() ?? ctx.traceparent;
-  if (!traceparent) {
+  const parentContext = getActiveTraceparent()
+    ? context.active()
+    : ctx.traceparent && extractTraceparentContext(ctx.traceparent);
+  if (!parentContext) {
     return fn();
   }
-
-  const activeTraceparent = getActiveTraceparent();
-  const parentContext =
-    activeTraceparent?.split('-')[1] === traceparent.split('-')[1]
-      ? context.active()
-      : propagation.extract(ROOT_CONTEXT, { traceparent });
   const attributes: Record<string, string | number> = {
     [GraderAttributes.GRADER_ID]: ctx.graderId,
     [GenAIAttributes.EVALUATION_NAME]: ctx.graderId,

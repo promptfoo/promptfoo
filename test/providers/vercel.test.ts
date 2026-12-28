@@ -312,6 +312,8 @@ describe('SDK telemetry', () => {
     ['unrelated', '00-abcdef0123456789abcdef0123456789-abcdef0123456789-01'],
   ])('uses the active child if its trace matches (%s)', async (kind, currentParent) => {
     const current = propagation.extract(otelContext.active(), { traceparent: currentParent });
+    // Ambient propagators need not implement W3C extraction.
+    vi.spyOn(propagation, 'extract').mockImplementation((ctx) => ctx);
     const child = trace.getTracer('test').startSpan('child', undefined, current);
     send.mockResolvedValueOnce(reply());
     try {

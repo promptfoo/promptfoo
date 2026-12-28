@@ -7,6 +7,10 @@ description: Implement OpenTelemetry tracing in your LLM evaluations to monitor 
 
 Promptfoo uses OpenTelemetry (OTLP) traces to show what your application did behind each response and bring that information into your evals.
 
+Each traced Node.js eval owns its tracer and exporters, including its service name, OTLP endpoint, and local export setting. Finishing an eval flushes its spans without stopping other evals.
+
+If your application uses its own OpenTelemetry SDK, register it before running evals. Promptfoo preserves that SDK. Global tracers that share Promptfoo's tracer provider registration follow the active eval.
+
 For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals).
 
 Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
@@ -426,6 +430,8 @@ export OTEL_SERVICE_NAME="my-rag-application"
 # Authentication headers (if needed)
 export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 ```
+
+If the process supplies OTLP headers, a client certificate, or a client key, configure the collector endpoint in the same process. Evaluations cannot override its origin while using those credentials.
 
 Promptfoo's JavaScript exporter sends plain HTTP traces directly to `localhost` and loopback IP addresses. For other destinations, the OpenTelemetry SDK honors `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Use HTTPS for remote collectors to protect trace data and authentication headers.
 
