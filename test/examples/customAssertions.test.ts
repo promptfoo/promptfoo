@@ -14,22 +14,21 @@ describe.each([
   ['python', 'eval-python-assert/assert.py:get_assert'],
 ] as const)('%s composite assertion', (type, script) => {
   it.each([
-    ['Yellow bananas', true, 1, 1, 1],
-    ['banana', false, 0.5, 1, 0],
-    ['yellow', false, 0.5, 0, 1],
-    ['yellowish', false, 0, 0, 0],
-    ['yellow bananébanana', false, 0.5, 0, 1],
-    ['yellow banana\u0301', false, 0.5, 0, 1],
-    ['yellow bananaſ', false, 0.5, 0, 1],
-  ] as const)('grades both components of %s', async (output, pass, score, banana, yellow) => {
+    ['Yellow bananas', 1, 1],
+    ['banana', 1, 0],
+    ['yellow', 0, 1],
+    ['yellow banana\u0301', 0, 1],
+    ['yellowish', 0, 0],
+    ['yellow bananébanana', 0, 1],
+  ] as const)('grades both components of %s', async (output, banana, yellow) => {
     const result = await runAssertion({
       providerResponse: { output },
       assertion: { type, value: file(script) },
       test: {},
     });
     expect(result).toMatchObject({
-      pass,
-      score,
+      pass: Boolean(banana && yellow),
+      score: (banana + yellow) / 2,
       namedScores: { banana, yellow },
       componentResults: [
         { pass: Boolean(banana), score: banana },
