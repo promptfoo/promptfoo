@@ -1569,7 +1569,7 @@ const SCHEMA_COMPILATION_ERRORS = [
   ["can't resolve reference ", 'Unresolved JSON Schema reference'],
   ['schema with key or ref ', 'Unresolved JSON Schema reference'],
   ['schema with key or id ', 'Duplicate JSON Schema ID'],
-  ['reference "', 'Ambiguous JSON Schema reference'],
+  ['" resolves to more than one schema', 'Ambiguous JSON Schema reference'],
   ['unknown format "', 'Unknown JSON Schema format'],
   ['strict mode: unknown keyword', 'JSON Schema contains an unknown keyword'],
   ['strict mode:', 'Invalid JSON Schema in strict mode'],
@@ -1952,6 +1952,21 @@ function sanitizeAssertionJsonSchema(root: unknown, diagnostics?: SchemaDiagnost
     const result = Object.fromEntries(
       Object.entries(schema).map(([keyword, value]) => visitKeyword(schema, keyword, value, env)),
     );
+    // Equal inclusive bounds on a credential disclose the same value as const.
+    if (
+      sensitive.has(schema) &&
+      typeof schema.minimum === 'number' &&
+      schema.minimum === schema.maximum
+    ) {
+      delete result.minimum;
+      delete result.maximum;
+      for (const relation of ['>=', '<=']) {
+        diagnostics?.names.set(
+          `must be ${relation} ${schema.minimum}`,
+          `must be ${relation} ${REDACTED}`,
+        );
+      }
+    }
     if (typeof schema.pattern === 'string') {
       result.pattern = sensitive.has(schema)
         ? REDACTED_PATTERN

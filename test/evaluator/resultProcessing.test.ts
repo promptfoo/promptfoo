@@ -16,6 +16,15 @@ describe('model-independent result processing', () => {
     vi.restoreAllMocks();
   });
 
+  it('hides a fixed numeric token and preserves unrelated grader reasons', () => {
+    const token = { type: 'integer', minimum: 354621, maximum: 354621 };
+    const testCase = { assert: [{ type: 'is-json', value: { properties: { token } } }] };
+    const project = (error: string) =>
+      projectResultSchemas({ testCase, error, gradingResult: null });
+    expect(JSON.stringify(project('data/token must be >= 354621'))).not.toContain('354621');
+    expect(project('Expected reference "Paris"').error).toBe('Expected reference "Paris"');
+  });
+
   it('projects artifacts without changing live provider values', () => {
     restoreEnv = mockProcessEnv({ PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' });
     const result = {
