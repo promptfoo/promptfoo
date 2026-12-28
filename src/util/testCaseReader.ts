@@ -835,7 +835,6 @@ async function readTestsWithEnv(
   loadProviders = true,
 ): Promise<TestCase[]> {
   const loadStandalone = async (source: string, config?: Record<string, any>) => {
-    source = renderEnvOnlyInObject(source);
     const tests = await readStandaloneTestsFile(source, basePath, config);
     if (isRemoteTestsReference(source)) {
       // Resolve local provider and vars references only for local sources.
@@ -846,23 +845,17 @@ async function readTestsWithEnv(
     );
   };
 
+  const scalar = typeof tests === 'string';
   if (typeof tests === 'string') {
-    const source = renderEnvOnlyInObject(tests);
-    if (usesStandaloneTestsLoader(source, basePath, true)) {
-      return loadStandalone(source);
-    }
-    const rows = await loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
-    warnOnMisplacedAssert(rows);
-    return rows;
-  }
-  if (
+    tests = [tests];
+  } else if (
+    tests &&
     typeof tests === 'object' &&
-    tests !== null &&
     !Array.isArray(tests) &&
     'path' in tests &&
     typeof tests.path === 'string'
   ) {
-    return loadStandalone(tests.path, tests.config);
+    return loadStandalone(renderEnvOnlyInObject(tests.path), tests.config);
   }
   if (!Array.isArray(tests)) {
     if (tests != null) {
@@ -881,16 +874,25 @@ async function readTestsWithEnv(
   for (const entry of tests) {
     const globOrTest = typeof entry === 'string' ? renderEnvOnlyInObject(entry) : entry;
     if (typeof globOrTest === 'string') {
-      if (usesStandaloneTestsLoader(globOrTest, basePath, false)) {
-        ret.push(...(await loadStandalone(globOrTest)));
-      } else {
-        // Resolve globs for other file types
-        ret.push(...(await loadTestsFromGlobWithEnv(globOrTest, basePath, env, loadProviders)));
+      const standalone = usesStandaloneTestsLoader(globOrTest, basePath, scalar);
+      const rows = standalone
+        ? await loadStandalone(globOrTest)
+        : await loadTestsFromGlobWithEnv(globOrTest, basePath, env, loadProviders);
+      if (scalar && standalone) {
+        return rows;
+      }
+      for (const test of rows) {
+        ret.push(test);
       }
     } else if (isRemoteTestCase(globOrTest as TestCase)) {
       ret.push(globOrTest as TestCase);
     } else if ('path' in globOrTest) {
-      ret.push(...(await loadStandalone(globOrTest.path, globOrTest.config)));
+      for (const test of await loadStandalone(
+        renderEnvOnlyInObject(globOrTest.path),
+        globOrTest.config,
+      )) {
+        ret.push(test);
+      }
     } else {
       // Load individual TestCase
       ret.push(
@@ -905,13 +907,8 @@ async function readTestsWithEnv(
     }
   }
 
-  warnOnMisplacedAssert(ret);
-  return ret;
-}
-
-function warnOnMisplacedAssert(rows: TestCase[]): void {
   if (
-    rows.some((testCase) => testCase.vars?.assert) &&
+    ret.some((testCase) => testCase.vars?.assert) &&
     !getEnvBool('PROMPTFOO_NO_TESTCASE_ASSERT_WARNING')
   ) {
     logger.warn(dedent`
@@ -929,6 +926,7 @@ function warnOnMisplacedAssert(rows: TestCase[]): void {
       To disable this message, set the environment variable PROMPTFOO_NO_TESTCASE_ASSERT_WARNING=1.
     `);
   }
+  return ret;
 }
 
 /**
