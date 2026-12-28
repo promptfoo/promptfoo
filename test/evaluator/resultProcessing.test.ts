@@ -218,6 +218,29 @@ describe('model-independent result processing', () => {
     expect(projectResultSchemas({ error: reason })).toEqual({ error: reason });
   });
 
+  it('protects numeric schema operands without overwriting unrelated grader diagnostics', () => {
+    const reason = 'Expected reference "Paris"';
+    const row = projectResultSchemas({
+      error: reason,
+      gradingResult: {
+        componentResults: [
+          {
+            assertion: {
+              type: 'is-json',
+              value: {
+                properties: { token: { allOf: [{ minimum: 354621 }, { maximum: 354621 }] } },
+              },
+            },
+            reason: 'data/token must be >= 354621',
+          },
+          { assertion: { type: 'javascript' }, reason },
+        ],
+      },
+    });
+    expect(row.error).toBe(reason);
+    expect(row.gradingResult.componentResults[1].reason).toBe(reason);
+    expect(JSON.stringify(row)).not.toContain('354621');
+  });
   it('uses schemas from later components to redact earlier saved diagnostics', () => {
     const reason = 'data/password must match pattern "^opaque$"';
     const row = {

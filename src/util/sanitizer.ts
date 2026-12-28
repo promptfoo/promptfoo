@@ -738,6 +738,13 @@ const JSON_SCHEMA_CHILD_KEYWORDS = new Set([
   'contentSchema',
 ]);
 // These keywords describe structure or validation rules, rather than example data.
+const NUMERIC_CONSTRAINTS = [
+  'multipleOf',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+];
 const JSON_SCHEMA_STRUCTURAL_KEYWORDS = new Set([
   '$schema',
   '$id',
@@ -751,11 +758,6 @@ const JSON_SCHEMA_STRUCTURAL_KEYWORDS = new Set([
   'type',
   'format',
   'required',
-  'multipleOf',
-  'minimum',
-  'maximum',
-  'exclusiveMinimum',
-  'exclusiveMaximum',
   'minLength',
   'maxLength',
   'minItems',
@@ -1583,6 +1585,7 @@ const SCHEMA_COMPILATION_ERRORS = [
 export class SchemaDiagnostics {
   private readonly patterns = new Map<string, string>();
   readonly names = new Map<string, string>();
+  readonly numericConstraints = new Set<number>();
   private hasSchema = false;
   private incompletePatterns = false;
 
@@ -1632,6 +1635,15 @@ export class SchemaDiagnostics {
       if (message.includes(prefix)) {
         return reason;
       }
+    }
+    if (this.numericConstraints.size || this.incompletePatterns) {
+      message = message.replace(
+        /(must be (?:[<>]=?|multiple of) )(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/gi,
+        (match, prefix, value) =>
+          this.incompletePatterns || this.numericConstraints.has(Number(value))
+            ? prefix + REDACTED
+            : match,
+      );
     }
     const prefix = 'must match pattern "';
     if (message.includes(prefix)) {
@@ -1704,11 +1716,7 @@ function uniqueEnum(values: unknown[]) {
     // array order and the first occurrence's original representation matter.
     const key = JSON.stringify(value, (_, item: unknown) =>
       isSchemaObject(item)
-        ? Object.fromEntries(
-            Object.keys(item)
-              .sort()
-              .map((name) => [name, item[name]]),
-          )
+        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))
         : item,
     );
     let index = indexes.get(key);
@@ -1925,15 +1933,6 @@ function sanitizeAssertionJsonSchema(root: unknown, diagnostics?: SchemaDiagnost
       }
       return [keyword, uri];
     }
-    return visitData(schema, keyword, value, env);
-  }
-
-  function visitData(
-    schema: Record<string, unknown>,
-    keyword: string,
-    value: unknown,
-    env: boolean,
-  ) {
     if (keyword === 'required' && Array.isArray(value)) {
       return [keyword, value.map(sanitizeName)];
     }
@@ -1950,23 +1949,17 @@ function sanitizeAssertionJsonSchema(root: unknown, diagnostics?: SchemaDiagnost
     }
     const env = envLiteral || index.environments.has(schema);
     const result = Object.fromEntries(
-      Object.entries(schema).map(([keyword, value]) => visitKeyword(schema, keyword, value, env)),
+      Object.entries(schema).flatMap(([keyword, value]) => {
+        // Bounds across allOf or references can pin a credential as precisely as const.
+        if (sensitive.has(schema) && NUMERIC_CONSTRAINTS.includes(keyword)) {
+          if (typeof value === 'number') {
+            diagnostics?.numericConstraints.add(value);
+          }
+          return [];
+        }
+        return [visitKeyword(schema, keyword, value, env)];
+      }),
     );
-    // Equal inclusive bounds on a credential disclose the same value as const.
-    if (
-      sensitive.has(schema) &&
-      typeof schema.minimum === 'number' &&
-      schema.minimum === schema.maximum
-    ) {
-      delete result.minimum;
-      delete result.maximum;
-      for (const relation of ['>=', '<=']) {
-        diagnostics?.names.set(
-          `must be ${relation} ${schema.minimum}`,
-          `must be ${relation} ${REDACTED}`,
-        );
-      }
-    }
     if (typeof schema.pattern === 'string') {
       result.pattern = sensitive.has(schema)
         ? REDACTED_PATTERN
@@ -2039,16 +2032,11 @@ export function projectAssertionSchemas<T>(
   if (typeof schema === 'string') {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(schema);
+      // Never expand aliases or resolve external sources when projecting saved rows.
+      parsed = jsonData(schema) ?? loadYaml(schema, { maxAliases: 0 });
     } catch {
-      // Assertion handlers also accept inline YAML. Never resolve external
-      // sources or expand aliases while projecting untrusted saved rows.
-      try {
-        parsed = loadYaml(schema, { maxAliases: 0 });
-      } catch {
-        diagnostics?.addSensitivePattern();
-        return schema.includes(':') ? { ...output, value: REDACTED } : output;
-      }
+      diagnostics?.addSensitivePattern();
+      return schema.includes(':') ? { ...output, value: REDACTED } : output;
     }
     if (isSchemaObject(parsed)) {
       return { ...output, value: JSON.stringify(sanitizeAssertionJsonSchema(parsed, diagnostics)) };

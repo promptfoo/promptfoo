@@ -801,7 +801,12 @@ describe('sanitizeConfigForOutput', () => {
           },
           publicField: { type: 'string', pattern: '^ordinary$' },
           dbPassword: { enum: ['private-password'] },
-          userToken: { default: 'private-token' },
+          userToken: {
+            type: 'integer',
+            minimum: 354621,
+            maximum: 354621,
+            default: 'private-token',
+          },
         },
       };
       const value = json ? JSON.stringify(schema) : schema;
@@ -812,6 +817,7 @@ describe('sanitizeConfigForOutput', () => {
       const projectedValue = (output.tests as typeof config.tests)[0].assert[0].value;
       const projected =
         typeof projectedValue === 'string' ? JSON.parse(projectedValue) : projectedValue;
+      expect(projected.properties.userToken).toEqual({ type: 'integer', default: '[REDACTED]' });
       expect(projected.properties.password.enum).toEqual(['[REDACTED]']);
       expect(projected.properties.headers.enum).toEqual(['[REDACTED]']);
       expect(new RegExp(projected.properties.password.pattern).test('R')).toBe(false);
