@@ -42,7 +42,7 @@ function group(groupedId: string, quantity: number, variants = selection) {
     groupedBy: { type: 'BUNDLE' as const, groupedId, bundleId: 'bundle' },
   }));
 }
-const pack = group('group-1', 1);
+const pack = group(independent.variant.id, 1);
 const mixed = { ...standalone, items: [independent, ...pack] };
 const independentOrder = { items: [{ variantId: 'shirt-small', quantity: 1 }] };
 function bundleOrder(quantity: number, ids = ['shirt-small', 'sticker-large']) {
@@ -192,7 +192,7 @@ it('changes only the selected bundle and displays the final replacement subtotal
   ]);
   const cart = { ...mixed, items: [...mixed.items, ...other] };
   const started = { ...standalone, id: 'replacement-cart' };
-  const second = { ...started, items: [independent, ...group('group-1', 2)] };
+  const second = { ...started, items: [independent, ...group(independent.variant.id, 2)] };
   const complete = {
     ...second,
     items: [...second.items, ...other],

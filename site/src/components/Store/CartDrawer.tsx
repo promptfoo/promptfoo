@@ -17,20 +17,10 @@ import { useCartContext } from './CartProvider';
 import { useCopyToClipboard } from './useCopyToClipboard';
 import { formatPrice, getAttributeName, getCheckoutUrl } from './useFourthwall';
 
-import type { FourthwallCartItem } from './types';
-
 export function CartDrawer() {
-  const { cart, isCartOpen, closeCart, updateCartItem, isLoading, couponCode, error } =
+  const { cart, groups, isCartOpen, closeCart, updateCartItem, isLoading, couponCode, error } =
     useCartContext();
   const { copied: copiedInDrawer, handleCopy: handleCopyInDrawer } = useCopyToClipboard(couponCode);
-
-  const groups = new Map<string, FourthwallCartItem[]>();
-  for (const item of cart?.items ?? []) {
-    const key = item.groupedBy?.groupedId ?? item.variant.id;
-    const items = groups.get(key) ?? [];
-    items.push(item);
-    groups.set(key, items);
-  }
 
   const handleCheckout = () => {
     if (cart?.id) {

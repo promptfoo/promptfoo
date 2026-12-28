@@ -261,18 +261,22 @@ export function useCart() {
     [cart, replaceBundle],
   );
 
-  const countedBundles = new Set<string>();
-  const itemCount =
-    cart?.items.reduce((sum, item) => {
-      if (item.groupedBy) {
-        if (countedBundles.has(item.groupedBy.groupedId)) return sum;
-        countedBundles.add(item.groupedBy.groupedId);
-      }
-      return sum + item.quantity;
-    }, 0) ?? 0;
+  // The badge and drawer count a bundle once, even when its ID also names a variant.
+  const groups = new Map<string, FourthwallCartItem[]>();
+  let itemCount = 0;
+  for (const item of cart?.items ?? []) {
+    const key = item.groupedBy
+      ? `bundle:${item.groupedBy.groupedId}`
+      : `variant:${item.variant.id}`;
+    const items = groups.get(key) ?? [];
+    if (!item.groupedBy || !items.length) itemCount += item.quantity;
+    items.push(item);
+    groups.set(key, items);
+  }
 
   return {
     cart,
+    groups,
     isLoading,
     error,
     itemCount,
