@@ -1,11 +1,4 @@
-import {
-  createMockResponse,
-  getCallApiMock,
-  mockCallApiResponse,
-  mockCallApiRoutes,
-  rejectCallApi,
-  resetCallApiMock,
-} from '@app/tests/apiMocks';
+import { getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +6,10 @@ import CodexSecuritySetupCheck from './CodexSecuritySetupCheck';
 import type { ProviderOptions } from '@promptfoo/types';
 
 vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
+
+function mockCallApiResponse(body: unknown, init?: ResponseInit) {
+  getCallApiMock().mockImplementation(async () => Response.json(body, init));
+}
 
 const provider: ProviderOptions = {
   id: 'openai:codex-security',
@@ -72,7 +69,7 @@ describe('CodexSecuritySetupCheck', () => {
 
   it('shows a request failure and allows retrying the check', async () => {
     const user = userEvent.setup();
-    rejectCallApi(new Error('Server unavailable'));
+    getCallApiMock().mockRejectedValue(new Error('Server unavailable'));
     render(<CodexSecuritySetupCheck provider={provider} />);
 
     await user.click(screen.getByRole('button', { name: 'Check setup' }));
@@ -107,9 +104,7 @@ describe('CodexSecuritySetupCheck', () => {
 
   it('handles a response that is not valid JSON', async () => {
     const user = userEvent.setup();
-    const response = createMockResponse(undefined);
-    vi.mocked(response.json).mockRejectedValue(new SyntaxError('Invalid JSON'));
-    getCallApiMock().mockResolvedValue(response);
+    getCallApiMock().mockResolvedValue(new Response('invalid'));
     render(<CodexSecuritySetupCheck provider={provider} />);
 
     await user.click(screen.getByRole('button', { name: 'Check setup' }));
@@ -170,7 +165,7 @@ describe('CodexSecuritySetupCheck', () => {
       );
       expect(oldSignal?.aborted).toBe(true);
       getCallApiMock().mockResolvedValueOnce(
-        createMockResponse({
+        Response.json({
           testResult: { success: true, message: 'Current repository checked.' },
         }),
       );
@@ -180,7 +175,7 @@ describe('CodexSecuritySetupCheck', () => {
       await act(async () => {
         if (outcome === 'resolve') {
           resolveOldRequest(
-            createMockResponse({
+            Response.json({
               testResult: { success: false, error: 'Stale repository error.' },
             }),
           );

@@ -9,7 +9,7 @@ import Eval from '../../../src/models/eval';
 import EvalResult from '../../../src/models/evalResult';
 import { createApp } from '../../../src/server/server';
 import * as transport from '../../../src/util/fetch/index';
-import { createEvaluateResult } from '../../factories/eval';
+import { createCompletedPrompt, createEvaluateResult } from '../../factories/eval';
 import EvalFactory from '../../factories/evalFactory';
 import { clearEvalTables } from '../../util/evalDb';
 import { setupTestServer } from '../../util/testServer';
@@ -163,6 +163,10 @@ it('returns a JSON error when the config update fails', async () => {
 
 describe('replaying a saved provider', () => {
   const saved = 'promptfoo://provider/saved-target';
+  function recordProvider(record: Eval, id: string, config: Record<string, unknown>) {
+    const provider = { id, config };
+    return record.addResult(createEvaluateResult({ provider }));
+  }
   const replay = (record: Eval, prompt: string, variables?: { name: string }) =>
     api
       .post(base + '/replay')
@@ -173,26 +177,28 @@ describe('replaying a saved provider', () => {
     { provider: saved, url: 'https://provider.example' },
     {
       provider: {
-        [saved]: { id: 'local-alias', prompts: [], config: { url: 'https://override.example' } },
+        [saved]: { id: 'local-alias', config: { url: 'https://override.example' } },
       },
       url: 'https://override.example',
     },
-  ])('overrides prompt filters and gets fresh responses from $url', async ({ provider, url }) => {
+  ])('gets fresh responses from a verified saved endpoint $url', async ({ provider, url }) => {
     cloudConfig.setApiKey('token');
     cloudConfig.setApiHost('https://cloud.example');
-    const record = await Eval.create({ providers: [provider] }, []);
+    const config = {
+      url,
+      method: 'POST',
+      body: { text: '{{prompt}}' },
+    };
+    const record = await Eval.create({ providers: [provider] }, [], {
+      completedPrompts: [createCompletedPrompt('Original', { provider: url })],
+    });
+    await recordProvider(record, url, config);
     vi.spyOn(transport, 'fetchWithProxy').mockImplementation(async (request) => {
       if (request === 'https://cloud.example/api/v1/providers/saved-target') {
         return Response.json({
           config: {
             id: 'http',
-            prompts: ['other'],
-            config: {
-              url: 'https://provider.example',
-              method: 'POST',
-              body: { text: '{{prompt}}' },
-              transformResponse: 'json.answer',
-            },
+            config: { ...config, url: 'https://provider.example' },
           },
         });
       }
@@ -202,64 +208,42 @@ describe('replaying a saved provider', () => {
     vi.spyOn(transport, 'fetchWithRetries').mockImplementation(async (request, options) => {
       const { text } = JSON.parse(String(options?.body));
       const reply = request + ' ' + text + ' ' + ++requests;
-      return Response.json({
-        answer:
-          requests === 1
-            ? reply
-            : {
-                output: { reply },
-                tokenUsage: { total: 3 },
-                error: null,
-              },
-      });
+      return new Response(reply);
     });
-    const request = () => replay(record, 'hello {{name}}', { name: 'world' });
-    expect((await request()).body.output).toBe(url + ' hello world 1');
-    const { body } = await request();
-    const output = { reply: url + ' hello world 2' };
-    expect(body.output).toBe(JSON.stringify(output, null, 2));
-    expect(body.response).toMatchObject({ output, tokenUsage: { total: 3 } });
-    expect(body.error).toBeNull();
+    for (const attempt of [1, 2]) {
+      const { body } = await replay(record, 'hello {{name}}', { name: 'world' });
+      expect(body.output).toBe(url + ' hello world ' + attempt);
+    }
     expect((await Eval.findById(record.id))?.config.providers).toEqual([provider]);
   });
 
+  it('preserves structured results for a saved inline response transform', async () => {
+    const provider = {
+      id: 'http',
+      config: { url: 'https://provider.example', transformResponse: 'json.answer' },
+    };
+    const record = await Eval.create({ providers: [provider] }, []);
+    const answer = { output: { reply: 'ok' }, tokenUsage: { total: 3 }, error: null };
+    vi.spyOn(transport, 'fetchWithRetries').mockResolvedValue(Response.json({ answer }));
+    const { body } = await replay(record, 'hello');
+    expect(body.output).toBe(JSON.stringify(answer.output, null, 2));
+    expect(body.response).toMatchObject(answer);
+  });
+
   it.each(['absolute', 'relative'])(
-    'loads every provider in a saved %s file',
+    'selects only the recorded provider in a saved %s file',
     async (reference) => {
       const directory = createTempDir();
       const path = join(directory, 'providers.json');
       try {
+        const settings = { greeting: 'saved' };
+        writeFileSync(join(directory, 'settings.json'), JSON.stringify(settings));
         writeFileSync(
           path,
           JSON.stringify([
-            {
-              id: './custom.cjs',
-              label: 'First',
-              prompts: ['other'],
-              config: { settings: 'file://./settings.json' },
-            },
-            {
-              id: 'http',
-              label: 'Second',
-              prompts: [],
-              config: {
-                url: 'https://second.example',
-                method: 'POST',
-                body: { text: '{{prompt}}' },
-              },
-            },
+            { id: 'echo', label: 'First', config: { settings: 'file://./settings.json' } },
+            { id: 'http', label: 'Second', config: { url: 'https://second.example' } },
           ]),
-        );
-        writeFileSync(join(directory, 'settings.json'), JSON.stringify({ greeting: 'saved' }));
-        writeFileSync(
-          join(directory, 'custom.cjs'),
-          [
-            'module.exports = class {',
-            '  constructor(options) { this.settings = options.config.settings; }',
-            "  id() { return 'custom'; }",
-            "  async callApi(prompt) { return { output: this.label + ' ' + this.settings.greeting + ' ' + prompt }; }",
-            '};',
-          ].join('\n'),
         );
         const record = await Eval.create(
           {
@@ -267,13 +251,27 @@ describe('replaying a saved provider', () => {
             basePath: directory,
           },
           [],
+          {
+            completedPrompts: ['First', 'Second'].map((provider) =>
+              createCompletedPrompt('Original', { provider }),
+            ),
+          },
         );
-        const second = vi.spyOn(transport, 'fetchWithRetries').mockResolvedValue(Response.json({}));
-        expect((await replay(record, 'hello world')).body.output).toBe('First saved hello world');
-        expect(second).toHaveBeenCalled();
-        const [url, options] = second.mock.calls[0];
-        expect(url).toBe('https://second.example');
-        expect(JSON.parse(String(options?.body))).toEqual({ text: 'hello world' });
+        await recordProvider(record, 'echo', { settings });
+        const second = vi
+          .spyOn(transport, 'fetchWithRetries')
+          .mockRejectedValue(new Error('Unselected target'));
+        const body = { evaluationId: record.id, prompt: 'hello world' };
+        await api
+          .post(base + '/replay')
+          .send(body)
+          .expect(400);
+        const response = await api
+          .post(base + '/replay')
+          .send({ ...body, promptIndex: 0 })
+          .expect(200);
+        expect(response.body.output).toBe('hello world');
+        expect(second).not.toHaveBeenCalled();
       } finally {
         removeTempDir(directory);
       }

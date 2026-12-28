@@ -223,12 +223,7 @@ export class ProviderRateLimitState extends EventEmitter {
             (!isRateLimited && !isRetryableResult) ||
             (options.abortSignal?.aborted && hasRefusalResponse)
           ) {
-            let finalizedResult: T;
-            try {
-              finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
-            } catch (finalizerError) {
-              throw new ResultFinalizationError(finalizerError);
-            }
+            const finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
             if (options.shouldRecoverConcurrency?.(result) !== false) {
               this.applyConcurrencyChange(this.adaptiveConcurrency.recordSuccess());
             }

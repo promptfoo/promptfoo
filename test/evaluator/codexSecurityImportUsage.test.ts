@@ -1,21 +1,24 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { OpenAICodexSecurityProvider } from '../../src/providers/openai/codex-security';
 import { sleep } from '../../src/util/time';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, TestSuite } from '../../src/types/index';
 
-describeEvaluator('Codex Security import accounting', () => {
+vi.mock('../../src/util/time', { spy: true });
+beforeAll(async () => {
+  await runDbMigrations();
+});
+
+describe('Codex Security import accounting', () => {
   let directory: string;
 
   beforeEach(async () => {

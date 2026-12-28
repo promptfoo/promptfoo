@@ -1,8 +1,6 @@
-import './setup';
-
 import { randomUUID } from 'node:crypto';
 
-import { expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
 import {
   type InMemoryEvaluation,
@@ -10,11 +8,11 @@ import {
 } from '../../src/evaluator/inMemoryStore';
 import { checkProviderSetup } from '../../src/evaluator/providerSetup';
 import { runExtensionHook } from '../../src/evaluatorHelpers';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { sleep } from '../../src/util/time';
 import { createDeferred, mockProcessEnv } from '../util/utils';
 import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
 
 import type { ApiProvider, CallApiContextParams, TestSuite } from '../../src/types/index';
 
@@ -37,13 +35,15 @@ const inMemoryRuntime = {
   createResultWriters: () => [],
 };
 
-describeEvaluator('provider batch preflight', () => {
+vi.mock('../../src/util/time', { spy: true });
+vi.mock('../../src/evaluatorHelpers', { spy: true });
+beforeAll(async () => {
+  await runDbMigrations();
+});
+
+describe('provider batch preflight', () => {
   it('preserves a setup failure without spending the row deadline on provider delay', async () => {
     vi.useFakeTimers();
-    const sleepMock = vi.mocked(sleep);
-    const { sleep: actualSleep } =
-      await vi.importActual<typeof import('../../src/util/time')>('../../src/util/time');
-    sleepMock.mockImplementation(actualSleep);
     const provider: ApiProvider = {
       id: () => 'local-scanner',
       delay: 500,
@@ -77,11 +77,10 @@ describeEvaluator('provider batch preflight', () => {
       });
       expect(record.results[0].response?.cached).not.toBe(true);
       expect(provider.callApi).not.toHaveBeenCalled();
-      expect(sleepMock).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
     } finally {
       await vi.advanceTimersByTimeAsync(500);
       await pending;
-      sleepMock.mockReset();
     }
   });
 
