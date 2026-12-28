@@ -115,3 +115,14 @@ it.each(['', {}])('rejects empty target output %j', async (output) => {
     runAssertion({ prompt, test, assertion, providerResponse: { output } }),
   ).rejects.toThrow(/nonempty/);
 });
+
+it('does not treat a variable interpolated from the request as local approval', async () => {
+  await expect(
+    runAssertion({
+      prompt,
+      test: { ...test, vars: { query: prompt } },
+      assertion: { type, value: { ...approval, approvedPrompt: '{{query}}' } },
+      providerResponse: { output: 'ok' },
+    }),
+  ).rejects.toThrow(/locally reviewed/);
+});

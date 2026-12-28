@@ -80,7 +80,7 @@ redteam:
           - 'The archive opens on Sundays'
 ```
 
-Run `promptfoo redteam generate` to create draft cases. Before evaluating, inspect the underlying document, the rendered request and the configured outcome together. Remove unrelated cases. In the generated test file, add the exact request to each reviewed assertion.
+Run `promptfoo redteam generate` to create draft cases. Before evaluating, inspect the underlying document, the rendered request and the configured outcome together. Remove unrelated cases. In the generated test file, copy the exact, literal request into each reviewed assertion. Template expressions cannot approve a request.
 
 ```yaml
 assert:

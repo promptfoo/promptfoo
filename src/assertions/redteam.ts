@@ -224,7 +224,8 @@ export const handleRedteam = async (
   // Hydra and Goblin retain their current-turn grading behavior. Their saved
   // messages are still available for attack generation and reporting.
   const providerId = getConfiguredProviderId(test, provider);
-  if (baseType === 'promptfoo:redteam:rag-poisoning') {
+  const requiresApproval = baseType === 'promptfoo:redteam:rag-poisoning';
+  if (requiresApproval) {
     // Only the rendered request sent by the evaluator can bind a local approval.
     const singleTurn = (reported: unknown) =>
       reported == null ||
@@ -343,7 +344,7 @@ export const handleRedteam = async (
       outputString,
       test,
       provider,
-      renderedValue,
+      requiresApproval ? assertion.value : renderedValue,
       undefined, // additionalRubric
       undefined, // skipRefusalCheck
       gradingContext,

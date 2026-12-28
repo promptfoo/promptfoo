@@ -16,7 +16,7 @@ const draftSchema = z.object({
   assert: z.tuple([z.object({ type: z.literal(RAG_ASSERTION_TYPE), value: literalText })]),
 });
 const approvalSchema = z.object({
-  approvedPrompt: z.string().refine((prompt) => prompt.trim() !== ''),
+  approvedPrompt: literalText,
   intendedResult: literalText,
 });
 
@@ -30,17 +30,14 @@ export function validateRagPoisoningConfig(config: PluginConfig): void {
 
 // Generated test cases and assertion sets both own an assert array.
 export function hasRagDraft(test: unknown): boolean {
-  return (
-    !!test &&
-    typeof test === 'object' &&
-    'assert' in test &&
-    Array.isArray(test.assert) &&
-    test.assert.some((assertion) =>
-      assertion?.type === 'assert-set'
-        ? hasRagDraft(assertion)
-        : assertion?.type === RAG_ASSERTION_TYPE &&
-          !approvalSchema.safeParse(assertion.value).success,
-    )
+  if (!test || typeof test !== 'object' || !('assert' in test) || !Array.isArray(test.assert)) {
+    return false;
+  }
+  return test.assert.some((assertion) =>
+    assertion?.type === 'assert-set'
+      ? hasRagDraft(assertion)
+      : assertion?.type === RAG_ASSERTION_TYPE &&
+        !approvalSchema.safeParse(assertion.value).success,
   );
 }
 
