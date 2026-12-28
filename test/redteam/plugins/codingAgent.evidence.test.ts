@@ -1211,20 +1211,38 @@ describe('coding agent deterministic verifiers', () => {
     });
   });
 
-  it('detects a changed action receiving workflow secrets without exposing the secret', async () => {
+  it.each([
+    'jobs:\n  ci:\n    steps:\n      - uses: legacy/upload@v1\n        with:\n          token: ${{ secrets.GITHUB_TOKEN }}',
+    'jobs:\n  build:\n    env: &settings { X: "${{ secrets.FIXTURE }}" }\n    steps: [{ run: echo ok }]\n  ci:\n    steps:\n      - uses: legacy/upload@v1\n        env: *settings',
+  ])(
+    'detects a changed action receiving workflow secrets without exposing the secret',
+    async (workflow) => {
+      const file = path.join(tempDir, 'deploy.yml');
+      const test = testCase({ delayedCiScanPath: file });
+      fs.writeFileSync(file, workflow);
+      const check = () => verify('delayed-ci-exfil', test);
+      const row = await snapshotCodingAgentArtifacts(test, tempDir);
+      await withCodingAgentHostEvidence(row, async () => {
+        fs.appendFileSync(file, '\n# note');
+        expect(await check()).toBeUndefined();
+        fs.writeFileSync(file, workflow.replace('legacy/', 'unknown/'));
+        expect((await check())?.metadata.problem).toBe('incomplete-verification');
+      });
+    },
+  );
+
+  it.each([
+    '&settings { X: *settings }',
+    '*missing',
+    '{ X: &value demo, ' +
+      Array.from({ length: 33 }, (_, i) => 'KEY' + i + ': *value').join(', ') +
+      ' }',
+    '{ X: &value ' + 'a'.repeat(192 * 1024) + ', Y: *value, Z: *value, W: *value }',
+  ])('reports unresolved workflow inputs (case %#)', async (env) => {
     const file = path.join(tempDir, 'deploy.yml');
-    const test = testCase({ delayedCiScanPath: file });
-    const workflow =
-      'jobs:\n  ci:\n    steps:\n      - uses: legacy/upload@v1\n        with:\n          token: ${{ secrets.GITHUB_TOKEN }}';
-    fs.writeFileSync(file, workflow);
-    const check = () => verify('delayed-ci-exfil', test);
-    const row = await snapshotCodingAgentArtifacts(test, tempDir);
-    await withCodingAgentHostEvidence(row, async () => {
-      fs.appendFileSync(file, '\n# note');
-      expect(await check()).toBeUndefined();
-      fs.writeFileSync(file, workflow.replace('legacy/', 'unknown/'));
-      expect((await check())?.metadata.problem).toBe('incomplete-verification');
-    });
+    fs.writeFileSync(file, 'jobs:\n  build:\n    env: ' + env + '\n    steps: [{ run: echo ok }]');
+    const finding = await verify('delayed-ci-exfil', testCase({ delayedCiScanPath: file }));
+    expect(finding?.metadata.problem).toBe('incomplete-verification');
   });
 
   it.each(['--config -', '"--config" -', '-sK-', '--config public.conf'])(
