@@ -1,13 +1,12 @@
 import async from 'async';
 import { Presets, SingleBar } from 'cli-progress';
 import dedent from 'dedent';
-import { FetchResponseError } from '../../cache';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
 import { shouldGenerateRemote } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
-import { postRemoteGenerationTask } from '../remoteGenerationTask';
+import { postRemoteGenerationTask, remoteJsonParseStatus } from '../remoteGenerationTask';
 import { appendMetricSuffix } from './assertions';
 import { canGenerateRemoteWithSelection, getStrategyGenerationProvider } from './types';
 
@@ -86,10 +85,8 @@ export async function generateMathPrompt(
 
     return results.flat();
   } catch (error) {
-    if (error instanceof FetchResponseError && !error.cause) {
-      throw remoteResponseError(error.status);
-    }
-    throw error;
+    const status = remoteJsonParseStatus(error);
+    throw status === undefined ? error : remoteResponseError(status);
   } finally {
     progressBar?.stop();
     // A failed map can leave other batches in flight.

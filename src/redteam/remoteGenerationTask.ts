@@ -1,4 +1,4 @@
-import { fetchWithCache } from '../cache';
+import { FetchResponseError, fetchWithCache } from '../cache';
 import { getUserEmail } from '../globalConfig/accounts';
 import { getRequestTimeoutMs } from '../providers/shared';
 import {
@@ -8,6 +8,11 @@ import {
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from './remoteGeneration';
 
 import type { StrategyRuntimeContext } from './strategies/types';
+
+// A body read error has a cause. Only malformed JSON needs a safer diagnostic.
+export function remoteJsonParseStatus(error: unknown): number | undefined {
+  return error instanceof FetchResponseError && !error.cause ? error.status : undefined;
+}
 
 interface RemoteGenerationTaskOptions {
   headers?: Record<string, string>;
