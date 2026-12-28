@@ -168,6 +168,9 @@ describe('proxy routing compatibility', () => {
     ['[::1]:443', 'https://[::1]', false],
     ['[::1]:80', 'https://[::1]', true],
     ['[::1]', 'https://[::1]:8443', false],
+    ['::1', 'https://[::1]:8443', false],
+    ['example.com:0', 'https://example.com', true],
+    ['example.com:443', 'https://example.com:0', true],
   ])('resolves NO_PROXY=%s for %s', (no_proxy, url, proxied) => {
     expect(getProxyForUrl(url, { https_proxy: 'http://proxy.example', no_proxy })).toBe(
       proxied ? 'http://proxy.example' : '',

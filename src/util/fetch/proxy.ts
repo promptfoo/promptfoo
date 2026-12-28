@@ -44,14 +44,18 @@ export function getProxyForUrl(url: string, captured?: Record<string, string>): 
   if (!proxy) {
     return '';
   }
-  const port = Number(parsed.port) || DEFAULT_PORTS[protocol];
+  const port = parsed.port ? Number(parsed.port) : DEFAULT_PORTS[protocol];
   const hostname = parsed.hostname.toLowerCase();
   const bypass = (env.no_proxy || '')
     .toLowerCase()
     .split(/[,\s]+/)
     .some((entry) => {
+      // Ports on IPv6 addresses require brackets.
+      if (hostname === `[${entry}]`) {
+        return true;
+      }
       const hostPort = entry.match(/^(.+):(\d+)$/);
-      if (hostPort && Number(hostPort[2]) && Number(hostPort[2]) !== port) {
+      if (hostPort && Number(hostPort[2]) !== port) {
         return false;
       }
       const host = hostPort?.[1] ?? entry;
