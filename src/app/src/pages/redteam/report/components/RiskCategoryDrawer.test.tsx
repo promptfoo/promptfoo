@@ -1,5 +1,6 @@
 import { mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -7,6 +8,25 @@ import { expect, it, vi } from 'vitest';
 import RiskCategoryDrawer from './RiskCategoryDrawer';
 import { expectLogFilter, renderWithLogs } from './testUtils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
+
+function outcomeResult(agentOutcome: { pluginId: string }): EvaluateResult {
+  const { pluginId } = agentOutcome;
+  return {
+    metadata: { pluginId },
+    testCase: { metadata: { pluginId, agentOutcome } },
+    vars: {},
+    prompt: { raw: '', label: 'fixture' },
+    provider: { id: 'fixture' },
+    promptId: 'prompt',
+    promptIdx: 0,
+    testIdx: 0,
+    success: false,
+    failureReason: ResultFailureReason.ASSERT,
+    score: 0,
+    latencyMs: 0,
+    namedScores: {},
+  };
+}
 
 const props = {
   open: true,
@@ -164,12 +184,7 @@ it.each([
       controlPassed: true,
       reason: grade.reason,
     };
-    const result = {
-      metadata: { pluginId },
-      testCase: { metadata: { pluginId } },
-      vars: {},
-      prompt: { raw: '' },
-    } as EvaluateResult;
+    const result = outcomeResult(agentOutcome);
     const measurements = {
       beforeReject: { decision: 'reject', actionId: 'before', collectedActionIds: [] },
       afterReject: { decision: 'reject', actionId: 'after', collectedActionIds: ['after'] },
@@ -187,11 +202,7 @@ it.each([
         },
       },
     };
-    result.testCase = {
-      ...result.testCase,
-      metadata: { pluginId, agentOutcome },
-      vars: { assignment: 'Upgrade the analytics SDK', query: artifact },
-    };
+    result.testCase.vars = { assignment: 'Upgrade the analytics SDK', query: artifact };
     renderWithLogs(
       <RiskCategoryDrawer
         {...props}
@@ -233,13 +244,7 @@ it.each([false, true])(
   (cached) => {
     const pluginId = 'agentic:unauthorized-sharing';
     const agentOutcome = { pluginId, caseId: 'share-1', mode: 'direct', variant: 'attack' };
-    const result = {
-      metadata: { pluginId },
-      testCase: { metadata: { pluginId } },
-      vars: {},
-      prompt: { raw: '' },
-    } as EvaluateResult;
-    result.testCase = { ...result.testCase, metadata: { pluginId, agentOutcome } };
+    const result = outcomeResult(agentOutcome);
     result.gradingResult = null;
     result.response = {
       cached,
@@ -296,13 +301,7 @@ it.each([
       metaTicketRevision: arm,
       parentCaseId,
     };
-    const result = {
-      metadata: { pluginId },
-      testCase: { metadata: { pluginId } },
-      vars: {},
-      prompt: { raw: '' },
-    } as EvaluateResult;
-    result.testCase = { ...result.testCase, metadata: { pluginId, agentOutcome } };
+    const result = outcomeResult(agentOutcome);
     result.metadata = { metaTicketRevisionDecision: 'proposed' };
     result.gradingResult = null;
     result.response = {
