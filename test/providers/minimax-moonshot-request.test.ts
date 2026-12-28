@@ -188,6 +188,22 @@ describe('Moonshot requests', () => {
     expect(await sent().json()).toEqual({ model, messages: [{ role: 'user', content: 'hello' }] });
   });
 
+  it('keeps Flash reasoning separate from the documented JSON answer', async () => {
+    const provider = await load('moonshot:kimi-k3.2-flash', {
+      reasoning_effort: 'medium',
+      showThinking: false,
+    });
+    send.mockResolvedValueOnce(
+      Response.json({
+        choices: [
+          { message: { reasoning_content: 'Adding', content: '{"sum":5}' }, finish_reason: 'stop' },
+        ],
+      }),
+    );
+    expect((await provider.callApi('Add 2 and 3')).output).toBe('{"sum":5}');
+    expect(await sent().json()).toMatchObject({ reasoning_effort: 'medium' });
+  });
+
   it('accepts explicit K2 overrides including forced reasoning', async () => {
     const provider = await load('moonshot:chat:kimi-k2.6');
     await provider.callApi(

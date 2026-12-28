@@ -10,7 +10,7 @@ description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi K3 a
 ## Setup
 
 1. Get an API key from the [Kimi (Moonshot) platform](https://platform.kimi.ai/console/api-keys).
-2. Set the `MOONSHOT_API_KEY` environment variable or specify `apiKey` in your config.
+2. Set `MOONSHOT_API_KEY` or reference the key through `config.apiKey`. Keys are region-specific. For mainland China, also set `config.apiBaseUrl` to `https://api.moonshot.cn/v1`.
 
 Check the [Kimi K3 access requirements](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart#access-requirements).
 
@@ -76,26 +76,11 @@ For models that support images, use the OpenAI `image_url` content format with a
 
 ## Example Usage
 
-```yaml
-providers:
-  - id: moonshot:kimi-k3
-  - id: openai:gpt-4o-mini
-
-prompts:
-  - 'Summarize the following in one sentence: {{text}}'
-
-tests:
-  - vars:
-      text: 'Promptfoo is an open-source tool for testing and evaluating LLM apps.'
-```
-
-A runnable comparison lives in [examples/provider-moonshot](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-moonshot).
+Run the [JSON assertion above](#configuration) with `promptfoo eval`, or start with the [Moonshot comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-moonshot).
 
 ## API Details
 
-- Base URL: `https://api.moonshot.ai/v1` (global). China-mainland keys use `https://api.moonshot.cn/v1` — point at it with `apiBaseUrl`, since the global and China platforms issue region-locked keys.
-- OpenAI-compatible chat completions API.
-- Full [API documentation](https://platform.kimi.ai/docs/api/chat).
+The default base URL is `https://api.moonshot.ai/v1`. See Moonshot's [chat completions API](https://platform.kimi.ai/docs/api/chat).
 
 ## See Also
 
