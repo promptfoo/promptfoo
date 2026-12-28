@@ -433,7 +433,12 @@ describe('MCP evaluation execution contract', () => {
           { id: 'echo', label: 'One' },
           { id: 'echo', label: 'Two' },
         ],
-        prompts: filtered ? ['Hello', 'private-canary'] : ['Hello'],
+        prompts: filtered
+          ? [
+              { raw: 'Hello', label: 'Greeting', id: 'greet', config: { temperature: 0.2 } },
+              'private-canary',
+            ]
+          : ['Hello'],
         tests: [{ assert: [{ type: 'equals', value: 'Hello' }] }],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
@@ -449,7 +454,11 @@ describe('MCP evaluation execution contract', () => {
       expect(initial).toBeDefined();
       expect(uploaded).not.toContain('private-canary');
       expect(uploaded).not.toContain('promptContentIds');
-      expect(JSON.parse(initial!.body).config.prompts).toHaveLength(filtered ? 2 : 1);
+      const prompts = JSON.parse(initial!.body).config.prompts;
+      expect(prompts).toHaveLength(filtered ? 2 : 1);
+      if (filtered) {
+        expect(prompts[0]).toMatchObject({ id: 'greet', config: { temperature: 0.2 } });
+      }
       expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });
     },
   );

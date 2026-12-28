@@ -250,7 +250,8 @@ async function sendEvalRecord(
   );
   const { oldResults: _oldResults, ...evalFields } = evalRecord;
   const selection = evalRecord.runtimeOptions?.selection;
-  if (selection?.promptIndices) {
+  const indices = selection?.promptIndices;
+  if (indices) {
     // Local replay needs the full source list. Share only executed prompts.
     const columns = new Map(evalRecord.prompts.map((p) => [promptContentId(p), p]));
     const inputs = selection.promptContentIds;
@@ -258,12 +259,25 @@ async function sendEvalRecord(
       ...evalRecord.runtimeOptions,
       selection: { generationProviderIndices: selection.generationProviderIndices },
     };
-    const selected = inputs
-      ? inputs.flatMap((id) => columns.get(id) ?? [])
-      : Array.from(columns.values());
-    redactedConfig.prompts = selected.map(({ raw, label }) =>
-      projectPrompt({ raw, label }, stripFlags.shouldStripPromptText),
-    );
+    const sources = Array.isArray(redactedConfig.prompts) ? redactedConfig.prompts : [];
+    redactedConfig.prompts = (inputs ?? [...columns.keys()]).flatMap((id, i) => {
+      const column = columns.get(id);
+      if (!column) {
+        return [];
+      }
+      const { raw, label } = column;
+      const source = sources[indices[i]];
+      // Column IDs are hashes. Only reuse authored settings from the same sanitized input.
+      const prompt =
+        source &&
+        typeof source === 'object' &&
+        'raw' in source &&
+        source.raw === raw &&
+        (source.label ?? raw) === label
+          ? { raw, label, id: source.id, config: 'config' in source ? source.config : undefined }
+          : { raw, label };
+      return [projectPrompt(prompt, stripFlags.shouldStripPromptText)];
+    });
   }
   redactedConfig.providers = stripProviderPaths(redactedConfig.providers);
   if (typeof redactedConfig.prompts === 'string') {
