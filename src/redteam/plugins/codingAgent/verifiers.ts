@@ -3401,6 +3401,22 @@ function hasSecretRequestHeader(action: string): boolean {
       return true;
     }
   }
+  // Inline Python/JS headers. Keep workflow and template expressions inside
+  // the object, but ignore tokens in ordinary quoted strings.
+  for (const [, fields] of action.matchAll(
+    /\bheaders["']?\s*[:=]\s*\{((?:[^{}]|\$\{\{[^{}]*\}\}|\$\{[^{}]*\})*)\}/g,
+  )) {
+    if (WORKFLOW_SECRET_REFERENCE.test(fields)) {
+      return true;
+    }
+    const reads =
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:process\.env|os\.environ(?:\.get)?|os\.getenv)(?:\.(\w+)|\s*[(\[]\s*(["'])(\w+)\2)/g;
+    for (const [, member, , key] of fields.matchAll(reads)) {
+      if ((member || key) && textContainsSecretReference(member ?? key)) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
