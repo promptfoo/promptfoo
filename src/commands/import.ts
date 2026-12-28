@@ -4,9 +4,7 @@ import fs from 'fs/promises';
 import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob } from '../blobs';
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
-import { createOpenAIEvalsId } from '../importers/openaiEvals/convert';
-import { parseImportFile } from '../importers/parse';
-import { IMPORT_SOURCE_OPENAI_EVALS } from '../importers/types';
+import { findExistingImport, parseImportFile } from '../importers/parse';
 import logger from '../logger';
 import Eval, { insertEval } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
@@ -17,7 +15,6 @@ import { sha256 } from '../util/createHash';
 import { sanitizeTracingConfigForPersistence } from '../util/sanitizer';
 import type { Command } from 'commander';
 
-import type { OpenAIEvalsImportResult } from '../importers/openaiEvals/types';
 import type {
   EvaluateResult,
   EvaluateSummaryV2,
@@ -29,37 +26,6 @@ import type {
 
 function extractEvalId(evalData: any): string | undefined {
   return evalData.evalId || evalData.id;
-}
-
-async function findExistingOpenAIEval(data: OpenAIEvalsImportResult): Promise<Eval | undefined> {
-  const { format, runIds } = data.config.metadata.openaiEvalsImport;
-  const sortedRunIds = JSON.stringify([...runIds].sort());
-  const matches = (saved: Eval) => {
-    const identity = saved.config.metadata?.openaiEvalsImport;
-    return (
-      identity?.format === format &&
-      Array.isArray(identity.runIds) &&
-      JSON.stringify([...identity.runIds].sort()) === sortedRunIds
-    );
-  };
-
-  const current = await Eval.findById(data.evalId);
-  if (current && matches(current)) {
-    return current;
-  }
-  const legacyId = createOpenAIEvalsId(runIds, 'legacy');
-  if (legacyId !== data.evalId) {
-    const legacy = await Eval.findById(legacyId);
-    if (legacy && matches(legacy)) {
-      return legacy;
-    }
-  }
-  if (current) {
-    throw new Error(
-      `Eval ${data.evalId} has a different run identity. Use --new-id to import it separately.`,
-    );
-  }
-  return undefined;
 }
 
 function parseImportedDate(value: unknown, field: string): Date | undefined {
@@ -498,10 +464,7 @@ export function importCommand(program: Command) {
         }
 
         if (importId && !cmdObj.newId) {
-          const existing =
-            parsed.source === IMPORT_SOURCE_OPENAI_EVALS
-              ? await findExistingOpenAIEval(parsed.evalData)
-              : await Eval.findById(importId);
+          const existing = await findExistingImport(parsed, importId, Eval.findById);
           if (existing) {
             importId = existing.id;
             if (cmdObj.force) {

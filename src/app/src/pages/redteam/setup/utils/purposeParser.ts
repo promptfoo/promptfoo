@@ -114,7 +114,12 @@ export function parsePurposeSections(purpose: string) {
       continue;
     }
     const heading = /^([ \t]*)([A-Za-z].*?):[ \t]*$/.exec(line);
-    if (heading && (!heading[1] || isKnownSection(heading[2].trimEnd()))) {
+    // Unfenced fields can contain arbitrary labels. Only a known heading ends one.
+    const afterFence = /^`{3,}[ \t]*$/.test(lines[start]);
+    if (
+      heading &&
+      (isKnownSection(heading[2].trimEnd()) || (!heading[1] && (!title || afterFence)))
+    ) {
       finish(i);
       title = heading[2].trimEnd();
       start = i + 1;
