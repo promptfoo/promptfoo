@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { BLOB_HASH_REGEX } from '../blobs/blobRefs';
-import { BLOB_SCHEME } from '../blobs/constants';
-import { getShareAuthorizedBlob } from '../blobs/index';
+import { BLOB_HASH_REGEX, BLOB_SCHEME, getShareAuthorizedBlob } from '../blobs/index';
 import { toSerializableProviderRef } from '../evaluator/resultProcessing';
 import EvalResult, { asEvaluateResult, PROMPTFOO_METADATA_KEY } from '../models/evalResult';
 import { isApiProvider } from '../types/providers';

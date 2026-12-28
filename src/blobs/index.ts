@@ -8,6 +8,7 @@ import { FilesystemBlobStorageProvider } from './filesystemProvider';
 
 import type { BlobStorageProvider, BlobStoreResult, StoredBlob } from './types';
 
+export { BLOB_HASH_REGEX } from './blobRefs';
 export { BLOB_MAX_SIZE, BLOB_MIN_SIZE, BLOB_SCHEME } from './constants';
 export {
   type BlobRef,
