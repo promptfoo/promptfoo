@@ -864,18 +864,17 @@ export function assertOpenAiModelEndpointCompatibility(
 export function assertOpenAiApiModel(
   model: unknown,
   apiUrl?: string,
-  options: { allowTranscription?: boolean } = {},
+  options: { allowTranscription?: boolean; endpoint?: 'chat' } = {},
 ): void {
-  if (typeof model !== 'string') {
-    return;
-  }
-
-  if (!isOpenAiFirstPartyApiUrl(apiUrl)) {
+  if (typeof model !== 'string' || !isOpenAiFirstPartyApiUrl(apiUrl)) {
     return;
   }
 
   assertOpenAiModelEndpointCompatibility(model, options);
   const normalizedModel = model.split('/').pop() ?? model;
+  if (options.endpoint === 'chat' && OPENAI_GPT6_CYBER_MODELS.includes(normalizedModel)) {
+    throw new Error(`Use openai:responses:${normalizedModel} on OpenAI's native API.`);
+  }
   const [, fineTuneBase] = /^ft:([^:]+):/.exec(normalizedModel) ?? [];
   if (
     RETIRED_OPENAI_MODEL_IDS.has(normalizedModel) ||

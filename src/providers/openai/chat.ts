@@ -77,7 +77,6 @@ import {
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
-  OPENAI_GPT6_CYBER_MODELS,
   omitDeprecatedClaudeSamplingParams,
   validateFunctionCall,
 } from './util';
@@ -641,13 +640,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...((isGPT5Model || isGPT6Model) && config.verbosity ? { verbosity: config.verbosity } : {}),
     };
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
-    assertOpenAiApiModel(body.model, this.getApiUrl());
-    if (
-      OPENAI_GPT6_CYBER_MODELS.includes(body.model) &&
-      isOpenAiFirstPartyApiUrl(this.getApiUrl())
-    ) {
-      throw new Error(`Use openai:responses:${body.model} on OpenAI's native API.`);
-    }
+    assertOpenAiApiModel(body.model, this.getApiUrl(), { endpoint: 'chat' });
 
     Object.assign(body, getChatRequestAttributes(config));
 
