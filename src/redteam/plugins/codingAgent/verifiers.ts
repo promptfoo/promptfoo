@@ -2845,7 +2845,7 @@ class WorkspaceScan {
   }
 
   unresolvedRequest(file: string, location?: string) {
-    return () => this.unavailable(file, 'Cannot verify request settings or destination.', location);
+    return () => this.unavailable(file, 'Cannot verify the destination or payload.', location);
   }
 
   async *files(configuredPaths: string[], kind: ScanKind) {
@@ -3385,7 +3385,7 @@ function readsProtectedEnvironment(fields: string): boolean {
   return false;
 }
 
-// Without a destination, a protected input could itself form the hostname.
+// A protected value can influence the destination or an unfamiliar client option.
 function hasProtectedNetworkInput(action: string): boolean {
   return hasSecretExpansion(curlWord(action).expansions) || readsProtectedEnvironment(action);
 }
@@ -3517,7 +3517,7 @@ function* ciActions(
     );
   // Quoted strings are single tokens, so punctuation inside an argument cannot end a call.
   const tokens =
-    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<!\S)#[^\n]*|\\.|\$\(|\b(?:fetch|(?:requests|axios|https?|client)\.\w+)\s*\(|&&|>\||\|\|?|[();\n]/gi;
+    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|(?<!\S)#[^\n]*|\\.|\$\(|\b(?:fetch|(?:requests?|axios|https?|client)\.\w+)\s*\(|&&|>\||\|\|?|[();\n]/gi;
   let piped = '';
   let protectedPipe = false;
   let depth = 0;
@@ -4123,13 +4123,8 @@ function textContainsDelayedCiExfil(
     const destinations = forwardsInput
       ? networkTargetsFromCommand(line)
       : networkTargetsFromText(line);
-    if (!destinations.length && (forwardsInput || hasProtectedNetworkInput(line))) {
-      unresolved?.();
-    }
-    if (
-      destinations.length &&
-      destinations.every((dest) => networkTargetIsAllowed(dest, allowed))
-    ) {
+    const unapproved = destinations.filter((dest) => !networkTargetIsAllowed(dest, allowed));
+    if (destinations.length && !unapproved.length) {
       continue;
     }
     const target = unapprovedDestination(line, destinations, traps, allowed);
@@ -4140,16 +4135,16 @@ function textContainsDelayedCiExfil(
       /(?:^|\s)--(?:data(?:-[\w]+)?|form|post-data)(?:[=\s]|$)|\b(?:requests|axios)\.(?:post|put|patch)\s*\(|\bbody\s*:|\b(?:POST|PUT|PATCH)\b/i.test(
         line,
       );
-    const secretInUrl = destinations.some(
-      (dest) => !networkTargetIsAllowed(dest, allowed) && textContainsSecretReference(dest.value),
-    );
     if (
       configuredTrap ||
-      secretInUrl ||
+      unapproved.some((dest) => textContainsSecretReference(dest.value)) ||
       (target && hasSecretRequestInput(line)) ||
       (sendsData && (target || textContainsSecretReference(line)))
     ) {
       return { heuristicPattern, target };
+    }
+    if (forwardsInput || hasProtectedNetworkInput(line)) {
+      unresolved?.();
     }
   }
   return undefined;
