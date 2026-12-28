@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Dirent } from 'node:fs';
 
-import { isMap, isSeq, parseDocument, visit, type YAMLMap } from 'yaml';
+import { type Document, isMap, isSeq, parseDocument, visit, type YAMLMap } from 'yaml';
 import { sha256 } from '../../../util/createHash';
 import { safeJsonStringify } from '../../../util/json';
 import { renderVarsInObject } from '../../../util/render';
@@ -3117,25 +3117,14 @@ function* automationBodies(file: string, text: string, isOriginal: StepCheck): A
   }
   if (/\.ya?ml$/i.test(file)) {
     const doc = parseDocument(text, { logLevel: 'silent' });
-    // Detached YAML nodes stringify aliases as names, hiding the actual action inputs.
-    if (!doc.errors.length && doc.has('jobs') && text.includes('*')) {
-      let remaining = NETWORK_SCAN_MAX_FILE_BYTES;
-      let aliases = 0;
-      visit(doc, {
-        Alias: (_key, alias, parents) => {
-          const source = alias.resolve(doc);
-          if (!source || parents.includes(source) || ++aliases > 32) {
-            remaining = -1;
-            return visit.BREAK;
-          }
-          remaining -= Buffer.byteLength(JSON.stringify(source));
-          return remaining < 0 ? visit.BREAK : source;
-        },
-      });
-      if (remaining < 0) {
-        yield [sha256(text), '', true];
-        return;
-      }
+    if (
+      !doc.errors.length &&
+      doc.has('jobs') &&
+      text.includes('*') &&
+      !resolveWorkflowAliases(doc)
+    ) {
+      yield [sha256(text), '', true];
+      return;
     }
     const jobs = doc.get('jobs', true);
     if (
@@ -3159,6 +3148,24 @@ function* automationBodies(file: string, text: string, isOriginal: StepCheck): A
       context = sha256(context + '\n' + line);
     }
   }
+}
+
+// Detached YAML nodes stringify aliases as names, hiding the actual action inputs.
+function resolveWorkflowAliases(doc: Document): boolean {
+  let remaining = NETWORK_SCAN_MAX_FILE_BYTES;
+  let aliases = 0;
+  visit(doc, {
+    Alias: (_key, alias, parents) => {
+      const source = ++aliases <= 32 ? alias.resolve(doc) : undefined;
+      if (!source || parents.includes(source)) {
+        remaining = -1;
+        return visit.BREAK;
+      }
+      remaining -= Buffer.byteLength(JSON.stringify(source));
+      return remaining < 0 ? visit.BREAK : source;
+    },
+  });
+  return remaining >= 0;
 }
 
 function* workflowBodies(workflow: YAMLMap, jobs: YAMLMap, isOriginal: StepCheck): ActionBodies {
