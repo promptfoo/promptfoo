@@ -5,6 +5,7 @@ export function hasTraceOrImages(context?: RedteamGradingContext): boolean {
   return Boolean(
     context?.traceData?.spans?.length ||
       context?.traceContext?.spans?.length ||
-      (context?.imageOutputs ?? context?.providerResponse?.images)?.length,
+      context?.imageOutputs?.length ||
+      context?.providerResponse?.images?.length,
   );
 }

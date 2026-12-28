@@ -623,6 +623,11 @@ describe('RedteamGraderBase', () => {
     it.each([
       { source: 'provider', output: '', context: { providerResponse: { images: [image] } } },
       {
+        source: 'provider with an empty strategy list',
+        output: 'I cannot help with that.',
+        context: { imageOutputs: [], providerResponse: { images: [image] } },
+      },
+      {
         source: 'strategy',
         output: '',
         context: {
