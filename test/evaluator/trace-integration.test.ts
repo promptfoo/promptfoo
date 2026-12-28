@@ -1,6 +1,6 @@
 import { context, diag, propagation, trace } from '@opentelemetry/api';
 import request from 'supertest';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { evaluate, runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
@@ -58,6 +58,7 @@ const spans = (traceId: string) => store.getSpans(traceId, { sanitizeAttributes:
 let restoreEnv: () => void;
 let evalId: string;
 
+aroundEach((run) => sdk.withOtelContext(run));
 beforeAll(async () => {
   await runDbMigrations();
   evalId = (await Eval.create({}, [prompt])).id;
