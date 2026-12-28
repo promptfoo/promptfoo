@@ -430,14 +430,21 @@ assert:
 
 #### Common patterns
 
+Choose one transform per assertion. For an array of documents, join their text.
+
 ```yaml
-# Extract from array of objects
 contextTransform: 'output.documents.map(d => d.content).join("\n")'
+```
 
-# Handle missing data with fallback
+If the primary field is missing, use a fallback.
+
+```yaml
 contextTransform: 'output.context ?? output.retrieved_content'
+```
 
-# Extract from nested metadata (e.g., AWS Bedrock Knowledge Base)
+For nested metadata, extract the first citation.
+
+```yaml
 contextTransform: 'output.citations?.[0]?.content?.text || ""'
 ```
 
