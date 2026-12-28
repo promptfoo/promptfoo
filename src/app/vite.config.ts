@@ -68,6 +68,7 @@ Object.assign(process.env, { VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL: remoteAp
 export default {
   server: {
     port: API_PORT === 15501 ? 15502 : 15501,
+    strictPort: true,
   },
   base: process.env.VITE_PUBLIC_BASENAME || '/',
   plugins: [

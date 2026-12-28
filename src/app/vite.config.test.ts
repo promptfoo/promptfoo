@@ -53,11 +53,12 @@ it('groups heavy dependencies while leaving Prism with its consumers', () => {
 it.each([
   [undefined, 15501],
   ['15501', 15502],
+  ['15502', 15501],
 ] as const)('reserves API_PORT=%s for the API', async (port, ui) => {
   vi.stubEnv('API_PORT', port);
   vi.stubEnv('VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL', '');
   onTestFinished(() => vi.unstubAllEnvs());
   vi.resetModules();
   const config = await import('./vite.config');
-  expect(config.default.server.port).toBe(ui);
+  expect(config.default.server).toMatchObject({ port: ui, strictPort: true });
 });

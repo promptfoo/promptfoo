@@ -74,7 +74,7 @@ We particularly welcome contributions in the following areas:
    npm run dev
    ```
 
-   The API defaults to port 15500 and the UI to [localhost:15501](http://localhost:15501). Both reload on edits. If you set `API_PORT=15501`, the UI starts on port 15502.
+   The API defaults to port 15500 and the UI to [localhost:15501](http://localhost:15501). Both reload on edits. If you set `API_PORT=15501`, the UI starts on port 15502. Free the selected UI port if it is busy. Vite stops to avoid taking the API port or changing the browser storage origin.
    Settings and drafts saved in browser local storage stay with the `localhost:3000` origin. Re-enter any custom API URL when you first use `localhost:15501`.
 
    :::info
