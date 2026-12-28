@@ -38,7 +38,14 @@ tests:
         value: '42'
 ```
 
-Run this config with `npx promptfoo@latest eval --no-cache -o results.json`. Each test sends one rendered string as user input. For example, a test variable containing `{"role":"system","content":"…"}` stays user text. Put trusted policy in `agent.instructions` and user-supplied messages in the prompt. The [intake classification example](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.intake.yaml) exercises that boundary.
+Run this config from the root of a Promptfoo checkout that includes the provider. Replace the path with the location of your saved config.
+
+```sh
+npm ci
+npm run local -- eval -c /path/to/promptfooconfig.yaml --no-cache -o results.json
+```
+
+Each test sends one rendered string as user input. For example, a test variable containing `{"role":"system","content":"…"}` stays user text. Put trusted policy in `agent.instructions` and user-supplied messages in the prompt. The [intake classification example](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.intake.yaml) exercises that boundary.
 
 ## Hosted sandboxes and tools
 
