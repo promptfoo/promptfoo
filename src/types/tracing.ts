@@ -16,3 +16,8 @@ export interface TraceData {
   metadata?: Record<string, any>;
   spans: TraceSpan[];
 }
+
+export interface ParsedTrace {
+  traceId: string;
+  span: TraceSpan;
+}

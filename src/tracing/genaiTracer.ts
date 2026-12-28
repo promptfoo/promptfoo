@@ -424,9 +424,10 @@ export async function withGenAISpan<T>(
 
   // Create the span within the parent context
   const role = getActiveSpanRole();
+  const parentId = trace.getSpanContext(parentContext)?.spanId;
   const spanCallback = async (span: Span): Promise<T> => {
     try {
-      markEvaluatorSpan(span, role, spanName, trace.getSpanContext(parentContext)?.spanId);
+      markEvaluatorSpan(span, role, spanName, parentId);
       const value = await fn(span);
 
       // Set response attributes if extractor provided
@@ -463,6 +464,10 @@ export async function withGenAISpan<T>(
 
       throw error;
     } finally {
+      // A provider can resolve a different agent after the request starts.
+      if ('name' in span && typeof span.name === 'string' && span.name !== spanName) {
+        markEvaluatorSpan(span, role, span.name, parentId);
+      }
       span.end();
     }
   };
