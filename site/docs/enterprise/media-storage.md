@@ -9,11 +9,11 @@ description: Configure S3-compatible, Google Cloud, or Azure storage for generat
 
 Organization administrators can configure external storage for generated images, audio, and video under **Organization → Media Storage** in Promptfoo Enterprise On-Prem. Promptfoo Cloud manages its own storage.
 
-With external storage off, the server rejects media file uploads, so the application database holds only media that results embed as base64. Verify that restored evals can display or play their media when testing database backups.
+With external storage off, the server rejects media file uploads, so the application database holds only media that results embed as base64. Test playback after a database restore. The open-source [self-hosted server](/docs/usage/self-hosting/) also stores files in its configuration directory. Back up that directory when using the open-source server.
 
 ## Prepare storage
 
-Create the bucket or container before configuring Promptfoo. Provide credentials that can read object content and metadata and write objects in the selected storage location. Promptfoo does not delete stored objects, including when an eval is deleted. Keep the bucket or container private.
+Create the bucket or container before configuring Promptfoo. Provide credentials that can read object content and metadata and write objects in the selected storage location. Promptfoo does not delete stored objects, including when an eval is deleted. Keep storage private and manage retention separately. Multiple evals may share an object.
 
 Each Promptfoo server instance that serves blob routes needs access to the storage endpoint and credentials. Separate scan workers submit results through the Promptfoo server. Browsers need access to the storage endpoint when the server redirects media requests to signed URLs.
 
@@ -31,10 +31,10 @@ For AWS S3, allow `s3:GetObject` and `s3:PutObject`, plus any permissions requir
 | **Google Cloud Storage (GCS)** | **Bucket Name**, **Project ID**, and either a **Service Account JSON Path** or both **Client Email** and **Private Key** | **Key Prefix**                      |
 | **Azure Blob Storage**         | **Container Name**, **Account Name**, and either **Connection String** or **Account Key**                                | **Key Prefix**                      |
 
-4. Set **Key Prefix** if you need a different path. The default is `media/`; Promptfoo adds organization and team directories beneath it.
+4. Set **Key Prefix** if you need a different path. Promptfoo defaults to `media/` and adds organization and team directories beneath it.
 5. Click **Save Settings**.
 
-For a new AWS S3 setup, leave **Custom Endpoint** empty. For MinIO or another S3-compatible service, enter its endpoint to enable path-style requests. Clearing this field can preserve a saved endpoint. When switching services, explicitly replace or reset the endpoint using the procedure for your release. Verify the saved destination before sending credentials or media.
+Leave **Custom Endpoint** empty for a new AWS S3 connection. For MinIO or another S3-compatible service, set the endpoint to enable path-style requests. Clearing the field can retain the previous endpoint. Explicitly reset or replace it using your release’s supported procedure and verify the saved destination before sending new credentials or media.
 
 For GCS, mount the key file at the configured path, such as `/etc/promptfoo/gcs-key.json`, on every server instance that serves blob routes. Alternatively, enter the service account's `client_email` and `private_key` in **Client Email** and **Private Key**.
 
@@ -49,15 +49,13 @@ For Azure, a saved **Connection String** is used for uploads and reads, and a sa
 3. Confirm that an object appears beneath the configured prefix in your bucket or container.
 4. Reopen the eval result in a browser and view or play the media.
 
-If verification fails, check the server logs and the settings below before running a larger eval.
-
 ## Change settings without losing access
 
 Enabling external storage affects new media. Existing inline media stays in the database, and existing objects stay in their original location.
 
-Promptfoo resolves external media using the organization's current settings. Disabling external storage blocks new requests through Promptfoo until you restore access to those objects. Previously issued signed URLs can remain usable until they expire (one hour by default), subject to storage permissions.
+Promptfoo uses the current organization settings for new requests to external media. Disabling storage blocks those requests. Previously issued signed URLs can still work until they expire (one hour by default) or storage permissions change.
 
-To migrate, pause media uploads, copy the existing objects, and preserve their keys relative to the configured prefix, including the organization and team paths. Switch settings and verify older media and a test upload before resuming normal uploads. If older media stops loading, restore the previous settings. Keep both sets of objects so you can recover media written before and after the change.
+To migrate without breaking saved results, pause uploads and copy the objects. Preserve each key relative to the prefix, including the organization and team paths. Switch settings and verify both older media and a test upload before resuming. If either fails, restore the previous settings. Keep both copies during rollback.
 
 When rotating credentials, keep the destination and prefix and supply complete replacement credentials. For GCS credentials entered in the form, replace **Client Email** and **Private Key** together. For a GCS key file, mount the replacement at a new path and update **Service Account JSON Path** so the server creates a new storage client. Blank secret fields can preserve saved credentials. Verify a new upload and playback of older media before revoking the old credentials.
 
@@ -73,7 +71,4 @@ Use `PATCH /api/v1/organizations/{id}` with `mediaStorageEnabled` and `mediaStor
 | Media uploads but will not display | Object read access, signed-URL credentials, and browser access to the storage endpoint.                     |
 | GCS key file cannot be read        | The path exists inside the relevant container or pod and is readable by the application user.               |
 
-## See also
-
-- [Findings and Reports](./findings.md)
-- [Running Red Teams](./red-teams.md)
+See [Findings and Reports](./findings.md) to review saved results.
