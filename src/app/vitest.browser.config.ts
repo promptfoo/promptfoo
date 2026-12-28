@@ -8,7 +8,11 @@ export default {
   ...appConfig,
   optimizeDeps: {
     ...appConfig.optimizeDeps,
-    include: [...(appConfig.optimizeDeps?.include ?? []), 'react-dom/client'],
+    include: [
+      ...(appConfig.optimizeDeps?.include ?? []),
+      'react-dom/client',
+      '@testing-library/react',
+    ],
   },
   server: {
     ...appConfig.server,

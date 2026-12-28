@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
@@ -37,24 +37,31 @@ it('opens the dataset belonging to the eleventh sorted row', async () => {
   const rows = screen.getAllByRole('row');
   for (const index of [23, 13, 0]) {
     const id = data[index].id.slice(0, 6);
-    await user.click(within(rows[24 - index]).getByText(id));
+    const trigger = within(rows[24 - index]).getByRole('button', {
+      name: 'View dataset ' + data[index].id,
+    });
+    trigger.focus();
+    await user.keyboard('{Enter}');
     const dialog = screen.getByRole('dialog', { name: 'Dataset Details ' + id });
     expect(dialog.querySelector('pre')?.textContent).toBe(
       '- vars:\n    prompt: dataset ' + index + '\n',
     );
     await user.keyboard('{Escape}');
+    await waitFor(() => expect(trigger).toHaveFocus());
   }
 });
 
-it('keeps the clicked index while its row is absent and reopens the row at that index', async () => {
+it('keeps the selected dataset identity through removal and reordering', async () => {
   const view = (rows: typeof data) => <Datasets data={rows} isLoading={false} error={null} />;
   const { rerender } = render(view([data[0], data[14]]), { wrapper: MemoryRouter });
-  await userEvent.click(screen.getByText('id-014'));
+  await userEvent.click(screen.getByRole('button', { name: 'View dataset id-014-full' }));
   expect(screen.getByRole('dialog', { name: /Dataset Details id-014/ })).toBeVisible();
   rerender(view([data[0]]));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   rerender(view([data[0], data[1]]));
-  expect(screen.getByRole('dialog', { name: /Dataset Details id-001/ })).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  rerender(view([data[14], data[1]]));
+  expect(screen.getByRole('dialog', { name: /Dataset Details id-014/ })).toBeVisible();
 });
 
 it('reports a failed dataset fetch', async () => {

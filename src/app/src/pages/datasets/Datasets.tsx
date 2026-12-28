@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 
 import { DataTable } from '@app/components/data-table';
 import { PageContainer } from '@app/components/layout/PageContainer';
 import { PageHeader } from '@app/components/layout/PageHeader';
+import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
 import { EVAL_ROUTES } from '@app/constants/routes';
+import { useSelectedRow } from '@app/hooks/useSelectedRow';
 import { formatDataGridDate } from '@app/utils/date';
-import { Link, useSearchParams } from 'react-router';
+import { Link } from 'react-router';
 import DatasetDialog from './DatasetDialog';
 import type { TestCase, TestCasesWithMetadata } from '@promptfoo/types';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -31,34 +33,31 @@ const getVariables = (testCases: DatasetRow['testCases']) => {
 };
 
 export default function Datasets({ data, isLoading, error }: DatasetsProps) {
-  const [searchParams] = useSearchParams();
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const selectedDataset = selectedIndex === null ? undefined : data[selectedIndex];
-  const hasShownPopup = useRef(false);
-
-  useEffect(() => {
-    if (hasShownPopup.current) {
-      return;
-    }
-
-    const testCaseId = searchParams.get('id');
-    if (testCaseId) {
-      const index = data.findIndex((testCase) => testCase.id.startsWith(testCaseId));
-      if (index !== -1) {
-        setSelectedIndex(index);
-        hasShownPopup.current = true;
-      }
-    }
-  }, [data, searchParams]);
+  const [selectedDataset, setSelectedId] = useSelectedRow(data, 'retain');
 
   const columns: ColumnDef<DatasetRow>[] = useMemo(
     () => [
       {
         accessorKey: 'id',
         header: 'ID',
-        cell: ({ getValue }) => (
-          <span className="font-mono text-sm">{getValue<string>().slice(0, 6)}</span>
-        ),
+        cell: ({ getValue, row }) => {
+          const id = getValue<string>();
+          return (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto px-0 font-mono text-sm"
+              aria-label={`View dataset ${row.original.id}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                setSelectedId(row.original.id);
+              }}
+            >
+              {id.slice(0, 6)}
+            </Button>
+          );
+        },
         size: 100,
       },
       {
@@ -131,15 +130,8 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
         size: 150,
       },
     ],
-    [],
+    [setSelectedId],
   );
-
-  const handleRowClick = (dataset: DatasetRow) => {
-    const index = data.findIndex((d) => d.id === dataset.id);
-    if (index !== -1) {
-      setSelectedIndex(index);
-    }
-  };
 
   return (
     <PageContainer className="fixed top-[calc(var(--nav-height)_+_var(--update-banner-height,0px))] left-0 right-0 bottom-0 flex flex-col overflow-hidden min-h-0">
@@ -159,7 +151,7 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
               data={data}
               isLoading={isLoading}
               error={error}
-              onRowClick={handleRowClick}
+              onRowClick={(row) => setSelectedId(row.id)}
               emptyMessage="Create a dataset to start evaluating your AI responses"
               initialSorting={[{ id: 'recentEvalDate', desc: true }]}
               globalFilterLabel="Search datasets"
@@ -170,7 +162,7 @@ export default function Datasets({ data, isLoading, error }: DatasetsProps) {
       {selectedDataset && (
         <DatasetDialog
           openDialog
-          handleClose={() => setSelectedIndex(null)}
+          handleClose={() => setSelectedId(null)}
           testCase={selectedDataset}
         />
       )}

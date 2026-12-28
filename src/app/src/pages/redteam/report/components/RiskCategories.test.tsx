@@ -31,9 +31,9 @@ function renderCategories(categoryStats: CategoryStats) {
   );
 }
 
-it('omits risk categories when all plugins are untested', () => {
+it('announces when all risk categories are untested', () => {
   renderCategories({ rbac: untested });
-  expect(screen.queryByRole('heading', { name: 'Risk Categories' })).toBeNull();
+  expect(screen.getByText(/No risk categories/)).toBeVisible();
 });
 
 it('summarizes tested categories and compares their weighted rates to the configured threshold', () => {
