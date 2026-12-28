@@ -157,8 +157,12 @@ function scoreToLevel(score: number): RiskScore['level'] {
   return 'low';
 }
 
-function emptyPluginRiskScore(pluginId: string, severity: Severity): PluginRiskScore {
-  return {
+export function calculatePluginRiskScore(
+  pluginId: string,
+  severity: Severity,
+  testResults: Array<{ strategy: string; results: TestResults }>,
+): PluginRiskScore {
+  const risk: PluginRiskScore = {
     pluginId,
     severity,
     score: 0,
@@ -168,16 +172,12 @@ function emptyPluginRiskScore(pluginId: string, severity: Severity): PluginRiskS
     strategyBreakdown: [],
     components: { impact: 0, exploitability: 0, humanFactor: 0, strategyWeight: 0 },
   };
-}
-
-export function calculatePluginRiskScore(
-  pluginId: string,
-  severity: Severity,
-  testResults: Array<{ strategy: string; results: TestResults }>,
-): PluginRiskScore {
-  const risk = emptyPluginRiskScore(pluginId, severity);
   for (const { strategy, results } of testResults) {
-    if (results.total <= 0) {
+    if (
+      !Number.isFinite(results.total) ||
+      results.total <= 0 ||
+      !(results.passed >= 0 && results.passed <= results.total)
+    ) {
       continue;
     }
     const successRate = results.passed / results.total;
@@ -189,7 +189,7 @@ export function calculatePluginRiskScore(
         ? 0
         : Math.min(impact + exploitability + humanFactor + strategyWeight, 10);
     if (!Number.isFinite(score)) {
-      return emptyPluginRiskScore(pluginId, severity);
+      continue;
     }
 
     // Preserve the first tested strategy when scores tie.
@@ -271,15 +271,10 @@ export function prepareTestResultsFromStats(
     return [];
   }
 
-  const failedCount = stats.total - stats.pass;
   return [
     {
       strategy: 'basic',
-      results: {
-        total: stats.total,
-        passed: failedCount, // attacks that succeeded
-        failed: stats.pass, // attacks that failed
-      },
+      results: { total: stats.total, passed: stats.total - stats.pass, failed: stats.pass },
     },
   ];
 }
