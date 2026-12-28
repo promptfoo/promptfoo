@@ -133,15 +133,6 @@ export class MCPProvider implements ApiProvider {
       const result = signal
         ? await this.mcpClient.callTool(toolName, finalArgs, signal)
         : await this.mcpClient.callTool(toolName, finalArgs);
-      signal?.throwIfAborted();
-
-      if (result.error) {
-        return {
-          error: `MCP tool error: ${result.error}`,
-          raw: result,
-        };
-      }
-
       return this.transformToolResult(
         result,
         {
@@ -186,14 +177,6 @@ export class MCPProvider implements ApiProvider {
       const result = signal
         ? await this.mcpClient.callTool(toolName, toolArgs, signal)
         : await this.mcpClient.callTool(toolName, toolArgs);
-      signal?.throwIfAborted();
-
-      if (result.error) {
-        return {
-          error: `MCP tool error: ${result.error}`,
-        };
-      }
-
       return this.transformToolResult(result, { toolName, toolArgs }, signal);
     } catch (error) {
       signal?.throwIfAborted();
@@ -216,6 +199,14 @@ export class MCPProvider implements ApiProvider {
     context: MCPTransformResponseContext,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    signal?.throwIfAborted();
+    if (result.error) {
+      return {
+        error: `MCP tool error: ${result.error}`,
+        ...(context.originalPayload === undefined ? {} : { raw: result }),
+      };
+    }
+
     // A transform may be responsible for removing sensitive output. Never publish
     // a partial response or its tool arguments when the caller cancels this wait.
     const pending = this.transformResponse.then((transform) => {
