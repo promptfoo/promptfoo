@@ -43,9 +43,13 @@ export const LOG_LEVELS = {
 
 type LogLevel = keyof typeof LOG_LEVELS;
 
+function isLogLevel(level: string): level is LogLevel {
+  return Object.prototype.hasOwnProperty.call(LOG_LEVELS, level);
+}
+
 function configuredLogLevel(): LogLevel {
   const level = getEnvString('LOG_LEVEL', 'info');
-  return Object.hasOwn(LOG_LEVELS, level) ? (level as LogLevel) : 'info';
+  return isLogLevel(level) ? level : 'info';
 }
 
 /**
@@ -205,7 +209,7 @@ export function getLogLevel(): LogLevel {
 }
 
 export function setLogLevel(level: LogLevel) {
-  if (Object.hasOwn(LOG_LEVELS, level)) {
+  if (isLogLevel(level)) {
     winstonLogger.transports[0].level = level;
 
     if (level === 'debug') {
