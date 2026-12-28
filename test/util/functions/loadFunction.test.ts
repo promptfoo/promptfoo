@@ -381,3 +381,18 @@ it('should prefer an existing Go script before a JavaScript fallback selector', 
     existsSpy.mockRestore();
   }
 });
+
+it('should prefer an existing complete Ruby file over a missing fallback selector', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation(
+      (filePath) => path.basename(String(filePath)) === 'provider.rb:backup:actual.rb',
+    );
+  try {
+    expect(parsePromptScriptPath('provider.rb:backup:actual.rb', '/configs')).toEqual({
+      filePath: 'provider.rb:backup:actual.rb',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});

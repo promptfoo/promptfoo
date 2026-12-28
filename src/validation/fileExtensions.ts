@@ -127,7 +127,8 @@ export function parsePythonFileReference(
  */
 function parseRubyFileReference(
   filePath: string,
-): { filePath: string; functionName: string } | undefined {
+  fileExists?: (filePath: string) => boolean,
+): { filePath: string; functionName?: string } | undefined {
   const rubyMarker = filePath.lastIndexOf('.rb:');
   if (rubyMarker === -1) {
     return undefined;
@@ -140,10 +141,14 @@ function parseRubyFileReference(
     return undefined;
   }
 
-  return {
+  const reference = {
     filePath: filePath.slice(0, rubySeparator),
     functionName,
   };
+  if (fileExists && fileExists(filePath) && !fileExists(reference.filePath)) {
+    return { filePath };
+  }
+  return reference;
 }
 
 function existsAsCompleteDataFile(filePath: string, options: FileReferenceParseOptions): boolean {
@@ -203,7 +208,9 @@ export function parseExecutableFileReference(
     separator = filePath.lastIndexOf(':', separator - 1);
   }
   const rubyReference =
-    options.includeRuby === false ? undefined : parseRubyFileReference(filePath);
+    options.includeRuby === false
+      ? undefined
+      : parseRubyFileReference(filePath, options.fileExists);
   const pythonCandidate = parsePythonFileReference(filePath, {
     includeRuby: false,
     fileExists: options.fileExists,
