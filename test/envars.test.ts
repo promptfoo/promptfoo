@@ -251,9 +251,18 @@ it.each(['process', 'file', 'suite', 'provider', 'none'])(
   (source) => {
     const key = 'PROMPTFOO_DISABLE_SHARING';
     vi.stubEnv(key, source === 'process' ? '1' : 'false');
-    setEnvOverridesProvider((layer) => ({ [key]: String(layer === source) }), {
-      providerLayer: true,
-    });
+    setEnvOverridesProvider(
+      (layer) => ({
+        // YAML values reach the env layer before conversion to strings.
+        [key]:
+          source === 'suite' && layer === source
+            ? (1 as unknown as string)
+            : String(layer === source),
+      }),
+      {
+        providerLayer: true,
+      },
+    );
     expect(getEnvBool(key)).toBe(source !== 'none');
     if (source === 'process') {
       expect(getProcessEnv()[key]).toBe('1');

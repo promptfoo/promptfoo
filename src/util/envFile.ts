@@ -2,14 +2,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export function isTruthyEnvValue(value: string): boolean {
-  return ['1', 'true', 'yes', 'yup', 'yeppers'].includes(value.toLowerCase());
+// YAML config may provide a boolean or number instead of the string used in .env files.
+export function isTruthyEnvValue(value: unknown): boolean {
+  return (
+    value === true ||
+    value === 1 ||
+    (typeof value === 'string' && /^(1|true|yes|yup|yeppers)$/i.test(value))
+  );
 }
 
 function setEnvValue(env: NodeJS.ProcessEnv, key: string, value: string, override: boolean) {
   // Sharing restrictions accumulate even when the file normally defers to existing values.
   if (key === 'PROMPTFOO_DISABLE_SHARING') {
-    if (isTruthyEnvValue(env[key] ?? '')) {
+    if (isTruthyEnvValue(env[key])) {
       return;
     }
     override ||= isTruthyEnvValue(value);

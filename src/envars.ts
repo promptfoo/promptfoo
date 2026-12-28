@@ -541,7 +541,7 @@ export function getProcessEnv(): NodeJS.ProcessEnv {
     ? {
         ...process.env,
         ...Object.fromEntries(Object.entries(fileEnv).filter(([, value]) => value !== undefined)),
-        ...(parseEnvBool(process.env.PROMPTFOO_DISABLE_SHARING) && {
+        ...(isTruthyEnvValue(process.env.PROMPTFOO_DISABLE_SHARING) && {
           PROMPTFOO_DISABLE_SHARING: process.env.PROMPTFOO_DISABLE_SHARING,
         }),
       }
@@ -563,7 +563,7 @@ export function getEnvString(key: EnvVarKey, defaultValue?: string): string | un
       process.env[key],
       getEnvOverrides('file')?.[key],
       getEnvOverrides()?.[key],
-    ].find((value) => parseEnvBool(value));
+    ].find(isTruthyEnvValue);
     if (disabled) {
       return String(disabled);
     }
@@ -594,14 +594,7 @@ export function getEnvBool(key: EnvVarKey, defaultValue?: boolean): boolean {
 }
 
 export function parseEnvBool(input: string | undefined, defaultValue?: boolean): boolean {
-  const value = input || defaultValue;
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return isTruthyEnvValue(value);
-  }
-  return Boolean(defaultValue);
+  return isTruthyEnvValue(input || defaultValue);
 }
 
 /** Suite flags can restrict template access to process.env, but cannot lift operator restrictions. */

@@ -10,7 +10,7 @@ import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
-import { getEnvBool, isCI, isTemplateProcessEnvDisabled, parseEnvBool } from '../../envars';
+import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
@@ -41,6 +41,7 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
+import { isTruthyEnvValue } from '../envFile';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
@@ -584,7 +585,7 @@ function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
   );
   // Preserve the first restriction, including booleans and numbers from YAML.
   const key = 'PROMPTFOO_DISABLE_SHARING';
-  const restricted = configs.find(({ env }) => parseEnvBool(String(env?.[key])));
+  const restricted = configs.find(({ env }) => isTruthyEnvValue(env?.[key]));
   if (restricted?.env) {
     combinedEnv[key] = restricted.env[key];
   }
