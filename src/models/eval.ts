@@ -64,7 +64,6 @@ import {
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
-  queryTestIndicesOptimized,
 } from './evalPerformance';
 import EvalResult, {
   asEvaluateResult,
@@ -957,30 +956,81 @@ export default class Eval {
     return await EvalResult.findManyByEvalId(this.id, { testIdx });
   }
 
-  /**
-   * CRITICAL: Builds the WHERE SQL clause for filtering results.
-   * This is the single source of truth for all filtering logic.
-   * Used by both queryTestIndices() (pagination) and getFilteredMetrics().
-   *
-   * SECURITY: This method uses Drizzle's sql template strings for parameterized queries
-   * to prevent SQL injection. All user-provided values are passed as parameters,
-   * not interpolated into the SQL string.
-   *
-   * Any changes to filter logic MUST be made here to ensure consistency
-   * between displayed rows and calculated metrics.
-   *
-   * @returns SQL fragment (without "WHERE" keyword) that can be used in queries
-   */
-  private buildFilterWhereSql(opts: {
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  }): SQL<unknown> {
+  // SQLite rejects valid JSON beyond its nesting limit. Check only text matches
+  // it cannot parse, in batches, so search agrees with JS table hydration.
+  private async findDeepResponseMatches(
+    responseMatch: SQL,
+    usage?: Map<string, string>,
+  ): Promise<string[]> {
+    const db = await getDb();
+    const ids: string[] = [];
+    const batchSize = 16;
+    let after: string | undefined;
+    for (;;) {
+      const rows = await db.all<{ id: string; response: string; matched: number }>(sql`
+        SELECT id, response, ${responseMatch} AS matched FROM eval_results
+        WHERE eval_id = ${this.id} AND length(CAST(response AS BLOB)) > 2000
+          ${usage ? sql`` : sql`AND matched`}
+          AND NOT json_valid(response)
+          ${after === undefined ? sql`` : sql`AND id > ${after}`}
+        ORDER BY id LIMIT ${batchSize}
+      `);
+      for (const { id, response, matched } of rows) {
+        if (typeof response !== 'string' || !response.trimStart().startsWith('{')) {
+          continue;
+        }
+        try {
+          const { tokenUsage, cached, incurredCost } = JSON.parse(response);
+          if (matched) {
+            ids.push(id);
+          }
+          usage?.set(
+            id,
+            JSON.stringify({ tokenUsage, cached, incurredCost }, [
+              'tokenUsage',
+              'cached',
+              'incurredCost',
+              'incurredTokenUsage',
+              'attacker',
+              'assertions',
+              'total',
+              'prompt',
+              'completion',
+              'numRequests',
+            ]),
+          );
+        } catch {
+          // Ignore unreadable legacy responses.
+        }
+      }
+      if (rows.length < batchSize) {
+        return ids;
+      }
+      after = rows[rows.length - 1].id;
+    }
+  }
+
+  /** Shared parameterized predicate for table rows, counts, and filtered metrics. */
+  private async buildFilterWhereSql(
+    opts: {
+      filterMode?: EvalResultsFilterMode;
+      searchQuery?: string;
+      filters?: string[];
+    },
+    deepUsage?: Map<string, string>,
+  ): Promise<SQL<unknown>> {
     const mode: EvalResultsFilterMode = opts.filterMode ?? 'all';
 
     // Build filter conditions as SQL fragments
     const conditions: SQL<unknown>[] = [sql`eval_id = ${this.id}`];
 
+    // Match hydration: malformed or non-object artifacts are absent, not search hits.
+    const objectJson = (column: SQL) =>
+      sql`CASE WHEN json_valid(${column}) AND json_type(${column}) = 'object' THEN ${column} END`;
+    const grading = objectJson(sql`grading_result`);
+    const scores = objectJson(sql`named_scores`);
+    const metadata = objectJson(sql`metadata`);
+    const testCase = objectJson(sql`test_case`);
     if (mode === 'errors') {
       conditions.push(sql`failure_reason = ${ResultFailureReason.ERROR}`);
     } else if (mode === 'failures') {
@@ -988,15 +1038,15 @@ export default class Eval {
     } else if (mode === 'passes') {
       conditions.push(sql`success = 1`);
     } else if (mode === 'highlights') {
-      conditions.push(sql`json_extract(grading_result, '$.comment') LIKE ${'!highlight%'}`);
+      conditions.push(sql`json_extract(${grading}, '$.comment') LIKE ${'!highlight%'}`);
     } else if (mode === 'user-rated') {
       // Check if componentResults array contains an entry with assertion.type = 'human'
       // Uses EXISTS + json_each for accurate JSON querying (avoids false positives from LIKE)
       conditions.push(sql`
         EXISTS (
           SELECT 1
-          FROM json_each(grading_result, '$.componentResults')
-          WHERE json_extract(value, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
+          FROM json_each(${grading}, '$.componentResults')
+          WHERE json_extract(CASE WHEN type = 'object' THEN value END, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
         )
       `);
     }
@@ -1113,14 +1163,14 @@ export default class Eval {
           if (operator === 'equals') {
             condition = sql`EXISTS (
               SELECT 1
-              FROM json_each(metadata)
+              FROM json_each(${metadata})
               WHERE json_each.key = ${field}
                 AND json_each.value = ${value}
             )`;
           } else if (operator === 'contains' || operator === 'not_contains') {
             const contains = sql`EXISTS (
               SELECT 1
-              FROM json_each(metadata)
+              FROM json_each(${metadata})
               WHERE json_each.key = ${field}
                 AND instr(lower(json_each.value), lower(${String(value)})) > 0
             )`;
@@ -1129,7 +1179,7 @@ export default class Eval {
             // For exists, check if the field is present AND not empty
             condition = sql`EXISTS (
               SELECT 1
-              FROM json_each(metadata)
+              FROM json_each(${metadata})
               WHERE json_each.key = ${field}
                 AND LENGTH(TRIM(COALESCE(json_each.value, ''))) > 0
             )`;
@@ -1139,27 +1189,27 @@ export default class Eval {
 
           if (operator === 'equals') {
             if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
+              condition = sql`json_extract(${metadata}, '$.pluginId') LIKE ${`${value}:%`}`;
             } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
+              condition = sql`json_extract(${metadata}, '$.pluginId') = ${value}`;
             }
           } else if (operator === 'not_equals') {
             if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
+              condition = sql`(json_extract(${metadata}, '$.pluginId') IS NULL OR (json_extract(${metadata}, '$.pluginId') != ${value} AND json_extract(${metadata}, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
             } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
+              condition = sql`(json_extract(${metadata}, '$.pluginId') IS NULL OR json_extract(${metadata}, '$.pluginId') != ${value})`;
             }
           }
         } else if (type === 'strategy' && operator === 'equals') {
           if (value === 'basic') {
             // Basic is represented by NULL in the metadata.strategyId field
-            condition = sql`(json_extract(metadata, '$.strategyId') IS NULL OR json_extract(metadata, '$.strategyId') = '')`;
+            condition = sql`(json_extract(${metadata}, '$.strategyId') IS NULL OR json_extract(${metadata}, '$.strategyId') = '')`;
           } else {
-            condition = sql`json_extract(metadata, '$.strategyId') = ${value}`;
+            condition = sql`json_extract(${metadata}, '$.strategyId') = ${value}`;
           }
         } else if (type === 'severity' && operator === 'equals') {
           // Severity can be explicit (metadata.severity) or implied by pluginId.
-          const explicit = sql`json_extract(metadata, '$.severity') = ${value}`;
+          const explicit = sql`json_extract(${metadata}, '$.severity') = ${value}`;
 
           // Get the severity map for all plugins
           const severityMap = getRiskCategorySeverityMap(this.config?.redteam?.plugins);
@@ -1172,14 +1222,14 @@ export default class Eval {
           // Build pluginId match conditions for this severity
           const pluginConditions: SQL<unknown>[] = matchingPluginIds.map((pluginId) => {
             return pluginId.includes(':')
-              ? sql`json_extract(metadata, '$.pluginId') = ${pluginId}`
-              : sql`json_extract(metadata, '$.pluginId') LIKE ${`${pluginId}:%`}`;
+              ? sql`json_extract(${metadata}, '$.pluginId') = ${pluginId}`
+              : sql`json_extract(${metadata}, '$.pluginId') LIKE ${`${pluginId}:%`}`;
           });
 
           // Final condition: explicit OR (plugin match AND no conflicting override)
           if (pluginConditions.length > 0) {
             const pluginMatch = sql.join(pluginConditions, sql` OR `);
-            const overrideOk = sql`(json_extract(metadata, '$.severity') IS NULL OR json_extract(metadata, '$.severity') = ${value})`;
+            const overrideOk = sql`(json_extract(${metadata}, '$.severity') IS NULL OR json_extract(${metadata}, '$.severity') = ${value})`;
             condition = sql`(${explicit} OR ((${pluginMatch}) AND ${overrideOk}))`;
           } else {
             condition = sql`(${explicit})`;
@@ -1203,22 +1253,31 @@ export default class Eval {
       }
     }
 
-    // Add search condition if searchQuery is provided
-    if (opts.searchQuery && opts.searchQuery.trim() !== '') {
-      const searchPattern = `%${opts.searchQuery}%`;
-
+    // Search literal text, including percent and underscore. Metrics also need
+    // usage from deep responses when the row matched a different field.
+    const search = opts.searchQuery?.trim() ? opts.searchQuery : undefined;
+    const matches = (field: SQL) => sql`instr(lower(${field}), lower(${search})) > 0`;
+    const deepMatches =
+      search || deepUsage
+        ? await this.findDeepResponseMatches(search ? matches(sql`response`) : sql`0`, deepUsage)
+        : [];
+    if (search) {
       const searchConditions = [
-        sql`response LIKE ${searchPattern}`,
-        sql`json_extract(grading_result, '$.reason') LIKE ${searchPattern}`,
-        sql`json_extract(grading_result, '$.comment') LIKE ${searchPattern}`,
-        sql`json_extract(named_scores, '$') LIKE ${searchPattern}`,
-        // Search user-visible metadata only — drop the reserved `__promptfoo` namespace
-        // (trace linkage) so a query can't match on internal data the UI never shows.
-        sql`json_remove(metadata, ${`$.${PROMPTFOO_METADATA_KEY}`}) LIKE ${searchPattern}`,
-        sql`json_extract(test_case, '$.vars') LIKE ${searchPattern}`,
-        sql`json_extract(test_case, '$.metadata') LIKE ${searchPattern}`,
-      ];
+        objectJson(sql`response`),
+        sql`json_extract(${grading}, '$.reason')`,
+        sql`json_extract(${grading}, '$.comment')`,
+        scores,
+        // Exclude internal trace links and dataset markers from metadata searches.
+        sql`json_remove(${metadata}, ${`$.${PROMPTFOO_METADATA_KEY}`})`,
+        sql`json_extract(${testCase}, '$.vars')`,
+        sql`json_extract(json_remove(${testCase}, ${`$.metadata.${PROMPTFOO_METADATA_KEY}`}), '$.metadata')`,
+      ].map(matches);
 
+      if (deepMatches.length) {
+        searchConditions.push(
+          sql`eval_results.id IN (SELECT value FROM json_each(${JSON.stringify(deepMatches)}))`,
+        );
+      }
       const searchClause = sql.join(searchConditions, sql` OR `);
       conditions.push(sql`(${searchClause})`);
     }
@@ -1227,12 +1286,6 @@ export default class Eval {
     return sql.join(conditions, sql` AND `);
   }
 
-  /**
-   * Private helper method to build filter conditions and query for test indices.
-   *
-   * SECURITY: Uses parameterized queries via Drizzle's sql template strings
-   * to prevent SQL injection attacks.
-   */
   private async queryTestIndices(opts: {
     offset?: number;
     limit?: number;
@@ -1244,12 +1297,7 @@ export default class Eval {
     const offset = opts.offset ?? 0;
     const limit = opts.limit ?? 50;
 
-    // CRITICAL: Use single source of truth for WHERE clause (now returns SQL fragment)
-    const whereSql = this.buildFilterWhereSql({
-      filterMode: opts.filterMode,
-      searchQuery: opts.searchQuery,
-      filters: opts.filters,
-    });
+    const whereSql = await this.buildFilterWhereSql(opts);
 
     // Get filtered count using parameterized query
     const filteredCountQuery = sql`
@@ -1283,26 +1331,17 @@ export default class Eval {
     return { testIndices, filteredCount };
   }
 
-  /**
-   * CRITICAL: Calculates metrics for filtered results.
-   * Uses the SAME WHERE clause as queryTestIndices() to ensure consistency.
-   *
-   * SECURITY: Uses parameterized SQL queries to prevent SQL injection.
-   *
-   * This method is called from the API route when filters are active to provide
-   * metrics that accurately reflect the filtered dataset.
-   *
-   * @returns Array of PromptMetrics, one per prompt
-   */
+  /** Calculate metrics for matching results, grouped by prompt. */
   async getFilteredMetrics(opts: {
     filterMode?: EvalResultsFilterMode;
     searchQuery?: string;
     filters?: string[];
   }): Promise<import('../types').PromptMetrics[]> {
-    // CRITICAL: Use the SAME WHERE clause as queryTestIndices (now returns SQL fragment)
-    const whereSql = this.buildFilterWhereSql(opts);
+    const deepUsage = new Map<string, string>();
+    const whereSql = await this.buildFilterWhereSql(opts, deepUsage);
 
     return calculateFilteredMetrics({
+      deepUsage,
       evalId: this.id,
       numPrompts: this.prompts.length,
       whereSql,
@@ -1335,31 +1374,7 @@ export default class Eval {
       testIndices = opts.testIndices;
       filteredCount = testIndices.length;
     } else {
-      // Use optimized query for simple cases, fall back to original for complex filters
-      const hasComplexFilters = opts.filters && opts.filters.length > 0;
-
-      let queryResult;
-      if (hasComplexFilters) {
-        // Fall back to original query for complex filters
-        logger.debug('Using original query for complex filters');
-        queryResult = await this.queryTestIndices({
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      } else {
-        // Use optimized query for better performance
-        logger.debug('Using optimized query for table page');
-        queryResult = await queryTestIndicesOptimized(this.id, {
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      }
+      const queryResult = await this.queryTestIndices(opts);
 
       testIndices = queryResult.testIndices;
       filteredCount = queryResult.filteredCount;
