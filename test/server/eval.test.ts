@@ -297,7 +297,8 @@ describe('manual ratings', () => {
     const response = await api
       .post(rating(evaluation, row))
       .send({ pass: !row.success, score: row.score, comment: 'note', commentOnly: true });
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(409);
+    expect(response.body.current).toMatchObject({ pass: row.success, score: row.score });
     expect((await EvalResult.findById(row.id))?.success).toBe(row.success);
   });
 

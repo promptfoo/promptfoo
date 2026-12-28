@@ -2147,7 +2147,8 @@
                 "properties": {
                   "pass": { "type": "boolean" },
                   "score": { "type": "number" },
-                  "commentOnly": { "type": "boolean" }
+                  "commentOnly": { "type": "boolean" },
+                  "comment": { "type": "string" }
                 },
                 "required": ["pass", "score"],
                 "additionalProperties": {}

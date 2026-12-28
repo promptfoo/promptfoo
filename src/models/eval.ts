@@ -71,10 +71,9 @@ import EvalResult, {
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
-  persistRepeatMetadata,
-  persistTraceMetadata,
   projectPrompt,
   projectTracesForOutput,
+  resultMetadata,
   stripTraceLinkageFromMetadata,
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
@@ -583,11 +582,7 @@ export default class Eval {
           .values(
             opts.results?.map((r) => ({
               ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId, r.repeatCached),
-                r.traceId,
-                r.evaluationId,
-              ),
+              metadata: resultMetadata(r),
               evalId: id,
               id: crypto.randomUUID(),
             })),
@@ -1449,11 +1444,7 @@ export default class Eval {
         .values(
           results.map((r) => ({
             ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId, r.repeatCached),
-              r.traceId,
-              r.evaluationId,
-            ),
+            metadata: resultMetadata(r),
             evalId: this.id,
           })),
         )

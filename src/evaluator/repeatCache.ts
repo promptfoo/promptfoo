@@ -21,8 +21,8 @@ export function isCachedRepeatResult(result: RepeatCacheEvidence): boolean {
   // Mixed aggregates can retain cached components without being fully cached themselves.
   const pending = [result.gradingResult];
   const visited = new Set<GradingEvidence>();
-  for (let index = 0; index < pending.length; index++) {
-    const gradingResult = pending[index];
+  while (pending.length) {
+    const gradingResult = pending.pop();
     if (!gradingResult || typeof gradingResult !== 'object' || visited.has(gradingResult)) {
       continue;
     }
@@ -32,8 +32,8 @@ export function isCachedRepeatResult(result: RepeatCacheEvidence): boolean {
     }
     const components = gradingResult.componentResults;
     if (Array.isArray(components)) {
-      for (let childIndex = 0; childIndex < components.length; childIndex++) {
-        pending.push(components[childIndex]);
+      for (const child of components) {
+        pending.push(child);
       }
     }
   }

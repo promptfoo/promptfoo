@@ -651,6 +651,25 @@ describe('local and persisted grades', () => {
     expect(writes()).toHaveLength(2);
   });
 
+  it('keeps the comment draft and retries against the refreshed verdict after a conflict', async () => {
+    renderGrade(high);
+    await userEvent.click(button('Edit comment'));
+    await userEvent.type(screen.getByRole('textbox'), 'my draft');
+    const current = { pass: false, score: 0, gradingResult: low };
+    request.mockResolvedValueOnce(Response.json({ current }, { status: 409 }));
+    await userEvent.click(button('Save'));
+    expect(await screen.findByText(/Changes were not saved/)).toBeVisible();
+    expect(screen.getByRole('textbox')).toHaveValue('my draft');
+    expect(store.getState().table?.body[0].outputs[0]).toMatchObject(current);
+    await userEvent.click(button('Save'));
+    expect(writes().pop()?.body).toEqual({
+      commentOnly: true,
+      pass: false,
+      score: 0,
+      comment: 'my draft',
+    });
+  });
+
   it('keeps the highlight on a rating chosen before its save completes', async () => {
     const user = userEvent.setup();
     const comment = 'Check coast';

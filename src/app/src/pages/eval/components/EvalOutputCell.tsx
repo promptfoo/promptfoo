@@ -1254,7 +1254,7 @@ export interface EvalOutputCellProps {
   promptIndex: number;
   showStats: boolean;
   isRedteam?: boolean;
-  onRating: (isPass?: boolean | null, score?: number, comment?: string) => void;
+  onRating: (isPass?: boolean | null, score?: number, comment?: string) => Promise<boolean>;
   evaluationId?: string;
   testCaseId?: string;
 }
@@ -1387,8 +1387,10 @@ function EvalOutputCell({
   React.useEffect(() => {
     const persistedComment = output.gradingResult?.comment || '';
     setCommentText(persistedComment);
-    setCommentDraftText(persistedComment);
   }, [output.id, output.gradingResult?.comment]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A draft belongs to one output.
+  React.useEffect(() => setCommentDraftText(output.gradingResult?.comment || ''), [output.id]);
 
   const handleCommentOpen = () => {
     setCommentDraftText(commentText);
@@ -1400,23 +1402,19 @@ function EvalOutputCell({
     setCommentDialogOpen(false);
   };
 
-  const handleCommentSave = () => {
+  const handleCommentSave = async () => {
     setCommentText(commentDraftText);
-    onRating(undefined, undefined, commentDraftText);
-    setCommentDialogOpen(false);
+    if ((await onRating(undefined, undefined, commentDraftText)) !== false) {
+      setCommentDialogOpen(false);
+    }
   };
 
   const handleToggleHighlight = () => {
-    let newCommentText;
-    if (commentText.startsWith('!highlight')) {
-      newCommentText = commentText.slice('!highlight'.length).trim();
-      onRating(undefined, undefined, newCommentText);
-    } else {
-      newCommentText = ('!highlight ' + commentText).trim();
-      onRating(undefined, undefined, newCommentText);
-    }
-    setCommentText(newCommentText);
-    setCommentDraftText(newCommentText);
+    const next = commentText.startsWith('!highlight')
+      ? commentText.slice('!highlight'.length).trim()
+      : ('!highlight ' + commentText).trim();
+    setCommentText(next);
+    onRating(undefined, undefined, next);
   };
 
   const text = stringifyOutputText(output.text);

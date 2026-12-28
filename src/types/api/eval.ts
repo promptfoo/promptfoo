@@ -269,6 +269,7 @@ export const SubmitRatingRequestSchema = z
     pass: z.boolean(),
     score: z.number(),
     commentOnly: z.boolean().optional(),
+    comment: z.string().optional(),
   })
   .passthrough();
 

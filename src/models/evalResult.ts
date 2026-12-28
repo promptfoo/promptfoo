@@ -44,6 +44,25 @@ import {
 import { invalidateEvaluationCache, notifyEvaluationChanged } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
 
+// All database write paths store linkage inside the private metadata namespace.
+export function resultMetadata({
+  metadata,
+  repeatGroupId,
+  repeatIndex,
+  repeatCached,
+  traceId,
+  evaluationId,
+}: Pick<
+  EvaluateResult,
+  'metadata' | 'repeatGroupId' | 'repeatIndex' | 'repeatCached' | 'traceId' | 'evaluationId'
+>) {
+  return persistTraceMetadata(
+    persistRepeatMetadata(metadata, repeatIndex, repeatGroupId, repeatCached),
+    traceId,
+    evaluationId,
+  );
+}
+
 export default class EvalResult {
   static async createFromEvaluateResult(
     evalId: string,
@@ -61,24 +80,11 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
       failureReason,
       testCase,
-      traceId,
-      evaluationId,
-      repeatIndex,
-      repeatGroupId,
-      repeatCached,
     } = serializeResultProviderRefs(result);
 
-    // Persist trace and repeat linkage inside a private metadata namespace so they
-    // survive EvalResult round-trips without a Drizzle schema migration.
-    const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId, repeatCached),
-      traceId,
-      evaluationId,
-    );
-
+    const persistedMetadata = resultMetadata(result);
     const processedResponse = await extractAndStoreBinaryData(result.response, {
       evalId,
       testIdx: result.testIdx,
@@ -169,18 +175,7 @@ export default class EvalResult {
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(
-              persistTraceMetadata(
-                persistRepeatMetadata(
-                  result.metadata,
-                  result.repeatIndex,
-                  result.repeatGroupId,
-                  result.repeatCached,
-                ),
-                result.traceId,
-                result.evaluationId,
-              ),
-            ),
+            metadata: sanitizeForDb(resultMetadata(result)),
           }),
           namedScores: sanitizeForDb(result.namedScores),
           provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
@@ -487,16 +482,7 @@ export default class EvalResult {
       ...rest,
       error: this.error ?? null,
       gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
-      metadata: persistTraceMetadata(
-        persistRepeatMetadata(
-          this.metadata,
-          this.repeatIndex,
-          this.repeatGroupId,
-          this.repeatCached,
-        ),
-        this.traceId,
-        this.evaluationId,
-      ),
+      metadata: resultMetadata(this),
     };
     //check if this exists in the db
     if (this.persisted) {

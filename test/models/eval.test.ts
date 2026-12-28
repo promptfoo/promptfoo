@@ -63,39 +63,6 @@ describe('evaluator', () => {
   });
 
   describe('repeat stability export', () => {
-    async function importRepeatRows(
-      imported: Eval,
-      rows: EvaluateResult[],
-      persistence: string,
-    ): Promise<Eval> {
-      if (persistence === 'bulk') {
-        await EvalResult.createManyFromEvaluateResult(rows, imported.id);
-      } else if (persistence === 'single') {
-        for (const row of rows) {
-          await EvalResult.createFromEvaluateResult(imported.id, row);
-        }
-      } else {
-        const models = await Promise.all(
-          rows.map((row) =>
-            EvalResult.createFromEvaluateResult(imported.id, row, { persist: false }),
-          ),
-        );
-        if (persistence === 'create') {
-          return Eval.create(imported.config, [], { results: models });
-        }
-        if (persistence === 'set-results') {
-          await imported.setResults(models);
-        } else {
-          for (const model of models) {
-            await model.save();
-            model.score = 0.5;
-            await model.save();
-          }
-        }
-      }
-      return imported;
-    }
-
     it('includes final comparison verdicts for a row that failed persistence', async () => {
       const evaluation = await Eval.create({}, [], { id: 'repeat-failed-persistence' });
       const row = createEvaluateResult({
@@ -170,11 +137,29 @@ describe('evaluator', () => {
           );
         }
         const exported = (await evaluation.toEvaluateSummary()) as EvaluateSummaryV3;
-        const imported = await importRepeatRows(
-          await Eval.create(config, []),
-          exported.results,
-          persistence,
-        );
+        let imported = await Eval.create(config, []);
+        if (persistence === 'bulk') {
+          await EvalResult.createManyFromEvaluateResult(exported.results, imported.id);
+        } else {
+          const models = await Promise.all(
+            exported.results.map((row) =>
+              EvalResult.createFromEvaluateResult(imported.id, row, {
+                persist: persistence === 'single',
+              }),
+            ),
+          );
+          if (persistence === 'create') {
+            imported = await Eval.create(config, [], { results: models });
+          } else if (persistence === 'set-results') {
+            await imported.setResults(models);
+          } else if (persistence === 'save') {
+            for (const model of models) {
+              await model.save();
+              model.score = 0.5;
+              await model.save();
+            }
+          }
+        }
         const reloaded = await Eval.findById(imported.id);
         const reexported = (await reloaded!.toEvaluateSummary()) as EvaluateSummaryV3;
 

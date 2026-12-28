@@ -742,17 +742,18 @@ evalRouter.post(
 
       if (commentOnly) {
         const { pass, score, comment } = submittedGradingResult;
-        if (result.success !== pass || result.score !== score) {
-          res.status(400).json({ error: 'Comment-only updates cannot change pass or score' });
-          return;
-        }
-        if (comment !== undefined && typeof comment !== 'string') {
-          res.status(400).json({ error: 'Comment must be a string' });
-          return;
-        }
-        const updated = await result.updateComment(comment);
+        const matches = result.success === pass && result.score === score;
+        const updated = matches && (await result.updateComment(comment));
         if (!updated) {
-          res.status(409).json({ error: 'Result changed while saving comment' });
+          const current = matches ? await EvalResult.findById(id) : result;
+          res.status(409).json({
+            error: 'Result changed while saving comment',
+            current: current?.evalId === evalId && {
+              pass: current.success,
+              score: current.score,
+              gradingResult: current.gradingResult,
+            },
+          });
           return;
         }
         res.json(EvalSchemas.SubmitRating.Response.parse(updated));
