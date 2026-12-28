@@ -724,6 +724,10 @@ describe('checkCodexCliCompatibility', () => {
       mockProcessEnv({ SystemRoot: 'relative' });
       const controller = new AbortController();
       const probe = startProbe(controller.signal);
+      probe.child.kill.mockImplementationOnce(() => {
+        probe.exit(null, 'SIGKILL');
+        throw new Error('fallback kill failed');
+      });
       controller.abort();
       expect(mockExecFile).not.toHaveBeenCalled();
       expect(probe.child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');

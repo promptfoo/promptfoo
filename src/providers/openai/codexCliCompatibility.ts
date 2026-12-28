@@ -219,15 +219,13 @@ async function terminateProbe(child: ChildProcess, cause: Error): Promise<void> 
     // risking a taskkill against a process this probe no longer owns.
     throw cleanupFailure({ code: 'DIRECT_CHILD_EXITED' }, 'preflight');
   }
-  const hostWindowsDir = process.env.SystemRoot;
-  if (!hostWindowsDir || !/^[a-z]:[\\/]/i.test(hostWindowsDir) || hostWindowsDir.includes('\0')) {
-    const error = cleanupFailure({ code: 'INVALID_SYSTEM_ROOT' }, 'preflight');
-    child.kill('SIGKILL');
-    throw error;
-  }
-  const windowsDir = path.win32.normalize(hostWindowsDir);
-  const systemDir = path.win32.join(windowsDir, 'System32');
   try {
+    const hostWindowsDir = process.env.SystemRoot;
+    if (!hostWindowsDir || !/^[a-z]:[\\/]/i.test(hostWindowsDir) || hostWindowsDir.includes('\0')) {
+      throw cleanupFailure({ code: 'INVALID_SYSTEM_ROOT' }, 'preflight');
+    }
+    const windowsDir = path.win32.normalize(hostWindowsDir);
+    const systemDir = path.win32.join(windowsDir, 'System32');
     await new Promise<void>((resolve, reject) => {
       // Cleanup must not search the checkout or inherit CLI/ambient credentials.
       execFile(
@@ -254,7 +252,11 @@ async function terminateProbe(child: ChildProcess, cause: Error): Promise<void> 
     const cleanupError =
       error instanceof CodexCliCleanupError ? error : cleanupFailure(error, 'spawn');
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL');
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // A failed fallback must not replace the sanitized process-tree failure.
+      }
     }
     throw cleanupError;
   }
