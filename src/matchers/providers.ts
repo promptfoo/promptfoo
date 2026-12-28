@@ -91,7 +91,11 @@ export async function callGradingProvider<T extends ProviderResponse>(
       async () => {
         const invokeProvider = (context: CallApiContextParams | undefined) =>
           withProviderCallExecutionContext(
-            { ...executionContext, gradingProvider: provider, providerCallOwned: true },
+            {
+              ...getProviderCallExecutionContext(),
+              gradingProvider: provider,
+              providerCallOwned: true,
+            },
             () => {
               executionContext?.abortSignal?.throwIfAborted();
               return onResponseHeaders ? invoke(context, onResponseHeaders) : invoke(context);

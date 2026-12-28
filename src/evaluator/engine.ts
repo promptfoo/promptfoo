@@ -561,37 +561,45 @@ function mergeSelectBestGradingResult(
   }
 }
 
-function mergeMaxScoreGradingResult(result: EvaluationStoreResult, gradingResult: GradingResult) {
-  const existingComponentResults = result.gradingResult?.componentResults || [];
-  const existingGradingResult = result.gradingResult;
-  const comparisonPassed = gradingResult.pass;
-  const previousPass = existingGradingResult?.pass ?? result.success;
-  const nextPass = previousPass && comparisonPassed;
-  const newScore = comparisonPassed
-    ? (existingGradingResult?.score ?? result.score)
-    : gradingResult.score;
-
+function mergeMaxScoreGradingResult(
+  result: EvaluationStoreResult,
+  gradingResult: GradingResult,
+  metrics: CompletedPrompt['metrics'] | undefined,
+) {
+  const existing = result.gradingResult;
+  const passed = existing?.pass ?? result.success;
+  // A recovered sibling may displace a previous winner. Replace the
+  // comparison and its metric contribution, retaining per-row grades.
+  const components: GradingResult[] = [];
+  for (const grade of existing?.componentResults ?? []) {
+    if (grade.assertion?.type !== 'max-score') {
+      components.push(grade);
+      continue;
+    }
+    if (metrics) {
+      metrics[grade.pass ? 'assertPassCount' : 'assertFailCount']--;
+    }
+    if (!grade.pass && result.error === grade.reason) {
+      result.error = gradingResult.reason;
+    }
+  }
+  result.success = passed && gradingResult.pass;
+  if (!gradingResult.pass) {
+    result.score = gradingResult.score;
+  }
   result.gradingResult = {
-    ...(existingGradingResult || {}),
-    pass: nextPass,
-    score: newScore,
+    ...existing,
+    pass: result.success,
+    score: result.score,
     reason:
-      !comparisonPassed && previousPass
+      !gradingResult.pass && (passed || result.error === gradingResult.reason)
         ? gradingResult.reason
-        : (existingGradingResult?.reason ?? ''),
-    componentResults: [...existingComponentResults, gradingResult],
-    namedScores: {
-      ...(existingGradingResult?.namedScores || {}),
-      ...gradingResult.namedScores,
-    },
-    tokensUsed: existingGradingResult?.tokensUsed || gradingResult.tokensUsed,
+        : (existing?.reason ?? ''),
+    componentResults: [...components, gradingResult],
+    namedScores: { ...existing?.namedScores, ...gradingResult.namedScores },
+    tokensUsed: existing?.tokensUsed || gradingResult.tokensUsed,
     assertion: gradingResult.assertion,
   };
-
-  result.success = nextPass;
-  if (!comparisonPassed) {
-    result.score = newScore;
-  }
 }
 
 async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> {
@@ -3901,7 +3909,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const wasSuccess = result.success;
     const wasScore = result.score;
-    mergeMaxScoreGradingResult(result, gradingResult);
+    mergeMaxScoreGradingResult(result, gradingResult, metrics);
     await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
   }
 

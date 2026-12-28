@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import { BLOB_HASH_REGEX } from '../blobs/blobRefs';
+import { BLOB_SCHEME } from '../blobs/constants';
 import { getShareAuthorizedBlob } from '../blobs/index';
 import { toSerializableProviderRef } from '../evaluator/resultProcessing';
 import EvalResult, { asEvaluateResult, PROMPTFOO_METADATA_KEY } from '../models/evalResult';
@@ -340,32 +342,39 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
         }),
       );
     }
-    if (!response.audio?.blobRef) {
-      return { providerResponse: response, test };
-    }
-    if (
-      !result ||
-      !Number.isSafeInteger(result.testIdx) ||
-      !Number.isSafeInteger(result.promptIdx)
-    ) {
-      throw new Error('Cannot grade stored audio without a test and prompt index.');
-    }
-    const { hash } = response.audio.blobRef;
-    const blob = await getShareAuthorizedBlob(hash, this.id, result);
-    if (
-      !blob ||
-      !blob.metadata.mimeType?.startsWith('audio/') ||
-      createHash('sha256').update(blob.data).digest('hex') !== hash
-    ) {
-      throw new Error('Stored audio is not available for this evaluation');
-    }
-    return {
-      providerResponse: {
-        ...response,
-        audio: { ...response.audio, data: blob.data.toString('base64'), blobRef: undefined },
-      },
-      test,
+    const readMedia = async (hash: string, kind: RegExp) => {
+      if (
+        !result ||
+        !Number.isSafeInteger(result.testIdx) ||
+        !Number.isSafeInteger(result.promptIdx)
+      ) {
+        throw new Error('Cannot grade stored media without a test and prompt index.');
+      }
+      const blob = await getShareAuthorizedBlob(hash, this.id, result);
+      if (
+        !blob ||
+        !kind.test(blob.metadata.mimeType ?? '') ||
+        createHash('sha256').update(blob.data).digest('hex') !== hash
+      ) {
+        throw new Error('Stored media is not available for this evaluation');
+      }
+      return { mime: blob.metadata.mimeType, data: blob.data.toString('base64') };
     };
+    const providerResponse = { ...response };
+    if (response.audio?.blobRef) {
+      const { data } = await readMedia(response.audio.blobRef.hash, /^audio\//);
+      providerResponse.audio = { ...response.audio, data, blobRef: undefined };
+    }
+    // Match uninterrupted grading: assertions see the saved output URI,
+    // while assertion transforms receive the pre-storage data URL.
+    if (typeof response.output === 'string' && response.output.startsWith(BLOB_SCHEME)) {
+      const hash = response.output.slice(BLOB_SCHEME.length);
+      if (BLOB_HASH_REGEX.test(hash)) {
+        const { mime, data } = await readMedia(hash, /^(audio|image)\//);
+        providerResponse.providerTransformedOutput = `data:${mime};base64,${data}`;
+      }
+    }
+    return { providerResponse, test };
   }
 
   recordFinalResult(result: EvaluateResult): void {

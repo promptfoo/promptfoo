@@ -68,7 +68,7 @@ describeEvaluator('resuming persisted audio grading', () => {
       const target: ApiProvider = {
         id: () => 'offline-audio-target',
         callApi: vi.fn(async () => ({
-          output: 'synthetic sound',
+          output: `data:audio/wav;base64,${data}`,
           audio: { data, format: 'wav', transcript: 'synthetic sound' },
         })),
       };
@@ -103,6 +103,7 @@ describeEvaluator('resuming persisted audio grading', () => {
             { provider: expect.not.objectContaining({ modelName: expect.anything() }) },
           ]);
         }
+        expect(saved.response?.output).toMatch(/^promptfoo:/);
         expect(saved.response?.audio?.data).toBeUndefined();
         expect(saved.response?.audio?.blobRef).toBeDefined();
         if (availability === 'missing') {
