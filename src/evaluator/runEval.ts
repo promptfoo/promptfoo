@@ -254,7 +254,7 @@ interface RenderedRunEvalPrompt {
 interface ProviderCallResult {
   latencyMs: number;
   response: ProviderResponse;
-  prepareTrace: () => Promise<void>;
+  prepareTrace?: () => Promise<void>;
 }
 
 function mergeProviderPromptConfig(
@@ -594,11 +594,8 @@ async function callProviderForRunEval({
   const startTime = performance.now();
   let response: ProviderResponse | undefined;
   let providerInvoked = false;
-  let providerFailed = false;
-  let externalTraceMissing = false;
-  const externalTracing = isExternalTraceProvider(testSuite?.tracing?.provider);
-  const unconditionalTraceAssertion =
-    externalTracing && hasTraceAwareAssertions(test.assert, false);
+  let latencyMs: number | undefined;
+  let prepareTrace: ProviderCallResult['prepareTrace'] = flushOtel;
 
   try {
     if (test.providerOutput) {
@@ -634,57 +631,44 @@ async function callProviderForRunEval({
 
     sanitizeResponseMetadata(response);
 
-    return {
-      // Results store whole milliseconds. Shared results land in integer columns, and
-      // servers reject fractional values.
-      latencyMs: Math.round(performance.now() - startTime),
-      response,
-      prepareTrace: externalTracing
-        ? async () => {
-            if (externalTraceMissing) {
-              await collectExternalTraceAfterProviderCall({
-                abortSignal,
-                response,
-                testSuite,
-                traceContext,
-                needsTraceForGrading: true,
-                queryDelay: 0,
-              });
-            }
-          }
-        : flushOtel,
-    };
-  } catch (error) {
-    providerFailed = true;
-    throw error;
+    // Keep external trace collection out of the target's latency.
+    latencyMs = Math.round(performance.now() - startTime);
   } finally {
-    if (providerInvoked && externalTracing) {
-      try {
-        const collected = await collectExternalTraceAfterProviderCall({
+    if (providerInvoked && isExternalTraceProvider(testSuite?.tracing?.provider)) {
+      const collect = (needsTraceForGrading: boolean, queryDelay?: number) =>
+        collectExternalTraceAfterProviderCall({
           abortSignal,
           response,
           testSuite,
           traceContext,
-          needsTraceForGrading:
-            !providerFailed &&
-            !response?.error &&
-            response?.output != null &&
-            unconditionalTraceAssertion,
+          needsTraceForGrading,
+          queryDelay,
         });
-        // A collection for display may be retried if a later assertion needs the trace.
-        externalTraceMissing = !unconditionalTraceAssertion && collected === false;
+      try {
+        const eager =
+          latencyMs !== undefined &&
+          !response?.error &&
+          response?.output != null &&
+          hasTraceAwareAssertions(test.assert, false);
+        const collected = await collect(eager);
+        if (eager && collected !== undefined) {
+          // The initial grading lookup already flushed local spans.
+          prepareTrace = undefined;
+        } else if (collected === false) {
+          // A display-only miss gets grading retries, without a second query delay.
+          prepareTrace = async () => {
+            await collect(true, 0);
+          };
+        }
       } catch (error) {
-        // Trace collection must not discard a target response that completed
-        // before CLI pause. Real caller/deadline cancellation still propagates.
-        if (
-          !providerFailed &&
-          (!response || !isCliPauseCancellation(error, abortSignal, pauseSignal))
-        ) {
+        // Preserve target errors and responses that completed before CLI pause.
+        if (latencyMs !== undefined && !isCliPauseCancellation(error, abortSignal, pauseSignal)) {
           throw error;
         }
       }
     }
   }
+  return { latencyMs, response, prepareTrace };
 }
 
 async function collectExternalTraceAfterProviderCall({
@@ -1111,45 +1095,8 @@ function trackProviderUsage(provider: ApiProvider, response: ProviderResponse) {
   TokenUsageTracker.getInstance().trackResponseUsage(trackingId, response);
 }
 
-async function applyRunEvalResponseOutcome({
-  abortSignal,
-  deferGrading,
-  deferredGradingAbortSignal,
-  evalId,
-  latencyMs,
-  prompt,
-  promptIdx,
-  prepareTrace,
-  provider,
-  providerCallQueue,
-  rateLimitRegistry,
-  renderedPrompt,
-  response,
-  ret,
-  test,
-  testIdx,
-  traceContext,
-  vars,
-}: {
-  abortSignal?: AbortSignal;
-  deferGrading?: boolean;
-  deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  prepareTrace: () => Promise<void>;
-  provider: ApiProvider;
-  providerCallQueue?: ProviderCallQueue;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  renderedPrompt: string;
-  response: ProviderResponse;
-  ret: EvaluateResult;
-  test: AtomicTestCase;
-  testIdx: number;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}) {
+async function applyRunEvalResponseOutcome(options: Parameters<typeof gradeRunEvalResponse>[0]) {
+  const { response, ret } = options;
   if (response.error) {
     ret.error = response.error;
     ret.failureReason = ResultFailureReason.ERROR;
@@ -1172,26 +1119,7 @@ async function applyRunEvalResponseOutcome({
     return;
   }
 
-  await gradeRunEvalResponse({
-    abortSignal,
-    deferGrading,
-    deferredGradingAbortSignal,
-    evalId,
-    latencyMs,
-    prompt,
-    promptIdx,
-    prepareTrace,
-    provider,
-    providerCallQueue,
-    rateLimitRegistry,
-    renderedPrompt,
-    response,
-    ret,
-    test,
-    testIdx,
-    traceContext,
-    vars,
-  });
+  await gradeRunEvalResponse(options);
 }
 
 async function gradeRunEvalResponse({
@@ -1221,7 +1149,7 @@ async function gradeRunEvalResponse({
   latencyMs: number;
   prompt: Prompt;
   promptIdx: number;
-  prepareTrace: () => Promise<void>;
+  prepareTrace?: () => Promise<void>;
   provider: ApiProvider;
   providerCallQueue?: ProviderCallQueue;
   rateLimitRegistry?: RateLimitRegistryRef;

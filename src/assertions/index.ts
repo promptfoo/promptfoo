@@ -787,35 +787,28 @@ export async function runAssertions({
     return mainAssertResult.testResult(assertScoringFunction, 1);
   }
   const subAssertResults: AssertionsResult[] = [];
-  const asserts: {
-    assertion: Assertion;
-    assertResult: AssertionsResult;
-    index: number;
-  }[] = test.assert
-    .map((assertion, i) => {
+  const jobs: { assertion: Assertion; assertResult: AssertionsResult; index: number }[][] = [];
+  function schedule(assertions: AssertionOrSet[], assertResult: AssertionsResult) {
+    let chain: (typeof jobs)[number] = [];
+    for (const [index, assertion] of assertions.entries()) {
       if (assertion.type === 'assert-set') {
-        const subAssertResult = new AssertionsResult({
+        const subResult = new AssertionsResult({
           threshold: assertion.threshold,
-          parentAssertionSet: {
-            assertionSet: assertion,
-            index: i,
-          },
+          parentAssertionSet: { assertionSet: assertion, index },
         });
-
-        subAssertResults.push(subAssertResult);
-
-        return assertion.assert.map((subAssert, j) => {
-          return {
-            assertion: subAssert,
-            assertResult: subAssertResult,
-            index: j,
-          };
-        });
+        subAssertResults.push(subResult);
+        schedule(assertion.assert, subResult);
+      } else if (!assertion.type.startsWith('select-') && assertion.type !== 'max-score') {
+        // Comparison assertions run after all provider outputs are available.
+        chain.push({ assertion, assertResult, index });
+        if (!assertion.fallback) {
+          jobs.push(chain);
+          chain = [];
+        }
       }
-
-      return { assertion, assertResult: mainAssertResult, index: i };
-    })
-    .flat();
+    }
+  }
+  schedule(test.assert, mainAssertResult);
 
   let traceDataPromise: Promise<TraceData | null> | undefined;
 
@@ -841,24 +834,9 @@ export async function runAssertions({
     return true;
   };
 
-  const jobs: (typeof asserts)[] = [];
-  for (const entry of asserts) {
-    const previousChain = jobs[jobs.length - 1];
-    const previous = previousChain?.[previousChain.length - 1];
-    if (previous?.assertion.fallback === 'next' && previous.assertResult === entry.assertResult) {
-      previousChain.push(entry);
-    } else {
-      jobs.push([entry]);
-    }
-  }
-
-  const runAndRecordAssertion = async (chain: typeof asserts) => {
-    const failures: NonNullable<NonNullable<GradingResult['metadata']>['fallbackFailures']> = [];
+  const runChain = async (chain: (typeof jobs)[number]) => {
+    const failures: { type: AssertionType; reason: string }[] = [];
     for (const { assertion, assertResult, index } of chain) {
-      if (assertion.type.startsWith('select-') || assertion.type === 'max-score') {
-        // Comparison assertions run after all provider outputs are available.
-        return;
-      }
       let traceData: TraceData | null | undefined;
       if (traceId && assertionMayNeedTraceContext(assertion)) {
         traceDataPromise ??= (async () => {
@@ -903,7 +881,7 @@ export async function runAssertions({
   const activeAssertions = new Set<Promise<void>>();
   try {
     await async.forEachOfLimit(jobs, concurrency, async (entry) => {
-      const pending = runAndRecordAssertion(entry);
+      const pending = runChain(entry);
       activeAssertions.add(pending);
       try {
         await pending;

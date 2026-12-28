@@ -425,10 +425,14 @@ describe('external trace collection', () => {
     });
   });
 
-  it.each([true, false])(
-    'only retries a missing external trace for a reached fallback (skip: %s)',
-    async (skip) => {
-      const fetch = vi.spyOn(traces, 'fetchTraceContext').mockResolvedValueOnce(null);
+  it.each(['skipped', 'missing', 'found'])(
+    'prepares an external trace only for a reached fallback (%s)',
+    async (state) => {
+      const skip = state === 'skipped';
+      const fetch = vi.spyOn(traces, 'fetchTraceContext');
+      if (state !== 'found') {
+        fetch.mockResolvedValueOnce(null);
+      }
       const lookup = vi.spyOn(store, 'getTrace');
       const flush = vi.spyOn(sdk, 'flushOtel');
       network();
@@ -454,17 +458,23 @@ describe('external trace collection', () => {
         expect(flush).not.toHaveBeenCalled();
         expect(lookup).not.toHaveBeenCalled();
       } else {
-        expect(fetch).toHaveBeenCalledTimes(2);
-        expect(fetch).toHaveBeenNthCalledWith(
-          2,
-          row.traceId,
-          expect.objectContaining({ maxRetries: 5, queryDelay: 0 }),
-        );
+        if (state === 'missing') {
+          expect(fetch).toHaveBeenNthCalledWith(
+            2,
+            row.traceId,
+            expect.objectContaining({ maxRetries: 5, queryDelay: 0 }),
+          );
+        }
+        expect(fetch).toHaveBeenCalledTimes(state === 'missing' ? 2 : 1);
+        expect(flush).toHaveBeenCalledOnce();
+        expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lookup.mock.invocationCallOrder[0]);
         expect(lookup).toHaveBeenCalledWith(
           row.traceId,
           expect.objectContaining({ excludeGraders: true, sanitizeAttributes: false }),
         );
-        expect(fetch.mock.invocationCallOrder[1]).toBeLessThan(lookup.mock.invocationCallOrder[0]);
+        expect(fetch.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          lookup.mock.invocationCallOrder[0],
+        );
       }
     },
   );

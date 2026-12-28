@@ -27,9 +27,16 @@ function isLiteralFallbackValue(value: Assertion['value'], type: string): boolea
 }
 
 /** Keep each chain inside its own configured assertion list. */
-export function validateFallbackChains(assertions: AssertionOrSet[], path = 'assert'): void {
+export function validateFallbackChains(
+  assertions: AssertionOrSet[],
+  path = 'assert',
+  insideSet = false,
+): void {
   for (const [index, assertion] of assertions.entries()) {
     const here = `${path}[${index}]`;
+    if (typeof assertion?.type !== 'string' || (insideSet && assertion.type === 'assert-set')) {
+      throw new AssertValidationError(`${here}: expected an ordinary assertion type`);
+    }
     if (assertion.type === 'assert-set') {
       if ('fallback' in assertion && assertion.fallback !== undefined) {
         throw new AssertValidationError(`${here}: assert-set cannot start a fallback chain`);
@@ -37,13 +44,13 @@ export function validateFallbackChains(assertions: AssertionOrSet[], path = 'ass
       if (!Array.isArray(assertion.assert)) {
         throw new AssertValidationError(`${here}.assert must be an array`);
       }
-      validateFallbackChains(assertion.assert, `${here}.assert`);
+      validateFallbackChains(assertion.assert, `${here}.assert`, true);
       continue;
     }
     if (assertion.fallback === undefined) {
       continue;
     }
-    const type = typeof assertion.type === 'string' ? assertion.type.replace(/^not-/, '') : '';
+    const type = assertion.type.replace(/^not-/, '');
     if (assertion.fallback !== 'next' || !FALLBACK_SOURCES.has(type)) {
       throw new AssertValidationError(
         `${here}: fallback: next requires equals, contains, icontains, or starts-with (including not- variants)`,
@@ -74,14 +81,7 @@ export function validateFallbackChains(assertions: AssertionOrSet[], path = 'ass
   }
 }
 
-/**
- * Parse and validate a single assertion using Zod schema.
- * Returns the validated assertion with proper type narrowing.
- * Throws AssertValidationError with helpful message on failure.
- */
-function parseAssertion(assertion: unknown, context: string): AssertionOrSet {
-  // First, check for the most common error: missing 'type' property
-  // This provides a more helpful error message than the generic Zod error
+function validateAssertion(assertion: unknown, context: string): void {
   if (typeof assertion !== 'object' || assertion === null) {
     throw new AssertValidationError(
       `Invalid assertion at ${context}:\n` +
@@ -90,11 +90,7 @@ function parseAssertion(assertion: unknown, context: string): AssertionOrSet {
     );
   }
 
-  const assertionObj = assertion as Record<string, unknown>;
-  if (assertionObj.type === 'assert-set' && assertionObj.fallback !== undefined) {
-    throw new AssertValidationError(`${context}: assert-set cannot start a fallback chain`);
-  }
-  if (!('type' in assertionObj) || assertionObj.type === undefined) {
+  if (!('type' in assertion) || assertion.type === undefined) {
     throw new AssertValidationError(
       `Invalid assertion at ${context}:\n` +
         `Missing required 'type' property\n\n` +
@@ -106,11 +102,10 @@ function parseAssertion(assertion: unknown, context: string): AssertionOrSet {
     );
   }
 
-  // Validate with Zod schema for complete validation
   // Parse an explicitly authored set as a set. The ordinary assertion schema also
   // accepts plugin-defined types and would otherwise accept a malformed set.
-  const isSet = assertionObj.type === 'assert-set';
-  const result = (isSet ? AssertionSetSchema : AssertionSchema).safeParse(assertion);
+  const schema = assertion.type === 'assert-set' ? AssertionSetSchema : AssertionSchema;
+  const result = schema.safeParse(assertion);
 
   if (!result.success) {
     throw new AssertValidationError(
@@ -119,19 +114,6 @@ function parseAssertion(assertion: unknown, context: string): AssertionOrSet {
         `Received: ${JSON.stringify(assertion, null, 2)}`,
     );
   }
-
-  if (isSet) {
-    const children = assertionObj.assert as { type?: unknown }[];
-    for (const [index, child] of children.entries()) {
-      if (child.type === 'assert-set' || child.type === undefined) {
-        throw new AssertValidationError(
-          `${context}.assert[${index}]: expected an ordinary assertion type`,
-        );
-      }
-    }
-  }
-
-  return result.data;
 }
 
 const MAX_ASSERTIONS_PER_TEST = 10000;
@@ -149,7 +131,7 @@ function validateAssertionList(input: unknown, path: string): void {
     );
   }
   let count = input.length;
-  for (const assertion of input) {
+  for (const [index, assertion] of input.entries()) {
     if (assertion?.type === 'assert-set' && Array.isArray(assertion.assert)) {
       count += assertion.assert.length;
       if (count > MAX_ASSERTIONS_PER_TEST) {
@@ -158,11 +140,10 @@ function validateAssertionList(input: unknown, path: string): void {
         );
       }
     }
+    validateAssertion(assertion, `${path}[${index}]`);
   }
-  const assertions = input.map((assertion, index) =>
-    parseAssertion(assertion, `${path}[${index}]`),
-  );
-  validateFallbackChains(assertions, path);
+  // Inspect the authored values. Zod strips unknown keys such as fallback on a set.
+  validateFallbackChains(input, path);
 }
 
 export function validateAssertions(

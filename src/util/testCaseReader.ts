@@ -664,19 +664,23 @@ export async function loadTestsFromGlob(
   );
 }
 
-// An assertion file can itself contain a $ref into the test document.
-// Load the assertion entries first, without expanding their values: fallback
-// sources must still be checked against the literal value the author supplied.
+// Preload lists and individual entries so their $refs resolve against the test
+// document. Leave assertion values intact until fallback validation.
 function loadAssertionEntries(row: unknown): unknown {
-  if (!row || typeof row !== 'object' || !('assert' in row) || !Array.isArray(row.assert)) {
+  if (!row || typeof row !== 'object' || !('assert' in row)) {
     return row;
   }
-  return {
-    ...row,
-    assert: row.assert.map((entry: unknown) =>
-      typeof entry === 'string' ? maybeLoadFromExternalFile(entry) : loadAssertionEntries(entry),
-    ),
-  };
+  const list = typeof row.assert === 'string' ? maybeLoadFromExternalFile(row.assert) : row.assert;
+  if (!Array.isArray(list)) {
+    return row;
+  }
+  const assert = list.map((item) => {
+    const entry = maybeLoadFromExternalFile(item);
+    return entry?.type === 'assert-set'
+      ? { ...entry, assert: maybeLoadFromExternalFile(entry.assert) }
+      : entry;
+  });
+  return { ...row, assert };
 }
 
 async function loadTestsFromGlobWithEnv(
