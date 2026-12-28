@@ -840,19 +840,14 @@ function deriveVerdictFromGrader(
 ): { pass: boolean; score: number } | undefined {
   const hasThreshold = typeof threshold === 'number' && Number.isFinite(threshold);
 
-  // Without an explicit verdict, only a finite numeric score can be graded.
-  // Reject malformed values as grader errors so negation cannot make them pass.
+  // Only numbers and nonempty numeric strings are valid metrics.
+  const raw = parsed.score;
+  const numeric =
+    typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
   if (parsed.pass === undefined) {
-    const score =
-      typeof parsed.score === 'number'
-        ? parsed.score
-        : typeof parsed.score === 'string' && parsed.score.trim() !== ''
-          ? Number(parsed.score)
-          : NaN;
-    if (!Number.isFinite(score)) {
-      return undefined;
-    }
-    return { pass: hasThreshold ? score >= threshold : score > 0, score };
+    return Number.isFinite(numeric)
+      ? { pass: hasThreshold ? numeric >= threshold : numeric > 0, score: numeric }
+      : undefined;
   }
 
   let pass: boolean;
@@ -865,18 +860,8 @@ function deriveVerdictFromGrader(
   } else {
     return undefined;
   }
-  const numericScore = Number(parsed.score);
-  const score =
-    typeof parsed.score === 'number'
-      ? parsed.score
-      : Number.isFinite(numericScore)
-        ? numericScore
-        : Number(pass);
-
-  if (hasThreshold) {
-    pass = pass && score >= threshold;
-  }
-  return { pass, score };
+  const score = Number.isFinite(numeric) ? numeric : Number(pass);
+  return { pass: pass && (!hasThreshold || score >= threshold), score };
 }
 
 export async function runJsonGradingPrompt({

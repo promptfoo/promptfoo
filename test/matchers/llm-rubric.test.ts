@@ -2811,29 +2811,55 @@ describe('matchesLlmRubric missing-verdict fail-closed semantics', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
-    'rejects an invalid score-only verdict: %j',
-    async (score) => {
+  // Wrap the values so it.each does not unpack array-shaped invalid scores.
+  const invalidScores = [
+    true,
+    false,
+    null,
+    '',
+    ' ',
+    [],
+    [1],
+    {},
+    'invalid',
+    'Infinity',
+    '1e309',
+    NaN,
+    Infinity,
+  ].map((score) => ({ score }));
+  it.each(invalidScores)(
+    'uses the explicit verdict for an invalid metric: %j',
+    async ({ score }) => {
       const provider = createMockProvider({
-        response: createProviderResponse({
-          output: { score },
-          tokenUsage: { total: 10, prompt: 5, completion: 5 },
-        }),
+        response: createProviderResponse({ output: { pass: true, score } }),
       });
-
-      const result = await matchesLlmRubric('Expected output', 'Sample output', {
-        rubricPrompt: 'Grading prompt',
-        provider,
-      });
-
-      expect(result).toMatchObject({
-        pass: false,
-        score: 0,
-        metadata: { graderError: true },
-        tokensUsed: { total: 10, prompt: 5, completion: 5 },
+      expect(await matchesLlmRubric('Rubric', 'Output', { provider })).toMatchObject({
+        pass: true,
+        score: 1,
       });
     },
   );
+
+  it.each(invalidScores)('rejects an invalid score-only verdict: %j', async ({ score }) => {
+    const provider = createMockProvider({
+      response: createProviderResponse({
+        output: { score },
+        tokenUsage: { total: 10, prompt: 5, completion: 5 },
+      }),
+    });
+
+    const result = await matchesLlmRubric('Expected output', 'Sample output', {
+      rubricPrompt: 'Grading prompt',
+      provider,
+    });
+
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      tokensUsed: { total: 10, prompt: 5, completion: 5 },
+    });
+  });
 
   it.each([null, 'undetermined', 2, ['yes'], {}].map((pass) => ({ pass })))(
     'rejects an unrecognized pass verdict: %j',
