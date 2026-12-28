@@ -704,12 +704,20 @@ describe('config permissions', () => {
   }
   it('sends provider and team details while excluding heavy and private test data', async () => {
     const visible = {
-      providers: ['p', 'q'],
-      prompts: ['hello'],
+      providers: [providerUrl, 'webhook', { id: 'https', config: { linkedTargetId: providerUrl } }],
       metadata: { configId: 'cfg', teamId: 'tenant' },
     };
     const config = {
       ...visible,
+      prompts: ['private'],
+      providers: [
+        providerUrl,
+        'webhook:https://host/secret',
+        {
+          id: 'https://host?key=secret',
+          config: { linkedTargetId: providerUrl, apiKey: 'secret' },
+        },
+      ],
       tests: [{ vars: { secret: 'test' } }],
       scenarios: [{ config: [{}], tests: [{ vars: { secret: 'case' } }] }],
       defaultTest: { vars: { secret: 'default' } },

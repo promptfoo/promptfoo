@@ -751,6 +751,25 @@ it('shares saved traces only with their persisted evaluation, even with the same
   ]);
 });
 
+it.each(['', 'author@example.com'])(
+  'does not prompt during noninteractive sharing with email %s',
+  async (email) => {
+    const original = process.stdout.isTTY;
+    process.stdout.isTTY = true;
+    onTestFinished(() => {
+      process.stdout.isTTY = original;
+    });
+    vi.spyOn(envars, 'isCI').mockReturnValue(false);
+    setUserEmail(email);
+    evaluation.author = null;
+    vi.mocked(input).mockClear();
+    await createShareableUrl(evaluation, { silent: true, interactive: false });
+    expect(input).not.toHaveBeenCalled();
+    expect(evaluation.author).toBe(email || null);
+    expect(send).toHaveBeenCalled();
+  },
+);
+
 it('keeps no-write results and traces in memory when collecting a share email', async () => {
   useCloud();
   const original = process.stdout.isTTY;

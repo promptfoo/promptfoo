@@ -110,6 +110,10 @@ describe('providerToIdentifier', () => {
 it('redacts credentials in provider URLs while keeping safe parameters and descriptions', () => {
   const url = 'http://example.com/api?cursor=sk-123456789012345678901234567890&safe=ok';
   const safe = 'http://example.com/api?cursor=%5BREDACTED%5D&safe=ok';
+  expect(sanitizeProviderIdForLog('Target (webhook:https://host.test/private)')).toBe(
+    'Target (webhook)',
+  );
+  expect(sanitizeProviderIdForLog('exec:agent --token secret')).toBe('exec');
   expect(sanitizeProviderIdForLog(url)).toBe(safe);
   expect(sanitizeProviderIdForLog(`${url} (HttpProvider)`)).toBe(`${safe} (HttpProvider)`);
   expect(sanitizeProviderIdForLog('openai:gpt-4.1')).toBe('openai:gpt-4.1');

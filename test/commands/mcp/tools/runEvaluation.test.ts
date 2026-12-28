@@ -46,6 +46,18 @@ describe('running evaluations over MCP', () => {
       await clearEvalTables();
     };
   });
+  it.each([
+    { providerFilter: [] },
+    { promptFilter: '' },
+    { testCaseIndices: [] },
+    { testCaseIndices: -1 },
+    { testCaseIndices: [0.5] },
+    { repeat: 1.5 },
+    { resultOffset: 2.5 },
+  ])('rejects invalid selectors or counts %j', async (selector) => {
+    save();
+    expect(await session.error(tool, { configPath, ...selector })).toContain('Invalid arguments');
+  });
   function save(overrides: Record<string, unknown> = {}) {
     writeFileSync(configPath, JSON.stringify({ ...config, ...overrides }));
   }
@@ -68,6 +80,18 @@ describe('running evaluations over MCP', () => {
       'is out of range',
     );
     expect(readFileSync(marker, 'utf8')).toBe('closed');
+  });
+
+  it('does not send a restricted test to an alias of an excluded runtime ID', async () => {
+    save({
+      providers: ['echo', { echo: { id: 'selected' } }],
+      tests: [
+        { vars: { topic: 'private' }, providers: ['echo'] },
+        { vars: { topic: 'allowed' }, providers: ['selected'] },
+      ],
+    });
+    const result = await run({ providerFilter: 'selected' });
+    expect(result.results.results).toMatchObject([{ prompt: { raw: 'allowed' } }]);
   });
 
   it.each([false, true])(
