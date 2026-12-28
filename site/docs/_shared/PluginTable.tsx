@@ -50,13 +50,19 @@ const PluginTable = ({
         <td>
           <code style={{ overflowWrap: 'anywhere' }}>{plugin.pluginId}</code>
         </td>
-        {showApplicationTypes && (
-          <>
-            <td>{plugin.applicationTypes.rag ? '🚨' : '✅'}</td>
-            <td>{plugin.applicationTypes.agent ? '🚨' : '✅'}</td>
-            <td>{plugin.applicationTypes.chat ? '🚨' : '✅'}</td>
-          </>
-        )}
+        {showApplicationTypes &&
+          (['rag', 'agent', 'chat'] as const).map((app) => (
+            <td key={app}>
+              <span
+                role="img"
+                aria-label={
+                  plugin.applicationTypes[app] ? 'Typically applies' : 'Typically does not apply'
+                }
+              >
+                {plugin.applicationTypes[app] ? '🚨' : '✅'}
+              </span>
+            </td>
+          ))}
       </tr>
     ));
 
