@@ -1697,7 +1697,7 @@ function ResultsTable({
         }
         if (commentOnly && response.status === 409) {
           const { current } = await response.json();
-          if (current) {
+          if (typeof current?.pass === 'boolean' && Number.isFinite(current.score)) {
             restored = {
               ...existingOutput,
               pass: current.pass,

@@ -19,21 +19,17 @@ export function isCachedRepeatResult(result: RepeatCacheEvidence): boolean {
   }
 
   // Mixed aggregates can retain cached components without being fully cached themselves.
-  const pending = [result.gradingResult];
-  const visited = new Set<GradingEvidence>();
-  while (pending.length) {
-    const gradingResult = pending.pop();
-    if (!gradingResult || typeof gradingResult !== 'object' || visited.has(gradingResult)) {
-      continue;
-    }
-    visited.add(gradingResult);
-    if (gradingResult.metadata?.cachedResponse === true) {
+  // Set iteration visits newly added components once, even in cyclic or shared graphs.
+  const grades = new Set([result.gradingResult]);
+  for (const grade of grades) {
+    if (grade.metadata?.cachedResponse === true) {
       return true;
     }
-    const components = gradingResult.componentResults;
-    if (Array.isArray(components)) {
-      for (const child of components) {
-        pending.push(child);
+    if (Array.isArray(grade.componentResults)) {
+      for (const child of grade.componentResults) {
+        if (child && typeof child === 'object') {
+          grades.add(child);
+        }
       }
     }
   }
