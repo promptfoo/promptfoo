@@ -662,9 +662,22 @@ describe('local and persisted grades', () => {
     await userEvent.click(button(bad));
     await userEvent.click(button(good));
     const newer = store.getState().table;
-    pending.resolve(new Response(null, { status: 400 }));
-    await pending.promise;
+    await act(async () => pending.resolve(new Response(null, { status: 400 })));
     expect(store.getState().table).toBe(newer);
+  });
+
+  it.each([0, 1])('skips rejected edits when save %i fails first', async (first) => {
+    renderGrade(high);
+    const original = store.getState().table;
+    const saves = [deferred<Response>(), deferred<Response>()];
+    request.mockReturnValueOnce(saves[0].promise);
+    await userEvent.click(button(bad));
+    request.mockReturnValueOnce(saves[1].promise);
+    await userEvent.click(button(good));
+    for (const save of [saves[first], saves[1 - first]]) {
+      await act(async () => save.resolve(new Response(null, { status: 400 })));
+    }
+    expect(store.getState().table).toEqual(original);
   });
 
   it('keeps the highlight on a rating chosen before its save completes', async () => {

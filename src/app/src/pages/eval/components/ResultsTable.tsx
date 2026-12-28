@@ -949,6 +949,9 @@ function replaceOutput(
   return { ...table, body };
 }
 
+// A later save can hold a rejected optimistic edit as its rollback baseline.
+const rejectedRatings = new WeakMap<EvaluateTableOutput, EvaluateTableOutput>();
+
 async function saveManualRating({
   evalId,
   resultId,
@@ -1678,9 +1681,14 @@ function ResultsTable({
             table: newTable,
           });
         } catch (error) {
+          let previous = existingOutput;
+          while (rejectedRatings.has(previous)) {
+            previous = rejectedRatings.get(previous)!;
+          }
+          rejectedRatings.set(optimistic, previous);
           const current = useTableStore.getState().table;
           if (current?.body[rowIndex]?.outputs[promptIndex] === optimistic) {
-            setTable(replaceOutput(current, rowIndex, promptIndex, existingOutput));
+            setTable(replaceOutput(current, rowIndex, promptIndex, previous));
           }
           showToast('The rating was not saved. Check the result and retry.', 'error');
           console.error('Failed to update table:', error);
