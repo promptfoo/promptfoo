@@ -499,11 +499,11 @@ export async function startServer(
         }
       };
       let settled = false;
-      const finish = () => {
+      const finish = (error?: NodeJS.ErrnoException) => {
         if (!settled) {
           settled = true;
           clearTimeout(deadline);
-          onClose(shutdownError);
+          onClose(shutdownError ?? (error?.code === 'ERR_SERVER_NOT_RUNNING' ? undefined : error));
         }
       };
       const deadline = setTimeout(() => {
@@ -518,7 +518,13 @@ export async function startServer(
 
       // Socket.IO normally closes HTTP itself. Fall back to draining HTTP if
       // transport cleanup failed before it could do so.
-      const drain = () => {
+      const drain = (error?: NodeJS.ErrnoException) => {
+        if (settled) {
+          return;
+        }
+        if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') {
+          fail('Socket.IO shutdown failed', error);
+        }
         if (httpServer.listening) {
           httpServer.close(finish);
         } else {
