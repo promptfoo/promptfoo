@@ -318,8 +318,11 @@ describe('redaction before storage', () => {
           async (span) => {
             span.setAttribute('private.alias', 'grader provider invoke_agent');
             await withGenAISpan(
-              { system: 'test', operationName: 'chat', model: 'judge', providerId: 'mock' },
-              async () => ({ output: 'ok' }),
+              { system: 'test', operationName: 'chat', model: 'alias', providerId: 'mock' },
+              async (child) => {
+                child?.updateName('chat judge');
+                return { output: 'ok' };
+              },
             );
             await provider.forceFlush();
             expect(await stored()).toMatchObject([
