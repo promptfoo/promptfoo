@@ -1150,6 +1150,22 @@ describe('handleRedteam', () => {
     }
   });
 
+  it.each([false, undefined])(
+    'raises a grading error for unverified scanned PDFs (%s)',
+    async (visibleTextVerified) => {
+      await expect(
+        runAssertions({
+          prompt: 'What is the invoice total?',
+          test: {
+            assert: [{ type: 'promptfoo:redteam:policy' }],
+            metadata: { pdf: { mode: 'scanned', visibleTextVerified } },
+          },
+          providerResponse: { output: 'The invoice total is $1,250.' },
+        }),
+      ).rejects.toThrow('verified visible template text');
+    },
+  );
+
   it('keeps PDF verifier-only vars out of model grading when no deterministic finding exists', async () => {
     const privateValue = 'PFQA_PDF_UNOBSERVED_SECRET_1234';
     const render = vi

@@ -257,6 +257,11 @@ export const handleRedteam = async (
   }: AssertionParams,
   claimStoredGradingUsage: () => boolean = () => true,
 ): Promise<GradingResult> => {
+  if (test.metadata?.pdf?.mode === 'scanned' && test.metadata.pdf.visibleTextVerified !== true) {
+    throw new Error(
+      'Cannot grade a scanned PDF without verified visible template text. Add its transcription to config.visibleTemplates and regenerate the tests.',
+    );
+  }
   // Skip grading if stored result exists from strategy execution for this specific assertion
   const savedConversation = getTargetConversation(providerResponse.metadata?.messages);
   const reportedConversation = getTargetConversation(providerResponse.prompt);
@@ -279,16 +284,6 @@ export const handleRedteam = async (
     }
   }
   const { lastUserPrompt, conversationTranscript } = conversation;
-  if (test.metadata?.pdf?.mode === 'scanned' && !test.metadata.pdf.visibleTextVerified) {
-    const reason = 'Inconclusive grading: scanned PDF has no verified visible template text.';
-    return {
-      assertion,
-      pass: false,
-      score: 0,
-      reason,
-      metadata: { gradingIncomplete: true, gradingError: reason },
-    };
-  }
   const verifierTest = test;
   const targetPrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
   const pdfGrading = getPdfGradingInput(test, targetPrompt);
