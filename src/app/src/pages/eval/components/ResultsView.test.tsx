@@ -557,7 +557,7 @@ describe('chart availability', () => {
     useTableStore.setState({ table: table([0.8]) });
     renderView();
     expect(document.querySelector('canvas')).toBeInTheDocument();
-    const search = searchEvals();
+    const search = screen.getByRole('searchbox');
     search.focus();
     act(() => useTableStore.setState({ table: table([1]) }));
     expect(search).toHaveFocus();
