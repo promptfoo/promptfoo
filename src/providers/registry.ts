@@ -377,8 +377,9 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
         apiBaseUrl: config.apiBaseUrl || `${origin}/v1`,
       });
       // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
-      const apiKeyEnvar =
-        config.apiKeyEnvar || (URL.parse(apiBaseUrl)?.origin === origin ? key : undefined);
+      const endpoint = URL.parse(apiBaseUrl);
+      const native = endpoint?.protocol === 'https:' && endpoint.origin === origin;
+      const apiKeyEnvar = config.apiKeyEnvar || (native ? key : undefined);
       if (!apiKeyEnvar && !config.apiKey && config.apiKeyRequired !== false) {
         throw new Error(
           `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,
