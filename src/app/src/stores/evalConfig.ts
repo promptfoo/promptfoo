@@ -544,7 +544,7 @@ const omitOpaqueToolCredentials = (tool: unknown, templatePaths?: Set<string>): 
 // HTTP body names like "schema" and "tools" are not safe to skip wholesale.
 // Exempt only declaration names; their contents still go through the walker.
 const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions']);
-const SCHEMA_TYPE = /^(array|boolean|integer|null|number|object|string)$/;
+const SCHEMA_TYPE = /^(array|boolean|integer|null|number|object|string)$/i;
 const isSchemaDeclaration = (value: unknown) => {
   if (!isRecord(value)) {
     return typeof value === 'boolean';
