@@ -70,20 +70,6 @@ function invokeModelError(err: unknown) {
   };
 }
 
-function getNovaTokenUsage(responseJson: any): TokenUsage {
-  const usage = responseJson?.usage;
-  if (!usage) {
-    return missingBedrockTokenUsage();
-  }
-
-  return {
-    prompt: coerceStrToNum(usage.inputTokens),
-    completion: coerceStrToNum(usage.outputTokens),
-    total: coerceStrToNum(usage.totalTokens),
-    numRequests: 1,
-  };
-}
-
 function getCohereTokenUsage(responseJson: any): TokenUsage {
   if (responseJson?.meta?.billed_units) {
     const inputTokens = coerceStrToNum(responseJson.meta.billed_units.input_tokens);
@@ -675,8 +661,11 @@ export function addConfigParam(
 }
 
 function getInvokeCacheTokens(usage: any) {
-  const details =
-    usage?.prompt_tokens_details ?? usage?.input_tokens_details ?? usage?.input_token_details;
+  const details = {
+    ...usage?.input_token_details,
+    ...usage?.input_tokens_details,
+    ...usage?.prompt_tokens_details,
+  };
   return {
     read: coerceStrToNum(
       details?.cached_tokens ??
@@ -1268,8 +1257,7 @@ export const BEDROCK_MODEL = {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => novaOutputFromMessage(responseJson),
-    tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
-      getNovaTokenUsage(responseJson),
+    tokenUsage: getInvokeTokenUsage,
   },
   /**
    * Amazon Nova 2 model handler with extended thinking (reasoning) support.
@@ -1335,8 +1323,7 @@ export const BEDROCK_MODEL = {
 
       return parts.join('\n\n');
     },
-    tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
-      getNovaTokenUsage(responseJson),
+    tokenUsage: getInvokeTokenUsage,
   },
   CLAUDE_COMPLETION: {
     params: async (
@@ -1366,34 +1353,7 @@ export const BEDROCK_MODEL = {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.completion,
-    tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
-      if (!responseJson?.usage) {
-        return missingBedrockTokenUsage();
-      }
-
-      const usage = responseJson.usage;
-
-      // Get input tokens
-      const inputTokens = usage.input_tokens || usage.prompt_tokens;
-      const inputTokensNum = coerceStrToNum(inputTokens);
-
-      // Get output tokens
-      const outputTokens = usage.output_tokens || usage.completion_tokens;
-      const outputTokensNum = coerceStrToNum(outputTokens);
-
-      // Get or calculate total tokens
-      let totalTokens = usage.totalTokens || usage.total_tokens;
-      if (totalTokens == null && inputTokensNum !== undefined && outputTokensNum !== undefined) {
-        totalTokens = inputTokensNum + outputTokensNum;
-      }
-
-      return {
-        prompt: inputTokensNum,
-        completion: outputTokensNum,
-        total: coerceStrToNum(totalTokens),
-        numRequests: 1,
-      };
-    },
+    tokenUsage: getInvokeTokenUsage,
   },
   CLAUDE_MESSAGES: {
     params: async (

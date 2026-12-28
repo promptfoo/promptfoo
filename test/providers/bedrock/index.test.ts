@@ -942,7 +942,13 @@ describe('Bedrock InvokeModel', () => {
         { service_tier: 'priority' },
         { cached_tokens: 1 },
         { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
-        { usage: { ...usage, input_tokens_details: { cached_tokens: 1 } } },
+        {
+          usage: {
+            ...usage,
+            prompt_tokens_details: {},
+            input_tokens_details: { cached_tokens: 1 },
+          },
+        },
         { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
         { usage: { ...usage, cache_write_input_tokens: 1 } },
         { usage: { completion_tokens: 3 } },
@@ -1110,6 +1116,7 @@ describe('Bedrock InvokeModel', () => {
       ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
       [cohere, { text: 'Hi', ...units }, computed],
       [gptOss, { ...chat, usage }, reported],
+      [nova, { usage: { inputTokens: 2, outputTokens: 3 } }, computed],
     ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
       const result = await invoke(model, payload);
       expect(result.tokenUsage).toEqual(expected);
