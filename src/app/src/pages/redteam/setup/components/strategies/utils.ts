@@ -1,5 +1,5 @@
 import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
-import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
+import { pluginVariantKey, REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
 
@@ -107,11 +107,7 @@ export function getEstimatedProbes(config: Config) {
   const pluginCounts = new Map<string, number>();
   for (const entry of plugins) {
     const plugin = typeof entry === 'string' ? { id: entry } : entry;
-    const severity = 'severity' in plugin ? plugin.severity : undefined;
-    // Match config deduplication: the last count wins for the same options and severity.
-    const key = `${plugin.id}:${JSON.stringify(plugin.config)}:${severity || ''}`;
-    const pluginNumTests =
-      typeof entry === 'object' && 'numTests' in entry ? entry.numTests : undefined;
+    const pluginNumTests = 'numTests' in plugin ? plugin.numTests : undefined;
     // Imported lists are preserved during export, including blank entries. Match
     // runtime's top-level count; the browser cannot resolve external file lists.
     const intent = plugin.config?.intent;
@@ -119,7 +115,7 @@ export function getEstimatedProbes(config: Config) {
     const count = plugin.id === 'intent' ? intentCount : pluginNumTests || numTests;
     const pluginLanguage = plugin.config?.language ?? language;
     const numLanguages = Array.isArray(pluginLanguage) ? pluginLanguage.length : 1;
-    pluginCounts.set(key, count * numLanguages);
+    pluginCounts.set(pluginVariantKey(plugin), count * numLanguages);
   }
   const baseProbes = Array.from(pluginCounts.values()).reduce((total, count) => total + count, 0);
 

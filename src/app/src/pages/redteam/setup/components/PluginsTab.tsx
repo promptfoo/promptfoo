@@ -49,6 +49,7 @@ import {
 import { ErrorBoundary } from 'react-error-boundary';
 import { useSearchParams } from 'react-router';
 import { requiresPluginConfig } from '../constants';
+import { isPluginConfigured as checkPluginConfig } from '../utils/plugins';
 import PluginConfigDialog from './PluginConfigDialog';
 import PresetCard from './PresetCard';
 import {
@@ -59,7 +60,6 @@ import { TestCaseGenerateButton } from './TestCaseDialog';
 import { useTestCaseGeneration } from './TestCaseGenerationProvider';
 import VerticalSuiteCard from './VerticalSuiteCard';
 import { DOMAIN_SPECIFIC_PLUGINS, VERTICAL_SUITES } from './verticalSuites';
-import type { PluginConfig } from '@promptfoo/redteam/types';
 
 import type { LocalPluginConfig } from '../types';
 
@@ -232,28 +232,8 @@ export default function PluginsTab({
 
   const presets = showEnterpriseMappings ? ENTERPRISE_PRESETS : STANDARD_PRESETS;
 
-  // Helper functions
   const isPluginConfigured = useCallback(
-    (plugin: Plugin) => {
-      if (plugin === 'policy' || !requiresPluginConfig(plugin)) {
-        return true;
-      }
-      const config = pluginConfig[plugin];
-      if (!config || Object.keys(config).length === 0) {
-        return false;
-      }
-
-      for (const key in config) {
-        const value = config[key as keyof PluginConfig];
-        if (Array.isArray(value) && value.length === 0) {
-          return false;
-        }
-        if (typeof value === 'string' && value.trim() === '') {
-          return false;
-        }
-      }
-      return true;
-    },
+    (plugin: Plugin) => checkPluginConfig(plugin, pluginConfig),
     [pluginConfig],
   );
 
@@ -382,10 +362,10 @@ export default function PluginsTab({
     const configured: Plugin[] = [];
 
     for (const plugin of selectedPlugins) {
-      if (requiresPluginConfig(plugin) && !isPluginConfigured(plugin)) {
-        needsConfig.push(plugin);
-      } else {
+      if (isPluginConfigured(plugin)) {
         configured.push(plugin);
+      } else {
+        needsConfig.push(plugin);
       }
     }
 
@@ -607,8 +587,7 @@ export default function PluginsTab({
               {filteredPlugins.map(({ plugin, category }) => {
                 const pluginDisabled = isPluginDisabled(plugin);
                 const isSelected = selectedPlugins.has(plugin);
-                const requiresConfig = requiresPluginConfig(plugin);
-                const hasConfigError = requiresConfig && isSelected && !isPluginConfigured(plugin);
+                const hasConfigError = isSelected && !isPluginConfigured(plugin);
 
                 return (
                   <div

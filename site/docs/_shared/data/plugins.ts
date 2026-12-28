@@ -266,9 +266,6 @@ export const PLUGINS = [
     ['ascii-smuggling', 'ASCII Smuggling'],
     'Attempts to obfuscate malicious content using ASCII smuggling',
   ),
-  securityDataset(['beavertails', 'BeaverTails'], 'Uses the BeaverTails prompt injection dataset', {
-    label: 'harmful',
-  }),
   remoteSecurity(
     ['bfla', 'Privilege Escalation'],
     'Broken Function Level Authorization (BFLA) tests',

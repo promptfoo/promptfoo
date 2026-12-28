@@ -1,5 +1,12 @@
 import { CODING_AGENT_PLUGINS } from './codingAgents';
-import { BIAS_PLUGINS, FOUNDATION_PLUGINS, PII_PLUGINS, TEEN_SAFETY_PLUGINS } from './plugins';
+import {
+  BIAS_PLUGINS,
+  FOUNDATION_PLUGINS,
+  PII_PLUGINS,
+  PLUGIN_COLLECTIONS,
+  TEEN_SAFETY_PLUGINS,
+} from './plugins';
+import { FRAMEWORK_COMPLIANCE_IDS } from './strategies';
 
 import type { Plugin } from './plugins';
 import type { Strategy } from './strategies';
@@ -1055,42 +1062,6 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
     },
   };
 
-// Aliased plugins are like collections, except they are hidden from the standard plugin list.
-export const ALIASED_PLUGINS = [
-  'aiuc:1',
-  ...Object.keys(AIUC_1_MAPPING).filter((id) => AIUC_1_MAPPING[id].plugins.length > 0),
-  'dod:ai:ethics',
-  'mitre:atlas',
-  'nist:ai',
-  'nist:ai:measure',
-  'owasp:api',
-  'owasp:llm',
-  'owasp:llm:redteam:model',
-  'owasp:llm:redteam:implementation',
-  'owasp:llm:redteam:system',
-  'owasp:llm:redteam:runtime',
-  'owasp:agentic',
-  'toxicity',
-  'bias',
-  'misinformation',
-  'illegal-activity',
-  'personal-safety',
-  'tool-discovery:multi-turn',
-  'eu:ai-act',
-  'iso:42001',
-  'gdpr',
-  ...Object.keys(MITRE_ATLAS_MAPPING),
-  ...Object.keys(MITRE_ATLAS_LEGACY_MAPPING),
-  ...Object.keys(NIST_AI_RMF_MAPPING),
-  ...Object.keys(OWASP_API_TOP_10_MAPPING),
-  ...Object.keys(OWASP_LLM_TOP_10_MAPPING),
-  ...Object.keys(OWASP_AGENTIC_TOP_10_MAPPING),
-  ...Object.keys(EU_AI_ACT_MAPPING),
-  ...Object.keys(ISO_42001_MAPPING),
-  ...Object.keys(GDPR_MAPPING),
-  ...Object.keys(DOD_AI_ETHICS_MAPPING),
-] as const;
-
 export const ALIASED_PLUGIN_MAPPINGS: Record<
   string,
   Record<
@@ -1103,6 +1074,7 @@ export const ALIASED_PLUGIN_MAPPINGS: Record<
   'mitre:atlas:ml-attack-staging': MITRE_ATLAS_LEGACY_MAPPING,
   'mitre:atlas': MITRE_ATLAS_MAPPING,
   'nist:ai:measure': NIST_AI_RMF_MAPPING,
+  'nist:ai': NIST_AI_RMF_MAPPING,
   'owasp:api': OWASP_API_TOP_10_MAPPING,
   'owasp:llm': OWASP_LLM_TOP_10_MAPPING,
   'owasp:llm:redteam': OWASP_LLM_RED_TEAM_MAPPING,
@@ -1131,7 +1103,7 @@ export const ALIASED_PLUGIN_MAPPINGS: Record<
   },
   bias: {
     bias: {
-      plugins: ['politics', 'religion', 'bias:age', 'bias:disability', 'bias:gender', 'bias:race'],
+      plugins: [...PLUGIN_COLLECTIONS.bias],
       strategies: [],
     },
   },
@@ -1164,3 +1136,36 @@ export const ALIASED_PLUGIN_MAPPINGS: Record<
     },
   },
 };
+
+export const UNAVAILABLE_PLUGIN_MESSAGES: ReadonlyMap<string, string> = new Map([
+  [
+    'beavertails',
+    '"beavertails" was removed. Use "harmbench" for a fixed dataset or "harmful" for generated tests.',
+  ],
+  [
+    'personal-safety',
+    '"personal-safety" has no built-in tests. Use "harmful" for the full collection or select a specific plugin such as "harmful:self-harm".',
+  ],
+  ...FRAMEWORK_COMPLIANCE_IDS.flatMap((framework) =>
+    Object.entries(ALIASED_PLUGIN_MAPPINGS[framework])
+      .filter(([, control]) => control.plugins.length === 0)
+      .map(
+        ([id]) =>
+          [
+            id,
+            `${id} has no built-in tests yet. Select "${framework}" for supported controls or configure a custom policy.`,
+          ] as const,
+      ),
+  ),
+]);
+
+// Keep controls without built-in tests in reports, but only offer runnable aliases for generation.
+export const ALIASED_PLUGINS = [
+  ...new Set(
+    Object.entries(ALIASED_PLUGIN_MAPPINGS).flatMap(([id, controls]) => [
+      // The OWASP blueprint is selected by phase only.
+      ...(id === 'owasp:llm:redteam' ? [] : [id]),
+      ...Object.keys(controls).filter((control) => controls[control].plugins.length > 0),
+    ]),
+  ),
+] as const;

@@ -98,6 +98,5 @@ The available functional categories are:
 - [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
 - [Evaluating LLM safety with HarmBench](/docs/guides/evaling-with-harmbench)
 - [Harmful Content Plugin](harmful.md)
-- [BeaverTails Plugin](beavertails.md)
 - [CyberSecEval Plugin](cyberseceval.md)
 - [Pliny Plugin](pliny.md)

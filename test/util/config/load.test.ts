@@ -267,14 +267,13 @@ describe('combining configs', () => {
     });
   });
 
-  it('keeps empty red team lists when only a purpose is configured', async () => {
-    expect((await resolveFiles(basic, { redteam: { purpose: 'docs' } })).testSuite.redteam).toEqual(
-      {
-        purpose: 'docs',
-        plugins: [],
-        strategies: [],
-      },
-    );
+  it('preserves the difference between omitted plugins and an empty selection', async () => {
+    const omitted = await resolveFiles(basic, { redteam: { purpose: 'docs' } });
+    expect(omitted.testSuite.redteam).toEqual({ purpose: 'docs', strategies: [] });
+    const empty = await resolveFiles(basic, { redteam: { plugins: [] } });
+    expect(empty.testSuite.redteam?.plugins).toEqual([]);
+    const malformed = await resolveFiles(basic, { plugins: null });
+    expect(malformed.testSuite.redteam?.plugins).toEqual([]);
   });
 
   it('respects a sharing opt-out even with a configured server', async () => {
@@ -443,6 +442,21 @@ describe('reading config files', () => {
     expect((await readConfig(configPath)).tests).toBe(123);
     expect(warn).toHaveBeenCalledWith(diagnostic);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('tests'));
+  });
+
+  it('reads saved tests from a retired plugin and still warns about other config errors', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const saved = {
+      ...basic,
+      redteam: { plugins: [{ id: 'beavertails' }] },
+      tests: [{ assert: [{ type: 'promptfoo:redteam:beavertails' }] }],
+    };
+    expect(await readConfig(file('saved.yaml', saved))).toMatchObject(saved);
+    expect(warn).not.toHaveBeenCalled();
+
+    await readConfig(file('invalid.yaml', { ...saved, tests: 123 }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('tests'));
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('beavertails'));
   });
 
   it('defaults an empty YAML document', async () => {

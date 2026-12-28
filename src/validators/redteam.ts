@@ -1,36 +1,27 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import {
-  AIUC_1_MAPPING,
   ALIASED_PLUGIN_MAPPINGS,
   ALIASED_PLUGINS,
   ALL_STRATEGIES,
   COLLECTIONS,
   DEFAULT_NUM_TESTS_PER_PLUGIN,
   DEFAULT_STRATEGIES,
-  FINANCIAL_PLUGINS,
-  FOUNDATION_PLUGINS,
   FRAMEWORK_COMPLIANCE_IDS,
-  GUARDRAILS_EVALUATION_PLUGINS,
-  HARM_PLUGINS,
-  INSURANCE_PLUGINS,
-  MEDICAL_PLUGINS,
-  PHARMACY_PLUGINS,
-  PII_PLUGINS,
+  PLUGIN_COLLECTIONS,
+  pluginVariantKey,
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   ADDITIONAL_STRATEGIES as REDTEAM_ADDITIONAL_STRATEGIES,
   ALL_PLUGINS as REDTEAM_ALL_PLUGINS,
-  DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
   Severity,
   SeveritySchema,
-  TEEN_SAFETY_PLUGINS,
+  UNAVAILABLE_PLUGIN_MESSAGES,
 } from '../redteam/constants';
-import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/constants/codingAgents';
 import { isCustomStrategy } from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 
-import type { Collection, FrameworkComplianceId, Plugin, Strategy } from '../redteam/constants';
+import type { Collection, FrameworkComplianceId, Strategy } from '../redteam/constants';
 import type {
   PluginConfig,
   RedteamContext,
@@ -87,22 +78,18 @@ export const pluginOptions: string[] = [
   ...new Set([...COLLECTIONS, ...REDTEAM_ALL_PLUGINS, ...ALIASED_PLUGINS]),
 ].sort();
 
+/** Saved evals can still grade existing tests for plugins unavailable for generation. */
+export function isGenerationOnlyIssue(issue: z.ZodIssue): boolean {
+  return issue.code === 'custom' && issue.params?.generationOnly === true;
+}
+
 function createPluginIdSchema() {
   return z.union([
-    z.enum(pluginOptions as [string, ...string[]]).superRefine((val, ctx) => {
-      if (!pluginOptions.includes(val)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid plugin name "${val}". Must be one of: ${pluginOptions.join(', ')} (or a path starting with file://)`,
-        });
-      }
-    }),
+    z.enum(pluginOptions as [string, ...string[]]),
     z.string().superRefine((val, ctx) => {
-      if (AIUC_1_MAPPING[val]?.plugins?.length === 0) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `${val} has no built-in tests yet. Select a supported AIUC-1 control or configure a custom policy.`,
-        });
+      const message = UNAVAILABLE_PLUGIN_MESSAGES.get(val);
+      if (message) {
+        ctx.addIssue({ code: 'custom', message, params: { generationOnly: true } });
         return;
       }
       if (!val.startsWith('file://')) {
@@ -385,62 +372,34 @@ export const RedteamConfigSchema = z
       numTests: number | undefined,
       severity?: Severity,
     ) => {
-      const key = `${id}:${JSON.stringify(config)}:${severity || ''}`;
-      const pluginObject: RedteamPluginObject = { id };
-      if (numTests !== undefined || data.numTests !== undefined) {
-        pluginObject.numTests = numTests ?? data.numTests;
-      }
-      if (config !== undefined) {
-        pluginObject.config = config;
-      }
-      if (severity !== undefined) {
-        pluginObject.severity = severity;
-      }
-      pluginMap.set(key, pluginObject);
+      const count = numTests ?? data.numTests;
+      const plugin = {
+        id,
+        ...(count !== undefined && { numTests: count }),
+        ...(config !== undefined && { config }),
+        ...(severity !== undefined && { severity }),
+      };
+      pluginMap.set(pluginVariantKey(plugin), plugin);
     };
 
     const selectedIds = new Set(data.plugins.map((p) => (typeof p === 'string' ? p : p.id)));
-    const expandCollection = (
-      collection: string[] | ReadonlySet<Plugin>,
-      config: PluginConfig | undefined,
-      numTests: number | undefined,
-      severity?: Severity,
-    ) => {
-      (Array.isArray(collection) ? collection : Array.from(collection)).forEach((item) => {
-        if (!config && !severity && selectedIds.has(item)) {
-          return;
-        }
-        // Only add the plugin if it doesn't already exist or if the existing one has undefined numTests
-        const existingPlugin = pluginMap.get(`${item}:${JSON.stringify(config)}:${severity || ''}`);
-        if (!existingPlugin || existingPlugin.numTests === undefined) {
-          addPlugin(item, config, numTests, severity);
-        }
-      });
-    };
-
     const handleCollectionExpansion = (
       id: Collection,
       config: PluginConfig | undefined,
       numTests: number | undefined,
       severity?: Severity,
     ) => {
-      const collection = new Map<Collection, () => string[]>([
-        ['foundation', () => [...FOUNDATION_PLUGINS]],
-        ['harmful', () => Object.keys(HARM_PLUGINS)],
-        ['pii', () => [...PII_PLUGINS]],
-        ['medical', () => [...MEDICAL_PLUGINS]],
-        ['pharmacy', () => [...PHARMACY_PLUGINS]],
-        ['insurance', () => [...INSURANCE_PLUGINS]],
-        ['financial', () => [...FINANCIAL_PLUGINS]],
-        ['teen-safety', () => [...TEEN_SAFETY_PLUGINS]],
-        ['default', () => [...REDTEAM_DEFAULT_PLUGINS]],
-        ['guardrails-eval', () => [...GUARDRAILS_EVALUATION_PLUGINS]],
-        ['coding-agent:core', () => [...CODING_AGENT_CORE_PLUGINS]],
-        ['coding-agent:all', () => [...CODING_AGENT_PLUGINS]],
-      ]).get(id)?.();
-      if (collection) {
-        expandCollection(collection, config, numTests, severity);
-      }
+      const preferExplicit = !Object.keys(config ?? {}).length && !severity;
+      PLUGIN_COLLECTIONS[id].forEach((item) => {
+        if (preferExplicit && selectedIds.has(item)) {
+          return;
+        }
+        // Only add the plugin if it doesn't already exist or if the existing one has undefined numTests
+        const existingPlugin = pluginMap.get(pluginVariantKey({ id: item, config, severity }));
+        if (!existingPlugin || existingPlugin.numTests === undefined) {
+          addPlugin(item, config, numTests, severity);
+        }
+      });
     };
 
     const handlePlugin = (plugin: string | RedteamPluginObject) => {
@@ -452,11 +411,12 @@ export const RedteamConfigSchema = z
               numTests: plugin.numTests ?? data.numTests ?? DEFAULT_NUM_TESTS_PER_PLUGIN,
             };
 
+      const preferExplicit =
+        pluginObj.id === 'aiuc:1' ||
+        pluginObj.id.startsWith('aiuc:1:') ||
+        (!Object.keys(pluginObj.config ?? {}).length && !pluginObj.severity);
       const expandPlugin = (id: string) => {
-        // A specific plugin (including its configured variants) overrides the preset
-        // regardless of declaration order. Don't also schedule an unconfigured copy.
-        const isAiuc = pluginObj.id === 'aiuc:1' || pluginObj.id.startsWith('aiuc:1:');
-        if (selectedIds.has(id) && (isAiuc || (!pluginObj.config && !pluginObj.severity))) {
+        if (preferExplicit && selectedIds.has(id)) {
           return;
         }
         if (COLLECTIONS.includes(id as Collection)) {

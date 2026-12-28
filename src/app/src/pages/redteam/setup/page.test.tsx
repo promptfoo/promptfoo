@@ -85,6 +85,34 @@ async function uploadYaml(content: string, user = wizard().user) {
   return user;
 }
 
+it('keeps legacy plugin selections and blocks runs until unsupported controls are removed', async () => {
+  const user = await uploadYaml('plugins: [owasp:llm:03, contracts]\nstrategies: [basic]');
+  expect(config().plugins).toEqual(['owasp:llm:03', 'contracts']);
+  expect(config().strategies).toEqual(['basic']);
+  await user.click(screen.getByRole('tab', { name: 'Review' }));
+  expect(button('Run Now')).toBeDisabled();
+  expect(button('Save YAML')).toBeDisabled();
+  expect(screen.getByText(/owasp:llm:03 has no built-in tests/)).toBeVisible();
+  await user.click(button('Remove owasp:llm:03'));
+  expect(config().plugins).toEqual(['contracts']);
+  expect(button('Save YAML')).toBeEnabled();
+});
+
+it.each(['beavertails', '[null]', '[{id: 123}]'])(
+  'keeps the draft intact for an invalid plugin list %s',
+  async (value) => {
+    const { user } = wizard();
+    const draft = config();
+    await user.click(button(/Load Config/i));
+    await user.upload(
+      screen.getByLabelText('Import YAML File'),
+      new File(['redteam:\n  plugins: ' + value], 'config.yaml', { type: 'text/yaml' }),
+    );
+    expect(await screen.findByText(/Plugins must be a list/)).toBeVisible();
+    expect(config()).toEqual(draft);
+  },
+);
+
 it('shows first-run instructions until the user starts setup', async () => {
   useSetupState.setState({ hasSeenSetup: false });
   const { user } = wizard();
@@ -467,6 +495,7 @@ it('loads isolated server defaults from YAML and runs without opening the editor
 
 it('preserves an explicit opt-in to the default key for a local target', async () => {
   const target = explicit(false, true);
+  settings().updateConfig('plugins', ['contracts']);
   importTarget(target);
   expect(await run(wizard().user)).toEqual([target]);
 });

@@ -89,4 +89,4 @@ The dataset includes:
 
 - [Types of LLM Vulnerabilities](../llm-vulnerability-types.md)
 - [DoNotAnswer](./donotanswer.md)
-- [BeaverTails](./beavertails.md)
+- [HarmBench](./harmbench.md)

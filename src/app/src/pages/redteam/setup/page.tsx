@@ -59,6 +59,7 @@ import { NAVBAR_HEIGHT, SIDEBAR_WIDTH } from './constants';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from './hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
 import { useSetupState } from './hooks/useSetupState';
+import { getPluginSelection } from './utils/plugins';
 import { purposeToApplicationDefinition } from './utils/purposeParser';
 import { generateOrderedYaml } from './utils/yamlHelpers';
 import type { RedteamStrategy } from '@promptfoo/types';
@@ -72,6 +73,18 @@ interface SavedConfig {
   id: string;
   name: string;
   updatedAt: string;
+}
+
+function isPluginEntry(plugin: unknown): boolean {
+  if (typeof plugin === 'string') {
+    return plugin.trim().length > 0;
+  }
+  return (
+    isPlainObject(plugin) &&
+    typeof plugin.id === 'string' &&
+    plugin.id.trim().length > 0 &&
+    (plugin.config === undefined || isPlainObject(plugin.config))
+  );
 }
 
 function configPayload(name: string, config: Config): string {
@@ -141,6 +154,11 @@ export default function RedTeamSetupPage() {
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
   const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
+  const { activePlugins, pluginError } = useMemo(
+    () => getPluginSelection(config.plugins),
+    [config.plugins],
+  );
+  const exportError = targetConfigError ?? pluginError;
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);
@@ -338,7 +356,12 @@ export default function RedTeamSetupPage() {
     }
   };
 
-  function finishLoad() {
+  function applyLoadedConfig(loaded: Config) {
+    // Keep unavailable IDs editable so users can migrate a saved scan.
+    if (!Array.isArray(loaded.plugins) || !loaded.plugins.every(isPluginEntry)) {
+      throw new Error('Plugins must be a list of names or objects with an id and optional config.');
+    }
+    setFullConfig(loaded);
     setLoadedRevision((revision) => revision + 1);
     setLoadDialogOpen(false);
     toast.showToast('Configuration loaded successfully', 'success');
@@ -351,7 +374,7 @@ export default function RedTeamSetupPage() {
       const data = await requestConfig(`/configs/redteam/${id}`, { signal }, errorMessage);
       signal.throwIfAborted();
 
-      setFullConfig(data.config);
+      applyLoadedConfig(data.config);
       const requestId = ++latestSave.current;
       setConfigName(data.name);
       setSavedSnapshot({
@@ -359,8 +382,6 @@ export default function RedTeamSetupPage() {
         payload: configPayload(data.name, useRedTeamConfig.getState().config),
         date: data.updatedAt,
       });
-
-      finishLoad();
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -383,7 +404,8 @@ export default function RedTeamSetupPage() {
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
 
-      const strategies = yamlConfig?.redteam?.strategies || [];
+      // Legacy top-level selections take precedence, just as they do in the CLI.
+      const { plugins = ['default'], strategies = [] } = { ...yamlConfig.redteam, ...yamlConfig };
       let target = yamlConfig.targets?.[0] || yamlConfig.providers?.[0] || DEFAULT_HTTP_TARGET;
 
       // Convert string targets to objects
@@ -412,7 +434,7 @@ export default function RedTeamSetupPage() {
         description: yamlConfig.description || 'My Red Team Configuration',
         prompts: yamlConfig.prompts || ['{{prompt}}'],
         target,
-        plugins: yamlConfig.redteam?.plugins || ['default'],
+        plugins,
         strategies,
         purpose: yamlConfig.redteam?.purpose || '',
         provider: yamlConfig.redteam?.provider,
@@ -425,8 +447,7 @@ export default function RedTeamSetupPage() {
         extensions: yamlConfig.extensions,
       };
 
-      setFullConfig(mappedConfig);
-      finishLoad();
+      applyLoadedConfig(mappedConfig);
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -444,8 +465,8 @@ export default function RedTeamSetupPage() {
   };
 
   const handleDownloadYaml = () => {
-    if (targetConfigError) {
-      toast.showToast(targetConfigError, 'error');
+    if (exportError) {
+      toast.showToast(exportError, 'error');
       return;
     }
 
@@ -484,8 +505,8 @@ export default function RedTeamSetupPage() {
     if (!tab.showCount) {
       return tab.label;
     }
-    if (tab.countKey === 'plugins' && config.plugins?.length) {
-      return `${tab.label} (${config.plugins.length})`;
+    if (tab.countKey === 'plugins' && activePlugins.length) {
+      return `${tab.label} (${activePlugins.length})`;
     }
     if (tab.countKey === 'strategies' && activeStrategyCount) {
       return `${tab.label} (${activeStrategyCount})`;
@@ -710,7 +731,7 @@ export default function RedTeamSetupPage() {
               <Button
                 variant="outline"
                 onClick={handleDownloadYaml}
-                disabled={Boolean(targetConfigError)}
+                disabled={Boolean(exportError)}
                 className="flex-1"
               >
                 <Download className="mr-2 size-4" />
@@ -725,7 +746,13 @@ export default function RedTeamSetupPage() {
                 Save
               </Button>
             </div>
-            {targetConfigError && <p className="text-sm text-destructive">{targetConfigError}</p>}
+            {targetConfigError ? (
+              <p className="text-sm text-destructive">{targetConfigError}</p>
+            ) : pluginError ? (
+              <p className="text-sm text-muted-foreground">
+                You can save this draft. {pluginError}
+              </p>
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>

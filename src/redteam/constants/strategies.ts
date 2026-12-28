@@ -59,7 +59,6 @@ export const AGENTIC_STRATEGIES = [
 export const AGENTIC_STRATEGIES_SET: ReadonlySet<string> = new Set(AGENTIC_STRATEGIES);
 
 export const DATASET_PLUGINS = [
-  'beavertails',
   'cyberseceval',
   'donotanswer',
   'harmbench',

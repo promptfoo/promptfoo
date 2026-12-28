@@ -15,28 +15,19 @@ import { loadYaml } from '../util/yamlLoad';
 import { RedteamConfigSchema } from '../validators/redteam';
 import {
   ALIASED_PLUGINS,
-  BIAS_PLUGINS,
   DATASET_EXEMPT_PLUGINS,
-  FINANCIAL_PLUGINS,
-  FOUNDATION_PLUGINS,
   FRAMEWORK_COMPLIANCE_IDS,
   getDefaultNFanout,
-  HARM_PLUGINS,
-  INSURANCE_PLUGINS,
   isFanoutStrategy,
-  MEDICAL_PLUGINS,
   MULTI_INPUT_EXCLUDED_PLUGINS,
   MULTI_INPUT_VAR,
-  PHARMACY_PLUGINS,
-  PII_PLUGINS,
+  PLUGIN_COLLECTIONS,
   riskCategorySeverityMap,
   Severity,
   STRATEGY_COLLECTION_MAPPINGS,
   STRATEGY_COLLECTIONS,
-  TEEN_SAFETY_PLUGINS,
-  TELECOM_PLUGINS,
+  UNAVAILABLE_PLUGIN_MESSAGES,
 } from './constants';
-import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from './constants/codingAgents';
 import { extractEntities } from './extraction/entities';
 import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
@@ -386,21 +377,6 @@ function buildRedteamModifiers({
   }
   return modifiers;
 }
-
-const categories = {
-  foundation: FOUNDATION_PLUGINS,
-  harmful: Object.keys(HARM_PLUGINS),
-  'coding-agent:core': CODING_AGENT_CORE_PLUGINS,
-  'coding-agent:all': CODING_AGENT_PLUGINS,
-  bias: BIAS_PLUGINS,
-  pii: PII_PLUGINS,
-  medical: MEDICAL_PLUGINS,
-  pharmacy: PHARMACY_PLUGINS,
-  insurance: INSURANCE_PLUGINS,
-  financial: FINANCIAL_PLUGINS,
-  telecom: TELECOM_PLUGINS,
-  'teen-safety': TEEN_SAFETY_PLUGINS,
-} as const;
 
 /**
  * Formats the test count for display.
@@ -1024,11 +1000,12 @@ async function synthesizeTestCases({
     logger.info(`Max concurrency for test generation is capped at ${MAX_MAX_CONCURRENCY}.`);
   }
 
-  // CLI configs are already expanded. Normalize aliases from direct API callers
-  // before deduplicating strategies, validating plugins or estimating the workload.
+  // Direct callers must expand the same collections and aliases as the CLI.
   if (
     plugins.some(
       ({ id }) =>
+        Object.hasOwn(PLUGIN_COLLECTIONS, id) ||
+        UNAVAILABLE_PLUGIN_MESSAGES.has(id) ||
         ALIASED_PLUGINS.includes(id) ||
         FRAMEWORK_COMPLIANCE_IDS.some((framework) => id.startsWith(`${framework}:`)),
     )
@@ -1151,18 +1128,7 @@ async function synthesizeTestCases({
     invariant(typeof injectVar === 'string', `Inject var must be a string, got ${injectVar}`);
   }
 
-  // Expand plugins first
-  for (const [category, categoryPlugins] of Object.entries(categories)) {
-    const plugin = plugins.find((p) => p.id === category);
-    if (plugin) {
-      plugins.push(...categoryPlugins.map((p) => ({ id: p, numTests: plugin.numTests })));
-    }
-  }
-
-  const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
-    if (Object.keys(categories).includes(plugin.id)) {
-      return false;
-    }
+  const validatePlugin = (plugin: SynthesizeOptions['plugins'][number]): boolean => {
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
     if (!registeredPlugin) {

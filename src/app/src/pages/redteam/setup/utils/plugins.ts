@@ -1,4 +1,93 @@
-import { type Config } from '../types';
+import {
+  categoryAliases,
+  displayNameOverrides,
+  type Plugin,
+  UNAVAILABLE_PLUGIN_MESSAGES,
+} from '@promptfoo/redteam/constants';
+import { determinePolicyTypeFromId } from '@promptfoo/redteam/plugins/policy/utils';
+import { requiresPluginConfig } from '../constants';
+
+import type { Config, LocalPluginConfig } from '../types';
+
+export function getPluginId(plugin: Config['plugins'][number]): string {
+  return typeof plugin === 'string' ? plugin : plugin.id;
+}
+
+export function getPluginSelection(plugins: Config['plugins']) {
+  const removedId = plugins.map(getPluginId).find((id) => UNAVAILABLE_PLUGIN_MESSAGES.has(id));
+  const activePlugins = removedId
+    ? plugins.filter((plugin) => !UNAVAILABLE_PLUGIN_MESSAGES.has(getPluginId(plugin)))
+    : plugins;
+  const editIndex = new Map<Plugin, number>();
+  const pluginConfig: LocalPluginConfig = Object.create(null);
+  // Edit the first incomplete instance, otherwise the last supplied config.
+  // Store the index because YAML aliases can share the exact same config.
+  plugins.forEach((entry, index) => {
+    const id = getPluginId(entry) as Plugin;
+    if (id === 'policy' || id === 'intent' || UNAVAILABLE_PLUGIN_MESSAGES.has(id)) {
+      return;
+    }
+    const options = typeof entry === 'object' ? entry.config : undefined;
+    if (
+      editIndex.has(id) &&
+      (!isPluginConfigured(id, pluginConfig) || (!options && !requiresPluginConfig(id)))
+    ) {
+      return;
+    }
+    editIndex.set(id, index);
+    pluginConfig[id] = options ?? {};
+  });
+  const selectedPlugins = new Set(editIndex.keys());
+  const customIntentsCount = countSelectedCustomIntents({ plugins });
+  // The wizard, direct Review links and YAML export must use the same checks.
+  function selectionError() {
+    if (removedId) {
+      return `Remove ${removedId} in Plugins or choose another plugin.`;
+    }
+    const missing = [...selectedPlugins]
+      .filter((id) => !isPluginConfigured(id, pluginConfig))
+      .map((id) => displayNameOverrides[id] || categoryAliases[id] || id);
+    if (missing.length) {
+      return `Use the settings button in Plugins to configure ${missing.join(', ')}.`;
+    }
+    if (selectedPlugins.size || customIntentsCount) {
+      return;
+    }
+    const hasPolicy = plugins.some((p) => {
+      const policy = typeof p === 'object' && p.id === 'policy' && p.config?.policy;
+      if (
+        isRecord(policy) &&
+        typeof policy.id === 'string' &&
+        determinePolicyTypeFromId(policy.id) === 'reusable'
+      ) {
+        return true;
+      }
+      const text = isRecord(policy) ? policy.text : policy;
+      return typeof text === 'string' && text.trim().length > 0;
+    });
+    if (!hasPolicy) {
+      return 'Add a plugin before running a scan or exporting YAML.';
+    }
+  }
+  return {
+    activePlugins,
+    pluginError: selectionError(),
+    removedId,
+    selectedPlugins,
+    pluginConfig,
+    editIndex,
+    customIntentsCount,
+  };
+}
+
+export function isPluginConfigured(id: string, configs: LocalPluginConfig): boolean {
+  if (!requiresPluginConfig(id)) {
+    return true;
+  }
+  const field = id === 'prompt-extraction' ? 'systemPrompt' : 'indirectInjectionVar';
+  const value = configs[id]?.[field];
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
 /**
  * Counts the number of custom policies defined in the config.

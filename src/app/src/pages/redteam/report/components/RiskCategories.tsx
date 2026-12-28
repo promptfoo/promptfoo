@@ -12,7 +12,7 @@ import {
   categoryAliases,
   categoryDescriptions,
   displayNameOverrides,
-  riskCategories,
+  reportRiskCategories,
   subCategoryDescriptions,
 } from '@promptfoo/redteam/constants';
 import { CheckCircle, ChevronDown, ChevronRight, XCircle } from 'lucide-react';
@@ -255,15 +255,15 @@ const RiskCategories = ({
 }: RiskCategoriesProps) => {
   const { pluginPassRateThreshold } = useReportStore();
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
-    () => new Set(Object.keys(riskCategories)),
+    () => new Set(Object.keys(reportRiskCategories)),
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedPlugin, setSelectedPlugin] = useState('');
 
-  const categories = Object.keys(riskCategories)
+  const categories = Object.keys(reportRiskCategories)
     .map((category) => {
       const categoryName = category as TopLevelCategory;
-      const subCategories = riskCategories[categoryName];
+      const subCategories = reportRiskCategories[categoryName];
 
       const totalPasses = subCategories.reduce(
         (acc, subCategory) => acc + (categoryStats[subCategory]?.pass || 0),

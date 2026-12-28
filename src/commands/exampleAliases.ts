@@ -141,6 +141,7 @@ export const EXAMPLE_ALIASES: Record<string, string> = {
   quiverai: 'provider-quiverai',
   'rag-eval': 'eval-rag',
   'rag-full': 'eval-rag-full',
+  'redteam-beavertails': 'redteam-harmbench',
   'replicate-comprehensive': 'provider-replicate/comprehensive',
   'replicate-image-generation': 'provider-replicate/image-generation',
   'replicate-lifeboat': 'provider-replicate/lifeboat',
@@ -190,6 +191,7 @@ export const EXAMPLE_REPLACEMENTS: Record<string, string> = {
   'dbrx-benchmark': 'dbrx-benchmark was removed because DBRX is no longer available.',
   'integration-hermeneutic':
     'The Hermeneutic integration was removed. Use the maintained Python assertion example for custom output checks.',
+  'redteam-beavertails': 'The BeaverTails dataset is unavailable.',
 };
 
 // Examples that were intentionally removed from current examples/

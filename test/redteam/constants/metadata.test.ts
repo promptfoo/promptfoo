@@ -10,6 +10,7 @@ import {
   displayNameOverrides,
   PLUGIN_PRESET_DESCRIPTIONS,
   pluginDescriptions,
+  reportRiskCategories,
   riskCategories,
   riskCategorySeverityMap,
   Severity,
@@ -48,8 +49,16 @@ describe('risk categories', () => {
     for (const id of ALL_PLUGINS) {
       expect(riskCategories[categoryMapReverse[id]], id).toContain(id);
     }
-    expect(new Set(categoryLabels)).toEqual(new Set(Object.values(riskCategories).flat()));
+    expect(new Set(categoryLabels)).toEqual(new Set(Object.values(reportRiskCategories).flat()));
     expect(categoryLabels).toEqual(Object.keys(categoryMapReverse));
+  });
+
+  it('keeps BeaverTails findings in saved reports and out of new scans', () => {
+    expect(riskCategories.Datasets).not.toContain('beavertails');
+    expect(reportRiskCategories.Datasets).toContain('beavertails');
+    expect(categoryMapReverse.beavertails).toBe('Datasets');
+    expect(categoryAliasesReverse.BeaverTails).toBe('beavertails');
+    expect(riskCategorySeverityMap.beavertails).toBe(Severity.Low);
   });
 
   it('resolves each category alias back to a matching id', () => {
