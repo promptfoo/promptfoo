@@ -13,6 +13,7 @@ it.each([
   'azure:responses:gpt-4o',
   'azure:image:mai-image-2-5',
   'azure:moderation',
+  'openai:agents-api',
   'openai:image:gpt-image-1',
   'openai:tts:tts-1',
   'openai:transcription:whisper-1',
