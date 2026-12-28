@@ -276,6 +276,24 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
   expect(await body(1)).toEqual([row]);
 });
 
+it('reauthorizes and uploads a reference after a transient inline read failure', async () => {
+  useCloud();
+  vi.stubEnv('PROMPTFOO_SHARE_INLINE_BLOBS', 'true');
+  const store = await prepareBlobStore();
+  const { ref } = await storeImage('image');
+  const lookup = vi.spyOn(blobs, 'getShareAuthorizedBlob');
+  vi.spyOn(store, 'getByHash').mockRejectedValueOnce(new Error('read interrupted'));
+  rows([{ testIdx: 1, promptIdx: 2, response: { output: ref.uri } }]);
+  send.mockImplementation(async () => Response.json({ id: 'remote', ref }));
+  await share();
+  expect(lookup.mock.calls).toEqual([
+    [ref.hash, 'local'],
+    [ref.hash, 'local'],
+  ]);
+  expect(requests().at(-1)).toEqual(['POST', blobUrl]);
+  expect((await body(2)).context).toMatchObject({ evalId: 'remote', testIdx: 1, promptIdx: 2 });
+});
+
 it('inlines imported audio and preserves explicit bytes and copied references', async () => {
   const store = await prepareBlobStore();
   const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', {
@@ -307,9 +325,11 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
     ],
     references,
   });
-  expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual([ref.hash, missing.ref.hash].sort());
+  expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual(
+    [ref.hash, missing.ref.hash, missing.ref.hash].sort(),
+  );
   expect(lookup.mock.calls.map(([hash]) => 'promptfoo://blob/' + hash).sort()).toEqual(
-    [ref.uri, ...references].sort(),
+    [ref.uri, ...references, missing.ref.uri].sort(),
   );
   expect(send).toHaveBeenCalledTimes(2);
 });

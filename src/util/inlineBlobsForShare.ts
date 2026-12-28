@@ -19,7 +19,9 @@ type BlobPayload = {
   mimeType: string;
 };
 
-export type BlobInlineCache = Map<string, BlobPayload | null>;
+// null denies transfer. A failed read (undefined) is cached for this inline
+// pass, but can be reauthorized and retried by the out-of-band uploader.
+export type BlobInlineCache = Map<string, BlobPayload | null | undefined>;
 
 function shouldScanString(value: string): boolean {
   if (value.startsWith(BLOB_SCHEME)) {
@@ -62,7 +64,7 @@ async function ensureBlobPayloads(
         });
       } catch (error) {
         logger.warn('[Share] Failed to inline blob reference', { error, hash });
-        cache.set(hash, null);
+        cache.set(hash, undefined);
       }
     }),
   );

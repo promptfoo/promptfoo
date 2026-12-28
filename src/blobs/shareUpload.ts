@@ -129,7 +129,7 @@ export class ShareBlobUploads {
       work,
       4,
       async ({ hash, promptIdx, testIdx }: (typeof work)[number]) => {
-        // Do not re-read missing or unauthorized bytes when inlining already failed.
+        // Never transfer a reference that failed inline authorization.
         if (inlineCache?.get(hash) === null) {
           return false;
         }
