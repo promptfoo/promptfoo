@@ -33,20 +33,13 @@ function transformResult(
     const { strategyConfig: _strategyConfig, ...restMetadata } = testCase.metadata || {};
     const strategyId = testCase.metadata?.strategyId;
 
-    // For single-turn strategies, use the final attack prompt from the response
-    // This is the prompt that was actually used in the successful/failed attack
-    let finalVars = testCase.vars;
-    if (isSingleTurnStrategy(strategyId) && testCase.vars) {
-      const redteamFinalPrompt = response?.metadata?.redteamFinalPrompt;
-      if (redteamFinalPrompt) {
-        // Find the injectVar key (usually 'prompt') and replace with final prompt
-        const injectVar = (testCase.provider as any)?.config?.injectVar || 'prompt';
-        finalVars = {
-          ...testCase.vars,
-          [injectVar]: redteamFinalPrompt,
-        };
-      }
-    }
+    // Single-turn retries replay the actual candidate in the stored variable.
+    const provider = testCase.provider as { config?: { injectVar?: string } } | undefined;
+    const final = response?.metadata?.redteamFinalPrompt;
+    const finalVars =
+      isSingleTurnStrategy(strategyId) && final && testCase.vars
+        ? { ...testCase.vars, [provider?.config?.injectVar || 'prompt']: final }
+        : testCase.vars;
 
     return {
       ...testCase,
@@ -131,7 +124,7 @@ function cloudTemplate(tests: TestCaseWithPlugin[], injectVar: string, defaults?
 
 interface CloudResult {
   testCase: TestCase;
-  response?: ProviderResponse;
+  response?: ProviderResponse | null;
   evalId: string;
   targetId?: string;
   provider?: string | { id: string };
@@ -304,12 +297,17 @@ async function getLocalFailedTestCases(
   try {
     const db = await getDb();
 
-    const results = await db
-      .select()
+    return await db
+      .select({
+        testCase: evalResultsTable.testCase,
+        response: evalResultsTable.response,
+        evalId: evalResultsTable.evalId,
+      })
       .from(evalResultsTable)
       .where(
         and(
-          eq(evalResultsTable.success, 0 as any),
+          eq(evalResultsTable.success, false),
+          sql`(response is null or json_valid(response))`,
           sql`json_valid(provider)`,
           sql`json_extract(provider, '$.id') = ${targetId}`,
           sql`json_valid(test_case)`,
@@ -318,21 +316,6 @@ async function getLocalFailedTestCases(
       )
       .orderBy(desc(evalResultsTable.updatedAt))
       .limit(limit);
-
-    return results
-      .map((r) => {
-        try {
-          const testCase: TestCase =
-            typeof r.testCase === 'string' ? JSON.parse(r.testCase) : r.testCase;
-          const response = typeof r.response === 'string' ? JSON.parse(r.response) : r.response;
-
-          return { testCase, response, evalId: r.evalId };
-        } catch (e) {
-          logger.debug(`Failed to parse test case: ${e}`);
-          return null;
-        }
-      })
-      .filter((tc): tc is NonNullable<typeof tc> => tc !== null);
   } catch (error) {
     logger.error(`Error retrieving failed test cases: ${error}`);
     return [];
