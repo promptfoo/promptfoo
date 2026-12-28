@@ -219,6 +219,7 @@ describe('Kie AI provider', () => {
       const restoreEnv = mockProcessEnv({
         KIE_API_KEY: 'kie-live-key',
         PROMPTFOO_RETRY_5XX: 'false',
+        PROMPTFOO_REQUEST_BACKOFF_MS: '1',
       });
       try {
         const provider = await loadApiProvider('kie:gpt-5.4', {
@@ -252,12 +253,11 @@ describe('Kie AI provider', () => {
         expect(serverErr.error).toContain('503');
         expect(serverErr.error).toContain('Upstream gateway unavailable');
 
-        const timeoutErr = Object.assign(new Error('The operation was aborted due to timeout'), {
-          name: 'TimeoutError',
+        http.mockImplementation(async () => {
+          throw new Error('Request timed out (ETIMEDOUT)');
         });
-        http.mockRejectedValueOnce(timeoutErr);
         const timedOut = await provider.callApi('Hello');
-        expect(timedOut.error).toMatch(/aborted|timeout/i);
+        expect(timedOut.error).toMatch(/timed out|ETIMEDOUT/i);
       } finally {
         restoreEnv();
       }
