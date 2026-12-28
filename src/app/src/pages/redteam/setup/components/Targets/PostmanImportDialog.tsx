@@ -125,7 +125,7 @@ function getPostmanBody(source: PostmanRequest['request']['body']): string {
   // A single Postman variable may be used more than once in the request.
   const variables = body.match(/\{\{[^}]+\}\}/g);
   return variables && new Set(variables).size === 1
-    ? body.replaceAll(variables[0], '{{prompt}}')
+    ? body.split(variables[0]).join('{{prompt}}')
     : body;
 }
 
