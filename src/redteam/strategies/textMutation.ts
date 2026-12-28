@@ -92,10 +92,10 @@ function selectPositions(
   characters: string[],
   rate: number,
   random: RandomSource,
-  isEligible: (character: string, index: number) => boolean,
+  isEligible: (character: string) => boolean,
 ): Set<number> {
   const candidates = characters.flatMap((character, index) =>
-    isEligible(character, index) ? [index] : [],
+    isEligible(character) ? [index] : [],
   );
   if (rate === 0 || candidates.length === 0) {
     return new Set();
@@ -113,26 +113,10 @@ function pick<T>(values: readonly T[], random: RandomSource): T {
 }
 
 function mutateZeroWidth(text: string, rate: number, random: RandomSource): string {
-  const characters = Array.from(text);
-  const insertionPositions = new Set<number>();
-
-  for (let index = 0; index < characters.length; index++) {
-    if (!/[\p{L}\p{N}]/u.test(characters[index])) {
-      continue;
-    }
-
-    let insertionIndex = index;
-    while (
-      insertionIndex + 1 < characters.length &&
-      /\p{M}/u.test(characters[insertionIndex + 1])
-    ) {
-      insertionIndex++;
-    }
-    insertionPositions.add(insertionIndex);
-  }
-
-  const selected = selectPositions(characters, rate, random, (_character, index) =>
-    insertionPositions.has(index),
+  // Keep trailing marks with their base so insertions never split an accent.
+  const characters = text.match(/.\p{M}*/gsu) ?? [];
+  const selected = selectPositions(characters, rate, random, (character) =>
+    /^[\p{L}\p{N}]/u.test(character),
   );
 
   return characters
