@@ -250,7 +250,9 @@ export function prepareTestResultsFromStats(
   getStrategyId?: (test: any) => string,
 ): Array<{ strategy: string; results: TestResults }> {
   function forPlugin<T>(byPlugin: Record<string, T>) {
-    return Object.hasOwn(byPlugin, subCategory) ? byPlugin[subCategory] : undefined;
+    return Object.prototype.hasOwnProperty.call(byPlugin, subCategory)
+      ? byPlugin[subCategory]
+      : undefined;
   }
 
   const counts: ReturnType<typeof countStrategies> =
