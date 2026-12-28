@@ -1,10 +1,10 @@
 # config-websockets/streaming/server (OpenAI WebSocket Server)
 
-Simple Node.js server using Express and native WebSockets that exposes two real-time endpoints to interact with the OpenAI Responses API.
+This Node.js server provides two WebSocket endpoints for the OpenAI Responses API. It listens on the IPv4 loopback interface and rejects browser connections. Local programs can send requests using your API key.
 
 ## Requirements
 
-- Node.js >= 22.22.0
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - An OpenAI API key
 
 ## Setup
@@ -15,14 +15,7 @@ Simple Node.js server using Express and native WebSockets that exposes two real-
 npm install
 ```
 
-2. Configure environment:
-
-- set `OPENAI_API_KEY` in your environment or use .env file
-
-```bash
-cp env.example .env
-# edit .env and set OPENAI_API_KEY
-```
+2. Set `OPENAI_API_KEY` in your shell or in a local `.env` file.
 
 3. Start the server (defaults to port 3300):
 
@@ -44,7 +37,7 @@ npm run dev
 
 Two WebSocket upgrade paths are provided:
 
-- `/ws` — non-streaming. Emits a single `response` when the OpenAI request completes.
+- `/ws` — non-streaming. Emits a single `message` when the OpenAI request completes.
 - `/ws-stream` — streaming. Emits incremental `delta` and `message` events, then `done`.
 
 Both endpoints accept the same request payload (model is configured via env):
@@ -55,7 +48,7 @@ Both endpoints accept the same request payload (model is configured via env):
 
 Model is read from `CHATBOT_MODEL` env var and defaults to `gpt-4.1-mini`.
 
-### Client examples
+### Node.js client examples
 
 Non-streaming (`/ws`):
 
@@ -68,7 +61,7 @@ ws.onopen = () => {
 
 ws.onmessage = (event) => {
   const msg = JSON.parse(event.data);
-  // msg.type: 'ready' | 'response' | 'done' | 'error'
+  // msg.type: 'message' | 'error'
   console.log(msg);
 };
 

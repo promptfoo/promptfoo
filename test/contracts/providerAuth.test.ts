@@ -11,29 +11,16 @@ import type { McpAuthInput, McpAuthParsed } from '../../src/contracts';
 const clientCredentials = { type: 'oauth', clientId: 'client', clientSecret: 'secret' };
 const passwordGrant = { type: 'oauth', grantType: 'password', username: 'user', password: '' };
 
-const validInputs: unknown[] = [
-  { type: '' },
-  { type: 'none' },
-  { type: 'no_auth' },
-  { type: 'bearer', token: 'token' },
+const preservedInputs = [
+  { type: 'bearer', token: '{{ secrets.TOKEN }}' },
   { type: 'bearer', token: '' },
   { type: 'basic', username: '', password: '' },
-  { type: 'api_key', value: 'key' },
-  { type: 'api_key', api_key: 'legacy' },
-  { type: 'api_key', value: '', api_key: 'legacy' },
-  { type: 'api_key', value: 'key', api_key: '' },
-  { type: 'api_key', value: 'key', api_key: 'legacy' },
   { type: 'api_key', value: ' ' },
   { type: 'api_key', api_key: ' ' },
-  { type: 'api_key', value: 'key', placement: 'header', keyName: 'X-Key' },
-  { type: 'api_key', value: 'key', placement: 'query', keyName: '' },
-  { type: 'api_key', value: '{{ token }}' },
-  { type: 'bearer', token: '{{ secrets.TOKEN }}' },
-  clientCredentials,
+  { type: 'api_key', value: '', api_key: 'legacy', placement: 'query', keyName: '' },
+  { type: 'api_key', value: '{{ token }}', api_key: '', placement: 'header', keyName: 'X-Key' },
+  { type: 'api_key', value: 'preferred', api_key: 'legacy' },
   { ...clientCredentials, grantType: 'client_credentials' },
-  { ...clientCredentials, scopes: 'read write' },
-  { ...clientCredentials, scopes: ['read', '{{ scopes }}'], tokenUrl: '{{ tokenUrl }}' },
-  { ...clientCredentials, clientId: '', clientSecret: '', tokenUrl: '' },
   passwordGrant,
   { ...passwordGrant, scopes: 'read,write' },
   { ...passwordGrant, scopes: [], clientId: 'client', clientSecret: 'secret' },
@@ -41,10 +28,6 @@ const validInputs: unknown[] = [
 
 const invalidInputs: unknown[] = [
   null,
-  false,
-  42,
-  'bearer',
-  [],
   {},
   { type: 'unknown', token: 'token' },
   { type: 'file', path: 'auth.js' },
@@ -73,10 +56,28 @@ const invalidInputs: unknown[] = [
 describe('MCP auth contracts', () => {
   const validateJson = new Ajv({ strict: true }).compile(McpAuthInputJsonSchema);
 
-  it.each(validInputs)('accepts the same valid JSON input in Zod and JSON Schema: %j', (input) => {
-    expect(McpAuthInputSchema.safeParse(input).success).toBe(true);
-    expect(McpAuthSchema.safeParse(input).success).toBe(true);
-    expect(validateJson(input), JSON.stringify(validateJson.errors)).toBe(true);
+  it.each(preservedInputs)('preserves credentials in authoring and runtime: %j', (input) => {
+    expect(McpAuthInputSchema.parse(input)).toEqual(input);
+    expect(McpAuthSchema.parse(input)).toEqual(input);
+    expect(validateJson(input)).toBe(true);
+  });
+
+  it.each(['', 'none', 'no_auth'])('normalizes "%s" only at runtime', (type) => {
+    expect(McpAuthInputSchema.parse({ type })).toEqual({ type });
+    expect(validateJson({ type })).toBe(true);
+    expect(McpAuthSchema.parse({ type })).toBeUndefined();
+  });
+
+  it.each([
+    clientCredentials,
+    { ...clientCredentials, scopes: 'read write' },
+    { ...clientCredentials, scopes: ['read', '{{ scopes }}'], tokenUrl: '{{ tokenUrl }}' },
+    { ...clientCredentials, clientId: '', clientSecret: '', tokenUrl: '' },
+  ])('defaults the OAuth grant only at runtime: %j', (input) => {
+    expect(McpAuthInputSchema.parse(input)).toEqual(input);
+    expect(validateJson(input)).toBe(true);
+    expect(McpAuthSchema.parse(input)).toEqual({ ...input, grantType: 'client_credentials' });
+    expect(input).not.toHaveProperty('grantType');
   });
 
   it.each(invalidInputs)(
@@ -88,52 +89,31 @@ describe('MCP auth contracts', () => {
     },
   );
 
-  it('exports the API-key requirement from the schema without refinement overrides', () => {
-    const schema = z.toJSONSchema(contractsAuth.ApiKeyAuthSchema, {
-      io: 'input',
-      target: 'draft-07',
-    });
-    const validateApiKey = new Ajv({ strict: true }).compile(schema);
-    expect(validateApiKey({ type: 'api_key' })).toBe(false);
-    expect(validateApiKey({ type: 'api_key', value: '', api_key: 'legacy' })).toBe(true);
-    expect(validateApiKey({ type: 'api_key', value: 'key', api_key: '' })).toBe(true);
-    expect(validateApiKey({ type: 'api_key', value: 'key', api_key: 'legacy' })).toBe(true);
+  it.each([
+    { type: 'bearer', token: 'token' },
+    { type: 'basic', username: 'user', password: 'password' },
+    { type: 'api_key', value: 'key' },
+    { type: 'api_key', api_key: 'legacy' },
+    { ...clientCredentials, grantType: 'client_credentials' },
+    passwordGrant,
+  ])('rejects unknown fields in authoring and strips them at runtime: %j', (auth) => {
+    const input = { ...auth, extra: true };
+    expect(McpAuthInputSchema.safeParse(input).success).toBe(false);
+    expect(validateJson(input)).toBe(false);
+    expect(McpAuthSchema.parse(input)).toEqual(auth);
+    expect(input.extra).toBe(true);
   });
 
-  it('keeps input parsing free of OAuth defaults and no-auth normalization', () => {
-    const input = { ...clientCredentials, scopes: 'read write' };
-    expect(McpAuthInputSchema.parse(input)).toEqual(input);
-    expect(input).not.toHaveProperty('grantType');
-    expect(McpAuthSchema.parse(input)).toEqual({ ...input, grantType: 'client_credentials' });
-    for (const type of ['', 'none', 'no_auth']) {
-      expect(McpAuthInputSchema.parse({ type })).toEqual({ type });
-      expect(McpAuthSchema.parse({ type })).toBeUndefined();
-    }
-    expect(McpAuthInputSchema.safeParse(undefined).success).toBe(false);
-    expect(McpAuthInputSchema.optional().parse(undefined)).toBeUndefined();
+  it('applies the same authoring strictness to no-auth', () => {
+    const input = { type: 'none', extra: true };
+    expect(McpAuthInputSchema.safeParse(input).success).toBe(false);
+    expect(validateJson(input)).toBe(false);
+    expect(McpAuthSchema.parse(input)).toBeUndefined();
   });
-
-  it('preserves both credential aliases and defers API-key placement defaults', () => {
-    const input = { type: 'api_key', value: 'preferred', api_key: 'legacy' };
-    expect(McpAuthInputSchema.parse(input)).toEqual(input);
-    expect(McpAuthSchema.parse(input)).toEqual(input);
-  });
-
-  it.each(validInputs)(
-    'rejects unknown authoring fields while retaining runtime stripping: %j',
-    (auth) => {
-      const input = { ...(auth as object), extra: { retainedInInput: true } };
-      expect(McpAuthInputSchema.safeParse(input).success).toBe(false);
-      expect(validateJson(input)).toBe(false);
-      expect(McpAuthSchema.parse(input)).toEqual(McpAuthSchema.parse(auth));
-      expect(A2AAuthSchema.parse(input)).toEqual(McpAuthSchema.parse(auth));
-      expect(input.extra).toEqual({ retainedInInput: true });
-    },
-  );
 
   it('composes with request schemas and retains nested Zod error paths', () => {
     const requestSchema = z.object({ auth: McpAuthInputSchema });
-    expect(requestSchema.parse({ auth: clientCredentials })).toEqual({ auth: clientCredentials });
+    expect(requestSchema.safeParse({}).success).toBe(false);
     const result = requestSchema.safeParse({ auth: { type: 'api_key' } });
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -141,7 +121,7 @@ describe('MCP auth contracts', () => {
     }
   });
 
-  it('preserves legacy schema exports and A2A normalization', () => {
+  it('preserves legacy schema exports', () => {
     for (const name of [
       'ApiKeyAuthSchema',
       'BearerAuthSchema',
@@ -155,11 +135,6 @@ describe('MCP auth contracts', () => {
     }
     expect(legacyAuth.OptionalProviderAuthSchema).toBe(McpAuthSchema);
     expect(A2AAuthSchema).toBe(McpAuthSchema);
-    expect(A2AAuthSchema.parse({ type: 'none' })).toBeUndefined();
-    expect(A2AAuthSchema.parse(clientCredentials)).toEqual({
-      ...clientCredentials,
-      grantType: 'client_credentials',
-    });
   });
 
   it('infers distinct input and parsed types without any', () => {

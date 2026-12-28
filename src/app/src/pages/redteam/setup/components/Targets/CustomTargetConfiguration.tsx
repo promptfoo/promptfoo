@@ -402,7 +402,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         title: 'Custom Target Configuration',
         icon: <FileCode2 className="size-5 text-primary" />,
         targetIdLabel: 'Target ID',
-        targetIdPlaceholder: 'e.g., openai:chat:gpt-4o or ./my-provider.py',
+        targetIdPlaceholder: 'e.g., openai:gpt-4o or ./my-provider.py',
         helpText: (
           <>
             The configuration string for your custom target. See{' '}
@@ -421,7 +421,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         examples: {
           title: 'Provider String Examples',
           items: [
-            { code: 'openai:chat:gpt-4o', description: 'OpenAI model' },
+            { code: 'openai:gpt-4o', description: 'OpenAI model' },
             { code: './provider.py', description: 'Local Python script' },
             { code: './provider.js:myFunction', description: 'JavaScript with custom function' },
           ],

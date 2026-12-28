@@ -4,6 +4,8 @@ targets:
   - id: http
     config:
       url: https://localhost:2347/chat
+      tls:
+        caPath: ./certificate.crt
       method: POST
       headers:
         Content-Type: application/json

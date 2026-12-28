@@ -1,11 +1,7 @@
 import deepEqual from 'fast-deep-equal';
-import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
-import {
-  AMBIGUOUS_PROVIDER_ID_MESSAGE,
-  providerToIdentifier,
-  sanitizeProviderIdForLog,
-} from './provider';
+import { providerToIdentifier } from './provider';
+import { projectProviderId } from './sanitizer';
 
 import type { Vars } from '../types/index';
 
@@ -113,55 +109,12 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
   });
 }
 
-export function resultIsForTestCase(
-  result: EvaluateResult,
-  testCase: TestCase,
-  currentProviderIds?: readonly string[],
-): boolean {
-  // Filter out runtime variables like _conversation and sessionId when matching.
-  // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
-  const resultVars = filterRuntimeVars(result.vars);
-  const testVars = filterRuntimeVars(testCase.vars);
-  const doVarsMatch = varsMatch(testVars, resultVars);
-
-  const testProviderId = testCase.provider ? providerToIdentifier(testCase.provider) : undefined;
-  const resultProviderId = providerToIdentifier(result.provider);
-
-  // Provider matching rules:
-  // 1. If test doesn't specify a provider, any result matches
-  // 2. If test has provider but result doesn't, still match (result provider info may be missing,
-  //    e.g., agentic providers store target provider, or cloud results may not include provider)
-  // 3. If both have providers, they must match
-  let providersMatch = !testProviderId || !resultProviderId || testProviderId === resultProviderId;
-  if (doVarsMatch && !providersMatch && testProviderId && resultProviderId) {
-    const storedId = sanitizeProviderIdForLog(testProviderId);
-    if (storedId === resultProviderId) {
-      const candidates = new Set(
-        (currentProviderIds ?? [testProviderId]).filter(
-          (id) => sanitizeProviderIdForLog(id) === storedId,
-        ),
-      );
-      if (candidates.size > 1) {
-        throw new Error(AMBIGUOUS_PROVIDER_ID_MESSAGE);
-      }
-      providersMatch = true;
-    }
+export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+  if (!varsMatch(filterRuntimeVars(testCase.vars), filterRuntimeVars(result.vars))) {
+    return false;
   }
-
-  const isMatch = doVarsMatch && providersMatch;
-
-  // Log matching details at debug level for troubleshooting filter issues
-  if (!isMatch) {
-    const varKeys = testVars ? Object.keys(testVars).join(', ') : 'none';
-    logger.debug(
-      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}`,
-      {
-        testProvider: testProviderId || 'none',
-        resultProvider: resultProviderId || 'none',
-        testVarKeys: varKeys,
-      },
-    );
-  }
-
-  return isMatch;
+  const live = providerToIdentifier(testCase.provider);
+  const saved = providerToIdentifier(result.provider);
+  // Legacy or cloud results may omit the provider; current rows can redact it.
+  return !live || !saved || live === saved || projectProviderId(live) === saved;
 }

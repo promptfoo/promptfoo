@@ -1,12 +1,19 @@
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
-import { providerToIdentifier } from '../provider';
+import { AMBIGUOUS_PROVIDER_ID_MESSAGE, providerToIdentifier } from '../provider';
+import { projectProviderId } from '../sanitizer';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
+
+export class InvalidResultsFileError extends Error {}
 
 /**
  * Predicate function for filtering test results
@@ -33,6 +40,57 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
+// Choose a saved session only after checking every override that could have produced the row.
+function matchSavedTests(suite: TestSuite, results: EvaluateResult[]) {
+  const candidates = (suite.tests ?? []).map((test) => ({
+    test,
+    merged: mergeDefaultVars(test, suite.defaultTest),
+    provider: providerToIdentifier(test.provider),
+    priority: 0,
+    runtime: undefined as ReturnType<typeof extractRuntimeVars>,
+  }));
+  const providers = suite.providers.map(providerToIdentifier).filter((id) => id !== undefined);
+  const matchedResultKeys = new Set<string>();
+  for (const result of results) {
+    const saved = providerToIdentifier(result.provider);
+    const matchedProviders = new Set<string>();
+    const runtime = extractRuntimeVars(result.vars);
+    for (const candidate of candidates) {
+      const merged = resultIsForTestCase(result, candidate.merged);
+      if (
+        !merged &&
+        (candidate.test === candidate.merged || !resultIsForTestCase(result, candidate.test))
+      ) {
+        continue;
+      }
+      matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
+      if (candidate.provider) {
+        matchedProviders.add(candidate.provider);
+      }
+      // Prefer merged defaults over legacy rows, then prefer a saved session.
+      const priority = (merged ? 3 : 1) + (runtime ? 1 : 0);
+      if (priority > candidate.priority) {
+        candidate.priority = priority;
+        candidate.runtime = runtime;
+      }
+    }
+    if (saved && matchedProviders.size) {
+      for (const id of providers) {
+        if (id === saved || projectProviderId(id) === saved) {
+          matchedProviders.add(id);
+        }
+      }
+      if (matchedProviders.size > 1) {
+        throw new Error(AMBIGUOUS_PROVIDER_ID_MESSAGE);
+      }
+    }
+  }
+  const matchedTests = candidates
+    .filter(({ priority }) => priority > 0)
+    .map(({ test, runtime }) => (runtime ? { ...test, vars: { ...test.vars, ...runtime } } : test));
+  return { matchedTests, matchedResultKeys };
+}
+
 /**
  * Filters tests based on previous evaluation results
  * @param testSuite - Test suite to filter
@@ -55,12 +113,25 @@ export async function filterTestsByResults(
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
   let results: { results: EvaluateResult[] };
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      results = readOutput(pathOrId).results;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
     } else {
-      const eval_ = await Eval.findById(pathOrId);
       if (!eval_) {
         logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
         return [];
@@ -74,6 +145,11 @@ export async function filterTestsByResults(
       }
     }
   } catch (error) {
+    if (json) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }
@@ -95,109 +171,9 @@ export async function filterTestsByResults(
     `[filterTestsByResults] ${uniqueVarsInResults.size} unique test cases (by vars) in filtered results`,
   );
 
-  // Match tests against filtered results and restore runtime vars.
-  // We try two matching strategies:
-  // 1. First, try with defaultTest.vars merged (for new results where defaults are merged)
-  // 2. Fallback: try without merging defaults (for old results that don't have defaults merged)
-  // This ensures backward compatibility with results stored before the merge was consistent.
-  //
-  // When a match is found, we restore runtime variables (like _conversation, sessionId)
-  // from the result into the test so they're available during re-evaluation.
-  const matchedTests: Tests = [];
-  const suiteProviderIds = testSuite.providers
-    .map(providerToIdentifier)
-    .filter((id): id is string => id !== undefined);
-  const matchesResult = (result: EvaluateResult, test: TestCase) => {
-    const testProviderId = providerToIdentifier(test.provider);
-    return resultIsForTestCase(
-      result,
-      test,
-      testProviderId ? [...suiteProviderIds, testProviderId] : suiteProviderIds,
-    );
-  };
-
-  for (const test of testSuite.tests) {
-    const testWithDefaults = mergeDefaultVars(test, testSuite.defaultTest);
-
-    // Try matching with merged defaults first (new results)
-    // Prefer results that have runtime vars to ensure we restore them when available.
-    // This prevents issues when a test matches multiple results and only some have runtime vars.
-    let matchedResult = filteredResults.find(
-      (result) =>
-        matchesResult(result, testWithDefaults) && extractRuntimeVars(result.vars) !== undefined,
-    );
-
-    // Fallback: any matching result (even without runtime vars)
-    if (!matchedResult) {
-      matchedResult = filteredResults.find((result) => matchesResult(result, testWithDefaults));
-    }
-
-    // Fallback: try matching without defaults (old results that don't have defaults merged)
-    if (!matchedResult) {
-      const hasDefaultVars =
-        testSuite.defaultTest &&
-        typeof testSuite.defaultTest !== 'string' &&
-        testSuite.defaultTest.vars &&
-        Object.keys(testSuite.defaultTest.vars).length > 0;
-
-      if (hasDefaultVars) {
-        // Again, prefer results with runtime vars first
-        matchedResult = filteredResults.find(
-          (result) => matchesResult(result, test) && extractRuntimeVars(result.vars) !== undefined,
-        );
-        if (!matchedResult) {
-          matchedResult = filteredResults.find((result) => matchesResult(result, test));
-        }
-      }
-    }
-
-    if (matchedResult) {
-      // Restore runtime variables from the matched result into the test.
-      // This ensures variables like _conversation and sessionId are available
-      // during re-evaluation, preventing template render errors.
-      const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars) {
-        const testWithRuntimeVars: TestCase = {
-          ...test,
-          vars: {
-            ...test.vars,
-            ...runtimeVars,
-          },
-        };
-        logger.debug('[filterTestsByResults] Restored runtime vars for test', {
-          varKeys: Object.keys(runtimeVars),
-        });
-        matchedTests.push(testWithRuntimeVars);
-      } else {
-        logger.debug('[filterTestsByResults] Matched test has no runtime vars to restore');
-        matchedTests.push(test);
-      }
-    }
-  }
-
-  logger.debug(
-    `[filterTestsByResults] Matched ${matchedTests.length} tests out of ${testSuite.tests.length} in test suite`,
-  );
-
-  // Extract tests from results that didn't match any config test.
-  // This captures runtime-generated tests (e.g., from remote plugins like cipher-code, wordplay)
-  // that exist in results but not in the config file.
+  const { matchedTests, matchedResultKeys } = matchSavedTests(testSuite, filteredResults);
   const extractedTests: TestCase[] = [];
   const extractedTestKeys = new Set<string>();
-  const matchedResultKeys = new Set<string>();
-
-  // Track which results matched config tests
-  const matchedTestsWithDefaults = matchedTests.map((test) =>
-    mergeDefaultVars(test, testSuite.defaultTest),
-  );
-  for (const result of filteredResults) {
-    for (const testWithDefaults of matchedTestsWithDefaults) {
-      if (matchesResult(result, testWithDefaults)) {
-        matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
-        break;
-      }
-    }
-  }
 
   // Extract tests from unmatched results
   for (const result of filteredResults) {

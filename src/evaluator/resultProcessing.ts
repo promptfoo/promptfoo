@@ -5,11 +5,16 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider } from '../types/providers';
-import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from '../util/gradingProvider';
+import {
+  GRADING_PROVIDER_TYPE_KEYS,
+  isProviderTypeMap,
+  providerDeclarations,
+} from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
+  projectProviderId,
   REDACTED,
   sanitizeObject,
   snapshotJsonData,
@@ -125,10 +130,6 @@ export function projectProviderResponse(
   }
 
   return projectedResponse;
-}
-
-export function projectProviderId(id: string): string {
-  return sanitizeObject(id, { sanitizeUrls: true, redactStringValues: false });
 }
 
 export function projectPrompt<T extends Prompt>(prompt: T, stripPromptText: boolean): T {
@@ -255,7 +256,7 @@ export function projectTestCase(
 }
 
 /** Map only grading assertion providers and component results. */
-export function mapGradingResultProviderRefs<T>(
+function mapGradingResultProviderRefs<T>(
   gradingResult: T,
   mapProvider: (provider: unknown) => unknown,
 ): T {
@@ -300,10 +301,7 @@ export function sanitizeProvider(
   try {
     const { id, label, config } = provider;
     return {
-      id: sanitizeObject(typeof id === 'function' ? id.call(provider) : id, {
-        sanitizeUrls: true,
-        redactStringValues: false,
-      }),
+      id: projectProviderId(typeof id === 'function' ? id.call(provider) : id),
       label,
       ...(config !== undefined && { config: sanitizeProviderConfig(config) }),
     };
@@ -317,7 +315,7 @@ export function sanitizeProvider(
 // Preserve string ids and provider maps before serialization can invoke toJSON.
 function sanitizeProviderReference(provider: unknown, active = new WeakSet<object>()): unknown {
   if (typeof provider === 'string') {
-    return sanitizeProvider(provider).id;
+    return projectProviderId(provider);
   }
   if (!provider || typeof provider !== 'object') {
     return provider;
@@ -415,21 +413,59 @@ function getDataProperties(value: object): Record<string, unknown> {
   );
 }
 
-/** Snapshot live provider references for replay without retaining runtime client state. */
-export function toSerializableProviderRef(provider: unknown): unknown {
-  if (isApiProvider(provider)) {
-    const reference = sanitizeProvider(provider);
-    if (reference.config === REDACTED) {
-      // Preserve the empty objects historically exported for these Maps without reading their entries.
-      for (const key of ['threadPromiseConnectionInstances', 'threadRunQueues', 'sessionQueues']) {
-        const field = Object.getOwnPropertyDescriptor(provider, key);
-        if (field?.enumerable && field.value instanceof Map) {
-          Object.assign(reference, { [key]: {} });
-        }
+// Transport URLs and commands can contain credentials absent from the result ID.
+function isReplayableId(id: string): boolean {
+  return (
+    (!id.includes('://') && !id.startsWith('exec:')) || /^promptfoo:\/\/provider\/[\w-]+$/.test(id)
+  );
+}
+
+type ReplayRole = 'target' | 'grader';
+
+function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, role: ReplayRole) {
+  const declaration = providerDeclarations.get(provider);
+  if (!declaration || typeof saved.id !== 'string') {
+    return saved;
+  }
+  const [adapterPath, ...ids] = declaration.ids;
+  const path = isReplayableId(adapterPath) ? adapterPath : saved.id;
+  const { defaultApiKeyEnvar, defaultHeaders, scopedApiKey } = declaration;
+  if (
+    defaultApiKeyEnvar &&
+    provider.config?.apiKeyEnvar === defaultApiKeyEnvar &&
+    saved.config?.apiKeyEnvar === REDACTED
+  ) {
+    delete saved.config.apiKeyEnvar;
+  }
+  // A scoped credential must be supplied again. Omitting its source would
+  // silently select a process-wide key on the next load.
+  if (scopedApiKey) {
+    saved.env = { [scopedApiKey]: REDACTED };
+  }
+  const headers = asRecord(saved.config?.headers);
+  if (headers) {
+    for (const [name, value] of defaultHeaders) {
+      if (headers[name] === REDACTED && provider.config?.headers?.[name] === value) {
+        delete headers[name];
       }
     }
-    return {
-      ...reference,
+  }
+  if (role === 'grader') {
+    return { ...saved, id: path };
+  }
+  const aliases = ids.filter((id) => id !== path && id !== saved.id && isReplayableId(id));
+  if (aliases.length) {
+    saved.config = { ...saved.config, __promptfooProviderAliases: aliases };
+  }
+  // The map form loads the original adapter and retains the ID shown in the results.
+  return path === saved.id ? saved : { [path]: saved };
+}
+
+/** Snapshot live provider references without retaining runtime client state. */
+export function toSerializableProviderRef(provider: unknown, replayRole?: ReplayRole): unknown {
+  if (isApiProvider(provider)) {
+    const saved = {
+      ...sanitizeProvider(provider),
       ...sanitizeObject(
         {
           transform: typeof provider.transform === 'string' ? provider.transform : undefined,
@@ -440,16 +476,17 @@ export function toSerializableProviderRef(provider: unknown): unknown {
       ),
       ...(provider.prompts && { prompts: [...provider.prompts] }),
     };
+    return replayRole ? serializeDeclaration(provider, saved, replayRole) : saved;
   }
   if (Array.isArray(provider)) {
-    return provider.map(toSerializableProviderRef);
+    return provider.map((value) => toSerializableProviderRef(value, replayRole));
   }
   if (isProviderTypeMap(provider)) {
     let serialized: Record<string, unknown> | undefined;
     for (const type of GRADING_PROVIDER_TYPE_KEYS) {
       if (isApiProvider(provider[type])) {
         serialized ??= { ...provider };
-        serialized[type] = toSerializableProviderRef(provider[type]);
+        serialized[type] = toSerializableProviderRef(provider[type], replayRole);
       }
     }
     return serialized ?? provider;
@@ -526,20 +563,34 @@ function sanitizeAssertionForDb(assertion: Assertion | AssertionSet): Assertion 
     }
     return sanitizeForDbWithSecrets(captured);
   }
-  const { provider, ...withoutProvider } = captured;
+  const { provider, value, rubricPrompt, ...fields } = captured;
   return {
-    ...sanitizeForDbWithSecrets(withoutProvider),
-    value: sanitizeForDb(captured.value),
-    ...(captured.rubricPrompt !== undefined && {
-      rubricPrompt: sanitizeForDbWithSecrets(captured.rubricPrompt, false),
+    ...sanitizeForDbWithSecrets(fields),
+    value: snapshotLiteral(value),
+    ...(rubricPrompt !== undefined && {
+      rubricPrompt: sanitizeForDbWithSecrets(rubricPrompt, false),
     }),
     ...(provider && { provider: sanitizeProviderReference(provider) }),
   };
 }
 
+// Only the top-level eval variable sessionId identifies a replayable conversation.
+// The same name inside a provider, header or nested field remains a secret.
+function sanitizeVars<T>(vars: T): T {
+  const sanitized = sanitizeForDbWithSecrets(vars, false);
+  const record = asRecord(sanitized);
+  if (record?.sessionId === REDACTED) {
+    const field = Object.getOwnPropertyDescriptor(vars, 'sessionId');
+    if (field && 'value' in field) {
+      record.sessionId = sanitizeForDbWithSecrets(field.value, false);
+    }
+  }
+  return sanitized;
+}
+
 // Prompt text and test inputs can contain legitimate hashes, base64, or JSON.
 // Preserve those data fields while keeping value-based redaction on configuration.
-export function sanitizeTestCaseForDb(testCase: AtomicTestCase): AtomicTestCase {
+function sanitizeTestCaseForDb(testCase: AtomicTestCase): AtomicTestCase {
   if (!testCase) {
     return testCase;
   }
@@ -559,7 +610,7 @@ export function sanitizeTestCaseForDb(testCase: AtomicTestCase): AtomicTestCase 
       sanitized.options.provider = sanitizeProviderReference(optionProvider);
     }
     if (vars) {
-      sanitized.vars = sanitizeForDbWithSecrets(vars, false);
+      sanitized.vars = sanitizeVars(vars);
     }
     if (provider !== undefined) {
       sanitized.provider = sanitizeProviderReference(provider) as AtomicTestCase['provider'];
@@ -567,13 +618,7 @@ export function sanitizeTestCaseForDb(testCase: AtomicTestCase): AtomicTestCase 
     if (providerOutput !== undefined) {
       sanitized.providerOutput = sanitizeForDbWithSecrets(providerOutput, false);
     }
-    if (optionFields.rubricPrompt !== undefined) {
-      sanitized.options = {
-        ...sanitized.options,
-        rubricPrompt: sanitizeForDbWithSecrets(optionFields.rubricPrompt, false),
-      };
-    }
-    for (const key of ['prefix', 'suffix'] as const) {
+    for (const key of ['rubricPrompt', 'prefix', 'suffix'] as const) {
       if (optionFields[key] !== undefined) {
         sanitized.options = {
           ...sanitized.options,
@@ -602,7 +647,7 @@ function sanitizePromptConfig(config: Prompt['config']): Prompt['config'] {
   };
 }
 
-export function sanitizePromptForDb(prompt: Prompt): Prompt {
+function sanitizePromptForDb(prompt: Prompt): Prompt {
   if (!prompt) {
     return prompt;
   }
@@ -697,87 +742,46 @@ function redactSensitiveHeaders(
   return next;
 }
 
-// Redact transport headers on a single metadata object. Providers populate
-// `metadata.http.headers` / `requestHeaders`, while some legacy integrations still use a
-// top-level `metadata.headers`. The legacy slot is only redacted when its transport source
-// is known (`redactLegacyHeaders` for a response's own metadata, or `legacyHeadersSource` for
-// result-level metadata that echoes the response) because top-level result metadata also holds
-// arbitrary user-authored test metadata. Does NOT recurse into other keys (e.g. `output`,
-// `audio`, arbitrary model output) — walking arbitrary subtrees risks rewriting user-controlled
-// content that legitimately uses an `http` key (see
-// https://github.com/promptfoo/promptfoo/pull/8876#issuecomment-4315002350).
+// Only project known transport slots. User metadata and transcripts may also have
+// fields named "headers", so legacy result headers must match the response source.
 function redactHttpHeadersOnMetadata<T>(
   metadata: T,
   options?: { legacyHeadersSource?: unknown; redactLegacyHeaders?: boolean },
 ): T {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+  const record = asRecord(metadata);
+  const headers = asRecord(record?.headers);
+  const source = options?.redactLegacyHeaders
+    ? headers
+    : asRecord(asRecord(options?.legacyHeadersSource)?.headers);
+  const legacy =
+    headers && source && redactSensitiveHeaders(headers, source, isSensitiveRequestHeader);
+  const http = asRecord(record?.http);
+  const received = asRecord(http?.headers);
+  const sent = asRecord(http?.requestHeaders);
+  const response = received && redactSensitiveHeaders(received);
+  const request = sent && redactSensitiveHeaders(sent, sent, isSensitiveRequestHeader);
+  if (!legacy && !response && !request) {
     return metadata;
   }
-
-  const m = metadata as Record<string, unknown>;
-  let nextMetadata: Record<string, unknown> | undefined;
-
-  const legacyHeaders = m.headers;
-  const legacyHeadersSource = options?.redactLegacyHeaders
-    ? legacyHeaders
-    : (options?.legacyHeadersSource as Record<string, unknown> | undefined)?.headers;
-  if (
-    legacyHeaders &&
-    typeof legacyHeaders === 'object' &&
-    !Array.isArray(legacyHeaders) &&
-    legacyHeadersSource &&
-    typeof legacyHeadersSource === 'object' &&
-    !Array.isArray(legacyHeadersSource)
-  ) {
-    // The legacy slot mirrors transport request/response headers, so use the request-header
-    // matcher (a strict superset) — otherwise api-key / x-auth-token / bearer would be redacted
-    // in metadata.http.requestHeaders but leak in cleartext here.
-    const redacted = redactSensitiveHeaders(
-      legacyHeaders as Record<string, unknown>,
-      legacyHeadersSource as Record<string, unknown>,
-      isSensitiveRequestHeader,
-    );
-    if (redacted) {
-      nextMetadata = { ...m, headers: redacted };
-    }
-  }
-
-  const http = m.http;
-  if (!http || typeof http !== 'object' || Array.isArray(http)) {
-    return (nextMetadata ?? metadata) as T;
-  }
-
-  const httpRecord = http as Record<string, unknown>;
-  let nextHttp: Record<string, unknown> | undefined;
-
-  for (const slot of ['headers', 'requestHeaders'] as const) {
-    const slotValue = httpRecord[slot];
-    if (slotValue && typeof slotValue === 'object' && !Array.isArray(slotValue)) {
-      const redacted =
-        slot === 'requestHeaders'
-          ? redactSensitiveHeaders(
-              slotValue as Record<string, unknown>,
-              slotValue as Record<string, unknown>,
-              isSensitiveRequestHeader,
-            )
-          : redactSensitiveHeaders(slotValue as Record<string, unknown>);
-      if (redacted) {
-        nextHttp ??= { ...httpRecord };
-        nextHttp[slot] = redacted;
-      }
-    }
-  }
-
-  if (!nextHttp) {
-    return (nextMetadata ?? metadata) as T;
-  }
-  nextMetadata ??= { ...m };
-  nextMetadata.http = nextHttp;
-  return nextMetadata as T;
+  return {
+    ...metadata,
+    ...(legacy && { headers: legacy }),
+    ...((response || request) && {
+      http: {
+        ...http,
+        ...(response && { headers: response }),
+        ...(request && { requestHeaders: request }),
+      },
+    }),
+  };
 }
 
 // Redact transport headers and assertion configs on each grading component.
-function sanitizeGradingResultForDb<T>(gradingResult: T, seen = new WeakSet<object>()): T {
+function sanitizeGradingResultForDb<T>(
+  gradingResult: T,
+  redactHeaders: boolean,
+  seen = new WeakSet<object>(),
+): T {
   if (!gradingResult || typeof gradingResult !== 'object' || Array.isArray(gradingResult)) {
     return sanitizeForDbWithSecrets(gradingResult) as T;
   }
@@ -790,14 +794,8 @@ function sanitizeGradingResultForDb<T>(gradingResult: T, seen = new WeakSet<obje
     const { metadata, assertion, componentResults } = next;
 
     if (metadata !== undefined) {
-      try {
-        next.metadata =
-          metadata === null
-            ? null
-            : (redactHttpHeadersOnMetadata(snapshotMetadata(metadata)) ?? {});
-      } catch {
-        next.metadata = {};
-      }
+      const snapshot = snapshotLiteral(metadata);
+      next.metadata = redactHeaders ? redactHttpHeadersOnMetadata(snapshot) : snapshot;
     }
 
     if (asRecord(assertion)) {
@@ -810,7 +808,7 @@ function sanitizeGradingResultForDb<T>(gradingResult: T, seen = new WeakSet<obje
 
     if (Array.isArray(componentResults)) {
       next.componentResults = componentResults.map((component) =>
-        sanitizeGradingResultForDb(component, seen),
+        sanitizeGradingResultForDb(component, redactHeaders, seen),
       );
     }
 
@@ -836,7 +834,7 @@ function sanitizeResponseForDb<T extends ProviderResponse | null | undefined>(re
 
 // Preserve literal transcripts while preventing custom serializers from moving
 // credentials outside known transport header slots.
-function snapshotMetadata<T>(metadata: T): T {
+function snapshotLiteral<T>(metadata: T): T {
   try {
     return sanitizeForDb(snapshotJsonData(metadata)) as T;
   } catch {
@@ -1027,7 +1025,7 @@ export function captureResponseFields<M>(
     if (!captured?.metadata) {
       return { response: captured, metadata };
     }
-    captured.metadata = snapshotMetadata(captured.metadata);
+    captured.metadata = snapshotLiteral(captured.metadata);
     const source = asRecord(captured.metadata);
     if (source && source.headers !== REDACTED) {
       return { response: captured, metadata };
@@ -1038,44 +1036,41 @@ export function captureResponseFields<M>(
   // If transport headers cannot be read, conservatively mask possible echoes.
   return {
     response: captured,
-    metadata: redactHttpHeadersOnMetadata(snapshotMetadata(metadata), {
+    metadata: redactHttpHeadersOnMetadata(snapshotLiteral(metadata), {
       redactLegacyHeaders: true,
     }),
   };
 }
 
 // Share response, grading, and metadata redaction between DB and JSONL writes.
-function redactSensitiveResultFieldsForDb<
+export function redactSensitiveResultFieldsForDb<
   R extends ProviderResponse | null | undefined,
   G,
   M,
->(fields: { response: R; gradingResult: G; metadata: M }) {
+>(fields: { response: R; gradingResult: G; metadata: M }, redactHeaders = true) {
   const { response, metadata } = captureResponseFields(fields.response, fields.metadata);
+  const serialized = sanitizeForDb(response as R);
+  const snapshot = snapshotLiteral(metadata);
   return {
-    response: sanitizeResponseForDb(sanitizeForDb(response as R)),
-    gradingResult: sanitizeForDb(sanitizeGradingResultForDb(fields.gradingResult)),
-    metadata: redactHttpHeadersOnMetadata(snapshotMetadata(metadata), {
-      legacyHeadersSource: response?.metadata,
-    }),
+    response: redactHeaders ? sanitizeResponseForDb(serialized) : serialized,
+    gradingResult: sanitizeForDb(sanitizeGradingResultForDb(fields.gradingResult, redactHeaders)),
+    metadata: redactHeaders
+      ? redactHttpHeadersOnMetadata(snapshot, { legacyHeadersSource: response?.metadata })
+      : snapshot,
   };
 }
 
 // Project mutable or imported result fields immediately before a database write.
 export function sanitizeResultFieldsForDb(
-  result: Omit<
-    Pick<
-      EvaluateResult,
-      | 'testCase'
-      | 'prompt'
-      | 'provider'
-      | 'namedScores'
-      | 'metadata'
-      | 'traceId'
-      | 'evaluationId'
-      | 'repeatIndex'
-      | 'repeatGroupId'
-    >,
-    'namedScores' | 'metadata'
+  result: Pick<
+    EvaluateResult,
+    | 'testCase'
+    | 'prompt'
+    | 'provider'
+    | 'traceId'
+    | 'evaluationId'
+    | 'repeatIndex'
+    | 'repeatGroupId'
   > & {
     namedScores?: EvaluateResult['namedScores'] | null;
     metadata?: EvaluateResult['metadata'] | null;
@@ -1087,17 +1082,21 @@ export function sanitizeResultFieldsForDb(
     result.traceId,
     result.evaluationId,
   ),
+  redactHeaders = true,
 ) {
   return {
     testCase: sanitizeTestCaseForDb(result.testCase),
     prompt: sanitizePromptForDb(result.prompt),
     provider: sanitizeProvider(result.provider),
     namedScores: sanitizeForDb(result.namedScores),
-    ...redactSensitiveResultFieldsForDb({
-      response: result.response,
-      gradingResult: result.gradingResult,
-      metadata: persistedMetadata,
-    }),
+    ...redactSensitiveResultFieldsForDb(
+      {
+        response: result.response,
+        gradingResult: result.gradingResult,
+        metadata: persistedMetadata,
+      },
+      redactHeaders,
+    ),
   };
 }
 
@@ -1165,7 +1164,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     ...(artifactResult.vars === undefined
       ? {}
       : {
-          vars: shouldStripTestVars ? {} : sanitizeForDbWithSecrets(artifactResult.vars, false),
+          vars: shouldStripTestVars ? {} : sanitizeVars(artifactResult.vars),
         }),
     ...(artifactResult.prompt
       ? {
@@ -1211,20 +1210,9 @@ export function sanitizeLegacyResults(results: EvaluateSummaryV2): EvaluateSumma
   if (Array.isArray(table.head?.prompts)) {
     table.head = {
       ...table.head,
-      prompts: table.head.prompts.map((prompt) => {
-        if (!asRecord(prompt)) {
-          return prompt;
-        }
-        const { metrics, ...definition } = prompt;
-        return {
-          ...sanitizePromptForDb(definition),
-          ...(metrics !== undefined && { metrics: sanitizeForDb(metrics) }),
-          provider: sanitizeObject(prompt.provider, {
-            sanitizeUrls: true,
-            redactStringValues: false,
-          }),
-        };
-      }),
+      prompts: table.head.prompts.map((prompt) =>
+        asRecord(prompt) ? projectPrompt(prompt, false) : prompt,
+      ),
     };
   }
   if (Array.isArray(table.body)) {
@@ -1234,6 +1222,12 @@ export function sanitizeLegacyResults(results: EvaluateSummaryV2): EvaluateSumma
       }
       return {
         ...row,
+        ...(Array.isArray(row.vars) && {
+          vars: row.vars.map((cell, i) => {
+            const field = table.head?.vars?.[i];
+            return field ? sanitizeVars({ [field]: cell })[field] : cell;
+          }),
+        }),
         test: sanitizeTestCaseForDb(row.test),
         ...(Array.isArray(row.outputs) && {
           outputs: row.outputs.map((output) => {
@@ -1242,15 +1236,12 @@ export function sanitizeLegacyResults(results: EvaluateSummaryV2): EvaluateSumma
             }
             return {
               ...output,
-              provider: sanitizeObject(output.provider, {
-                sanitizeUrls: true,
-                redactStringValues: false,
-              }),
+              provider: projectProviderId(output.provider),
               testCase: sanitizeTestCaseForDb(output.testCase),
               ...redactSensitiveResultFieldsForDb({
                 response: output.response,
-                gradingResult: output.gradingResult,
                 metadata: output.metadata,
+                gradingResult: output.gradingResult,
               }),
             };
           }),
@@ -1260,7 +1251,7 @@ export function sanitizeLegacyResults(results: EvaluateSummaryV2): EvaluateSumma
   }
   return {
     ...results,
-    results: results.results.map((result) =>
+    results: results.results?.map((result) =>
       asRecord(result) ? sanitizeResultForJsonlArtifact(result, stripFlags) : result,
     ),
     table,

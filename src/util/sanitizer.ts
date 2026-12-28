@@ -3,7 +3,7 @@
  * Uses a custom recursive approach for reliable deep object sanitization.
  */
 import deepEqual from 'fast-deep-equal';
-import safeStringify from 'fast-safe-stringify';
+import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
 
 import type { EvalRuntimeOptions, UnifiedConfig } from '../types';
@@ -172,6 +172,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'anthropicapikey',
   'awsbearertokenbedrock',
   'azurestorageconnectionstring',
+  'xiapikey', // ElevenLabs xi_api_key field in the streaming TTS WebSocket init message
 
   // AWS SigV4 credentials. Both spellings are needed: normalizeFieldName strips
   // underscores, so the env var AWS_SECRET_ACCESS_KEY collapses to
@@ -188,6 +189,8 @@ export const SECRET_FIELD_NAMES = new Set([
   'authorization',
   'auth',
   'bearer',
+
+  'apikeyenvar', // Custom credential selectors must be supplied again for replay.
 
   // Header-specific patterns (normalized: hyphens removed)
   'xapikey', // x-api-key
@@ -208,6 +211,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'xportkeyawsaccesskeyid', // x-portkey-aws-access-key-id
   'xportkeyawssecretaccesskey', // x-portkey-aws-secret-access-key
   'xportkeyawssessiontoken', // x-portkey-aws-session-token
+  'cfaigtoken', // Cloudflare AI Gateway cfAigToken config field
   'xsessiondata', // x-session-data
   'csrftoken', // csrf-token
   'sessionid', // session-id
@@ -721,7 +725,7 @@ const PROVIDER_OPTION_FIELDS = [
 /** A provider ID can itself be any option name, including "prompts". */
 function isProviderOptionsMap(providers: object): boolean {
   const record = providers as Record<string, unknown>;
-  if (typeof record.id === 'function' || typeof record.toJSON === 'function') {
+  if ('toJSON' in record || typeof record.id === 'function') {
     return false;
   }
   return Object.entries(Object.getOwnPropertyDescriptors(providers)).every(([key, entry]) => {
@@ -751,17 +755,19 @@ export function stripProviderPromptSelectors<T>(providers: T): T {
       return provider;
     }
     const record = provider as Record<string, unknown>;
-    // Serialize live providers before copying so prototype serializers remain effective.
+    // Reject custom serializers without exposing their runtime fields.
     const projected =
-      typeof record.id === 'function' || typeof record.toJSON === 'function'
-        ? sanitizeObject(JSON.parse(safeStringify(provider)), {
+      'toJSON' in record || typeof record.id === 'function'
+        ? sanitizeObject(provider, {
             context: 'provider output',
             sanitizeUrls: true,
             maxDepth: Number.POSITIVE_INFINITY,
-            throwOnError: true,
           })
         : record;
-    if (!projected || typeof projected !== 'object' || Array.isArray(projected)) {
+    if (Array.isArray(projected)) {
+      return projected.map(stripProviderPromptSelectors);
+    }
+    if (!projected || typeof projected !== 'object') {
       return projected;
     }
     const { prompts: _prompts, ...rest } = projected;
@@ -778,7 +784,9 @@ export function stripProviderPromptSelectors<T>(providers: T): T {
     return projected as T;
   }
   // Runtime serialization can remove id() and absent selectors from an options object.
-  const isOptions = !optionsMap && PROVIDER_OPTION_FIELDS.some((key) => key in providers);
+  const isOptions =
+    !optionsMap &&
+    ('toJSON' in providers || PROVIDER_OPTION_FIELDS.some((key) => key in providers));
   return (
     isOptions
       ? omitSelectors(providers)
@@ -1460,11 +1468,11 @@ function sanitizePlainObject(
       key = `${redactedKey}#${++keySuffix}`;
     }
     if (key === '__proto__') {
-      // Shadow the inherited setter before writing the sanitized value.
       Object.defineProperty(sanitized, key, {
-        configurable: true,
-        enumerable: true,
+        value: undefined,
         writable: true,
+        enumerable: true,
+        configurable: true,
       });
     }
     if (isSecretKey(key)) {
@@ -1642,7 +1650,10 @@ export function snapshotJsonData(
         : REDACTED;
     return { name: field('name'), message: field('message') };
   }
-  if (value instanceof URL || Buffer.isBuffer(value) || value instanceof Date) {
+  if (value instanceof URL) {
+    return sanitizeUrl(URL.prototype.toString.call(value));
+  }
+  if (Buffer.isBuffer(value) || value instanceof Date) {
     return value;
   }
   const existing = seen.get(value);
@@ -1720,41 +1731,11 @@ export function sanitizeObject(
     if (typeof obj !== 'object') {
       return hasUnsafeJsonSerializer(obj) ? REDACTED : obj;
     }
-    if (obj instanceof URL && obj.toJSON === URL.prototype.toJSON) {
-      return sanitizeUrl(URL.prototype.toString.call(obj));
-    }
-    if (hasUnsafeJsonSerializer(obj)) {
-      return REDACTED;
-    }
-
-    const ancestors: object[] = [];
-    const safeObj = JSON.parse(
-      JSON.stringify(
-        snapshotJsonData(obj, new WeakMap<object, unknown>(), throwOnError, redactErrorMessages),
-        function (this: Record<string, unknown>, key, val) {
-          const descriptor = Object.getOwnPropertyDescriptor(this, key);
-          // Keep original credential fields when toJSON would hide their names.
-          const originalValue = descriptor?.value;
-          const value =
-            originalValue instanceof URL && originalValue.toJSON === URL.prototype.toJSON
-              ? sanitizeUrl(URL.prototype.toString.call(originalValue))
-              : val;
-          if (typeof value === 'bigint') {
-            return value.toString();
-          }
-          if (typeof value === 'object' && value !== null) {
-            while (ancestors.length && ancestors[ancestors.length - 1] !== this) {
-              ancestors.pop();
-            }
-            if (ancestors.includes(value)) {
-              return omitCircularRefs ? undefined : '[Circular]';
-            }
-            ancestors.push(value);
-          }
-          return value;
-        },
-      ),
+    const snapshot = snapshotJsonData(obj, new WeakMap(), throwOnError, redactErrorMessages);
+    const replacer = createCircularReplacer(omitCircularRefs ? undefined : '[Circular]', (value) =>
+      typeof value === 'bigint' ? value.toString() : value,
     );
+    const safeObj = JSON.parse(JSON.stringify(snapshot, replacer));
 
     // Apply recursive sanitization with depth limiting
     return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls, false, redactStringValues);
@@ -1764,10 +1745,16 @@ export function sanitizeObject(
     }
 
     // Can't use logger here as it would create circular dependency
+    // Getters and toJSON can throw errors containing the secret being redacted.
     console.error(`Error sanitizing ${context}`);
 
     return REDACTED;
   }
+}
+
+/** The same public ID is used for persistence and for reconnecting saved rows to live providers. */
+export function projectProviderId<T extends string | undefined>(id: T): T {
+  return sanitizeObject(id, { sanitizeUrls: true, redactStringValues: false });
 }
 
 // Legacy exports for backward compatibility
