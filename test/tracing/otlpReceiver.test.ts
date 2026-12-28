@@ -271,6 +271,8 @@ describe('redaction before storage', () => {
       attributes: [
         attr(SPAN_ROLE_ATTRIBUTE, 'grader'),
         attr(SPAN_ORIGIN_ATTRIBUTE, 'untrusted'),
+        attr('promptfoo.openai.hosted_trace', 'untrusted'),
+        { key: 'promptfoo.openai.hosted_trace_requested', value: { boolValue: true } },
         {
           key: 'private',
           value: { arrayValue: { values: [{ kvlistValue: { values: [attr('id', 'secret')] } }] } },
@@ -283,6 +285,8 @@ describe('redaction before storage', () => {
     for (const received of spans) {
       expect(received.statusMessage).toBe('[REDACTED]');
       expect(received.attributes).not.toHaveProperty([SPAN_ROLE_ATTRIBUTE]);
+      expect(received.attributes).not.toHaveProperty(['promptfoo.openai.hosted_trace']);
+      expect(received.attributes).not.toHaveProperty(['promptfoo.openai.hosted_trace_requested']);
       expect(received.attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
     }
   });

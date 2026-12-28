@@ -23,6 +23,34 @@ afterEach(() => {
 });
 
 describe('programmatic evaluation tracing', () => {
+  it('counts local spans even when they claim an orphaned hosted owner', async () => {
+    const provider = createMockProvider({ id: 'local' });
+    provider.callApi.mockImplementation(async () => {
+      trace
+        .getTracer('target')
+        .startSpan('forbidden', {
+          attributes: { 'promptfoo.openai.hosted_trace': 'deadbeefdeadbeef' },
+        })
+        .end();
+      return { output: 'ok' };
+    });
+    const evaluation = await evaluate(
+      {
+        providers: [provider],
+        prompts: ['test'],
+        tracing: { enabled: true },
+        writeLatestResults: false,
+        tests: [
+          { assert: [{ type: 'trace-span-count', value: { pattern: 'forbidden', max: 0 } }] },
+        ],
+      },
+      options,
+    );
+    const [result] = await evaluation.getResults();
+    expect(result.success).toBe(false);
+    expect(result.gradingResult?.reason).toContain('Found 1 spans');
+  });
+
   it('links each provider invocation to a distinct stored trace for its evaluation and case', async () => {
     const provider = createMockProvider({ id: 'mock-traced' });
     const evaluation = await evaluate(

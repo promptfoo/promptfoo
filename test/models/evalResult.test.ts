@@ -629,3 +629,22 @@ it.each([false, true])(
     expect(callApi).not.toHaveBeenCalled();
   },
 );
+
+it.each(['imported', 'partial', 'unavailable'])(
+  'withholds hosted coverage after stripping %s metadata',
+  (status) => {
+    const flags = { ...getStripFlags(), shouldStripMetadata: true };
+    const response = {
+      output: 'done',
+      metadata: {
+        hostedTrace: { source: 'openai:agents-api', status, reason: 'private', spanCount: 3 },
+      },
+    };
+    const stripped = sanitizeResultForJsonlArtifact(createEvaluateResult({ response }), flags);
+    expect(stripped.response).toEqual({
+      output: 'done',
+      metadata: { hostedTrace: { source: 'openai:agents-api', status: 'unavailable' } },
+    });
+    expect(sanitizeResultForJsonlArtifact(stripped, flags).response).toEqual(stripped.response);
+  },
+);

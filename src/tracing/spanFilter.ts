@@ -1,4 +1,4 @@
-import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
+import { PROMPTFOO_TRACER_NAME, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 import {
   COMMAND_ATTRIBUTE_KEYS,
   getFirstStringAttribute,
@@ -17,6 +17,81 @@ export const HOSTED_ABSENT_TOOL_ATTRIBUTES = 'promptfoo.openai.absent_tool_attri
 /** Older imports also used a bare chat name when OTLP had dropped its model attribute. */
 export function hasUncertainHostedChatName(span: SpanRelevanceInput & { name: string }): boolean {
   return span.name === 'chat' && span.attributes?.[HOSTED_CHAT_MODEL_ABSENT] !== true;
+}
+
+interface SpanOwnership {
+  spanId: string;
+  parentSpanId?: string | null;
+  attributes?: Record<string, unknown> | null;
+}
+
+/** Older receivers persisted ownership from the wire. Discard claims that the export itself contradicts. */
+function withoutReceivedHostedOwner<T extends SpanOwnership>(span: T): T {
+  const attributes = span.attributes;
+  if (!attributes) {
+    return span;
+  }
+  const scope = attributes['otel.scope.name'];
+  const foreignRole =
+    (attributes[SPAN_ROLE_ATTRIBUTE] || attributes['promptfoo.openai.hosted_trace_requested']) &&
+    typeof scope === 'string' &&
+    scope !== '[REDACTED]' &&
+    scope !== PROMPTFOO_TRACER_NAME;
+  const receivedNativeOwner =
+    typeof attributes['promptfoo.openai.hosted_trace'] === 'string' &&
+    Object.keys(attributes).some(
+      (key) => key.startsWith('otel.') || key === 'event.name' || key === 'claude_code.event.name',
+    );
+  if (!foreignRole && !receivedNativeOwner) {
+    return span;
+  }
+  const clean = { ...attributes };
+  if (foreignRole) {
+    delete clean[SPAN_ROLE_ATTRIBUTE];
+    delete clean['promptfoo.openai.hosted_trace_requested'];
+  }
+  if (receivedNativeOwner) {
+    delete clean['promptfoo.openai.hosted_trace'];
+  }
+  return { ...span, attributes: clean };
+}
+
+/** Include descendants even if spans arrive out of order or form a cycle. */
+export function includeDescendants(spans: readonly SpanOwnership[], ids: Set<string>): void {
+  if (!ids.size) {
+    return;
+  }
+  const children = new Map<string, string[]>();
+  for (const { parentSpanId, spanId } of spans) {
+    if (parentSpanId) {
+      const siblings = children.get(parentSpanId) ?? [];
+      siblings.push(spanId);
+      children.set(parentSpanId, siblings);
+    }
+  }
+  // A Set iterator visits newly added descendants exactly once.
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) {
+      ids.add(child);
+    }
+  }
+}
+
+export function filterTargetSpans<T extends SpanOwnership>(spans: T[]): T[] {
+  const normalized = spans.map(withoutReceivedHostedOwner);
+  const graderIds = new Set(
+    normalized
+      .filter((span) => span.attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader')
+      .map((span) => span.spanId),
+  );
+  includeDescendants(normalized, graderIds);
+  const targets = normalized.filter(({ spanId }) => !graderIds.has(spanId));
+  const targetIds = new Set(targets.map(({ spanId }) => spanId));
+  return targets.filter(({ attributes }) => {
+    // A hosted grader can store its tools before its own wrapper has been exported.
+    const owner = attributes?.['promptfoo.openai.hosted_trace'];
+    return typeof owner !== 'string' || targetIds.has(owner);
+  });
 }
 
 /** Identifies spans that describe model, tool, command, search, guardrail, or error activity. */

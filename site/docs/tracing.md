@@ -264,6 +264,10 @@ tests:
 
 Use trajectory assertions when your spans identify tools, commands, searches, reasoning steps, or messages. Promptfoo also normalizes common command-like tool spans, including OpenAI Agents SDK `exec_command` calls with `cmd` arguments and `shell` calls with `commands` arrays, into command trajectory steps. For traced tool calls, Promptfoo recognizes both generic attributes such as `tool.name` and `tool.arguments` and framework-specific ones such as Vercel AI SDK's `ai.toolCall.name`, `ai.toolCall.args`, `ai.toolCall.arguments`, and `ai.toolCall.input`. If you only need raw span counts, durations, or error detection, use [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count), [`trace-span-duration`](/docs/configuration/expected-outputs/deterministic/#trace-span-duration), or [`trace-error-spans`](/docs/configuration/expected-outputs/deterministic/#trace-error-spans).
 
+With `hostedTrace` enabled on an [OpenAI Agents API](/docs/providers/openai-agents-api#inspect-traces) target, open the row’s **Traces** tab to inspect hosted tool and model spans. Built-in `trace-*` and `trajectory:*` assertions report unavailable evidence even for a complete import. To grade whether the root agent completed a sandbox command, check its turn ID and status in `context.providerResponse.metadata.toolCalls`.
+
+When a hosted grader shares a stored trace with the target, built-in assertions require target spans after excluding the grader. Ownership attributes in trace data passed directly to `runAssertion` cannot exclude spans.
+
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
 Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
@@ -434,7 +438,7 @@ Protobuf is more efficient for serialization and produces smaller payloads. Pyth
 
 ### Hosted OpenAI turn artifacts
 
-Hosted turn artifacts are currently supported by an internal decoder exercised with fixtures. Import into saved eval traces requires provider integration.
+Set `hostedTrace` on an [OpenAI Agents API provider](/docs/providers/openai-agents-api#inspect-traces) to import hosted turn artifacts into saved eval traces.
 
 The [OpenAI Agents API](/docs/providers/openai-agents-api/) publishes OTLP artifacts for individual turns. For a trace rooted at `invoke_agent`, the decoder keeps the span hierarchy, timing, status, operation, and safe model and tool identifiers. It derives span names from those identifiers and omits prompts, tool arguments and results, diagnostic text, and arbitrary OTLP attributes.
 
