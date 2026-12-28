@@ -138,16 +138,14 @@ function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): AgentEnt
   const headersTimeout = getRequestTimeoutMs();
   // Hash the effective settings so cache keys don't retain proxy credentials or CA bundles.
   const key = sha256(JSON.stringify([proxyUrl, tlsOptions, connections, headersTimeout]));
-  const active = activeAgents.get(key);
-  if (active) {
-    active.users++;
-    return active;
+  let entry = activeAgents.get(key);
+  if (!entry) {
+    entry =
+      idleAgents.get(key) ?? createAgent(key, proxyUrl, tlsOptions, connections, headersTimeout);
+    idleAgents.delete(key);
+    activeAgents.set(key, entry);
   }
-  const entry =
-    idleAgents.get(key) ?? createAgent(key, proxyUrl, tlsOptions, connections, headersTimeout);
-  idleAgents.delete(key);
   entry.users++;
-  activeAgents.set(key, entry);
   return entry;
 }
 

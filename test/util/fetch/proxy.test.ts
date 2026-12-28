@@ -1,21 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import cliState from '../../../src/cliState';
 import { CreateJobRequestSchema } from '../../../src/types/api/eval';
 import { getProxyEnvironment, getProxyForUrl } from '../../../src/util/fetch/proxy';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { mockProcessEnv, PROXY_ENV_KEYS } from '../utils';
 
-let restore = () => {};
-
 beforeEach(() => {
-  restore = mockProcessEnv(
-    Object.fromEntries(
-      [...PROXY_ENV_KEYS, 'WSS_PROXY', 'wss_proxy'].map((key) => [key, undefined]),
-    ),
-  );
+  const keys = [...PROXY_ENV_KEYS, 'WSS_PROXY', 'wss_proxy'];
+  onTestFinished(mockProcessEnv(Object.fromEntries(keys.map((key) => [key, undefined]))));
 });
-
-afterEach(() => restore());
 
 describe('effective proxy environment', () => {
   it('normalizes raw primitive config values to environment strings', () => {
@@ -67,25 +60,19 @@ describe('effective proxy environment', () => {
     'wss_proxy',
   ])('keeps generic %s overrides without exposing them in provider env', (name) => {
     const protocol = name.toLowerCase().replace('_proxy', '');
-    const restoreHost = mockProcessEnv({
-      [`${protocol}_proxy`]: 'http://host-proxy.example:8080',
-    });
-    try {
-      for (const selected of ['http://selected-proxy.example:8080', '']) {
-        const env = { [name]: selected, ALL_PROXY: '', NO_PROXY: '' };
-        const job = CreateJobRequestSchema.parse({
-          providers: ['echo'],
-          prompts: ['fixture'],
-          env,
-        });
-        expect(job.env).toEqual(env);
-        expect(ProviderOptionsSchema.parse({ id: 'http', env }).env).toEqual({});
-        cliState.withEnv(job.env, () => {
-          expect(getProxyForUrl(`${protocol}://external.example`)).toBe(selected);
-        });
-      }
-    } finally {
-      restoreHost();
+    onTestFinished(mockProcessEnv({ [`${protocol}_proxy`]: 'http://host-proxy.example:8080' }));
+    for (const selected of ['http://selected-proxy.example:8080', '']) {
+      const env = { [name]: selected, ALL_PROXY: '', NO_PROXY: '' };
+      const job = CreateJobRequestSchema.parse({
+        providers: ['echo'],
+        prompts: ['fixture'],
+        env,
+      });
+      expect(job.env).toEqual(env);
+      expect(ProviderOptionsSchema.parse({ id: 'http', env }).env).toEqual({});
+      cliState.withEnv(job.env, () => {
+        expect(getProxyForUrl(`${protocol}://external.example`)).toBe(selected);
+      });
     }
   });
 
@@ -190,6 +177,9 @@ describe('proxy routing compatibility', () => {
   it.each(['unknown://user:private@host.example', 'http://user:private@bad host'])(
     'rejects unsafe routes without exposing credentials',
     (https_proxy) => {
+      expect(
+        getProxyForUrl('https://internal.example', { https_proxy, no_proxy: 'internal.example' }),
+      ).toBe('');
       expect(() => getProxyForUrl('https://fixture.example', { https_proxy })).toThrow(
         /^Invalid or unsupported proxy URL\.$/,
       );

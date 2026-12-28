@@ -10,10 +10,12 @@ const DEFAULT_PORTS: Record<string, number> = {
 };
 
 /** Capture proxy settings together so an SDK client keeps its invocation's configuration. */
-export function getProxyEnvironment(): Record<string, string> {
+export function getProxyEnvironment(
+  protocols = Object.keys(DEFAULT_PORTS),
+): Record<string, string> {
   const layers = [getEnvOverrides(), getEnvOverrides('file'), process.env];
   return Object.fromEntries(
-    [...Object.keys(DEFAULT_PORTS), 'all', 'no'].map((protocol) => {
+    [...protocols, 'all', 'no'].map((protocol) => {
       const name = `${protocol}_proxy`;
       for (const layer of layers) {
         const value = layer?.[name] ?? layer?.[name.toUpperCase()];
@@ -28,13 +30,18 @@ export function getProxyEnvironment(): Record<string, string> {
 }
 
 /** Resolve protocol proxies and NO_PROXY without exporting scoped values to process.env. */
-export function getProxyForUrl(url: string, env = getProxyEnvironment()): string {
+export function getProxyForUrl(url: string, captured?: Record<string, string>): string {
   const parsed = URL.parse(url);
   if (!parsed?.hostname) {
     return '';
   }
   const protocol = parsed.protocol.slice(0, -1);
-  if (!Object.prototype.hasOwnProperty.call(DEFAULT_PORTS, protocol)) {
+  if (!Object.hasOwn(DEFAULT_PORTS, protocol)) {
+    return '';
+  }
+  const env = captured ?? getProxyEnvironment([protocol]);
+  const proxy = env[`${protocol}_proxy`] || env.all_proxy;
+  if (!proxy) {
     return '';
   }
   const port = Number(parsed.port) || DEFAULT_PORTS[protocol];
@@ -43,9 +50,6 @@ export function getProxyForUrl(url: string, env = getProxyEnvironment()): string
     .toLowerCase()
     .split(/[,\s]+/)
     .some((entry) => {
-      if (!entry) {
-        return false;
-      }
       const hostPort = entry.match(/^(.+):(\d+)$/);
       if (hostPort && Number(hostPort[2]) && Number(hostPort[2]) !== port) {
         return false;
@@ -54,10 +58,6 @@ export function getProxyForUrl(url: string, env = getProxyEnvironment()): string
       return /^[.*]/.test(host) ? hostname.endsWith(host.replace(/^\*/, '')) : hostname === host;
     });
   if (bypass) {
-    return '';
-  }
-  const proxy = env[`${protocol}_proxy`] || env.all_proxy || '';
-  if (!proxy) {
     return '';
   }
   const route = proxy.includes('://') ? proxy : `http://${proxy}`;
