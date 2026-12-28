@@ -111,6 +111,10 @@ it('recognizes a subclass implementation that replaces an inherited text stub', 
       return { output: 'implemented by subclass' };
     }
   }
+  class ExplicitProvider extends TextEmbeddingProvider {
+    override readonly promptfooCapabilities = ['callEmbeddingApi', 'callApi'] as const;
+  }
+  expect(hasProviderCapability(new ExplicitProvider('fixture'), 'callApi')).toBe(true);
   const provider = new TextEmbeddingProvider('fixture');
   expect(hasProviderCapability(provider, 'callApi')).toBe(true);
   expect(await getAndCheckProvider('text', provider, null, 'rubric')).toBe(provider);

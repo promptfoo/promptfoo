@@ -733,3 +733,19 @@ describe('LiteLLM Provider', () => {
     });
   });
 });
+
+it('uses gateway defaults for direct construction and the factory', () => {
+  const restore = mockProcessEnv({
+    LITELLM_API_BASE: 'http://127.0.0.1:4000',
+    LITELLM_API_KEY: 'fixture',
+    OPENAI_API_KEY: 'other',
+  });
+  try {
+    for (const provider of [new LiteLLMProvider('gpt-4'), createLiteLLMProvider('litellm:gpt-4')]) {
+      expect(provider.config.apiBaseUrl).toBe('http://127.0.0.1:4000');
+      expect((provider as LiteLLMProvider).getApiKey()).toBe('fixture');
+    }
+  } finally {
+    restore();
+  }
+});

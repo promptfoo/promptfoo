@@ -11,6 +11,12 @@ describe('config-schema.json', () => {
   let schema: any;
   let ajv: Ajv;
 
+  it('rejects serialized values posing as a live red team provider', () => {
+    const config = { prompts: ['hello'], redteam: { provider: { id: 42, callApi: 'invalid' } } };
+    expect(ajv.validate(schema, config)).toBe(false);
+    expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
+  });
+
   // Helper to resolve $ref references in the schema
   const resolveRef = (obj: any): any => {
     if (!obj || typeof obj !== 'object') {

@@ -7,6 +7,15 @@
 
 import { hasFunctionToolCallValidator } from '../contracts/providers';
 import { providerRegistry } from '../providers/providerRegistry';
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  type CancellableEmbeddingProvider,
+  hasProviderCapability,
+  type ProviderResponse,
+  type TokenUsage,
+} from '../types/providers';
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseRetryAfter } from './headerParser';
@@ -17,14 +26,6 @@ import {
   type RateLimitExecuteOptions,
 } from './types';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  CancellableEmbeddingProvider,
-  ProviderResponse,
-  TokenUsage,
-} from '../types/providers';
 import type { RateLimitRegistry } from './rateLimitRegistry';
 
 /**
@@ -229,7 +230,6 @@ export function wrapProviderWithRateLimiting(
   };
 
   const wrappedProvider: ApiProvider = {
-    ...provider,
     promptfooCapabilities: provider.promptfooCapabilities,
     // Explicitly delegate id() since prototype methods aren't copied by spread
     id: () => provider.id(),
@@ -245,60 +245,69 @@ export function wrapProviderWithRateLimiting(
     ...(hasFunctionToolCallValidator(provider) && {
       validateFunctionToolCall: provider.validateFunctionToolCall.bind(provider),
     }),
-    callClassificationApi:
-      typeof provider.callClassificationApi === 'function'
-        ? wrapOperation(provider.callClassificationApi, (_input, options) => options?.abortSignal)
-        : undefined,
-    callEmbeddingApi:
-      typeof provider.callEmbeddingApi === 'function'
-        ? provider.supportsEmbeddingCancellation
-          ? wrapOperation(
-              (provider as CancellableEmbeddingProvider).callEmbeddingApi,
-              (_input: string, _context?: CallApiContextParams, options?: CallApiOptionsParams) =>
-                options?.abortSignal,
-            )
-          : wrapOperation(provider.callEmbeddingApi)
-        : undefined,
-    callSimilarityApi:
-      typeof provider.callSimilarityApi === 'function'
+    callClassificationApi: hasProviderCapability(provider, 'callClassificationApi')
+      ? wrapOperation(provider.callClassificationApi, (_input, options) => options?.abortSignal)
+      : undefined,
+    callEmbeddingApi: hasProviderCapability(provider, 'callEmbeddingApi')
+      ? provider.supportsEmbeddingCancellation
         ? wrapOperation(
-            provider.callSimilarityApi,
-            (_first, _second, _context, options) => options?.abortSignal,
+            (provider as CancellableEmbeddingProvider).callEmbeddingApi,
+            (_input: string, _context?: CallApiContextParams, options?: CallApiOptionsParams) =>
+              options?.abortSignal,
           )
-        : undefined,
-    callModerationApi:
-      typeof provider.callModerationApi === 'function'
-        ? wrapOperation(
-            provider.callModerationApi,
-            (_first, _second, _context, options) => options?.abortSignal,
-          )
-        : undefined,
+        : wrapOperation(provider.callEmbeddingApi)
+      : undefined,
+    callSimilarityApi: hasProviderCapability(provider, 'callSimilarityApi')
+      ? wrapOperation(
+          provider.callSimilarityApi,
+          (_first, _second, _context, options) => options?.abortSignal,
+        )
+      : undefined,
+    callModerationApi: hasProviderCapability(provider, 'callModerationApi')
+      ? wrapOperation(
+          provider.callModerationApi,
+          (_first, _second, _context, options) => options?.abortSignal,
+        )
+      : undefined,
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,
       options?: CallApiOptionsParams,
     ): Promise<ProviderResponse> => {
+      const signal = options?.abortSignal ?? getProviderCallExecutionContext()?.abortSignal;
       return registry.execute(
         provider,
         (onResponseHeaders) =>
-          provider.callApi(
-            prompt,
-            context,
-            onResponseHeaders
-              ? {
-                  ...options,
-                  onResponseHeaders: composeResponseHeadersObservers(
-                    onResponseHeaders,
-                    options?.onResponseHeaders,
-                  ),
-                }
-              : options,
+          providerRegistry.withProvider(
+            wrappedProvider,
+            () =>
+              provider.callApi(
+                prompt,
+                context,
+                onResponseHeaders
+                  ? {
+                      ...options,
+                      onResponseHeaders: composeResponseHeadersObservers(
+                        onResponseHeaders,
+                        options?.onResponseHeaders,
+                      ),
+                    }
+                  : options,
+              ),
+            signal,
           ),
-        createProviderRateLimitOptions(options?.abortSignal),
+        createProviderRateLimitOptions(signal),
       );
     },
   };
 
+  // Copy remaining own properties without reading accessors for excluded operations.
+  for (const key of Reflect.ownKeys(provider)) {
+    const descriptor = Object.getOwnPropertyDescriptor(provider, key);
+    if (descriptor?.enumerable && !Object.hasOwn(wrappedProvider, key)) {
+      Object.defineProperty(wrappedProvider, key, descriptor);
+    }
+  }
   Object.defineProperty(wrappedProvider, Symbol.for('promptfoo.capabilityDelegate'), {
     value: provider,
   });

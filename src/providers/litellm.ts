@@ -16,7 +16,6 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { hasOpenAiGatewayCredentials } from './openai/util';
 
 import type { ProviderCreatorOptions } from './creator';
-import type { OpenAiCompletionOptions } from './openai/types';
 
 type LiteLLMDelegate =
   | OpenAiChatCompletionProvider
@@ -30,7 +29,7 @@ abstract class LiteLLMProviderWrapper<TProvider extends LiteLLMDelegate>
     text: ['callApi'],
     embedding: ['callEmbeddingApi'],
   } as const;
-  declare readonly promptfooCapabilities: readonly ('callApi' | 'callEmbeddingApi')[];
+  declare readonly promptfooCapabilities: NonNullable<ApiProvider['promptfooCapabilities']>;
   readonly getApiKey: () => string | undefined;
   declare readonly cleanup?: ApiProvider['cleanup'];
   declare readonly validateFunctionToolCall?: OpenAiChatCompletionProvider['validateFunctionToolCall'];
@@ -121,10 +120,32 @@ abstract class LiteLLMProviderWrapper<TProvider extends LiteLLMDelegate>
   }
 }
 
+function liteLLMOptions(options: ProviderOptions): ProviderOptions {
+  const config = Object.fromEntries(
+    Object.entries(options.config ?? {}).filter(([, value]) => value != null),
+  );
+  return {
+    ...options,
+    config: {
+      apiKeyEnvar: 'LITELLM_API_KEY',
+      apiKeyRequired: false,
+      omitDefaults: true,
+      ...config,
+      apiBaseUrl:
+        config.apiBaseUrl ||
+        resolveProviderEnv(options.env, ['LITELLM_API_BASE'])?.value ||
+        'http://0.0.0.0:4000',
+    },
+  };
+}
+
 class LiteLLMChatProvider extends LiteLLMProviderWrapper<OpenAiChatCompletionProvider> {
   constructor(modelName: string, options: ProviderOptions = {}) {
     super(
-      new OpenAiChatCompletionProvider(modelName, { ...options, bridgesGpt62ChatTools: true }),
+      new OpenAiChatCompletionProvider(modelName, {
+        ...liteLLMOptions(options),
+        bridgesGpt62ChatTools: true,
+      }),
       'chat',
       options.id,
     );
@@ -133,7 +154,11 @@ class LiteLLMChatProvider extends LiteLLMProviderWrapper<OpenAiChatCompletionPro
 
 class LiteLLMCompletionProvider extends LiteLLMProviderWrapper<OpenAiCompletionProvider> {
   constructor(modelName: string, options: ProviderOptions) {
-    super(new OpenAiCompletionProvider(modelName, options), 'completion', options.id);
+    super(
+      new OpenAiCompletionProvider(modelName, liteLLMOptions(options)),
+      'completion',
+      options.id,
+    );
   }
 }
 
@@ -144,7 +169,7 @@ class LiteLLMEmbeddingProvider
   readonly supportsEmbeddingCancellation = true;
 
   constructor(modelName: string, options: ProviderOptions) {
-    super(new OpenAiEmbeddingProvider(modelName, options), 'embedding', options.id);
+    super(new OpenAiEmbeddingProvider(modelName, liteLLMOptions(options)), 'embedding', options.id);
   }
 
   async callEmbeddingApi(
@@ -192,43 +217,16 @@ export function createLiteLLMProvider(
     ? splits.slice(2).join(':')
     : splits.slice(1).join(':');
 
-  // Prepare LiteLLM-specific configuration
-  const config = providerOptions.config || {};
-
-  // Resolve apiBaseUrl: config > provider env > context env > process env > default
-  const resolvedApiBaseUrl =
-    config.apiBaseUrl ||
-    resolveProviderEnv(providerOptions.env, ['LITELLM_API_BASE'])?.value ||
-    'http://0.0.0.0:4000';
-
-  // Build the config object with proper defaults
-  // omitDefaults: true ensures temperature/max_tokens are not sent unless explicitly
-  // configured, allowing the LiteLLM proxy to apply its own model-specific defaults.
-  const mergedConfig: OpenAiCompletionOptions = {
-    apiKeyEnvar: 'LITELLM_API_KEY',
-    apiKeyRequired: false,
-    apiBaseUrl: resolvedApiBaseUrl,
-    omitDefaults: true,
-    ...Object.fromEntries(Object.entries(config).filter(([, value]) => value != null)),
-  };
-
-  // Construct the provider options
-  const litellmConfig: ProviderOptions = {
-    ...providerOptions,
-    config: mergedConfig,
-  };
-
-  // Create the appropriate provider based on type
   switch (providerType) {
     case 'completion':
-      return new LiteLLMCompletionProvider(modelName, litellmConfig);
+      return new LiteLLMCompletionProvider(modelName, providerOptions);
 
     case 'embedding':
     case 'embeddings':
-      return new LiteLLMEmbeddingProvider(modelName, litellmConfig);
+      return new LiteLLMEmbeddingProvider(modelName, providerOptions);
 
     default:
       // Default to chat for backward compatibility (e.g., 'litellm:gpt-4')
-      return new LiteLLMProvider(modelName, litellmConfig);
+      return new LiteLLMProvider(modelName, providerOptions);
   }
 }

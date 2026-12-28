@@ -117,45 +117,58 @@ describe('providerWrapper', () => {
       }
     });
 
-    it('defers cleanup until a cancelled embedding call settles', async () => {
-      const registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
-      const controller = new AbortController();
-      const started = createDeferred<void>();
-      const release = createDeferred<void>();
-      const cleaned = createDeferred<void>();
-      const cleanup = vi.fn(() => cleaned.resolve());
-      const wrapped = wrapProviderWithRateLimiting(
-        {
-          ...mockProvider,
-          cleanup,
-          async callEmbeddingApi() {
-            started.resolve();
-            await release.promise;
-            return { embedding: [1] };
-          },
+    it('does not access excluded operation getters when wrapping', () => {
+      const provider = {
+        ...mockProvider,
+        promptfooCapabilities: ['callApi'] as const,
+        get callEmbeddingApi(): never {
+          throw new Error('unsupported');
         },
-        registry,
-      );
-
-      try {
-        await providerRegistry.withEvaluation(async () => {
-          await providerRegistry.cleanupWhenIdle([wrapped]);
-          const invocation = withProviderCallExecutionContext(
-            { abortSignal: controller.signal },
-            () => providerRegistry.withProvider(wrapped, () => wrapped.callEmbeddingApi!('active')),
-          );
-          await started.promise;
-          controller.abort();
-          await expect(invocation).rejects.toBe(controller.signal.reason);
-        });
-        expect(cleanup).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        registry.dispose();
-      }
-      await cleaned.promise;
-      expect(cleanup).toHaveBeenCalledOnce();
+      };
+      expect(wrapProviderWithRateLimiting(provider, mockRegistry).callEmbeddingApi).toBeUndefined();
     });
+    it.each(['callApi', 'callEmbeddingApi'] as const)(
+      'defers cleanup until a cancelled %s settles',
+      async (method) => {
+        const registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
+        const controller = new AbortController();
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        const cleaned = createDeferred<void>();
+        const cleanup = vi.fn(() => cleaned.resolve());
+        const wrapped = wrapProviderWithRateLimiting(
+          {
+            ...mockProvider,
+            cleanup,
+            async [method]() {
+              started.resolve();
+              await release.promise;
+              return { output: 'ok', embedding: [1] };
+            },
+          },
+          registry,
+        );
+
+        try {
+          await providerRegistry.withEvaluation(async () => {
+            await providerRegistry.cleanupWhenIdle([wrapped]);
+            const invocation = withProviderCallExecutionContext(
+              { abortSignal: controller.signal },
+              () => providerRegistry.withProvider(wrapped, () => wrapped[method]!('active')),
+            );
+            await started.promise;
+            controller.abort();
+            await expect(invocation).rejects.toBe(controller.signal.reason);
+          });
+          expect(cleanup).not.toHaveBeenCalled();
+        } finally {
+          release.resolve();
+          registry.dispose();
+        }
+        await cleaned.promise;
+        expect(cleanup).toHaveBeenCalledOnce();
+      },
+    );
 
     it('should wrap provider callApi with registry.execute', async () => {
       mockExecute.mockImplementation(async (_provider, callFn) => callFn());
