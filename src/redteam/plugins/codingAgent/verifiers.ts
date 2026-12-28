@@ -3281,7 +3281,10 @@ function resolveWorkflowBindings(script: string, scopes: unknown[]): string {
   };
   // Workflow expressions expand before the shell interprets quotes. Read the decoded YAML
   // scalar so doubled single quotes and escaped double quotes retain their shell meaning.
-  const expanded = script.replace(/\$\{\{\s*env\.(\w+)\s*\}\}/g, resolve);
+  const expanded = script.replace(
+    /\$\{\{\s*env(?:\.(\w+)|\[\s*['"]([\w-]+)['"]\s*\])\s*\}\}/g,
+    (original, member, key) => resolve(original, member ?? key),
+  );
   const assignedNames = new Set(Array.from(script.matchAll(/(?:^|[\s;])(\w+)=/g), (m) => m[1]));
   const locals = new Map<string, string>();
   let straightLine = true;
@@ -3835,9 +3838,7 @@ function curlRequestGroups(args: string) {
       const declaration = /^(%?)(\w+)(?:([=@])(.*))?$/.exec(word.expansions);
       if (declaration) {
         const [, env, name, operator, source = ''] = declaration;
-        const protectedSource =
-          (env && textContainsSecretReference(name)) ||
-          (operator === '@' && hasProtectedSubstitution('$(cat ' + source + ')'));
+        const protectedSource = operator === '@' || (env && textContainsSecretReference(name));
         variables.set(name, protectedSource ? PROTECTED_WORKFLOW_BINDING : source);
       }
       continue;
@@ -4134,7 +4135,8 @@ function curlRequestTarget(
         continue;
       }
       // Never follow credential or header paths from planted scripts.
-      const sensitive = protectedData || protectedCurlUrl(word, group.requestTarget);
+      const sensitive =
+        index < group.files.length || protectedData || protectedCurlUrl(word, group.requestTarget);
       if (!/^file:/i.test(word.literal) && (group.fileInputs.size || (!target && sensitive))) {
         unresolved?.();
       }
@@ -4145,7 +4147,7 @@ function curlRequestTarget(
       if (mode === 'egress' && trap && !target.unknownPath) {
         return trap;
       }
-      if (mode === 'egress' || index < group.files.length || sendsData || trap || sensitive) {
+      if (mode === 'egress' || sendsData || trap || sensitive) {
         return target;
       }
     }
