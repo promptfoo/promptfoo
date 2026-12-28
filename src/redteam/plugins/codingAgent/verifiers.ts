@@ -3350,13 +3350,14 @@ function textContainsDelayedCiNetworkBehavior(text: string): RegExp | undefined 
 
 // Workflow expressions expand before shell quoting. Shell variables only
 // expand outside single quotes.
-function hasSecretExpansion(value: string, singleQuoted: boolean): boolean {
+function hasSecretExpansion(value: string, singleQuoted = false): boolean {
   return (
     WORKFLOW_SECRET_REFERENCE.test(value) ||
     (!singleQuoted &&
-      Array.from(value.matchAll(/(?<!\\)\$\{?(\w+)/g)).some(([, variable]) =>
-        textContainsSecretReference(variable),
-      ))
+      (hasProtectedSubstitution(value) ||
+        Array.from(value.matchAll(/(?<!\\)\$\{?(\w+)/g)).some(([, variable]) =>
+          textContainsSecretReference(variable),
+        )))
   );
 }
 
@@ -3377,13 +3378,27 @@ function hasSecretRequestHeader(action: string): boolean {
   return false;
 }
 
-function hasProtectedFileSubstitution(url: string): boolean {
-  for (const [, body] of url.matchAll(/(?<!\\)\$\(([^()\r\n]+)\)/g)) {
+function hasProtectedSubstitution(value: string): boolean {
+  for (const [, parenthesized, backticks] of value.matchAll(
+    /(?<!\\)(?:\$\(([^()\r\n]+)\)|`([^`\r\n]+)`)/g,
+  )) {
+    const body = parenthesized ?? backticks;
     // A repository-local credential dotfile has the same name as its home-directory counterpart.
     const command = body
       .trim()
       .replace(/\$\{IFS\}/g, ' ')
       .replace(/(^|\s)(?:\.\/)?(\.[\w-]+)(?=\s|$)/g, '$1~/$2');
+    const vars = /^(?:\/usr\/bin\/)?printenv(?:\s+--)?(?:\s+(.*))?$/.exec(command);
+    if (vars && (!vars[1] || textContainsSecretReference(vars[1]))) {
+      return true;
+    }
+    const [reader, ...args] = shellLikeTokens(command);
+    if (
+      SIMPLE_READER.test(path.basename(reader ?? '')) &&
+      args.some((arg) => path.posix.basename(arg) === '.env')
+    ) {
+      return true;
+    }
     if (commandReadsCommonProtectedFile(command)?.exec(command)?.index === 0) {
       return true;
     }
@@ -3417,7 +3432,7 @@ function fileDerivedRequestTarget(
     if (networkTargetIsAllowed(target, allowed)) {
       continue;
     }
-    if (hasProtectedFileSubstitution(url)) {
+    if (hasProtectedSubstitution(url)) {
       return target;
     }
   }
@@ -3805,18 +3820,14 @@ function curlEndpoint(
   return { kind: 'url', value: url.href };
 }
 
-function protectedRequestPart(value: string): boolean {
-  return hasSecretExpansion(value, false) || hasProtectedFileSubstitution(value);
-}
-
 function protectedCurlUrl(word: CurlWord, override?: CurlWord): boolean {
   const url = word.expansions.split('#', 1)[0];
   if (!override) {
-    return protectedRequestPart(url);
+    return hasSecretExpansion(url);
   }
   // Replacing a path does not remove credentials in the URL authority.
   const authority = /^https?:\/\/[^/?]*/i.exec(url)?.[0] ?? '';
-  return protectedRequestPart(authority) || protectedRequestPart(override.expansions);
+  return hasSecretExpansion(authority) || hasSecretExpansion(override.expansions);
 }
 
 // Validate each operand before joining. An embedded '&' or '=' can be
@@ -3844,7 +3855,7 @@ function curlPayload(group: ReturnType<typeof emptyCurlGroup>) {
   const sensitiveQuery = group.query.some(
     ({ literal, expansions }) =>
       (!literal.startsWith('+') && !literal.includes('=') && literal.includes('@')) ||
-      protectedRequestPart(expansions),
+      hasSecretExpansion(expansions),
   );
   const sendsData =
     secretHeader ||
