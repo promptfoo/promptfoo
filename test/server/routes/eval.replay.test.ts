@@ -977,7 +977,7 @@ describe('POST /api/eval/replay provider boundary', () => {
     'anthropic:messages:claude-sonnet-4-5',
     'ollama:chat:llama3',
     './custom.cjs',
-    'wss://fixture.invalid/module.ts',
+    'ws:module.ts',
   ])('refuses mutable %s whose saved ID and config cannot prove the endpoint', async (id) => {
     // A provider environment overriding the destination can disappear;
     // result rows never contained that override.
@@ -1023,7 +1023,7 @@ describe('POST /api/eval/replay provider boundary', () => {
   );
 
   it('requires a provable WebSocket URL and message template', async () => {
-    const url = 'wss://fixture.invalid/socket';
+    const url = 'wss://fixture.invalid/module.ts';
     const config = { messageTemplate: '{{prompt}}' };
     recordedTarget(url, 0, null, config);
     mockCloudProvider({ id: url, config });

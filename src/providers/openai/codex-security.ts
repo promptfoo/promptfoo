@@ -213,7 +213,9 @@ async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> 
   }
 }
 
-async function loadCodexSecurity(): Promise<CodexSecurityModule> {
+async function loadCodexSecurity(
+  operation: OpenAICodexSecurityConfig['operation'],
+): Promise<CodexSecurityModule> {
   const basePaths = [path.resolve(getDirectory(), '..'), path.resolve(getDirectory(), '../..')];
   const visitedEntryPoints = new Set<string>();
   const incompatibleVersions = new Set<string>();
@@ -237,6 +239,9 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
         continue;
       }
 
+      if (operation !== 'validation') {
+        await ensureScanHelperDefault(module);
+      }
       return module;
     } catch (error) {
       logger.debug('[CodexSecurity] Failed to load SDK', { error: safeSdkDiagnostic(error) });
@@ -531,7 +536,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       }
       const operation = attempt.operation;
       const repository = this.repository(config, context);
-      const module = await loadCodexSecurity();
+      const module = await loadCodexSecurity(attempt.operation);
       if (cleanupGeneration !== this.cleanupGeneration) {
         throw new Error('Codex Security operation was interrupted by cleanup.');
       }
@@ -693,10 +698,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       if (environmentError) {
         throw new Error(environmentError);
       }
-      const module = await loadCodexSecurity();
-      if (attempt.operation !== 'validation') {
-        await ensureScanHelperDefault(module);
-      }
+      const module = await loadCodexSecurity(attempt.operation);
       if (cleanupGeneration !== this.cleanupGeneration) {
         return this.failureResponse(
           'Codex Security operation was interrupted by cleanup.',

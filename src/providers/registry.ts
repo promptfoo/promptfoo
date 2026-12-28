@@ -142,10 +142,13 @@ export function getNamedOpenAiTextId(path: string) {
   return match ? `openai:${match[1] || DEFAULT_OPENAI_TEXT_MODEL}` : undefined;
 }
 
-// The JavaScript file factory precedes WebSocket in the registry. A URL
-// ending in a module extension must not be identified as a WebSocket target.
+// Explicit socket URLs outrank module suffixes. Bare modules keep their factory priority.
+function isProviderModule(path: string) {
+  return !/^wss?:\/\//.test(path) && isJavascriptFile(path);
+}
+
 export function isWebSocketProviderPath(path: string) {
-  return (path === 'websocket' || /^wss?(?::|$)/.test(path)) && !isJavascriptFile(path);
+  return (path === 'websocket' || /^wss?(?::|$)/.test(path)) && !isProviderModule(path);
 }
 
 const CODEX_CLI_PROVIDER_PATH = /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)(?::|$)/;
@@ -1762,12 +1765,7 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    // An explicit socket URL can end in a module extension, even in its query.
-    // Let the WebSocket factory handle it without changing bare module paths.
-    test: (providerPath: string) =>
-      !providerPath.startsWith('ws://') &&
-      !providerPath.startsWith('wss://') &&
-      isJavascriptFile(providerPath),
+    test: isProviderModule,
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
