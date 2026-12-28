@@ -20,7 +20,8 @@ vi.mock('fs', () => ({
   writeFileSync: vi.fn(),
   openSync: vi.fn(() => 123),
   closeSync: vi.fn(),
-  fstatSync: vi.fn(() => ({ mode: 0o600 })),
+  constants: { O_RDONLY: 0, O_NONBLOCK: 2048 },
+  fstatSync: vi.fn(() => ({ mode: 0o600, isFile: () => true })),
   fchmodSync: vi.fn(),
   renameSync: vi.fn(),
   rmSync: vi.fn(),
@@ -140,7 +141,10 @@ describe('Global Config', () => {
         vi.mocked(fs.existsSync).mockReturnValue(true);
         const config = { ...mockConfig, cloud: { apiKey: 'fixture-key' } };
         vi.mocked(fs.readFileSync).mockReturnValue(yaml.dump(config));
-        vi.mocked(fs.fstatSync).mockReturnValueOnce({ mode: 0o444 } as fs.Stats);
+        vi.mocked(fs.fstatSync).mockReturnValueOnce({
+          mode: 0o444,
+          isFile: () => true,
+        } as fs.Stats);
         vi.mocked(fs.fchmodSync).mockImplementationOnce(() => {
           throw Object.assign(new Error('Read-only mount'), { code: 'EROFS' });
         });

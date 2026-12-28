@@ -89,11 +89,15 @@ export function readGlobalConfig(): GlobalConfig {
   const configFilePath = path.join(getConfigDirectoryPath(), 'promptfoo.yaml');
   let globalConfig: GlobalConfig = {};
   if (fs.existsSync(configFilePath)) {
-    const fd = fs.openSync(configFilePath, 'r');
+    const fd = fs.openSync(configFilePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        throw new Error('The global config must be a regular file.');
+      }
       globalConfig = (loadYaml(fs.readFileSync(fd, 'utf-8')) as GlobalConfig) || {};
       if (process.platform !== 'win32' && globalConfig.cloud?.apiKey) {
-        restrictLegacyConfig(fd);
+        restrictLegacyConfig(fd, stat.mode);
       }
     } finally {
       fs.closeSync(fd);
@@ -107,8 +111,7 @@ export function readGlobalConfig(): GlobalConfig {
   return globalConfig;
 }
 
-function restrictLegacyConfig(fd: number): void {
-  const { mode } = fs.fstatSync(fd);
+function restrictLegacyConfig(fd: number, mode: number): void {
   if ((mode & 0o077) !== 0) {
     try {
       fs.fchmodSync(fd, mode & CONFIG_FILE_MODE);
