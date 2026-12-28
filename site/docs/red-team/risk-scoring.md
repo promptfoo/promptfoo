@@ -8,13 +8,17 @@ Promptfoo provides a risk scoring system that quantifies the severity and likeli
 
 Our risk scoring methodology is based on industry-standard CVSS (Common Vulnerability Scoring System) principles, adapted specifically for LLM security assessments. This approach ensures that security professionals can interpret scores using familiar frameworks and integrate findings into existing vulnerability management workflows.
 
-The risk scoring is available on the Red team Vulnerability Reports.
+Red team vulnerability reports show the highest strategy score for each vulnerability.
 
 ![Risk Scoring](/img/docs/risk-scoring.png)
 
 ## How Risk Scoring Works
 
-The risk score uses a multi-component additive model based on CVSS principles:
+A failed defense counts as a successful attack. Promptfoo scores each strategy with a finite, positive test count and a successful attack count between zero and that total. It skips untested strategies and invalid counts. If only plugin totals are available, it attributes them to the `basic` strategy.
+
+The first strategy with the highest score supplies the score breakdown. If no valid results remain, the risk score is 0, the worst strategy is `none`, and the strategy breakdown is empty. The risk level defaults to Low, or Informational for informational findings. In that case a zero score provides no evidence that the application defended against the attacks.
+
+Each strategy score combines the following components.
 
 ### 1. Impact Base Score (0-4 points)
 
