@@ -387,10 +387,7 @@ it.each(['ordinary', 'connection'])(
   async (kind) => {
     const { request, transport } = await observeRequests();
     const url = 'https://secret-marker:secret-marker@target.example/hook?token=secret-marker';
-    vi.stubEnv(
-      'HTTP_PROXY',
-      'https://secret-marker:secret-marker@proxy.example?token=secret-marker',
-    );
+    const proxy = 'https://secret-marker:secret-marker@proxy.example?token=secret-marker';
     const cause =
       kind === 'connection'
         ? new TypeError('fetch failed', {
@@ -398,7 +395,7 @@ it.each(['ordinary', 'connection'])(
           })
         : new Error('Network error on ' + url);
     transport.mockRejectedValueOnce(cause);
-    await expect(request(url, { method: 'POST', body: 'question' })).rejects.toBe(cause);
+    await expect(request(url, { method: 'POST', body: 'question' }, proxy)).rejects.toBe(cause);
     const [input, error] = readBatch();
     expect(input).toMatchObject({
       url: expect.stringContaining('target.example/hook'),

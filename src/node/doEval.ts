@@ -312,8 +312,17 @@ export async function doEval(
   evaluateOptions: InternalEvaluateOptions,
   useEnvironmentDelay = false,
 ): Promise<Eval> {
-  const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
-  setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
+  const envFileOverrides: EnvOverrides = {};
+  const isCliInvocation = isCliEventSource(evaluateOptions);
+  if (isCliInvocation && !cmdObj.envPath?.length) {
+    // Implicit dotenv loading uses the shell as its destination, including DOTENV_OVERRIDE.
+    setupEnv(cmdObj.envPath);
+  } else {
+    setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
+    if (isCliInvocation) {
+      Object.assign(process.env, envFileOverrides);
+    }
+  }
   return cliState.withEnvFileOverrides(envFileOverrides, () =>
     doEvalWithEnv(
       cmdObj,
@@ -331,12 +340,12 @@ async function doEvalWithEnv(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
-  envFileOverrides: EnvOverrides | undefined,
+  envFileOverrides: EnvOverrides,
   useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
-  const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
+  const initialEnvFileOverrides = { ...envFileOverrides };
 
   const configArgs = Array.isArray(cmdObj.config)
     ? cmdObj.config
@@ -378,7 +387,7 @@ async function doEvalWithEnv(
 
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
-    envFileOverrides: EnvOverrides | undefined,
+    envFileOverrides: EnvOverrides,
     cmdObj: Partial<CommandLineOptions & Command>,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
@@ -597,6 +606,9 @@ async function doEvalWithEnv(
     if ((!cmdObj.envPath || cmdObj.envPath.length === 0) && commandLineOptions?.envPath) {
       logger.debug(`Loading additional environment from config: ${commandLineOptions.envPath}`);
       setupEnv(commandLineOptions.envPath, { processEnv: envFileOverrides });
+      if (isCliInvocation) {
+        Object.assign(process.env, envFileOverrides);
+      }
     }
 
     warnIfRedteamConfigHasNoTests(config, testSuite);
@@ -1326,10 +1338,7 @@ async function doEvalWithEnv(
   const runEvaluation = async (initialization?: boolean) => {
     // Each watch run keeps its inputs, resolved environment and providers through cleanup.
     const runEnv: EnvOverrides = {};
-    const runEnvFileOverrides =
-      initialization || !initialEnvFileOverrides
-        ? envFileOverrides
-        : { ...initialEnvFileOverrides };
+    const runEnvFileOverrides = initialization ? envFileOverrides : { ...initialEnvFileOverrides };
     const runCommand = { ...cmdObj };
     const runDefaults = { ...defaultConfig };
     const runOptions = { ...evaluateOptions };
