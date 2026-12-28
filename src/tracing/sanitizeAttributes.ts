@@ -3,6 +3,9 @@ import { sanitizeUrlAttribute } from '../logger';
 // A downgrade marker only: its absence never establishes complete or reliable evidence.
 export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
 
+export const MAX_HOSTED_ARGUMENT_BYTES = 64 * 1024;
+const HOSTED_ARGUMENT_KEYS = ['tool.arguments', 'gen_ai.tool.call.arguments'];
+
 export interface AttributeSanitizationOptions {
   onRedact?: (value: unknown) => void;
   redactAttributes?: string[];
@@ -90,18 +93,39 @@ export function sanitizeTraceAttributes(
     return value;
   };
 
+  // The receiver strips the native owner from untrusted span attributes.
+  // Older received spans carry the receiver's span kind alongside any forged owner.
+  const owner = attributes['promptfoo.openai.hosted_trace'];
+  const hostedArguments = attributes['gen_ai.tool.call.arguments'];
+  const preserveHosted =
+    typeof owner === 'string' &&
+    /^(?!0+$)[0-9a-f]{16}$/i.test(owner) &&
+    !('otel.span.kind' in attributes) &&
+    attributes['gen_ai.operation.name'] === 'execute_tool' &&
+    typeof hostedArguments === 'string' &&
+    hostedArguments.length <= MAX_HOSTED_ARGUMENT_BYTES &&
+    hostedArguments === attributes['tool.arguments'] &&
+    new TextEncoder().encode(hostedArguments).byteLength <= MAX_HOSTED_ARGUMENT_BYTES;
+
+  const matches = (key: string) => customPatterns.some((pattern) => key.includes(pattern));
+  // The aliases can carry the same payload even on untrusted or malformed spans.
+  if (HOSTED_ARGUMENT_KEYS.some(matches)) {
+    customPatterns.push(...HOSTED_ARGUMENT_KEYS);
+  }
   const sanitizeObject = (object: Record<string, unknown>): Record<string, unknown> =>
     Object.fromEntries(
       Object.entries(object).map(([key, value]) => {
         const lowerKey = key.toLowerCase();
-        if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
+        const argument =
+          preserveHosted && object === attributes && HOSTED_ARGUMENT_KEYS.includes(key);
+        if (matches(lowerKey)) {
           options.onRedact?.(value);
           return [key, '[REDACTED]'];
         }
         if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(lowerKey)) {
           return [key, '<redacted>'];
         }
-        return [key, sanitizeValue(lowerKey, value)];
+        return [key, argument ? value : sanitizeValue(lowerKey, value)];
       }),
     );
   const sanitized = sanitizeObject(attributes);

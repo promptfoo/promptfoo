@@ -109,3 +109,24 @@ it('normalizes non-finite attributes recursively without bypassing redaction', (
   );
   expect(Number.isNaN(attributes.values[0])).toBe(true);
 });
+
+it('truncates argument aliases when received telemetry claims a hosted owner', () => {
+  const args = JSON.stringify({ input: 'x'.repeat(410) + 'private suffix' });
+  const attributes = {
+    'promptfoo.openai.hosted_trace': '6f3b409971b19c81',
+    'gen_ai.operation.name': 'execute_tool',
+    'gen_ai.tool.call.arguments': args,
+    'tool.arguments': args,
+  };
+  const hidden = sanitizeTraceAttributes(
+    { ...attributes, 'otel.span.kind': 'client' },
+    { redactAttributes: ['tool.arguments'] },
+  );
+  expect(hidden['gen_ai.tool.call.arguments']).toBe('[REDACTED]');
+  const nested = sanitizeTraceAttributes({ nested: attributes }).nested;
+  const legacy = sanitizeTraceAttributes({ ...attributes, 'otel.span.kind': 'client' });
+  for (const sanitized of [nested, legacy]) {
+    expect(sanitized['gen_ai.tool.call.arguments']).toBe(args.slice(0, 400) + '…');
+    expect(sanitized['tool.arguments']).toBe(args.slice(0, 400) + '…');
+  }
+});

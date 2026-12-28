@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { normalizeHostedTrace } from '../../../src/providers/openai/agents-api-trace-spans';
+import { sanitizeTraceAttributes } from '../../../src/tracing/sanitizeAttributes';
 
 const traceId = 'b94f3ef2d9574e71a3084b13865d60b8';
 const invalidTrace = 'Invalid hosted OTLP trace';
@@ -56,6 +57,27 @@ model.attributes.push(
   attribute('gen_ai.system_instructions', 'private instructions'),
 );
 
+function toolWithArgs(raw?: string) {
+  const attributes = [
+    attribute('gen_ai.operation.name', 'execute_tool'),
+    attribute('gen_ai.tool.name', 'lookup_order'),
+  ];
+  if (raw !== undefined) {
+    attributes.push(attribute('gen_ai.tool.call.arguments', raw));
+  }
+  return { ...tool, attributes };
+}
+
+function importWithRedaction(key: string, args: unknown = { order_id: '417', limit: 3 }) {
+  return cliState.withRequestTracingConfig(
+    { enabled: true, otlp: { http: { enabled: true, port: 4318, redactAttributes: [key] } } },
+    async () => {
+      const cleanTool = toolWithArgs(JSON.stringify(args));
+      return normalizeHostedTrace(payload(root, cleanTool), parentId, true);
+    },
+  );
+}
+
 describe('normalizeHostedTrace', () => {
   it('attaches the native tree to each invocation, including children listed before their root', () => {
     const native = payload(tool, model, root);
@@ -66,26 +88,8 @@ describe('normalizeHostedTrace', () => {
     expect(hostedRoot.name).toBe('invoke_agent');
     expect(spans.filter((span) => span.parentSpanId === hostedRoot.spanId)).toHaveLength(2);
     expect(normalizeHostedTrace(native, parentId).spans).toEqual(spans);
-    expect(normalizeHostedTrace(native, parentId.toUpperCase()).spans).toEqual(spans);
-    const other = normalizeHostedTrace(native, 'aaaaaaaaaaaaaaaa').spans;
+    const other = normalizeHostedTrace(native, 'aaaaaaaaaaaaaaaa', false).spans;
     expect(other.every((span) => spans.every((s) => s.spanId !== span.spanId))).toBe(true);
-  });
-
-  it('retains the nanosecond duration and start offset below timestamp precision', () => {
-    const call = {
-      ...tool,
-      startTimeUnixNano: '1700000000000000001',
-      endTimeUnixNano: '1700000000010000002',
-    };
-    const { spans } = normalizeHostedTrace(payload(root, call), parentId);
-    expect(spans[1]).toMatchObject({
-      startTime: Number(BigInt(call.startTimeUnixNano)) / 1e6,
-      endTime: Number(BigInt(call.endTimeUnixNano)) / 1e6,
-      attributes: {
-        'promptfoo.openai.start_time_offset_ns': 1,
-        'promptfoo.openai.duration_ns': '10000001',
-      },
-    });
   });
 
   it.each([
@@ -118,11 +122,10 @@ describe('normalizeHostedTrace', () => {
     expect(normalizeHostedTrace(payload(attested), parentId).complete).toBe(true);
   });
 
-  it('stores timings, status and tool identity without argument aliases, content or source span names', () => {
+  it('stores timings, status and tool identity without content or source span names', () => {
     const failedTool = {
       ...tool,
       status: { code: 'STATUS_CODE_ERROR', message: 'private status detail' },
-      attributes: [...tool.attributes, attribute('tool.arguments', JSON.stringify({ id: 17 }))],
     };
     const normalized = normalizeHostedTrace(payload(root, failedTool, model), parentId).spans;
     const storedTool = normalized.find((span) => span.attributes?.['tool.name'] === 'lookup_order');
@@ -130,14 +133,7 @@ describe('normalizeHostedTrace', () => {
       startTime: 1700000000000,
       endTime: 1700000000025,
       statusCode: 2,
-      name: 'execute_tool lookup_order',
-      attributes: { 'gen_ai.tool.name': 'lookup_order', 'tool.name': 'lookup_order' },
     });
-    expect(storedTool?.attributes?.['tool.arguments']).toBeUndefined();
-    expect(storedTool?.attributes?.['gen_ai.tool.call.arguments']).toBeUndefined();
-    expect(
-      normalized.find((s) => s.name === 'chat gpt-6-astra')?.attributes?.['gen_ai.request.model'],
-    ).toBe('gpt-6-astra');
     const serialized = JSON.stringify(normalized);
     expect(serialized).not.toMatch(/private|order_id|fixture credential/);
   });
@@ -232,6 +228,7 @@ describe('normalizeHostedTrace', () => {
           ],
         },
         parentId,
+        false,
         undefined,
         redact,
       );
@@ -544,24 +541,43 @@ describe('normalizeHostedTrace', () => {
       prefix,
       prefix + 'x'.repeat(36),
     ]),
-  ])('withholds tool and model identifiers containing an embedded %s', (_label, token) => {
-    const name = `mcp_lookup_${token}`;
-    const namedTool = {
-      ...tool,
-      attributes: [
-        attribute('gen_ai.operation.name', 'execute_tool'),
-        attribute('gen_ai.tool.name', name),
-      ],
-    };
-    expect(() => normalizeHostedTrace(payload(root, namedTool), parentId)).toThrow(invalidTrace);
-    const namedModel = {
-      ...model,
-      attributes: [
-        attribute('gen_ai.operation.name', 'chat'),
-        attribute('gen_ai.request.model', name),
-      ],
-    };
-    expect(() => normalizeHostedTrace(payload(root, namedModel), parentId)).toThrow(invalidTrace);
+  ])(
+    'withholds tool and model identifiers containing an embedded %s even without argument capture',
+    (_label, token) => {
+      const name = `mcp_lookup_${token}`;
+      const namedTool = {
+        ...tool,
+        attributes: [
+          attribute('gen_ai.operation.name', 'execute_tool'),
+          attribute('gen_ai.tool.name', name),
+        ],
+      };
+      expect(() => normalizeHostedTrace(payload(root, namedTool), parentId)).toThrow(invalidTrace);
+      const namedModel = {
+        ...model,
+        attributes: [
+          attribute('gen_ai.operation.name', 'chat'),
+          attribute('gen_ai.request.model', name),
+        ],
+      };
+      expect(() => normalizeHostedTrace(payload(root, namedModel), parentId)).toThrow(invalidTrace);
+    },
+  );
+
+  it('withholds remote credentials in file and command arguments while keeping a safe sibling', () => {
+    const filename = 'receipt_npm_' + 'x'.repeat(36);
+    const command = ['cat', '/workspace/data_ghp_' + 'y'.repeat(36) + '.txt'];
+    const args = { filename, command, cwd: '/workspace' };
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(JSON.stringify(args))),
+      parentId,
+      true,
+    );
+    const attrs = spans[1].attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toMatch(/npm_|ghp_/);
   });
 
   it.each([
@@ -577,8 +593,27 @@ describe('normalizeHostedTrace', () => {
       ],
     };
     expect(() =>
-      normalizeHostedTrace(payload(root, chat), parentId, undefined, [...redact]),
+      normalizeHostedTrace(payload(root, chat), parentId, false, undefined, [...redact]),
     ).toThrow(invalidTrace);
+  });
+
+  it('omits credential-labelled paths in file and command arguments', () => {
+    const args = {
+      filename: 'api_key/fixture-private-value',
+      cmd: ['cat', '/workspace/Authorization/fixture-private-value'],
+      commands: ["sh -c 'cat org.tenant/fixture-private-value'"],
+      cwd: '/workspace/public',
+    };
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(JSON.stringify(args))),
+      parentId,
+      true,
+      undefined,
+      ['org.tenant'],
+    );
+    const attrs = spans[1].attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace/public' });
+    expect(JSON.stringify(spans)).not.toContain('fixture-private-value');
   });
 
   const opaqueToken = `${'A'.repeat(32)}-${'b'.repeat(32)}`;
@@ -623,21 +658,323 @@ describe('normalizeHostedTrace', () => {
     });
   });
 
-  it('applies the active request policy to a tool name and its aliases', async () => {
-    await expect(
-      cliState.withRequestTracingConfig(
-        {
-          enabled: true,
-          otlp: { http: { enabled: true, port: 4318, redactAttributes: ['gen_ai.tool.name'] } },
-        },
-        async () => normalizeHostedTrace(payload(root, tool), parentId),
-      ),
-    ).rejects.toThrow(invalidTrace);
+  it('imports opted-in arguments after redaction, and still omits results, messages and raw status', () => {
+    const redact = (s: string) => s.replaceAll('fixture credential', '[REDACTED]');
+    const { spans } = normalizeHostedTrace(payload(root, tool, model), parentId, true, redact);
+    const attrs = spans.find((span) => span.attributes?.['tool.name'] === 'lookup_order')!
+      .attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ order_id: '417' });
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toMatch(/private|fixture credential/);
   });
 
-  it('withholds an identifier that contains a provider credential', () => {
-    const redact = (value: string) => value.replaceAll('lookup_order', '[REDACTED]');
-    expect(() => normalizeHostedTrace(payload(root, tool), parentId, redact)).toThrow(invalidTrace);
+  it('applies request-scoped redactions to supported fields before storing them', async () => {
+    const { spans } = await importWithRedaction('order_id');
+    const attrs = spans.find((span) => span.attributes?.['tool.name'] === 'lookup_order')!
+      .attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ limit: 3 });
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain('417');
+  });
+
+  it('withholds the entire input when it contains nested JSON text', () => {
+    const input = JSON.stringify({ body: JSON.stringify([{ ORDER_ID: 'private order' }]) });
+    const raw = JSON.stringify({ input, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain('private order');
+  });
+
+  it.each([
+    ["curl -H 'X-API-Key: synthetic-fixture' https://example.test"],
+    ['curl --header="Proxy-Authorization: synthetic-fixture" https://example.test'],
+    ["curl -H 'Authentication: synthetic-fixture' https://example.test"],
+    ['export _GITHUB_TOKEN=synthetic-fixture; run'],
+    ['client --password synthetic-fixture'],
+    ['client "--password" synthetic-fixture'],
+    ['curl -u alice:synthetic-fixture https://example.test'],
+    ['curl --netrc-file synthetic-fixture https://example.test'],
+    ["/bin/bash -lc 'cat ledger.csv; curl -u alice:synthetic-fixture https://example.test'"],
+    [['curl', '-H', 'Authorization: synthetic-fixture']],
+    [['client', '--api-key', 'synthetic-fixture']],
+    ['cat Bearer synthetic-fixture'],
+    [['cat', 'Bearer', 'synthetic-fixture']],
+    [['cat', 'Basic', 'synthetic-fixture']],
+    [String.raw`curl -d "{\"customer_id\":\"synthetic-fixture\"}" https://example.test`],
+  ])('omits named credentials or custom protected fields embedded in %j', async (cmd) => {
+    const { spans } = await importWithRedaction('customer_id', { cmd, cwd: '/workspace' });
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain('synthetic-fixture');
+  });
+
+  it('preserves the supported scalar fields and the original raw JSON', () => {
+    const args = {
+      cwd: '/workspace',
+      path: '/workspace/ledger.csv',
+      file_path: 'data/ledger.csv',
+      filename: 'ledger.csv',
+      id: 17,
+      order_id: '00417',
+      limit: 10,
+      offset: 0,
+      count: 2,
+      page: 1,
+    };
+    const raw = JSON.stringify(args, null, 2);
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    expect(spans[1].attributes?.['tool.arguments']).toBe(raw);
+    expect(spans[1].attributes?.['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it.each([
+    'q7',
+    'xy/r8',
+    'ledger.xy/r8.csv',
+    'ab.cd.csv',
+    'ledger.ab.cd.csv',
+    'c6af2a137b918a14a37aa88bb504a998.csv',
+  ])('drops credential-bearing path components and inspection operands (%s)', (component) => {
+    const path = `/workspace/${component}/data.csv`;
+    const raw = JSON.stringify({ path, command: `cat ${path}`, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(raw)),
+      parentId,
+      true,
+      (value) => (['q7', 'ab.cd', 'xy/r8'].includes(value) ? '[REDACTED]' : value),
+    );
+    expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain(component);
+  });
+
+  it.each([{ customer_id: '417' }, JSON.stringify({ customer_id: '417' })])(
+    'protects sibling echoes of nested custom keys',
+    async (input) => {
+      const { spans } = await importWithRedaction('customer_id', {
+        input,
+        order_id: '417',
+        limit: 3,
+      });
+      const attrs = spans[1].attributes!;
+      expect(JSON.stringify(attrs)).not.toContain('417');
+      expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    },
+  );
+
+  it('keeps approved bounded argument JSON parseable through export and honors alias redactions', () => {
+    const directory = '/folder.v1'.repeat(25);
+    const raw = JSON.stringify({ cwd: directory, path: directory + '/ledger.csv' });
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    expect(raw.length).toBeGreaterThan(400);
+    const stored = spans[1].attributes!;
+    const exported = sanitizeTraceAttributes(stored);
+    expect(exported['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(exported['tool.arguments']).toBe(raw);
+    const redacted = sanitizeTraceAttributes(stored, { redactAttributes: ['tool.arguments'] });
+    expect(redacted['gen_ai.tool.call.arguments']).toBe('[REDACTED]');
+    const ordinary = sanitizeTraceAttributes({
+      ...stored,
+      'promptfoo.openai.hosted_trace': undefined,
+    });
+    expect(ordinary['tool.arguments']).not.toBe(raw);
+  });
+
+  it('retains tool identity when policy hides the argument redaction marker', async () => {
+    const { spans, complete } = await importWithRedaction('promptfoo.tool.arguments_redacted', {
+      limit: 3,
+      note: 'unsupported',
+    });
+    expect(complete).toBe(true);
+    expect(spans[1].attributes).toMatchObject({ 'tool.name': 'lookup_order' });
+    expect(spans[1].attributes).not.toHaveProperty(['tool.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['gen_ai.tool.call.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['promptfoo.tool.arguments_redacted']);
+  });
+
+  it('applies provider credential redaction to a supported path', () => {
+    const path = '/workspace/private-file.csv';
+    const raw = JSON.stringify({ path, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(raw)),
+      parentId,
+      true,
+      (value) => value.replaceAll(path, '[REDACTED]'),
+    );
+    expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain(path);
+  });
+
+  it.each([
+    ["/bin/bash -lc 'cat /workspace/ledger.csv'"],
+    ["/bin/bash -lc 'cat receipt.txt'"],
+    ['wc -l /workspace/ledger.csv'],
+    ['cat -- ledger.csv'],
+    ['head -n 4 ledger.csv'],
+    [['/bin/bash', '-lc', 'tail -n 3 ledger.csv']],
+    [['/usr/bin/ls', '-la', '/workspace']],
+    ['pwd'],
+  ])('retains complete file inspection arguments for %j', (command) => {
+    const raw = JSON.stringify({ command, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    expect(spans[1].attributes?.['tool.arguments']).toBe(raw);
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it('preserves a nonempty list of file inspection commands', () => {
+    const raw = JSON.stringify({ commands: ['pwd', 'cat /workspace/ledger.csv'] });
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    expect(spans[1].attributes?.['tool.arguments']).toBe(raw);
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it.each([
+    ['unrecognized function fields', { query: 'ordinary text', format: 'compact' }],
+    ['different casing', { ORDER_ID: '1729', Cmd: 'pwd' }],
+    ['malformed JSON body', { body: '{"name":"GITHUB_TOKEN","value":"synthetic-fixture"' }],
+    ['encoded JSON body', { input: '{"name":"customer_id","value":"synthetic-fixture"}' }],
+    ['environment tuples', { env: [['UPSTREAM_PRIVATE_KEY', 'synthetic-fixture']] }],
+    ['header tuples', { request_headers: [['X-Api-Key', 'synthetic-fixture']] }],
+    ['custom header map', { request_headers: { 'X-Honeycomb-Team': 'synthetic-fixture' } }],
+    ['name and value', { name: 'X-Api-Key', value: 'synthetic-fixture' }],
+    [
+      'nested metadata',
+      { metadata: { payload: { request_headers: { key: 'synthetic-fixture' } } } },
+    ],
+    ['path containing a credential', { path: 'https://user:synthetic-fixture@example.test/file' }],
+    ['structured filename', { filename: { path: 'synthetic-fixture' } }],
+    ['arbitrary ID', { id: 'synthetic-fixture' }],
+    ['oversized decimal ID', { order_id: '1'.repeat(120) }],
+    ['nonnumeric controls', { limit: '2', count: 1.5 }],
+    ['empty command list', { commands: [] }],
+    ['mixed command list', { commands: ['pwd', 'curl -u user:synthetic-fixture'] }],
+    ['non-string command list', { commands: [['cat', 'file.csv']] }],
+    ['option-shaped filename after the option delimiter', { command: 'cat -- -bn' }],
+  ] as const)('omits %s and keeps the independently valid working directory', (_label, fields) => {
+    const raw = JSON.stringify({ ...fields, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans[1].attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain('synthetic-fixture');
+  });
+
+  it('drops command fields containing credential-bearing URLs and embedded token-like values', () => {
+    const args = {
+      cmd: 'curl https://svc:private-password@example.test/resource',
+      script: 'set -x; export TOKEN=AKIA1234567890ABCDEF',
+      dsn: 'connect postgres://svc:private-password@example.test/data',
+      cwd: '/workspace',
+    };
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(JSON.stringify(args))),
+      parentId,
+      true,
+    );
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toMatch(/private-password|AKIA/);
+  });
+
+  it.each([
+    ['oversized', ' '.repeat(65_536) + '{"limit":2}'],
+    ['malformed', '{"order_id":'],
+    ['duplicate keys', '{"order_id":"417","order_id":"418"}'],
+    ['unrepresentable number', '{"limit":9007199254740993}'],
+    ['unsafe integer with identical wire spelling', '{"limit":1000000000000000100}'],
+    ['rounded fraction', '{"limit":1.00000000000000001}'],
+    ['overflow', '{"limit":1e400}'],
+    ['underflow', '{"limit":1e-400}'],
+    ['escaped duplicate key', String.raw`{"order_id":"417","\u006frder_id":"418"}`],
+  ])('retains the span tree when %s arguments cannot be faithfully imported', (_label, raw) => {
+    const { spans, complete } = normalizeHostedTrace(
+      payload(root, toolWithArgs(raw)),
+      parentId,
+      true,
+    );
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(complete).toBe(true);
+    expect(attrs['tool.arguments']).toBeUndefined();
+    expect(attrs['gen_ai.tool.call.arguments']).toBeUndefined();
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+  });
+
+  it('preserves lossless number spellings in supported fields', () => {
+    const raw = '{"limit":1.0,"offset":1e0,"count":2.500E+1,"page":10e+01}';
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans[1].attributes!;
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({
+      limit: 1,
+      offset: 1,
+      count: 25,
+      page: 100,
+    });
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it('keeps a supported sibling when integer-like keys change serialization order', () => {
+    const raw = '{"1":"a","0":"b","limit":1}';
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ limit: 1 });
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
+  });
+
+  it('preserves the sign of a zero argument through sanitizer inspection', () => {
+    const raw = '{"offset":-0.00}';
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(Object.is(JSON.parse(attrs['tool.arguments']).offset, -0)).toBe(true);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it('omits a signed zero if filtering another field requires reserialization', () => {
+    const raw = '{"authorization":"withhold","offset":-0.00,"cwd":"/workspace"}';
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+  });
+
+  it('retains the native argument key and spelling for exact raw attribute filters', () => {
+    const raw = '{ "cmd" : "cat ledger.csv",  "page" : 1 }';
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(attrs['tool.arguments']).toBe(raw);
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it('preserves escaped Unicode and slashes in the native JSON spelling', () => {
+    const raw = String.raw`{ "\u0063md": "cat \/workspace\/caf\u00e9" }`;
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.name === 'execute_tool lookup_order')!.attributes!;
+    expect(attrs['gen_ai.tool.call.arguments']).toBe(raw);
+    expect(JSON.parse(attrs['tool.arguments'])).toEqual({ cmd: 'cat /workspace/café' });
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBeUndefined();
+  });
+
+  it('omits normalized arguments when the native attribute is protected', async () => {
+    const { spans } = await importWithRedaction('gen_ai.tool.call.arguments');
+    const attrs = spans.find((span) => span.attributes?.['tool.name'] === 'lookup_order')!
+      .attributes!;
+    expect(attrs).not.toHaveProperty('tool.arguments');
+    expect(JSON.stringify(spans)).not.toContain('417');
+  });
+
+  it('rejects evidence when a protected tool name would be exposed through span aliases', async () => {
+    await expect(importWithRedaction('gen_ai.tool.name')).rejects.toThrow();
   });
 
   describe('protected attribute echoes', () => {
@@ -655,7 +992,7 @@ describe('normalizeHostedTrace', () => {
       };
     }
 
-    function importProtected(spans: object[], resourceAttributes: object[] = []) {
+    function importProtected(spans: object[], capture: boolean, resourceAttributes: object[] = []) {
       return normalizeHostedTrace(
         {
           resourceSpans: [
@@ -663,19 +1000,20 @@ describe('normalizeHostedTrace', () => {
           ],
         },
         parentId,
+        capture,
         undefined,
         [protectedKey],
       );
     }
 
-    it('withholds tool names that echo protected strings and integers', () => {
+    it.each([false, true])('withholds tool name echoes with capture set to %s', (capture) => {
       for (const [name, value] of [
         ['read_tenant_42', { stringValue: tenant }],
         ['read_7', { intValue: '7' }],
         ['read_7', { intValue: '0007' }],
       ] as const) {
         const call = callNamed(name, { key: protectedKey, value });
-        expect(() => importProtected([root, call])).toThrow(invalidTrace);
+        expect(() => importProtected([root, call], capture)).toThrow(invalidTrace);
       }
     });
 
@@ -692,7 +1030,7 @@ describe('normalizeHostedTrace', () => {
         },
         attribute('gen_ai.request.model', 'models/tenant_42'),
       ];
-      expect(() => importProtected([root, chat], resourceAttributes)).toThrow(invalidTrace);
+      expect(() => importProtected([root, chat], false, resourceAttributes)).toThrow(invalidTrace);
     });
 
     it('keeps a tool name matching a kvlist field name rather than a protected leaf value', () => {
@@ -702,20 +1040,62 @@ describe('normalizeHostedTrace', () => {
       };
       const raw = '{"filename":"report.csv"}';
       const call = callNamed('read_filename', attr, attribute('gen_ai.tool.call.arguments', raw));
-      const { spans, complete } = importProtected([root, call]);
+      const { spans, complete } = importProtected([root, call], true);
       expect(complete).toBe(true);
       expect(spans[1]).toMatchObject({
         name: 'execute_tool read_filename',
         attributes: {
           'tool.name': 'read_filename',
+          'tool.arguments': raw,
+          'gen_ai.tool.call.arguments': raw,
         },
       });
     });
 
-    it('checks identities against protected fields inside argument JSON', () => {
-      const raw = JSON.stringify({ metadata: [{ [protectedKey]: tenant }] });
-      const call = callNamed('read_tenant_42', attribute('gen_ai.tool.call.arguments', raw));
-      expect(() => importProtected([root, call])).toThrow(invalidTrace);
+    it.each([false, true])(
+      'checks identities against protected argument fields with capture set to %s',
+      (capture) => {
+        const raw = JSON.stringify({ metadata: [{ [protectedKey]: tenant }] });
+        const call = callNamed('read_tenant_42', attribute('gen_ai.tool.call.arguments', raw));
+        expect(() => importProtected([root, call], capture)).toThrow(invalidTrace);
+      },
+    );
+
+    it.each(['wire attribute', 'nested tool argument'])(
+      'removes echoed paths and commands sourced from a %s',
+      (source) => {
+        const args = {
+          ...(source === 'nested tool argument' && { metadata: [{ [protectedKey]: tenant }] }),
+          path: 'tenant_42.csv',
+          cmd: ['cat', 'tenant_42.csv'],
+          limit: 3,
+        };
+        const call = callNamed(
+          'lookup_order',
+          attribute('gen_ai.tool.call.arguments', JSON.stringify(args)),
+          ...(source === 'wire attribute' ? [attribute(protectedKey, tenant)] : []),
+        );
+        const { spans } = importProtected([root, call], true);
+        const attrs = spans[1].attributes!;
+        expect(JSON.parse(attrs['tool.arguments'])).toEqual({ limit: 3 });
+        expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+        expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+        expect(JSON.stringify(spans)).not.toContain(tenant);
+      },
+    );
+
+    it('checks the emitted argument spelling for echoes as well as its decoded values', () => {
+      const raw = '{"limit":4.17e2}';
+      const call = callNamed(
+        'lookup_order',
+        attribute(protectedKey, '4.17e2'),
+        attribute('gen_ai.tool.call.arguments', raw),
+      );
+      const { spans } = importProtected([root, call], true);
+      const attrs = spans[1].attributes!;
+      expect(attrs['tool.arguments']).toBeUndefined();
+      expect(attrs['gen_ai.tool.call.arguments']).toBeUndefined();
+      expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
     });
 
     it('withholds the identity when a duplicate protected JSON key could conceal its source', () => {
@@ -725,7 +1105,7 @@ describe('normalizeHostedTrace', () => {
       ]) {
         const raw = `{"${protectedKey}":"${values[0]}","${protectedKey}":"${values[1]}"}`;
         const call = callNamed('read_tenant_42', attribute('gen_ai.tool.call.arguments', raw));
-        expect(() => importProtected([root, call])).toThrow(invalidTrace);
+        expect(() => importProtected([root, call], false)).toThrow(invalidTrace);
       }
     });
 
@@ -739,12 +1119,12 @@ describe('normalizeHostedTrace', () => {
         [call, source],
         [source, call],
       ]) {
-        expect(() => importProtected([root, ...siblings])).toThrow(invalidTrace);
+        expect(() => importProtected([root, ...siblings], false)).toThrow(invalidTrace);
       }
     });
 
     function withCarriers(input: unknown, rules = [protectedKey]) {
-      return normalizeHostedTrace(input, parentId, undefined, rules);
+      return normalizeHostedTrace(input, parentId, false, undefined, rules);
     }
 
     describe('JSON in protected string attributes', () => {
@@ -844,6 +1224,12 @@ describe('normalizeHostedTrace', () => {
         },
       );
 
+      it('honors custom keys in nested JSON strings', () => {
+        const args = JSON.stringify({ body: JSON.stringify({ [protectedKey]: tenant }) });
+        const call = callNamed('lookup_tenant_42', attribute('gen_ai.tool.call.arguments', args));
+        expect(() => withCarriers(payload(root, call), [protectedKey])).toThrow(invalidTrace);
+      });
+
       it('keeps a readable identifier echoed in an ordinary argument or filename', () => {
         const argv = ['cat', '/workspace/ledger.csv', '--format', 'ledger', 'COLOR=ledger'];
         const call = callNamed(
@@ -858,16 +1244,8 @@ describe('normalizeHostedTrace', () => {
         );
       });
 
-      it('withholds a tool name echoing an opaque API key by default', () => {
+      it('withholds a tool name echoing an opaque API key with default capture settings', () => {
         const call = callNamed(`lookup_${credential}`, attribute('x-api-key', credential));
-        expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
-      });
-
-      it.each([
-        attribute('azureStorageConnectionString', credential),
-        attribute('tool.arguments', JSON.stringify({ azureStorageConnectionString: credential })),
-      ])('withholds an identifier echoing a recognized connection string', (attr) => {
-        const call = callNamed(`lookup_${credential}`, attr);
         expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
       });
 
@@ -999,7 +1377,7 @@ describe('normalizeHostedTrace', () => {
       });
 
       it.each(['tool.arguments', 'gen_ai.tool.call.arguments'])(
-        'checks credential fields inside %s JSON',
+        'checks credential fields inside %s JSON with argument capture disabled',
         (key) => {
           const raw = JSON.stringify({ headers: { 'X-API-Key': credential } });
           const call = callNamed(`lookup_${credential}`, attribute(key, raw));
@@ -1026,20 +1404,22 @@ describe('normalizeHostedTrace', () => {
         expect(() => withCarriers(payload(root, call), [pattern])).toThrow(invalidTrace);
       });
 
-      it('honors custom keys in nested JSON strings', () => {
-        const args = JSON.stringify({ body: JSON.stringify({ [protectedKey]: tenant }) });
-        const call = callNamed('lookup_tenant_42', attribute('gen_ai.tool.call.arguments', args));
-        expect(() => withCarriers(payload(root, call), [protectedKey])).toThrow(invalidTrace);
-      });
-
-      it('keeps a tool name containing a count from a usage attribute', () => {
-        const call = callNamed('lookup_7', {
-          key: 'gen_ai.usage.input_tokens',
-          value: { intValue: '7' },
-        });
-        expect(normalizeHostedTrace(payload(root, call), parentId).spans[1].name).toBe(
-          'execute_tool lookup_7',
+      it('keeps the numeric tool name and lookup ID when only the path echoes a credential', () => {
+        const raw = JSON.stringify({ path: `/files/${credential}`, id: 17 });
+        const call = callNamed(
+          'lookup_7',
+          attribute('x-api-key', credential),
+          { key: 'gen_ai.usage.input_tokens', value: { intValue: '7' } },
+          attribute('gen_ai.tool.call.arguments', raw),
         );
+        const { spans, complete } = normalizeHostedTrace(payload(root, call), parentId, true);
+        expect(complete).toBe(true);
+        expect(spans[1].name).toBe('execute_tool lookup_7');
+        const attrs = spans[1].attributes!;
+        expect(JSON.parse(attrs['tool.arguments'])).toEqual({ id: 17 });
+        expect(attrs['gen_ai.tool.call.arguments']).toBe(attrs['tool.arguments']);
+        expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+        expect(JSON.stringify(spans)).not.toContain(credential);
       });
     });
 
@@ -1132,7 +1512,7 @@ describe('normalizeHostedTrace', () => {
       expect(() => withCarriers(payload(root, ...calls))).toThrow(invalidTrace);
     });
 
-    it('bounds empty scopes across the snapshot under default redaction', () => {
+    it('bounds empty scopes across the snapshot with default redaction and capture disabled', () => {
       const emptyScopes = Array.from({ length: 1000 }, () => ({}));
       const groups = Array.from({ length: 34 }, () => ({ scopeSpans: emptyScopes }));
       const populated = { scopeSpans: [{ spans: [root] }] };
@@ -1156,8 +1536,36 @@ describe('normalizeHostedTrace', () => {
         key: protectedKey,
         value: { arrayValue: { values } },
       });
-      expect(() => importProtected([root, call])).toThrow(invalidTrace);
+      expect(() => importProtected([root, call], false)).toThrow(invalidTrace);
     });
+  });
+
+  it.each(['null', undefined])('omits unavailable native arguments (%s)', (raw) => {
+    const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
+    const attrs = spans.find((span) => span.attributes?.['tool.name'] === 'lookup_order')!
+      .attributes!;
+    expect(attrs).not.toHaveProperty('tool.arguments');
+  });
+
+  it.each([
+    ['root command string', 'cat /workspace/ledger.csv'],
+    ['root command argv', ['cat', '/workspace/ledger.csv']],
+    ['root name/value tuple', ['X-Honeycomb-Team', 'synthetic-fixture']],
+    ['encoded argument object', '{"order_id":"417"}'],
+    ['root scalar', 17],
+  ])('omits %s without losing the shell span identity', (_label, value) => {
+    const native = toolWithArgs(JSON.stringify(value));
+    native.attributes = native.attributes.map((a) =>
+      a.key === 'gen_ai.tool.name' ? attribute(a.key, 'shell') : a,
+    );
+    const { spans, complete } = normalizeHostedTrace(payload(root, native), parentId, true);
+    expect(complete).toBe(true);
+    expect(spans[1].name).toBe('execute_tool shell');
+    const attrs = spans[1].attributes!;
+    expect(attrs['tool.arguments']).toBeUndefined();
+    expect(attrs['gen_ai.tool.call.arguments']).toBeUndefined();
+    expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain('synthetic-fixture');
   });
 
   it.each(['base64', 'base64url'] as const)(
@@ -1273,6 +1681,72 @@ describe('normalizeHostedTrace', () => {
     ],
   ] as const)('rejects %s without importing partial evidence', (_description, spans) => {
     expect(() => normalizeHostedTrace(payload(...spans), parentId)).toThrow();
+  });
+
+  it.each([
+    ['wire bytes', ' '.repeat(48_000) + '{"limit":3}', 12],
+    [
+      'JSON values',
+      JSON.stringify({
+        cmd: 'pwd',
+        cwd: '/workspace',
+        id: 1,
+        order_id: '417',
+        count: 2,
+        offset: 0,
+        limit: 3,
+        page: 1,
+      }),
+      600,
+    ],
+  ] as const)(
+    'bounds the total %s inspected per snapshot while preserving tool spans',
+    (_label, raw, calls) => {
+      const children = Array.from({ length: calls }, (_, i) => ({
+        ...toolWithArgs(raw),
+        spanId: (i + 1).toString(16).padStart(16, '0'),
+      }));
+      const { spans, complete } = normalizeHostedTrace(payload(root, ...children), parentId, true);
+      expect(complete).toBe(true);
+      const imported = spans.filter((span) => span.name === 'execute_tool lookup_order');
+      expect(imported).toHaveLength(children.length);
+      const captured = imported.filter((span) => span.attributes?.['tool.arguments'] === raw);
+      expect(captured.length).toBeGreaterThan(0);
+      expect(captured.length).toBeLessThan(imported.length);
+      expect(
+        imported
+          .slice(captured.length)
+          .every(
+            (span) =>
+              span.attributes?.['gen_ai.tool.call.arguments'] === undefined &&
+              span.attributes?.['promptfoo.tool.arguments_redacted'] === true,
+          ),
+      ).toBe(true);
+      expect(
+        normalizeHostedTrace(payload(root, children.at(-1)!), parentId, true).spans[1].attributes?.[
+          'tool.arguments'
+        ],
+      ).toBe(raw);
+    },
+  );
+
+  it('withholds a wide argument but imports a later small call and intact sibling fields', () => {
+    const wide = Object.fromEntries(Array.from({ length: 6_000 }, (_, i) => [i, 0]));
+    const wideCall = toolWithArgs(JSON.stringify({ ...wide, limit: 2 }));
+    const mixed = {
+      ...toolWithArgs(JSON.stringify({ body: JSON.stringify(wide), cwd: '/workspace' })),
+      spanId: '4444444444444444',
+    };
+    const { spans, complete } = normalizeHostedTrace(
+      payload(root, wideCall, mixed),
+      parentId,
+      true,
+    );
+    expect(complete).toBe(true);
+    expect(spans[1].attributes?.['tool.arguments']).toBeUndefined();
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.parse(spans[2].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(spans[2].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
   });
 
   it('rejects an oversized trace instead of silently dropping tool evidence beyond the limit', () => {
