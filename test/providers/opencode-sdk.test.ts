@@ -872,7 +872,9 @@ describe('environment and credential selection', () => {
       provider({ provider_id: 'openai', model: 'saved-login' }),
       provider({ baseUrl }),
     ];
+    const readKey = vi.spyOn(instances[0], 'getApiKey');
     expect(checkProviderApiKeys(instances).size).toBe(0);
+    expect(readKey).not.toHaveBeenCalled();
   });
 
   it.each(['true', 'false', 'typo'])(

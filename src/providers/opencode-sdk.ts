@@ -899,17 +899,11 @@ function resolveApiKeyRequired(value: unknown = false): boolean {
   throw new Error('OpenCode apiKeyRequired must be true or false');
 }
 
-function credentialNames(config: OpenCodeSDKConfig) {
-  switch (config.provider_id?.toLowerCase()) {
-    case 'anthropic':
-      return ['ANTHROPIC_API_KEY'] as const;
-    case 'openai':
-      return ['OPENAI_API_KEY'] as const;
-    case 'google':
-      return ['GOOGLE_API_KEY'] as const;
-    default:
-      return ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const;
-  }
+function credentialNames({ provider_id }: OpenCodeSDKConfig) {
+  const provider = provider_id?.toLowerCase();
+  return provider === 'anthropic' || provider === 'openai' || provider === 'google'
+    ? [`${provider.toUpperCase()}_API_KEY`]
+    : ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
 }
 
 export class OpenCodeSDKProvider implements ApiProvider {
@@ -964,13 +958,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     const { serverEnv, envKey } = this.getServerEnvironment();
-    for (const name of credentialNames(config)) {
-      const key = serverEnv[envKey(name)];
-      if (key) {
-        return key;
-      }
-    }
-    return undefined;
+    return credentialNames(config)
+      .map((name) => serverEnv[envKey(name)])
+      .find(Boolean);
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {
@@ -1151,34 +1141,25 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private getServerEnvironment() {
     const serverEnv: Record<string, string | undefined> = {};
     const processEnv = getProcessEnv();
-    const isWindows = os.platform() === 'win32';
+    const windows = os.platform() === 'win32';
     const canonicalKeys = new Map<string, string>();
-    const envKey = (key: string): string => {
-      if (!isWindows) {
-        return key;
+    const envKey = (key: string) => canonicalKeys.get(key.toUpperCase()) ?? key;
+    const set = (key: string, value: string | undefined) => {
+      if (value === undefined) {
+        return;
       }
-      const normalized = key.toUpperCase();
-      const existing = canonicalKeys.get(normalized);
-      if (existing) {
-        return existing;
+      const name = envKey(key);
+      if (windows) {
+        // Keep the first spelling and the last defined value, including empty overrides.
+        canonicalKeys.set(key.toUpperCase(), name);
       }
-      canonicalKeys.set(normalized, key);
-      return key;
+      serverEnv[name] = value;
     };
-
     for (const [key, value] of Object.entries(processEnv)) {
-      if (value !== undefined) {
-        serverEnv[envKey(key)] = value;
-      }
+      set(key, value);
     }
-
-    if (this.env) {
-      for (const key of Object.keys(this.env).sort()) {
-        const value = this.env[key];
-        if (value !== undefined) {
-          serverEnv[envKey(key)] = value;
-        }
-      }
+    for (const key of Object.keys(this.env ?? {}).sort()) {
+      set(key, this.env?.[key]);
     }
 
     return { serverEnv, envKey };
