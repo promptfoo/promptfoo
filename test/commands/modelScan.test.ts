@@ -16,6 +16,7 @@ import ModelAudit from '../../src/models/modelAudit';
 import { checkModelAuditUpdates, getModelAuditCurrentVersion } from '../../src/updates';
 import { fetchWithProxy } from '../../src/util/fetch/index';
 import * as huggingface from '../../src/util/huggingfaceMetadata';
+import { startModelAudit } from '../../src/util/modelAuditCliParser';
 import {
   createMockChildProcess,
   type MockChildProcessOptions,
@@ -292,6 +293,23 @@ it('reports launch failure even if a close event follows', async () => {
   expect(await scan(filename)).toBe(1);
   expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('spawn failed'));
   expect(await ModelAudit.count()).toBe(0);
+});
+
+it('escalates a cancelled scan once when it ignores termination', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  scanner({ exitCode: 0 });
+  const { cancel, result } = startModelAudit([filename]);
+  cancel('SIGTERM');
+  cancel('SIGINT');
+  vi.advanceTimersByTime(5_000);
+  expect(vi.mocked(spawn).mock.results[0].value.kill.mock.calls).toEqual([
+    ['SIGTERM'],
+    ['SIGKILL'],
+  ]);
+  await expect(result).resolves.toMatchObject({ signal: 'SIGTERM' });
 });
 
 it('forwards an interrupt and discards the report even if the scanner exits cleanly', async () => {

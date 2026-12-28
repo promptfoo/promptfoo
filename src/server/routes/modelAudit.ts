@@ -24,11 +24,11 @@ const LIST_SCANNERS_ARGS = parseModelAuditArgs([], {
 });
 
 function spawnModelAuditCapture(args: string[], res: Response) {
-  const { child, result } = startModelAudit(args);
+  const { cancel, result } = startModelAudit(args);
   // The request can close once its body is consumed. Track the response instead.
   const disconnect = () => {
-    if (!res.writableEnded && !child.killed) {
-      child.kill('SIGTERM');
+    if (!res.writableEnded) {
+      cancel('SIGTERM');
     }
   };
   res.once('close', disconnect);
@@ -344,10 +344,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       }
     };
 
-    const pending = spawnModelAuditCapture(args, res);
     let result;
     try {
-      result = await pending;
+      result = await spawnModelAuditCapture(args, res);
     } catch (error) {
       if (res.destroyed) {
         return;

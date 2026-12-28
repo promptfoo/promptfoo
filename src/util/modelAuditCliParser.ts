@@ -19,6 +19,16 @@ export function startModelAudit(args: string[], captureOutput = true) {
     }
   }
   const child = spawn('modelaudit', args, captureOutput ? { env } : { env, stdio: 'inherit' });
+  let interrupted: NodeJS.Signals | null = null;
+  let deadline: NodeJS.Timeout | undefined;
+  function cancel(signal: NodeJS.Signals) {
+    if (interrupted) {
+      return;
+    }
+    interrupted = signal;
+    deadline = setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    child.kill(signal);
+  }
   const result = new Promise<ModelAuditExit>((resolve, reject) => {
     let stdout = '';
     let stderr = '';
@@ -30,10 +40,11 @@ export function startModelAudit(args: string[], captureOutput = true) {
     });
     child.on('error', reject);
     child.once('close', (code, signal) =>
-      resolve({ code, signal: signal ?? null, stdout, stderr }),
+      // Trapping a signal and writing a partial report is still an interruption.
+      resolve({ code, signal: signal ?? interrupted, stdout, stderr }),
     );
-  });
-  return { child, result };
+  }).finally(() => clearTimeout(deadline));
+  return { cancel, result };
 }
 
 const ModelAuditCliOptionsSchema = z.object({

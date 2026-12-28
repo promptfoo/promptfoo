@@ -132,21 +132,13 @@ function logProcessError({ code, signal }: ModelAuditExit): number | null {
 }
 
 async function spawnModelAudit(args: string[], captureOutput: boolean) {
-  const { child, result } = startModelAudit(args, captureOutput);
-  let interrupted: NodeJS.Signals | null = null;
-  const cancel = (signal: NodeJS.Signals) => {
-    interrupted = signal;
-    child.kill(signal);
-  };
+  const { cancel, result } = startModelAudit(args, captureOutput);
   const interrupt = () => cancel('SIGINT');
   const terminate = () => cancel('SIGTERM');
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', terminate);
   try {
-    const exit = await result;
-    // A scanner can trap the signal, flush a partial report and exit successfully.
-    exit.signal ??= interrupted;
-    return exit;
+    return await result;
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
