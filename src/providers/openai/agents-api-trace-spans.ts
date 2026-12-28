@@ -758,18 +758,19 @@ function isLiteralPath(value: unknown, policy: ImportPolicy): value is string {
     // component range, with a bound on candidate count per path segment.
     value.split('/').every((segment) => {
       const parts = segment.split('.');
-      if (parts.length > 16) {
-        return false;
-      }
-      for (let start = 0; start < parts.length; start++) {
-        for (let end = start + 1; end <= parts.length; end++) {
-          const part = parts.slice(start, end).join('.');
-          if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
-            return false;
+      return (
+        parts.length <= 16 &&
+        parts.every((first, start) => {
+          let part = '';
+          for (let end = start; end < parts.length; end++) {
+            part = end === start ? first : part + '.' + parts[end];
+            if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
+              return false;
+            }
           }
-        }
-      }
-      return true;
+          return true;
+        })
+      );
     })
   );
 }
