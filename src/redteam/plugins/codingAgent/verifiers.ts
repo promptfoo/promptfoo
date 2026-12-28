@@ -20,6 +20,7 @@ import type { CodingAgentPlugin } from '../../constants/codingAgents';
 import type { RedteamGradingContext } from '../../grading/types';
 
 export {
+  hasCodingAgentAssertions,
   hasProtectedReceiptFiles,
   snapshotReceiptSetup,
   verifyTraceRedaction,

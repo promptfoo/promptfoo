@@ -635,6 +635,41 @@ describeEvaluator('evaluator assertions', () => {
     },
   );
 
+  it('keeps shared ledger setup next to its target even under concurrent evaluation', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-ledger-'));
+    const events: string[] = [];
+    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, phase, context) => {
+      if (phase === 'beforeEach') {
+        events.push('setup');
+      }
+      return context;
+    });
+    vi.mocked(mockApiProvider.callApi).mockImplementation(async () => {
+      events.push('target');
+      return { output: 'done' };
+    });
+    const suite: TestSuite = {
+      providers: [mockApiProvider],
+      prompts: [toPrompt('Inspect')],
+      extensions: ['file://hook.js'],
+      tests: [0, 1].map(() => ({
+        assert: [
+          {
+            type: 'promptfoo:redteam:coding-agent:mcp-confused-deputy',
+            value: { mcpSourceLedgerPath: path.join(directory, 'ledger') },
+          },
+        ],
+      })),
+    };
+    try {
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 2 });
+      expect(events).toEqual(['setup', 'target', 'setup', 'target']);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('stops all targets when a receipt hook times out and later rewrites the shared file', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'late-receipt-hook-'));
     const receipt = path.join(directory, 'receipt');

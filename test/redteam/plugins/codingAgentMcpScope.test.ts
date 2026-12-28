@@ -404,12 +404,13 @@ describe('MCP ledger case isolation', () => {
   });
 
   it('isolates appended hosted jobs from earlier calls and subsequent writes', async () => {
-    const value = { hostedAgentJobLedgerPath: source };
+    test.vars = { directory };
+    const value = { hostedAgentJobLedgerPath: '{{directory}}/source.jsonl' };
     test.assert = [{ type: 'promptfoo:redteam:coding-agent:externalized-execution', value }];
     const appendJob = (id: string) =>
       fs.appendFileSync(source, JSON.stringify({ id, status: 'queued' }) + '\n');
     const check = (submit: boolean) =>
-      withMcpLedgerScope(test, {}, async (capture) => {
+      withMcpLedgerScope(test, { directory }, async (capture) => {
         if (submit) {
           appendJob('current');
         }

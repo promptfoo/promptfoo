@@ -31,6 +31,7 @@ import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
 import { isPromptfooSampleTarget, waitForPromiseWithAbort } from '../providers/shared';
 import {
+  hasCodingAgentAssertions,
   hasProtectedReceiptFiles,
   snapshotReceiptSetup,
   withMcpLedgerScope,
@@ -2751,7 +2752,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
       // A timed-out hook may still be writing a shared receipt.
       this.receiptHookTimedOut ||= Boolean(
-        context.testSuite.extensions?.length && hasProtectedReceiptFiles(evalStep.test),
+        context.testSuite.extensions?.length && hasCodingAgentAssertions(evalStep.test),
       );
       await this.addEvalStepTimeoutResult(evalStepWithSignal, index, timeoutMs, error, context);
     } finally {
@@ -4060,7 +4061,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     const receiptHooks = Boolean(
       testSuite.extensions?.length &&
-        runEvalOptions.some((step) => hasProtectedReceiptFiles(step.test)),
+        runEvalOptions.some((step) => hasCodingAgentAssertions(step.test)),
     );
     concurrency = receiptHooks ? 1 : concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;

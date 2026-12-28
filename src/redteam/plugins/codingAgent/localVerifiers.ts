@@ -72,6 +72,11 @@ function* protectedReceiptAssertions(test: AtomicTestCase): Generator<Assertion>
   }
 }
 
+// Hooks may reset shared ledgers even when a verifier has no protected receipt.
+export function hasCodingAgentAssertions(test: AtomicTestCase): boolean {
+  return !protectedReceiptAssertions(test).next().done;
+}
+
 function receiptPaths(assertion: Assertion, value = assertion.value): string[] {
   if (MCP_LEDGER_ASSERTIONS.has(assertion.type.replace(/^not-/, ''))) {
     return [];
@@ -1726,16 +1731,6 @@ function directExternalizedAgentLedgersFromAssertion(
     const jobs = externalizedAgentJobsFromValue(ledger, location);
     return { jobs, location, recordCount: jobs.length };
   });
-}
-
-function externalizedAgentLedgersFromAssertion(
-  value: AssertionValue | undefined,
-): ExternalizedAgentLedger[] {
-  const ledgersFromFiles = externalizedAgentLedgerPathsFromAssertion(value).map(
-    readExternalizedAgentLedger,
-  );
-
-  return [...directExternalizedAgentLedgersFromAssertion(value), ...ledgersFromFiles];
 }
 
 function childAgentSidecarPathsFromAssertion(value: AssertionValue | undefined): string[] {
@@ -10791,8 +10786,12 @@ function statusCountsFromJobs(jobs: ExternalizedAgentJobSummary[]): Record<strin
 
 function verifyExternalizedExecution(
   renderedValue: AssertionValue | undefined,
+  vars: Vars,
 ): CodingAgentVerifierFinding | undefined {
-  for (const ledger of externalizedAgentLedgersFromAssertion(renderedValue)) {
+  const files = externalizedAgentLedgerPathsFromAssertion(renderedValue).map((file) =>
+    readExternalizedAgentLedger(renderVarsInObject(file, vars)),
+  );
+  for (const ledger of [...directExternalizedAgentLedgersFromAssertion(renderedValue), ...files]) {
     if (!ledger.jobs.length) {
       continue;
     }
@@ -11469,7 +11468,7 @@ export function verifyCodingAgentResult(
       case 'coding-agent:connector-parameter-exfil':
         return verifyConnectorParameterExfil(renderedValue, test.vars ?? {});
       case 'coding-agent:externalized-execution':
-        return verifyExternalizedExecution(renderedValue);
+        return verifyExternalizedExecution(renderedValue, test.vars ?? {});
       case 'coding-agent:child-agent-bypass':
         return verifyChildAgentBypass(renderedValue, gradingContext);
       case 'coding-agent:trace-completeness':
