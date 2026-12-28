@@ -364,12 +364,20 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
-// Providers and rubric templates can load local code or files. Only local configuration
-// may select them, including on assertions nested in an assertion set.
+// Only trusted local configuration may select code, files or grading providers.
+const LOCAL_GRADING_FIELDS = [
+  'provider',
+  'rubricPrompt',
+  'transform',
+  'postprocess',
+  'assertScoringFunction',
+];
 function acceptsRemoteGrading(value: unknown): boolean {
   return (
     isRecord(value) &&
-    !('provider' in value || 'rubricPrompt' in value) &&
+    !LOCAL_GRADING_FIELDS.some((key) => key in value) &&
+    !(typeof value.type === 'string' && /^(?:not-)?(?:javascript|python|ruby)$/.test(value.type)) &&
+    !(typeof value.value === 'string' && value.value.startsWith('file://')) &&
     (!('assert' in value) ||
       (Array.isArray(value.assert) && value.assert.every(acceptsRemoteGrading)))
   );

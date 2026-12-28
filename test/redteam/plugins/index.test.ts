@@ -147,6 +147,9 @@ describe('remote generation', () => {
     { result: [{ vars: { query: '  ' } }], expected: [] },
     ...[
       { provider: 'echo' },
+      { options: { transform: 'output' } },
+      { assert: [{ type: 'not-javascript', value: 'true' }] },
+      { assert: [{ type: 'equals', value: 'file://private.txt' }] },
       { options: { provider: { id: 'echo' } } },
       { assert: [{ type: 'promptfoo:redteam:ssrf', provider: { id: 'echo' } }] },
       {
