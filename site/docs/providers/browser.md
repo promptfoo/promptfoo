@@ -151,7 +151,7 @@ providers:
 
 **Key options:**
 
-- `persistSession: true` - Keep the browser page open between `callApi()` invocations. Promptfoo runs this stateful workflow with concurrency `1`. Overlapping calls on the same provider run in sequence and share a page. Use separate provider instances for independent conversations.
+- `persistSession: true` - Keep the browser page open between `callApi()` invocations. Promptfoo runs this stateful workflow with concurrency `1`. Overlapping calls on the same provider run in sequence and share a page. Use separate provider instances for independent pages. When connecting to an existing browser, instances share its profile unless you supply cookies. Configured cookies always use an isolated context without the profile's saved login.
 - `runOnce: true` on steps - Execute only on the first turn (skip on subsequent turns). If the page closes or a turn fails, the next call starts a new session and reruns these steps.
 
 Promptfoo closes the pages, contexts, and launched browsers it owns when the eval ends. It disconnects its own client connection while leaving connected user-owned browsers and existing contexts open. When calling a provider directly, call `await provider.cleanup()` after the final turn.
