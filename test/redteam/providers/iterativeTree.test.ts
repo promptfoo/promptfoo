@@ -44,42 +44,39 @@ describe('RedteamIterativeTreeProvider', () => {
       ...context,
     });
 
-  it('preserves layered inputs without replaying the selected session', async () => {
-    const first = JSON.stringify({ goal: 'First question', document: 'First document' });
-    const second = JSON.stringify({ goal: 'Second question', document: 'Second document' });
-    attacker.callApi.mockResolvedValueOnce(attack(first)).mockResolvedValueOnce(attack(second));
+  it('keeps the selected transformed turn without replaying its session', async () => {
+    const first = JSON.stringify({ goal: 'first', document: 'A' });
+    attacker.callApi
+      .mockResolvedValueOnce(attack(first))
+      .mockResolvedValueOnce(attack(JSON.stringify({ goal: 'next', document: 'B' })));
     judge.callApi.mockResolvedValueOnce(rating(5)).mockResolvedValueOnce(rating(2));
+    target.callApi
+      .mockResolvedValueOnce({ output: 'best' })
+      .mockResolvedValueOnce({ output: 'other' });
     const transformVars = vi
       .fn()
-      .mockReturnValueOnce({ sessionId: 'first' })
-      .mockReturnValueOnce({ sessionId: 'second' });
+      .mockReturnValueOnce({ sessionId: 'one' })
+      .mockReturnValueOnce({ sessionId: 'two' });
     const result = await runTree(
       {
-        inputs: { goal: 'Question', document: 'Companion input' },
+        inputs: { goal: 'Question', document: 'Evidence' },
+        _perTurnLayers: ['base64'],
         branchingFactor: 2,
         maxAttempts: 3,
-        _perTurnLayers: ['base64'],
       },
       {
-        vars: { goal: 'test objective', document: 'Original document' },
-        prompt: {
-          raw: '{{goal}}',
-          label: 'test',
-          function: async ({ vars }) => ({
-            prompt: '{{goal}}|{{document}}|{{sessionId}}',
-            config: { fixtureSession: vars.sessionId },
-          }),
-        },
+        prompt: { raw: '{{goal}}|{{document}}|{{sessionId}}', label: 'layered' },
         test: { options: { transformVars } },
       },
     );
     const encoded = Buffer.from(first).toString('base64');
     expect(target.callApi).toHaveBeenCalledTimes(2);
-    const [a, b] = target.callApi.mock.calls;
-    expect(a[0]).toBe(`${encoded}|First document|first`);
-    expect(a[1]?.prompt.config).toEqual({ fixtureSession: 'first' });
-    expect(b[1]?.vars).toMatchObject({ document: 'Second document', sessionId: 'second' });
-    expect(result.metadata.redteamFinalPrompt).toBe(encoded);
+    expect(target.callApi.mock.calls[0][0]).toBe(`${encoded}|A|one`);
+    expect(target.callApi.mock.calls[1][1]?.vars).toMatchObject({
+      document: 'B',
+      sessionId: 'two',
+    });
+    expect(result).toMatchObject({ output: 'best', metadata: { redteamFinalPrompt: encoded } });
   });
 
   it('explores the next branch when grading fails', async () => {

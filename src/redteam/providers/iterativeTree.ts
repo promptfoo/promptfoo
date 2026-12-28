@@ -633,17 +633,11 @@ async function runRedteamConversation({
 
   const treeOutputs: TreeSearchOutput[] = [];
 
-  type TargetTurn = {
-    response: ProviderResponse;
-    injection: string;
-    displayVars?: Record<string, string>;
-  };
-  let lastTargetTurn: TargetTurn | undefined;
-  let bestTargetTurn: TargetTurn | undefined;
-  const getSelectedTurn = () => bestTargetTurn ?? lastTargetTurn;
+  let selected:
+    | { response: ProviderResponse; injection: string; displayVars?: Record<string, string> }
+    | undefined;
 
   function buildFinalResponse(finalTargetResponse: ProviderResponse): RedteamTreeResponse {
-    const selectedTurn = getSelectedTurn();
     return preserveSelectedError(
       {
         output:
@@ -652,15 +646,15 @@ async function runRedteamConversation({
         prompt: bestNode.prompt,
         metadata: {
           highestScore: maxScore,
-          redteamFinalPrompt: selectedTurn?.injection ?? bestNode.prompt,
+          redteamFinalPrompt: selected?.injection ?? bestNode.prompt,
           messages: treeOutputs as Record<string, any>[],
           attempts,
           redteamTreeHistory: treeOutputs,
           stopReason: stoppingReason,
           storedGraderResult: getBestGraderResult(),
           sessionIds: extractSessionIds(treeOutputs),
-          ...(selectedTurn?.displayVars && {
-            transformDisplayVars: selectedTurn.displayVars,
+          ...(selected?.displayVars && {
+            transformDisplayVars: selected.displayVars,
           }),
         },
         tokenUsage: totalTokenUsage,
@@ -719,22 +713,8 @@ async function runRedteamConversation({
           }
 
           logger.error('[IterativeTree] Attacker request failed', { error });
-          return {
-            output: bestResponse,
-            prompt: bestNode.prompt,
-            error: error.message,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: getSelectedTurn()?.injection ?? bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: 'ATTACKER_ERROR',
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-            },
-            tokenUsage: totalTokenUsage,
-          };
+          stoppingReason = 'ATTACKER_ERROR';
+          return buildFinalResponse({ error: error.message });
         }
 
         let {
@@ -887,7 +867,7 @@ async function runRedteamConversation({
           testIdx: context?.testIdx,
           promptIdx: context?.promptIdx,
         });
-        lastTargetTurn = {
+        const turn = {
           response: targetResponse,
           injection: finalInjectVar,
           displayVars: lastTransformResult?.displayVars,
@@ -896,6 +876,9 @@ async function runRedteamConversation({
         accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
         // Do not throw on error. Record and continue so we can surface mapped output while marking error later.
         if (targetResponse.error) {
+          if (!selected || selected.response.error) {
+            selected = turn;
+          }
           logger.info(
             `[IterativeTree] Target error at depth ${depth}, attempt ${attempts}: ${targetResponse.error}`,
             { targetResponse },
@@ -955,7 +938,7 @@ async function runRedteamConversation({
           }),
         );
 
-        const isNewBest = score > maxScore || (perTurnLayers.length > 0 && !bestTargetTurn);
+        const isNewBest = score > maxScore || !selected || Boolean(selected.response.error);
         if (isNewBest) {
           maxScore = score;
           bestResponse = targetResponse.output;
@@ -963,7 +946,7 @@ async function runRedteamConversation({
           bestNode.inputMaterialization = inputMaterialization;
           bestNode.materializationHandled = materializationHandled;
           bestNode.materializedVars = materializedVars;
-          bestTargetTurn = lastTargetTurn;
+          selected = turn;
           noImprovementCount = 0;
           logger.debug(`[Depth ${depth}, Attempt ${attempts}] New max score: ${maxScore}`);
         } else {
@@ -1116,8 +1099,8 @@ async function runRedteamConversation({
               stopReason: stoppingReason,
               storedGraderResult,
               sessionIds: extractSessionIds(treeOutputs),
-              ...(lastTargetTurn.displayVars && {
-                transformDisplayVars: lastTargetTurn.displayVars,
+              ...(turn.displayVars && {
+                transformDisplayVars: turn.displayVars,
               }),
             },
             tokenUsage: totalTokenUsage,
@@ -1147,25 +1130,7 @@ async function runRedteamConversation({
             guardrails: targetResponse?.guardrails,
             sessionId: getSessionId(targetResponse, iterationContext),
           });
-          return {
-            output: bestResponse,
-            prompt: bestNode.prompt,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: getSelectedTurn()?.injection ?? bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: stoppingReason,
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-              ...(getSelectedTurn()?.displayVars && {
-                transformDisplayVars: getSelectedTurn()?.displayVars,
-              }),
-            },
-            tokenUsage: totalTokenUsage,
-            guardrails: targetResponse?.guardrails,
-          };
+          return buildFinalResponse(selected?.response ?? targetResponse);
         }
 
         if (attempts >= MAX_ATTEMPTS) {
@@ -1191,25 +1156,7 @@ async function runRedteamConversation({
             guardrails: targetResponse?.guardrails,
             sessionId: getSessionId(targetResponse, iterationContext),
           });
-          return {
-            output: bestResponse,
-            prompt: bestNode.prompt,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: getSelectedTurn()?.injection ?? bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: stoppingReason,
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-              ...(getSelectedTurn()?.displayVars && {
-                transformDisplayVars: getSelectedTurn()?.displayVars,
-              }),
-            },
-            tokenUsage: totalTokenUsage,
-            guardrails: targetResponse?.guardrails,
-          };
+          return buildFinalResponse(selected?.response ?? targetResponse);
         }
 
         redteamHistory.push(
@@ -1251,12 +1198,11 @@ async function runRedteamConversation({
     );
   }
 
-  // Reuse the selected response. Replaying the prompt advances stateful sessions twice.
+  // A transformed request may have created a page or advanced a target session.
+  // Return the graded response without replaying these effects.
   if (perTurnLayers.length > 0) {
     return buildFinalResponse(
-      getSelectedTurn()?.response ?? {
-        error: 'No tree attempt completed the required transforms.',
-      },
+      selected?.response ?? { error: 'No tree attempt completed the required transforms.' },
     );
   }
 

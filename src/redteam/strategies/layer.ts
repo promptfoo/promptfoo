@@ -169,7 +169,7 @@ export async function addLayerTestCases(
       );
     }
 
-    const stepConfig = { ...(stepObj.config || {}), ...(config || {}) };
+    const stepConfig = { ...config, ...stepObj.config };
     const next = runtimeContext
       ? await stepAction(applicable, injectVar, stepConfig, undefined, runtimeContext)
       : await stepAction(applicable, injectVar, stepConfig);

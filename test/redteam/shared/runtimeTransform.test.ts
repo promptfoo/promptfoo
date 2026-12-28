@@ -4,6 +4,12 @@ import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTrans
 import type { Strategy } from '../../../src/redteam/strategies/types';
 
 describe('per-turn layer transforms', () => {
+  it('reports a failed page transform instead of sending its input directly', async () => {
+    const strategy: Strategy = { id: 'indirect-web-pwn', action: async (tests) => tests };
+    const result = await applyRuntimeTransforms('hello', 'query', [strategy.id], [strategy]);
+    expect(result.error).toContain('No attack page');
+  });
+
   it('keeps the text when there are no layers', async () => {
     expect(await applyRuntimeTransforms('hello', 'query', [], [])).toEqual({
       prompt: 'hello',
