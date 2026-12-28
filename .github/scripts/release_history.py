@@ -53,9 +53,9 @@ def changes_since(tag, base, component):
 
 
 def references(notes, repo):
-    # Count visible text and link destinations. A foreign PR with a local-looking
+    # Count bare references and link destinations. A foreign PR with a local-looking
     # label or a SHA in a hidden comment must not satisfy the release inventory.
-    notes = re.sub(r"<!--.*?(?:-->|\Z)|\[[^\]\n]*\](?=\()", "", notes, flags=re.S)
+    notes = re.sub(r"<!--.*?(?:-->|\Z)|\[[^\]\n]*\]", "", notes, flags=re.S)
     local = re.compile(
         re.escape(f"https://github.com/{repo}/")
         + r"(?:commit/([a-f\d]{7,40})|(?:pull|issues)/(\d+))/?(?:[?#].*)?",

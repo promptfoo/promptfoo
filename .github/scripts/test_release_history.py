@@ -69,7 +69,7 @@ class ReleaseHistoryTests(unittest.TestCase):
         self.versions("1.0.1", "0.2.3")
         CLI_LOG.write_text("## [1.0.1]\n\nShared fix #10108\n")
         ACTION_LOG.write_text(
-            "## [0.2.3]\n\n[#10108](https://github.com/other/repo/pull/10108)\n<!-- #10108 -->\n\n## [0.2.2]\n\n#10108\n"
+            "## [0.2.3]\n\n[#10108](https://github.com/other/repo/pull/10108)\n[Foreign fix #10108][foreign]\n[foreign]: https://github.com/other/repo/pull/10108\n<!-- #10108 -->\n\n## [0.2.2]\n\n#10108\n"
         )
         with self.assertRaises(ValueError) as failure:
             check(base, self.commit("chore(main): release"))

@@ -28,6 +28,8 @@ jobs:
        github.event.pull_request.user.login == 'promptfoobot[bot]' &&
        startsWith(github.event.pull_request.head.ref, 'release-please--branches--main--components--')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.issue.user.login == 'promptfoobot[bot]' &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
        (startsWith(github.event.comment.body, '<!-- reviewed-release-notes -->') ||
         startsWith(github.event.changes.body.from, '<!-- reviewed-release-notes -->')))
     runs-on: ubuntu-latest
