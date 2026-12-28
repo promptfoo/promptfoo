@@ -3,7 +3,7 @@
 This directory contains the Promptfoo agent plugin bundle. Read this file before
 editing `plugins/promptfoo` or adding another plugin bundle.
 
-## Promptfoo Plugin (shared Codex + Claude Code bundle)
+## Promptfoo Plugin (shared Codex, Claude Code, and Copilot bundle)
 
 `plugins/promptfoo` is a single bundle exposed by two repository marketplaces:
 
@@ -11,12 +11,12 @@ editing `plugins/promptfoo` or adding another plugin bundle.
 - Claude Code, via `.claude-plugin/plugin.json` and the repo-root
   `.claude-plugin/marketplace.json`.
 
-Both platforms discover `skills/`. Claude Code ignores `agents/openai.yaml`.
+Copilot CLI and VS Code reuse the Claude bundle. Both platforms discover `skills/`. Claude Code ignores `agents/openai.yaml`.
 Keep both manifests named `promptfoo`. Release Please sets both versions to the
 root npm version. The npm package includes the bundle and both catalogs.
 Claude Code caches by version, so bundle updates ship with the next release.
 
-Keep the public surface to the seven focused skills unless the product decision
+Keep the public surface to the listed skills unless the product decision
 changes:
 
 - `promptfoo-enterprise-setup` (Codex Enterprise MCP connection)
@@ -24,6 +24,7 @@ changes:
 - `promptfoo-enterprise-scan-template` (reusable Cloud scans)
 - `promptfoo-evals`
 - `promptfoo-provider-setup`
+- `promptfoo-redteam-eligibility`
 - `promptfoo-redteam-setup`
 - `promptfoo-redteam-run`
 
@@ -40,13 +41,13 @@ Each skill should keep:
 
 - `SKILL.md` for concise workflow instructions and routing boundaries
 - `agents/openai.yaml` for UI metadata
-- `references/*.md` for concrete examples and longer patterns
+- `references/*.md` when concrete examples or longer patterns are needed
 - `scripts/*` only when deterministic helper code is useful
 
 Keep examples one reference hop away from `SKILL.md`; avoid README-style files
 inside skill folders.
 
-All seven bundled skills share the local Node.js/Promptfoo prerequisite workflow
+Skills that run Promptfoo share the local Node.js/Promptfoo prerequisite workflow
 in `skills/promptfoo-provider-setup/references/local-prerequisites.md`. Link to
 that reference rather than duplicating installation instructions. Keep it inside
 the skills tree so whole-tree manual installs preserve the shared reference.
@@ -75,6 +76,7 @@ python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plu
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-enterprise-scan-template
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-evals
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-provider-setup
+python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-redteam-eligibility
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-redteam-setup
 python3 "$CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py" plugins/promptfoo/skills/promptfoo-redteam-run
 npx vitest test/agentSkills/promptfooPlugin.test.ts --run

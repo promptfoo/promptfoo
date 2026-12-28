@@ -1,6 +1,6 @@
 ---
 title: Agent Skills for Evals and Red Teaming
-description: Install Promptfoo agent skills for eval writing, provider setup, and red-team workflows in Claude Code and OpenAI Codex, with security configs and scan triage.
+description: Install Promptfoo agent skills for eval writing, provider setup, and red-team workflows in Claude Code, OpenAI Codex, and GitHub Copilot, with security configs and scan triage.
 sidebar_label: Agent Skills
 sidebar_position: 99
 ---
@@ -9,7 +9,7 @@ sidebar_position: 99
 
 AI coding agents can write promptfoo configs, but can miss details that make the results useful: correct environment-variable syntax, source evidence for graders, assertions that reject wrong answers, and red-team inputs that preserve the app's trust boundaries.
 
-Promptfoo ships one agent-skill bundle with seven focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
+Promptfoo ships one agent-skill bundle with eight focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team eligibility, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
 
 It follows the open [Agent Skills](https://agentskills.io) standard, so the skills should also work with other compatible tools.
 
@@ -38,7 +38,7 @@ produce new attacks; retain their transcripts when comparing results.
 /plugin install promptfoo@promptfoo
 ```
 
-This installs all seven skills. Enterprise Setup currently supports Codex only.
+This installs all eight skills. Enterprise Setup currently supports Codex only.
 Ask the agent to create an eval, connect a
 target, or run a red team and it routes to the right skill, or invoke one
 directly with a namespaced slash command such as `/promptfoo:promptfoo-evals`.
@@ -70,6 +70,27 @@ Publishing to OpenAI's public plugin directory is a separate
 [submission and review process](https://developers.openai.com/plugins/deploy/submission).
 Adding a repository marketplace does not publish it to that directory.
 
+### Via GitHub Copilot
+
+In Copilot CLI, register the marketplace and install the bundle:
+
+```bash
+copilot plugin marketplace add promptfoo/promptfoo
+copilot plugin install promptfoo@promptfoo
+copilot skill list
+```
+
+Copilot reads the existing `.claude-plugin` manifests and discovers the
+skills in `skills/`. See the
+[Copilot plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference).
+
+In VS Code, enable `chat.plugins.enabled` and add `promptfoo/promptfoo` to
+`chat.plugins.marketplaces`. Run **Chat: Open Customizations**, choose the Copilot
+harness, and browse the marketplace to install **promptfoo**. See
+[VS Code agent plugins](https://code.visualstudio.com/docs/agent-customization/agent-plugins).
+For repository-level skills, including Copilot cloud agent, use the manual
+install below.
+
 ### The skills {#the-four-skills}
 
 Both marketplaces install the same bundle at `plugins/promptfoo`, exposed by
@@ -83,6 +104,7 @@ Both marketplaces install the same bundle at `plugins/promptfoo`, exposed by
 | `promptfoo-enterprise-scan-template` | Design reusable Cloud scan templates from the target’s purpose, source, and available test data |
 | `promptfoo-evals`                    | Non-redteam eval suites, assertions, test cases, and result inspection                          |
 | `promptfoo-provider-setup`           | HTTP targets plus JavaScript or Python `file://` providers and wrappers                         |
+| `promptfoo-redteam-eligibility`      | Source-based assessment of AI flows and scan readiness                                          |
 | `promptfoo-redteam-setup`            | Focused redteam configs from live endpoints, OpenAPI specs, or static code                      |
 | `promptfoo-redteam-run`              | Running generated scans, triaging failures, and filtered reruns                                 |
 
@@ -149,6 +171,13 @@ cp -r promptfoo-evals ~/.claude/skills/
 cp -r promptfoo-evals your-project/.agents/skills/
 ```
 
+**GitHub Copilot** (from a Promptfoo checkout):
+
+```bash
+mkdir -p your-project/.github/skills
+cp -R plugins/promptfoo/skills/. your-project/.github/skills/
+```
+
 To add provider setup or red teaming as well, install the full bundle from the
 marketplace (above) so the skills can hand off to each other, or copy the whole
 [`plugins/promptfoo/skills`](https://github.com/promptfoo/promptfoo/tree/main/plugins/promptfoo/skills)
@@ -159,7 +188,7 @@ Commit skills to `.claude/skills/` or `.agents/skills/` so every developer's
 agent picks them up automatically, with no per-person install needed.
 :::
 
-Each skill consists of a `SKILL.md` with workflow instructions plus a
+Each skill has a `SKILL.md` with workflow instructions. Longer workflows have a
 `references/` directory of assertion types, provider patterns, and config
 examples (provider and redteam setup also include a `scripts/` directory).
 
@@ -219,6 +248,14 @@ a slash command (namespaced when installed from the marketplace):
 
 In Codex and other Agent Skills tools, ask the agent to create an eval. The
 skill activates from the task context.
+
+Before connecting a target, ask for a read-only assessment.
+
+```text
+Is this repository a candidate for red teaming? Cite each application's inputs, AI calls, and outputs. Separate suitability from scan readiness.
+```
+
+The eligibility skill returns `candidate`, `no_candidate_found`, or `inconclusive` for each application. For untrusted checkouts, provide source excerpts or restrict the agent to reading the assessment materials. Block code execution, writes and outbound tool requests.
 
 For red-team work, ask for the task directly:
 

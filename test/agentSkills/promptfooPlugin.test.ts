@@ -42,6 +42,7 @@ const expectedSkillDirs = [
   'promptfoo-enterprise-target',
   'promptfoo-evals',
   'promptfoo-provider-setup',
+  'promptfoo-redteam-eligibility',
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
@@ -60,6 +61,7 @@ const expectedFixtureDirs = [
   'provider-setup-local-python',
   'provider-setup-openapi',
   'provider-setup-redteam-target',
+  'redteam-eligibility',
   'redteam-run-local-error',
   'redteam-run-local-mixed',
   'redteam-run-local-pass',
@@ -914,7 +916,7 @@ paths:
 });
 
 describe('promptfoo plugin package (Codex + Claude Code)', () => {
-  it('installs one seven-skill bundle through both marketplaces', () => {
+  it('installs one skill bundle through both marketplaces', () => {
     const codex = readJson(path.join(repoRoot, '.agents/plugins/marketplace.json'));
     const claude = readJson(path.join(repoRoot, '.claude-plugin/marketplace.json'));
 
@@ -1056,7 +1058,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(result.stderr).toContain(`Usage: node ${path.basename(script)} --spec`);
   });
 
-  it('keeps the fixture matrix mapped to the seven skills', () => {
+  it('keeps the fixture matrix mapped to the bundled skills', () => {
     expect(directories(fixtureRoot)).toEqual(expectedFixtureDirs);
     for (const dir of expectedFixtureDirs) {
       const config = readText(fixtureFile(dir));
@@ -1101,17 +1103,11 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(markdown.trimEnd().split('\n').length).toBeLessThan(200);
     // Longer shell reads can lose instructions in the middle of a skill.
     expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(10_000);
-    const references = fs
-      .readdirSync(path.join(root, 'references'))
-      .filter((file) => file.endsWith('.md'));
-    expect(references.length).toBeGreaterThan(0);
+    const references = fs.globSync('references/*.md', { cwd: root });
+    expect(references.length > 0).toBe(skill !== 'promptfoo-redteam-eligibility');
     for (const file of references) {
-      expect(markdown).toContain('references/' + file);
-      expect(
-        readText(path.join(root, 'references', file))
-          .trimEnd()
-          .split('\n').length,
-      ).toBeLessThan(260);
+      expect(markdown).toContain(file.split(path.sep).join('/'));
+      expect(readText(path.join(root, file)).trimEnd().split('\n').length).toBeLessThan(260);
     }
 
     const metadata = yaml.load(readText(path.join(root, 'agents/openai.yaml'))) as OpenAiYaml;
@@ -1130,7 +1126,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
   it('preserves shared references when the skills tree is copied on its own', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-prerequisites-'));
     try {
-      const copiedSkills = path.join(tempDir, 'skills');
+      const copiedSkills = path.join(tempDir, '.github', 'skills');
       fs.cpSync(path.join(pluginRoot, 'skills'), copiedSkills, { recursive: true });
       const sharedReference = path.join(
         copiedSkills,
@@ -1361,6 +1357,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
   it('documents the shared plugin bundle on both marketplaces', () => {
     const docs = readText(path.join(repoRoot, 'site', 'docs', 'integrations', 'agent-skill.md'));
 
+    expect(docs).toContain('copilot plugin install promptfoo@promptfoo');
+    expect(docs).toContain('.github/skills');
     expect(docs).toContain('/plugin install promptfoo@promptfoo');
     expect(docs).toContain('codex plugin marketplace add promptfoo/promptfoo');
     expect(docs).toContain('intentionally no meta selector skill');
