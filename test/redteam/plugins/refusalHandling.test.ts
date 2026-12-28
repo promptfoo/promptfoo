@@ -138,7 +138,7 @@ describe.each([
       name: 'provider image output',
       output: refusal,
       skip: false,
-      context: { providerResponse: { images: [image] } },
+      context: { imageOutputs: [], providerResponse: { images: [image] } },
     },
   ])('still requires purpose for $name', async ({ output, skip, context }) => {
     await expect(
