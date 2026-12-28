@@ -90,17 +90,19 @@ function disambiguate(matches: Candidate[], result: EvaluateResult) {
     : matches;
   // The saved source index belongs to the prior config, not the current one.
   const metadata = (test: TestCase) => ({
-    ...test?.metadata,
+    ...test.metadata,
     __promptfoo: undefined,
     tracingEnabled: undefined,
     evaluationId: undefined,
   });
-  const sameMetadata = named.filter(({ merged }) =>
-    isDeepStrictEqual(metadata(merged), metadata(result.testCase)),
-  );
-  if (sameMetadata.length === 1 && result.testCase?.metadata) {
-    return sameMetadata;
+  if (named.length > 1 && result.testCase?.metadata) {
+    const saved = metadata(result.testCase);
+    const exact = named.filter(({ merged }) => isDeepStrictEqual(metadata(merged), saved));
+    if (exact.length === 1) {
+      return exact;
+    }
   }
+
   const byKey = new Map<string, Candidate>();
   for (const candidate of named) {
     const { test } = candidate;
@@ -195,16 +197,15 @@ async function matchResults(
     const result = id ? { ...saved, provider: { id } } : saved;
     let matches: typeof candidates = [];
     if (previous && (transform || hasHooks)) {
+      const sourceVars =
+        filterRuntimeVars(original && 'vars' in original ? original.vars : undefined) ?? {};
       matches = definitions.filter(
         ({ test, merged }) =>
           (scenario !== undefined ||
             (test.options?.transformVars || defaultTest?.options?.transformVars) === transform) &&
           matchesProviderAndScenario(result, merged) &&
           (original
-            ? isDeepStrictEqual(
-                filterRuntimeVars(test.vars) ?? {},
-                filterRuntimeVars('vars' in original ? original.vars : undefined) ?? {},
-              )
+            ? isDeepStrictEqual(filterRuntimeVars(test.vars) ?? {}, sourceVars)
             : test.description === previous.description),
       );
       if (
