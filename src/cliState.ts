@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { setEnvOverridesProvider } from './envOverrides';
+import { parseEnvBool } from './util/parseEnvBool';
 
 import type { EnvOverrides, TestSuite, UnifiedConfig } from './types/index';
 
@@ -77,7 +78,7 @@ interface CliState {
   /** File values act as process defaults beneath each nested suite environment. */
   withEnvFileOverrides<T>(env: EnvOverrides | undefined, fn: () => T): T;
   /** Replaces the outer env for this call and its async work; undefined masks config env. */
-  withEnv<T>(env: EnvOverrides | undefined, fn: () => T): T;
+  withEnv<T>(env: EnvOverrides | undefined, fn: () => T, scope?: 'providerLoad' | 'evaluation'): T;
   withRequestTracingConfig<T>(
     tracingConfig: NonNullable<TestSuite['tracing']>,
     fn: () => Promise<T>,
@@ -103,6 +104,8 @@ const envContext = new AsyncLocalStorage<{
   scope: object;
   env: EnvOverrides | undefined;
   envFileOverrides?: EnvOverrides;
+  // Keep the suite environment visible to telemetry during nested provider loads.
+  telemetryEnv?: EnvOverrides;
 }>();
 const requestTracingConfigContext = new AsyncLocalStorage<{
   tracingConfig: NonNullable<TestSuite['tracing']>;
@@ -188,10 +191,24 @@ const state: CliState = {
     return envContext.getStore()?.scope;
   },
   withEnvFileOverrides<T>(env: EnvOverrides | undefined, fn: () => T): T {
-    return envContext.run({ scope: {}, env: undefined, envFileOverrides: env }, fn);
+    const outer = envContext.getStore();
+    // Keep a parent's opt-out without leaking its credentials into a nested CLI evaluation.
+    const optedOut = [outer?.envFileOverrides, outer?.telemetryEnv ?? outer?.env].some((source) =>
+      parseEnvBool(source?.PROMPTFOO_DISABLE_TELEMETRY),
+    );
+    const telemetryEnv = optedOut ? { PROMPTFOO_DISABLE_TELEMETRY: 'true' } : undefined;
+    return envContext.run({ scope: {}, env: undefined, envFileOverrides: env, telemetryEnv }, fn);
   },
-  withEnv<T>(env: EnvOverrides | undefined, fn: () => T): T {
-    return envContext.run({ scope: {}, env, envFileOverrides: state.envFileOverrides }, fn);
+  withEnv<T>(env: EnvOverrides | undefined, fn: () => T, scope?: 'providerLoad' | 'evaluation'): T {
+    const current = envContext.getStore();
+    let telemetryEnv = current?.telemetryEnv;
+    if (scope === 'evaluation') {
+      const outer = telemetryEnv ?? current?.env;
+      telemetryEnv = parseEnvBool(outer?.PROMPTFOO_DISABLE_TELEMETRY) ? outer : env;
+    } else if (scope === 'providerLoad') {
+      telemetryEnv ??= env ?? {};
+    }
+    return envContext.run({ ...current, scope: {}, env, telemetryEnv }, fn);
   },
   get requestTracingConfig() {
     return requestTracingConfigContext.getStore()?.tracingConfig;
@@ -212,6 +229,8 @@ const state: CliState = {
   },
 };
 
-setEnvOverridesProvider((layer) => (layer === 'file' ? state.envFileOverrides : state.env));
+setEnvOverridesProvider((layer) => (layer === 'file' ? state.envFileOverrides : state.env), {
+  telemetryEnv: () => envContext.getStore()?.telemetryEnv ?? state.env,
+});
 
 export default state;

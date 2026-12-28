@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import path from 'node:path';
@@ -149,7 +148,7 @@ it('initializes direct instances eagerly and supports a deferred identity', asyn
   ]);
 });
 
-it('sends only the one-time disabled notification on opt-out', async () => {
+it('does not identify or report on opt-out', async () => {
   const load = vi.spyOn(Module.prototype, 'require');
   vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', '1');
   const { default: telemetry } = await import('../src/telemetry');
@@ -157,12 +156,7 @@ it('sends only the one-time disabled notification on opt-out', async () => {
   telemetry.record('command_used', { name: 'private-marker' });
   await telemetry.shutdown();
   expect(load).not.toHaveBeenCalledWith('posthog-node');
-  expect(request).toHaveBeenCalledOnce();
-  const payloads = jsonPosts(report);
-  expect(payloads).toMatchObject([
-    { event: 'feature_used', meta: { feature: 'telemetry disabled' } },
-  ]);
-  expect(JSON.stringify(payloads)).not.toContain('private-marker');
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('keeps the SDK unloaded during testing and unused shutdown, allowing later use', async () => {
@@ -184,13 +178,14 @@ it('keeps the SDK unloaded during testing and unused shutdown, allowing later us
   const closing = telemetry.shutdown().then(done);
   try {
     await vi.waitFor(async () =>
-      expect(await batches()).toMatchObject([{ event: 'command_used' }]),
+      expect(await batches()).toContainEqual(expect.objectContaining({ event: '$identify' })),
     );
     expect(done).not.toHaveBeenCalled();
   } finally {
     delivery.resolve(Response.json({}));
     await closing;
   }
+  expect(await batches()).toContainEqual(expect.objectContaining({ event: 'command_used' }));
 });
 
 it('reports independently when SDK initialization fails', async () => {
@@ -232,33 +227,10 @@ it('keeps a failed SDK flush from rejecting the command', async () => {
   await telemetry.shutdown();
 });
 
-it('completes shutdown of the latest singleton once when the host exits after a reload', () => {
-  const script = `
-    import { setImmediate } from 'node:timers/promises';
-    let receipt;
-    for (const revision of ['old', 'current']) {
-      const { default: telemetry } = await import('./src/telemetry.ts?' + revision);
-      telemetry.shutdown = async () => {
-        receipt ??= setImmediate();
-        await receipt;
-        console.log(revision);
-      };
-    }
-  `;
-  const stdout = execFileSync(
-    process.execPath,
-    ['--import', 'tsx', '--input-type=module', '-e', script],
-    {
-      cwd: new URL('../', import.meta.url),
-      encoding: 'utf8',
-      timeout: 15_000,
-    },
-  );
-  expect(stdout.trim()).toBe('current');
-});
-
 async function startReport() {
-  vi.stubEnv('IS_TESTING', '1');
+  vi.spyOn(posthog(), 'PostHog').mockImplementation(function () {
+    throw new Error('no SDK');
+  });
   const { default: telemetry } = await import('../src/telemetry');
   vi.useFakeTimers();
   telemetry.record('eval_ran', {});

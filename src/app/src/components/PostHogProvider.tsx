@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { useUserStore } from '@app/stores/userStore';
+import { parseEnvBool } from '@promptfoo/util/parseEnvBool';
 import { PostHogContext, type PostHogContextType } from './PostHogContext';
 
 import type telemetryClient from './telemetryClient';
@@ -37,7 +38,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
   }, [posthog, email, userId]);
 
   useEffect(() => {
-    if (sdk || !POSTHOG_KEY || !telemetryEnabled || DISABLE_TELEMETRY === 'true') {
+    if (sdk || !POSTHOG_KEY || !telemetryEnabled || parseEnvBool(DISABLE_TELEMETRY)) {
       return;
     }
 
@@ -76,7 +77,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
     [posthog],
   );
 
-  if (DISABLE_TELEMETRY === 'true') {
+  if (parseEnvBool(DISABLE_TELEMETRY)) {
     return children;
   }
 
