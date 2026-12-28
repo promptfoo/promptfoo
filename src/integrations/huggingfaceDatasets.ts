@@ -58,11 +58,7 @@ export function parseDatasetPath(path: string): {
     config: 'default',
   });
 
-  // Parse user query parameters
-  const userParams = new URLSearchParams(queryPart || '');
-
-  // Merge user params into defaults (user params override defaults)
-  for (const [key, value] of userParams) {
+  for (const [key, value] of new URLSearchParams(queryPart)) {
     queryParams.set(key, value);
   }
 
@@ -94,11 +90,12 @@ export async function fetchHuggingFaceDataset(
     return [];
   }
 
-  const pageParams = new URLSearchParams(queryParams);
+  queryParams.set('dataset', `${owner}/${repo}`);
+  queryParams.delete('limit');
   function getPageUrl(offset: number, length: number): string {
-    pageParams.set('offset', offset.toString());
-    pageParams.set('length', length.toString());
-    return `${baseUrl}?dataset=${encodeURIComponent(`${owner}/${repo}`)}&${pageParams.toString()}`;
+    queryParams.set('offset', offset.toString());
+    queryParams.set('length', length.toString());
+    return `${baseUrl}?${queryParams.toString()}`;
   }
 
   // Bounded reads take the first response as-is, with no pagination or 422 backoff.
