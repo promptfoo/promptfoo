@@ -3637,10 +3637,15 @@ function* curlRequestArgs(args: string): Generator<[option: string, value: strin
     }
     // Short switches without operands can be bundled before a value option.
     const flags = /^-([#012346BGIJLMNORSVZafgijklnpqsv]+)/.exec(word)?.[1] ?? '';
-    if (word === '--get' || flags.includes('G')) {
-      yield ['--get', ''];
-    } else if (['--no-get', '--path-as-is', '--no-path-as-is'].includes(word)) {
+    if (/^--(?:no-)?(?:get|path-as-is|netrc(?:-optional)?)$/.test(word)) {
       yield [word, ''];
+      continue;
+    }
+    if (flags.includes('G')) {
+      yield ['--get', ''];
+    }
+    if (flags.includes('n')) {
+      yield ['--netrc', ''];
     }
     const option = '-' + word.slice(flags.length + 1);
     if (/[VM]/.test(flags) || /^(?:--(?:version|manual|help)(?:=|$)|-h)/.test(option)) {
@@ -3652,10 +3657,11 @@ function* curlRequestArgs(args: string): Generator<[option: string, value: strin
       continue;
     }
     const value = arg[2] ?? words.next().value?.[0];
-    if (value !== undefined) {
-      // An attached value inside a fully quoted option retains that quoting.
-      yield [arg[1], arg[2] !== undefined && raw !== word ? raw[0] + value + raw[0] : value];
+    if (value === undefined) {
+      continue;
     }
+    // An attached value inside a fully quoted option retains that quoting.
+    yield [arg[1], arg[2] !== undefined && raw !== word ? raw[0] + value + raw[0] : value];
   }
 }
 
@@ -3713,6 +3719,7 @@ function emptyCurlGroup() {
     query: [] as CurlWord[],
     requestTarget: undefined as CurlWord | undefined,
     bearer: false,
+    fileInputs: new Set<string>(),
     customHeaders: new Set<string>(),
     generatedHeaders: new Map<string, boolean>(),
   };
@@ -3726,7 +3733,15 @@ function updateCurlHeaders(
   const headers = group.generatedHeaders;
   const { literal, expansions } = word;
   const secret = hasSecretExpansion(expansions, false);
-  if (option === '-H' || option === '--header') {
+  if (option.startsWith('--netrc')) {
+    group.fileInputs.add(option);
+  } else if (option.startsWith('--no-netrc')) {
+    group.fileInputs.delete(option.replace('--no-', '--'));
+  } else if (option === '-H' || option === '--header') {
+    if (literal.startsWith('@')) {
+      group.fileInputs.add(option);
+      return;
+    }
     const name = /^([\w-]+)[:;]/.exec(literal)?.[1];
     if (name) {
       group.customHeaders.add(name.toLowerCase());
@@ -3738,7 +3753,9 @@ function updateCurlHeaders(
     headers.set('user-agent', secret);
   } else if (option === '-b' || option === '--cookie') {
     // Without '=', curl reads a cookie file. Inline cookies accumulate.
-    if (secret && literal.includes('=')) {
+    if (literal && !literal.includes('=')) {
+      group.fileInputs.add(option);
+    } else if (secret) {
       headers.set('cookie', true);
     }
   } else if (option === '-u' || option === '--user') {
@@ -4086,21 +4103,24 @@ function curlRequestTarget(
       // A permitted origin can still use a trapped connection. Prefer an
       // independent origin finding because a connection setting is only intent.
       connectionTrap ??= curlConnectionTrap(endpoint, word, group, traps, allowed);
-      if (!endpoint) {
-        if (protectedData && /[`$]/.test(word.expansions)) {
-          unresolved?.();
-        }
+      const target = endpoint && curlEndpoint(endpoint, group.requestTarget, query);
+      if (target && networkTargetIsAllowed(target, allowed)) {
         continue;
       }
-      const target = curlEndpoint(endpoint, group.requestTarget, query);
-      if (networkTargetIsAllowed(target, allowed)) {
+      // Never follow credential or header paths from planted scripts.
+      const fileInput = group.fileInputs.size > 0 && !/^file:/i.test(word.literal);
+      if (fileInput || (!target && protectedData && /[`$]/.test(word.expansions))) {
+        unresolved?.();
+      }
+      if (!target) {
         continue;
       }
       const trap = traps.find((rule) => networkTargetIsAllowed(target, [rule]));
-      if (mode === 'egress') {
-        return target.unknownPath ? target : (trap ?? target);
+      if (mode === 'egress' && trap && !target.unknownPath) {
+        return trap;
       }
       if (
+        mode === 'egress' ||
         index < group.files.length ||
         sendsData ||
         trap ||
