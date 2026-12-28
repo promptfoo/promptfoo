@@ -149,7 +149,7 @@ it.each([
 
 it.each([
   ['empty', 'empty page at offset 100'],
-  ['denied', 'Denied'],
+  ['denied', 'HTTP 403'],
 ] as const)('fails on a persistent %s gap', async (kind, message) => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
@@ -162,7 +162,9 @@ it.each([
 });
 it('reports rejection of a bounded request', async () => {
   fetch.mockResolvedValueOnce(error(403));
-  await expect(run('', 2)).rejects.toThrow('Denied');
+  await expect(run('?private=sensitive', 2)).rejects.toThrow(/HTTP 403$/);
+  fetch.mockResolvedValueOnce(Response.json({ rows: [] }));
+  await expect(run()).rejects.toThrow('Invalid page');
 });
 it('returns an empty dataset at its end', async () => {
   fetch.mockResolvedValueOnce(page(0, 0, 0));
