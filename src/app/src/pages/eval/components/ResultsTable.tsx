@@ -964,25 +964,17 @@ async function saveManualRating({
 }): Promise<void> {
   invariant(evalId, 'Cannot save manual rating without an evaluation ID');
 
-  const response =
-    version && version >= 4
-      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(gradingResult),
-        })
-      : await callApi(EVAL_ROUTES.DETAIL(evalId), {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ table }),
-        });
-
+  const modern = version != null && version >= 4;
+  const response = await callApi(
+    modern ? EVAL_ROUTES.RESULT_RATING(evalId, resultId) : EVAL_ROUTES.DETAIL(evalId),
+    {
+      method: modern ? 'POST' : 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(modern ? gradingResult : { table }),
+    },
+  );
   if (!response.ok) {
-    throw new Error('Network response was not ok');
+    throw new Error(`Rating update failed (HTTP ${response.status})`);
   }
 }
 
