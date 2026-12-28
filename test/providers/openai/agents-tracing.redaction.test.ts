@@ -1138,6 +1138,10 @@ describe('OTLPTracingExporter', () => {
       cmd: ['env', 'DBPWD=opaque', 'curl', 'https://example.com'],
       command: 'env DBPWD=opaque curl https://example.com',
       script: "${password} = 'opaque/value'",
+      powershell: '$env:DBPWD = "opaque/value"',
+      docker: 'FROM alpine\nENV PASSWORD opaque/value',
+      modelOutput: 'opaque12'.repeat(8),
+      plainEnv: 'ENV REGION west',
       expanded: 'ghp_x '.repeat(10000),
       details: {
         get name() {
@@ -1156,6 +1160,10 @@ describe('OTLPTracingExporter', () => {
       key: 'item',
     });
     expect(reads).toBe(1);
+    expect(attributes.powershell).toBe('<redacted>');
+    expect(attributes.docker).toBe('<redacted>');
+    expect(attributes.modelOutput).toBe('<redacted>');
+    expect(attributes.plainEnv).toBe('ENV REGION west');
     expect(attributes.expanded).toBe('<redacted>');
     expect(JSON.parse(attributes.env as string).MAX_TOKENS).toBe('128');
     expect(attributes.envVars).toEqual(
@@ -1528,7 +1536,7 @@ describe('OTLPTracingExporter', () => {
     const tokens = ['{ "alg": "RS256" }', '\t{\r\n"alg":"RS256"}\n'].map(
       (header) => `${Buffer.from(header).toString('base64url')}.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl`,
     );
-    const identifier = 'a-'.repeat(20_000);
+    const identifier = 'a-'.repeat(20_000) + '.module';
     const { attributes, payload } = await exportCustomData(format, {
       result: tokens.join('\n'),
       module: 'package.module.method',

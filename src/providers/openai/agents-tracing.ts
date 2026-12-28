@@ -6,6 +6,7 @@ import {
   credentialContainer,
   isCredentialAttributeKey,
   isCredentialHeader,
+  looksLikeOpaqueToken,
   looksLikeSecret,
   sanitizePathnameForLogging,
 } from '../providerLogging';
@@ -750,7 +751,7 @@ function sanitizeCredentialText(
       value
         .split(/[\r\n]+/)
         .some((line) => isCredentialHeader('', line.replace(/^\s*[\w.-]+\s*:\s*/, '')))) ||
-    (context === 'params' && looksLikeSecret(value))
+    (context === 'params' ? looksLikeSecret(value.trim()) : looksLikeOpaqueToken(value.trim()))
   ) {
     return '<redacted>';
   }
@@ -766,15 +767,15 @@ function sanitizeCredentialText(
     }
   }
 
-  // Braced PowerShell variables and assignments preceding commands can contain
-  // credential names specific to environment variables, including vendor aliases.
-  for (const [, braced, bare] of value.matchAll(
-    /\$\{(?:\w+:)?([\w.-]+)\}\s*[+]?=|(?:^|[\s;"'])(\w+)=/g,
+  // PowerShell variables and Docker ENV declarations have environment-specific
+  // credential names. Withhold the entire field for multiline operands.
+  for (const [, braced, environment, directive, bare] of value.matchAll(
+    /\$\{(?:\w+:)?([\w.-]+)\}\s*\+?=|\$env:([\w.-]+)\s*\+?=|^[ \t]*ENV[ \t]+([\w.-]+)[ \t]+|(?:^|[\s;"'])(\w+)=/gim,
   )) {
-    if (
-      (braced || (bare !== 'key' && !isCredentialAttributeKey(bare))) &&
-      isCredentialAttributeKey(braced ?? bare, 'env')
-    ) {
+    if (bare && (bare === 'key' || isCredentialAttributeKey(bare))) {
+      continue; // Ordinary assignments are handled by the field masker.
+    }
+    if (isCredentialAttributeKey(braced ?? environment ?? directive ?? bare, 'env')) {
       return '<redacted>';
     }
   }
@@ -1517,7 +1518,10 @@ function isAmbiguousAssignment(
       return end + 1 < value.length && !/\s/.test(value[end + 1]); // Quoted shell header.
     }
     // Keep separated assignments, options and trailing command names.
-    const complete = /$|;|&(?!&)|\s+(?:[-\w.:/]+[ \t]*=|--?[A-Za-z]|[A-Za-z]\w*$|$)/y;
+    if (end === value.length) {
+      return false;
+    }
+    const complete = /;|&(?!&)|\s+(?:[-\w.:/]+[ \t]*=|--?[A-Za-z]|[A-Za-z]\w*$|$)/y;
     complete.lastIndex = end;
     return !complete.test(value);
   }

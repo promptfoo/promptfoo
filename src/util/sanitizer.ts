@@ -405,14 +405,12 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
-    return true;
-  }
+  return looksLikeOpaqueToken(value);
+}
 
-  return false;
+export function looksLikeOpaqueToken(value: string): boolean {
+  // Bound false positives and avoid growing the regex stack on large values.
+  return value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.

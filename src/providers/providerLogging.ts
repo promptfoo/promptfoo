@@ -2,6 +2,7 @@ import {
   isCredentialHeader,
   isSecretEnvVarName,
   isSecretParameter,
+  looksLikeOpaqueToken,
   looksLikeSecret,
   normalizeFieldName,
   REDACTED,
@@ -33,7 +34,7 @@ export function sanitizeProviderObject(value: unknown, context: string): unknown
 
 type Container = 'env' | 'headers' | 'params';
 
-export { isCredentialHeader, looksLikeSecret, sanitizePathnameForLogging };
+export { isCredentialHeader, looksLikeOpaqueToken, looksLikeSecret, sanitizePathnameForLogging };
 
 export function credentialContainer(key: string): Container | undefined {
   if (/env(?:iron(?:ment)?)?(?:[._-]?(?:vars|variables))?(?:\.|$)/i.test(key)) {
