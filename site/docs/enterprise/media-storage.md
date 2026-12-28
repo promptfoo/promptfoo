@@ -34,7 +34,7 @@ For AWS S3, allow `s3:GetObject` and `s3:PutObject`, plus any permissions requir
 4. Set **Key Prefix** if you need a different path. The default is `media/`; Promptfoo adds organization and team directories beneath it.
 5. Click **Save Settings**.
 
-For AWS S3, leave **Custom Endpoint** empty. For S3-compatible services such as MinIO, enter the service endpoint. The UI enables path-style requests when a custom endpoint is set.
+For a new AWS S3 setup, leave **Custom Endpoint** empty. For MinIO or another S3-compatible service, enter its endpoint to enable path-style requests. Clearing this field can preserve a saved endpoint. When switching services, explicitly replace or reset the endpoint using the procedure for your release. Verify the saved destination before sending credentials or media.
 
 For GCS, mount the key file at the configured path, such as `/etc/promptfoo/gcs-key.json`, on every server instance that serves blob routes. Alternatively, enter the service account's `client_email` and `private_key` in **Client Email** and **Private Key**.
 
@@ -55,7 +55,7 @@ If verification fails, check the server logs and the settings below before runni
 
 Enabling external storage affects new media. Existing inline media stays in the database, and existing objects stay in their original location.
 
-Promptfoo resolves external media using the organization's current settings. Disabling external storage makes existing external media unavailable until you re-enable it with settings that point to those objects.
+Promptfoo resolves external media using the organization's current settings. Disabling external storage blocks new requests through Promptfoo until you restore access to those objects. Previously issued signed URLs can remain usable until they expire (one hour by default), subject to storage permissions.
 
 To migrate, pause media uploads, copy the existing objects, and preserve their keys relative to the configured prefix, including the organization and team paths. Switch settings and verify older media and a test upload before resuming normal uploads. If older media stops loading, restore the previous settings. Keep both sets of objects so you can recover media written before and after the change.
 
