@@ -36,6 +36,9 @@ export const handleIsValidOpenAiToolsCall = async ({
   const functionsToCheck = [];
   const count = calls.length;
   for (let i = 0; i < count; i++) {
+    if (!Object.prototype.hasOwnProperty.call(calls, i)) {
+      return invalidShape();
+    }
     const { name, arguments: args } = calls[i]?.function ?? {};
     if (typeof name !== 'string' || typeof args !== 'string') {
       return invalidShape();
@@ -47,9 +50,7 @@ export const handleIsValidOpenAiToolsCall = async ({
   try {
     if (tools) {
       const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
-      if (loadedTools !== undefined) {
-        tools = loadedTools;
-      }
+      tools = loadedTools === undefined ? tools : loadedTools;
     }
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');

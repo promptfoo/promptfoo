@@ -230,7 +230,16 @@ it('rejects missing, non-JSON and skipped array entries without coercion', async
   const circular: Record<string, unknown> = {};
   circular.self = circular;
   const skipped = Object.assign([null], { [Symbol.iterator]: function* () {} });
-  for (const output of [undefined, null, { value: 1n }, circular, skipped, new Array(1)]) {
+  const inherited = Object.setPrototypeOf(new Array(1), [toolCall]);
+  for (const output of [
+    undefined,
+    null,
+    { value: 1n },
+    circular,
+    skipped,
+    inherited,
+    new Array(1),
+  ]) {
     expect(
       await runAssertion({
         assertion: { type: tools },
