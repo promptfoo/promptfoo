@@ -368,21 +368,15 @@ describe('provider environment scopes', () => {
       });
     });
 
-    it('preserves the existing empty provider endpoint behavior', async () => {
+    it('rejects a masked endpoint without falling back to registered credentials', async () => {
       register(values('registered'));
-      respond(chatReply);
-      const loading = loadApiProvider(route, {
-        env: values('suite'),
-        options: { env: { [endpointKey]: '' } },
-      });
-      if (route.startsWith('snowflake:')) {
-        await expect(loading).rejects.toThrow('Snowflake provider requires an account identifier');
-        expect(http).not.toHaveBeenCalled();
-      } else {
-        const provider = await loading;
-        expect(await provider.callApi('hello')).toMatchObject({ output: 'fixture output' });
-        expect(sent().url).toBe(url('registered'));
-      }
+      await expect(
+        loadApiProvider(route, {
+          env: values('suite'),
+          options: { env: { [endpointKey]: '' } },
+        }),
+      ).rejects.toThrow(/provider requires (an account identifier|a domain)/);
+      expect(http).not.toHaveBeenCalled();
     });
   });
 

@@ -3,12 +3,13 @@ import path from 'node:path';
 
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { getDb, getDbSignalPath } from '../../src/database';
+import { DrizzleLogWriter, getDb, getDbSignalPath } from '../../src/database';
 import { readSignalEvalId } from '../../src/database/signal';
 import { evalsTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { generateIdFromPrompt } from '../../src/prompts/id';
 import { ResultFailureReason } from '../../src/types';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import {
@@ -20,8 +21,15 @@ import {
   getTestCases,
   hasRecentEvalWithIdPrefix,
   updateResult,
+  writeResultsToDatabase,
 } from '../../src/util/database';
-import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
+import {
+  createCompletedPrompt,
+  createEvaluateResult,
+  createEvaluateSummaryV2,
+  createEvaluateTableOutput,
+  createEvaluateTableRow,
+} from '../factories/eval';
 import { clearEvalTables } from './evalDb';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -312,4 +320,171 @@ it('checks IDs without decoding unrelated payloads or timestamps', async () => {
       ('broken-json', 1, '{', '{'), ('invalid-date', 9000000000000000, '{}', '{}')`);
 
   expect(await hasRecentEvalWithIdPrefix('target')).toBe(true);
+});
+
+it('limits evaluations before expanding prompts, without multiplying rows by tags', async () => {
+  const prompts = [prompt, { ...prompt, raw: 'goodbye', label: 'goodbye' }];
+  const older = await Eval.create({}, [prompt], {
+    createdAt: new Date('2026-01-01'),
+    completedPrompts: [prompt],
+  });
+  const newer = await Eval.create({ tags: { team: 'red', owner: 'alice' } }, prompts, {
+    createdAt: new Date('2026-01-02'),
+    completedPrompts: prompts,
+  });
+
+  const rows = await getStandaloneEvals({ limit: 2 });
+  expect(rows.map((row) => row.evalId)).toEqual([newer.id, newer.id, older.id]);
+  expect(rows.slice(0, 2).map((row) => row.promptId)).toEqual(prompts.map(generateIdFromPrompt));
+  expect(new Set(rows.map((row) => row.uuid)).size).toBe(3);
+  expect((await getStandaloneEvals({ limit: 1 })).map((row) => row.raw)).toEqual([
+    'hello',
+    'goodbye',
+  ]);
+});
+
+it('applies tag and description filters before the evaluation limit', async () => {
+  const matching = await create({
+    description: 'matching',
+    tags: { team: 'red', owner: 'alice' },
+  });
+  await create({ description: 'other', tags: { team: 'red' } });
+  await create({ description: 'matching', tags: { team: 'blue' } });
+
+  const rows = await getStandaloneEvals({
+    limit: 1,
+    description: 'matching',
+    tag: { key: 'team', value: 'red' },
+  });
+  expect(rows.map((row) => row.evalId)).toEqual([matching.id]);
+  expect(await getStandaloneEvals({ tag: { key: 'team', value: 'missing' } })).toEqual([]);
+});
+
+it('counts completed plugin results by column, including sparse and repeated result cells', async () => {
+  const prompts = [prompt, { ...prompt, provider: 'other-provider' }];
+  const eval_ = await Eval.create({}, [prompt], { completedPrompts: prompts });
+  const addResult = (
+    testIdx: number,
+    promptIdx: number,
+    success: boolean,
+    pluginId: string | boolean = 'plugin-a',
+  ) =>
+    eval_.addResult(
+      createEvaluateResult({
+        promptIdx,
+        testIdx,
+        prompt,
+        success,
+        testCase: { metadata: { pluginId } },
+        provider: { id: prompts[promptIdx].provider },
+      }),
+    );
+  await addResult(0, 0, false);
+  await addResult(0, 1, true);
+  await addResult(0, 0, true, 'later-result-plugin');
+  await addResult(1, 1, false);
+  await addResult(2, 1, false, true);
+
+  const rows = await getStandaloneEvals();
+  expect(rows).toHaveLength(2);
+  expect(rows[0].pluginPassCount).toEqual({ 'plugin-a': 1 });
+  expect(rows[0].pluginFailCount).toEqual({ 'plugin-a': 0 });
+  expect(rows[1].pluginPassCount).toEqual({ 'plugin-a': 1, true: 0 });
+  expect(rows[1].pluginFailCount).toEqual({ 'plugin-a': 1, true: 1 });
+});
+
+it('preserves legacy table prompts, authored IDs, and plugin counts', async () => {
+  const legacyPrompt = { ...prompt, raw: 'legacy', label: '', id: 'authored-id' };
+  const legacyResults = createEvaluateSummaryV2({
+    table: {
+      head: { prompts: [legacyPrompt], vars: [] },
+      body: [true, false].map((pass, testIdx) =>
+        createEvaluateTableRow({
+          testIdx,
+          test: { metadata: { pluginId: 'legacy-plugin' } },
+          outputs: [createEvaluateTableOutput({ pass })],
+        }),
+      ),
+    },
+  });
+  await writeResultsToDatabase(legacyResults, { env: { PROMPTFOO_STRIP_METADATA: 'true' } });
+
+  const [row] = await getStandaloneEvals();
+  expect(row.raw).toBe('legacy');
+  expect(row.promptId).toBe(generateIdFromPrompt(legacyPrompt));
+  expect(row.pluginPassCount).toEqual({ 'legacy-plugin': 1 });
+  expect(row.pluginFailCount).toEqual({ 'legacy-plugin': 1 });
+});
+
+it('uses persisted prompt identities without hashing generated IDs again', async () => {
+  const prompt = { raw: 'unlabeled', label: '' };
+  const id = generateIdFromPrompt(prompt);
+  await Eval.create({}, [prompt], {
+    completedPrompts: [{ ...prompt, id, provider: 'test-provider' }],
+  });
+
+  expect((await getStandaloneEvals())[0].promptId).toBe(id);
+});
+
+it('prefers modern authored IDs while preserving legacy empty-label links', async () => {
+  const legacy = { ...prompt, label: '', id: 'legacy' };
+  const modern = { ...legacy, id: 'modern' };
+  // Reproduce the historical link to sha256('') alongside a current authored ID.
+  const empty = { raw: '', label: '' };
+  await Eval.create({}, [empty, modern], { completedPrompts: [legacy, modern] });
+
+  expect((await getStandaloneEvals()).map((row) => row.promptId)).toEqual([
+    generateIdFromPrompt(empty),
+    generateIdFromPrompt(modern),
+  ]);
+});
+
+it.each([true, false])(
+  'honors per-eval metadata stripping when configured as %s',
+  async (strip) => {
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', String(!strip));
+    const eval_ = await create({
+      env: { PROMPTFOO_STRIP_METADATA: String(strip) },
+    });
+    await eval_.addResult(
+      createEvaluateResult({ prompt, testCase: { metadata: { pluginId: 'constructor' } } }),
+    );
+    const [row] = await getStandaloneEvals();
+    expect(Object.entries(row.pluginPassCount)).toEqual(strip ? [] : [['constructor', 1]]);
+    expect(Object.entries(row.pluginFailCount)).toEqual(strip ? [] : [['constructor', 0]]);
+  },
+);
+
+it('does not cache a history read invalidated while its queries are in progress', async () => {
+  await create({});
+  const queries = vi
+    .spyOn(DrizzleLogWriter.prototype, 'write')
+    .mockImplementationOnce(() => clearStandaloneEvalCache());
+  await history();
+  queries.mockClear();
+  await history();
+  expect(queries).toHaveBeenCalled();
+  queries.mockClear();
+  await history();
+  expect(queries).not.toHaveBeenCalled();
+});
+
+it('batches normalized results and avoids fetching provider configs', async () => {
+  for (let index = 0; index < 6; index++) {
+    await create();
+  }
+  const queries = vi.spyOn(DrizzleLogWriter.prototype, 'write');
+  expect(await history()).toHaveLength(6);
+  expect(queries).toHaveBeenCalledTimes(2);
+});
+
+it('retains normalized prompts if a stored config or legacy payload is corrupt', async () => {
+  const record = await create();
+  await record.addResult(
+    createEvaluateResult({ prompt, testCase: { metadata: { pluginId: 'private' } } }),
+  );
+  await (await getDb()).run(
+    sql`UPDATE evals SET config='broken', results='bad' WHERE id=${record.id}`,
+  );
+  expect(await row(record)).toMatchObject({ raw: 'hello', pluginPassCount: {} });
 });
