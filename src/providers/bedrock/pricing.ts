@@ -540,6 +540,13 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
+  // Regional profile rate cards require integral counts and have no one-hour write rate.
+  const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
+  const validProfileUsage =
+    cacheWrite1hTokens === 0 &&
+    [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].every(
+      (count) => Number.isSafeInteger(count) && count >= 0,
+    );
   // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
   // list of priced variants and returns no cost for the others.
   const gptProfile =
@@ -553,14 +560,10 @@ export function calculateBedrockCost(
       profile === 'us'
         ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
         : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
-    const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
       !sourceRegionPattern.test(sourceRegion ?? '') ||
-      [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      ) ||
-      cacheWrite1hTokens !== 0
+      !validProfileUsage
     ) {
       return undefined;
     }
@@ -593,14 +596,11 @@ export function calculateBedrockCost(
     if (
       (region && !/^us-gov-(?:east|west)-1$/.test(region)) ||
       (serviceTier?.type && serviceTier.type !== 'default') ||
-      cacheWrite1hTokens > 0
+      !validProfileUsage
     ) {
       return undefined;
     }
-    const rates = getBedrockGovCloudTextRates(
-      govCloudProfile[1],
-      promptTokens + cacheReadTokens + cacheWriteTokens,
-    )!;
+    const rates = getBedrockGovCloudTextRates(govCloudProfile[1], inputTokens)!;
     return (
       promptTokens * rates.input +
       cacheReadTokens * rates.cachedInput +
@@ -619,13 +619,7 @@ export function calculateBedrockCost(
     rates: { input: number; output: number; read: number; write: number },
     multiplier = geographicMultiplier * serviceTierMultiplier,
   ) => {
-    // None of these profile rate cards lists a one-hour cache-write price.
-    if (
-      cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
-    ) {
+    if (!validProfileUsage) {
       return undefined;
     }
     return (
