@@ -13,7 +13,7 @@ The agents use `gpt-6-luna` through the SDK’s default Responses API.
 
 ## Prerequisites
 
-- Node.js >=22.22.0 (Node.js 24 LTS recommended)
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - `OPENAI_API_KEY`
 
 ## Installation
@@ -46,6 +46,8 @@ The second test depends on the first test’s remembered code word. The config s
 For stateful red-team strategies, use a session factory keyed by a per-test `sessionId` rather than one shared inline session. The [OpenAI Agents provider docs](https://www.promptfoo.dev/docs/providers/openai-agents/#stateful-red-team-runs) show the `transformVars` plus session-factory pattern that keeps turns together without sharing history across unrelated tests; the [multi-turn strategy docs](https://www.promptfoo.dev/docs/red-team/strategies/multi-turn/) explain when `stateful: true` is appropriate.
 
 ## Run the sandbox and skill eval
+
+The local sandbox requires a trusted Python 3 interpreter with descriptor-relative filesystem support. If the SDK needs an explicit interpreter path, set `OPENAI_AGENTS_PYTHON` to its absolute path.
 
 ```bash
 npx promptfoo eval -c promptfooconfig.sandbox.yaml --no-cache

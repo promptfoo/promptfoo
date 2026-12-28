@@ -32,6 +32,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -192,6 +193,7 @@ type CodexPromptInput = string | CodexPromptInputItem[];
 
 interface CodexStreamingState {
   items: any[];
+  finalResponse: string;
   usage: any;
   turnCompleted: boolean;
   lastStreamError?: string;
@@ -498,6 +500,13 @@ function extractCodexRateLimitCode(message: string): string | undefined {
     return 'credit_balance_exhausted';
   }
 
+  if (
+    /\b(?:api_key|project|organization)_spend_limit_exceeded\b/i.test(message) ||
+    /\byour API (?:key|project|organization) has reached its spend limit\b/i.test(message)
+  ) {
+    return 'billing_hard_limit_reached';
+  }
+
   const explicitCode = CODEX_RATE_LIMIT_CODES.find((code) => lowerMessage.includes(code));
   if (explicitCode) {
     return explicitCode;
@@ -598,7 +607,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.170.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.179.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -626,7 +635,7 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
       To use the OpenAI Codex SDK provider, install it with:
         npm install promptfoo "@openai/codex-sdk@${CODEX_SDK_VERSION_RANGE}"
 
-      Requires Node.js >=22.22.0.
+      Requires Node.js ^22.22.2 || ^24.15.0 || >=26.
 
       For more information, see: https://www.promptfoo.dev/docs/providers/openai-codex-sdk/`,
     );
@@ -653,7 +662,7 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
       dedent`Failed to load @openai/codex-sdk.
 
       The package was found but could not be loaded. This may be due to:
-      - Incompatible Node.js version (requires Node.js >=22.22.0)
+      - Incompatible Node.js version (requires Node.js ^22.22.2 || ^24.15.0 || >=26)
       - Corrupted installation
 
       Try reinstalling:
@@ -665,9 +674,14 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 }
 
 export class OpenAICodexSDKProvider implements ApiProvider {
+  hasWebSearchCapability(): boolean {
+    return isCodexSearchEnabled(this.config);
+  }
+
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [
+    'gpt-6.3-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6-astra',
@@ -995,11 +1009,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
       throw new Error(
-        dedent`Working directory ${workingDir} is not inside a Git repository.
-
-        Codex requires a Git repository by default to prevent unrecoverable errors.
-
-        To bypass this check, set skip_git_repo_check: true in your provider config.`,
+        [
+          `Working directory ${workingDir} is not inside a Git repository.`,
+          'Codex requires a Git repository by default to prevent unrecoverable errors.',
+          'To bypass this check, set skip_git_repo_check: true in your provider config.',
+        ].join('\n\n'),
       );
     }
   }
@@ -1163,6 +1177,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private createCodexStreamingState(prompt: CodexPromptInput): CodexStreamingState {
     return {
       items: [],
+      finalResponse: '',
       usage: undefined,
       turnCompleted: false,
       lastStreamError: undefined,
@@ -1200,7 +1215,27 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         this.handleStreamingItemUpdated(event, state, skillRootPrefixes);
         return;
       case 'turn.completed':
-        state.usage = event.usage;
+        // SDK 0.178 can complete multiple descendant turns in one run. Aggregate
+        // their usage while keeping each turn span's own usage below.
+        if (event.usage) {
+          if (state.usage) {
+            for (const field of [
+              'input_tokens',
+              'cached_input_tokens',
+              'cache_write_input_tokens',
+              'output_tokens',
+              'reasoning_output_tokens',
+            ]) {
+              const tokens = event.usage[field];
+              if (typeof tokens === 'number') {
+                state.usage[field] =
+                  (typeof state.usage[field] === 'number' ? state.usage[field] : 0) + tokens;
+              }
+            }
+          } else {
+            state.usage = { ...event.usage };
+          }
+        }
         state.turnCompleted = true;
         if (!state.activeTurnSpan) {
           // Some Codex SDK streams emit `turn.completed` without a prior
@@ -1236,6 +1271,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       case 'thread.started':
         return;
       case 'turn.started':
+        // Match Thread.run(): a descendant turn replaces the previous final
+        // response, including when it completes without an agent message.
+        state.finalResponse = '';
+        state.turnCompleted = false;
+        state.lastStreamError = undefined;
         this.startTurnSpan(state, tracer, eventTime);
         return;
       default:
@@ -1418,6 +1458,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     }
 
     if (item.type === 'agent_message' && typeof item.text === 'string') {
+      state.finalResponse = item.text;
       state.conversationMessages.push({
         role: 'assistant',
         content: this.sanitizeTraceText(item.text, 'Codex agent message trace event') ?? '',
@@ -1489,8 +1530,9 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private isStreamingItemError(item: any): boolean {
     return (
       item.status === 'failed' ||
-      item.type === 'error' ||
-      item.error !== undefined ||
+      (item.type === 'error' && item.severity !== 'warning') ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)
@@ -1529,12 +1571,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     reasoningTexts: string[];
     conversationMessages: Array<{ role: string; content: string }>;
   } {
-    const agentMessages = state.items.filter((item) => item.type === 'agent_message');
-    const finalAgentMessage = [...agentMessages]
-      .reverse()
-      .find((item) => typeof item.text === 'string');
     return {
-      finalResponse: finalAgentMessage?.text ?? '',
+      finalResponse: state.finalResponse,
       items: state.items,
       usage: state.usage,
       reasoningTexts: state.reasoningTexts,

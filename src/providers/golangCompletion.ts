@@ -10,8 +10,10 @@ import { getWrapperDir } from '../esm';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { pathExists } from '../util/file';
-import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { parseProviderScript } from './scriptBasedProvider';
+import { sanitizeScriptContext } from './scriptContext';
+import { buildScriptArgs } from './scriptResult';
 
 import type {
   ApiProvider,
@@ -41,11 +43,11 @@ export class GolangProvider implements ApiProvider {
     runPath: string,
     private options?: ProviderOptions,
   ) {
-    const { filePath: providerPath, functionName } = parsePathOrGlob(
+    const { scriptPath, functionName } = parseProviderScript(
       options?.config?.basePath || '',
       runPath,
     );
-    this.scriptPath = path.relative(options?.config?.basePath || '', providerPath);
+    this.scriptPath = scriptPath;
     this.functionName = functionName || null;
     this.id = () => options?.id ?? `golang:${this.scriptPath}:${this.functionName || 'default'}`;
     this.label = options?.label;
@@ -74,18 +76,25 @@ export class GolangProvider implements ApiProvider {
     abortSignal?: AbortSignal,
   ): Promise<any> {
     abortSignal?.throwIfAborted();
-    const absPath = path.resolve(path.join(this.options?.config?.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config?.basePath || '', this.scriptPath);
     const moduleRoot = await this.findModuleRoot(path.dirname(absPath));
     logger.debug(`Found module root at ${moduleRoot}`);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
-    const cacheKey = `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(context?.vars)}`;
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('GolangProvider', context);
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
     const cache = await getCache();
     let cachedResult;
 
-    if (isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       cachedResult = (await cache.get(cacheKey)) as string;
     }
 
@@ -94,20 +103,9 @@ export class GolangProvider implements ApiProvider {
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
       return { ...JSON.parse(cachedResult), cached: true };
     } else {
-      if (context) {
-        // Remove properties not useful in Golang and non-serializable objects
-        // These can contain circular references (e.g., Timeout objects) that break JSON serialization
-        delete context.getCache;
-        delete context.logger;
-        delete context.filters; // NunjucksFilterMap contains functions
-        delete context.originalProvider; // ApiProvider object with methods
-      }
-
-      const args =
-        apiType === 'call_api' ? [prompt, this.options, context] : [prompt, this.options];
-      logger.debug(
-        `Running Golang script ${absPath} with scriptPath ${this.scriptPath} and args: ${safeJsonStringify(args)}`,
-      );
+      const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
+      const jsonArgs = safeJsonStringify(args) || '[]';
+      logger.debug(`Running Golang script ${absPath} with scriptPath ${this.scriptPath}`);
       const functionName = this.functionName || apiType;
 
       let tempDir: string | undefined;
@@ -138,7 +136,10 @@ export class GolangProvider implements ApiProvider {
         const scriptDir = path.dirname(path.join(tempDir, relativeScriptPath));
         await fs.mkdir(scriptDir, { recursive: true });
 
-        const executablePath = path.join(tempDir, 'golang_wrapper');
+        const executablePath = path.join(
+          tempDir,
+          process.platform === 'win32' ? 'golang_wrapper.exe' : 'golang_wrapper',
+        );
         const tempScriptPath = path.join(tempDir, relativeScriptPath);
         const goExecutable = this.config.goExecutable || 'go';
         const env = getProcessEnv();
@@ -190,7 +191,6 @@ export class GolangProvider implements ApiProvider {
 
         await runCommand(goExecutable, ['build', '-o', executablePath, ...buildFiles], buildDir);
 
-        const jsonArgs = safeJsonStringify(args) || '[]';
         logger.debug(`Running Go executable: ${executablePath}`);
 
         // Execute compiled binary with args (no shell escaping needed)
@@ -207,15 +207,17 @@ export class GolangProvider implements ApiProvider {
         abortSignal?.throwIfAborted();
         const result = JSON.parse(stdout);
 
-        if (isCacheEnabled() && !('error' in result)) {
+        if (cacheKey !== undefined && isCacheEnabled() && !('error' in result)) {
           await cache.set(cacheKey, JSON.stringify(result));
         }
         return result;
       } catch (error) {
         abortSignal?.throwIfAborted();
-        logger.error(`Error running Golang script: ${(error as Error).message}`);
-        logger.error('Full error object', { error });
-        throw new Error(`Error running Golang script: ${(error as Error).message}`);
+        // execFile embeds provider arguments in both the message and error.cmd.
+        const detail = (error as Error).message.split(jsonArgs).join('[REDACTED]');
+        const message = `Error running Golang script: ${detail}`;
+        logger.error(message);
+        throw new Error(message);
       } finally {
         // Clean up temporary directory
         if (tempDir) {

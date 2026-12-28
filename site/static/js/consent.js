@@ -2,7 +2,7 @@
  * Lightweight cookie consent banner.
  * Blocks analytics/tracking scripts until the user opts in.
  * Only shown to EU/EEA/UK visitors (detected via Cloudflare CF-IPCountry header).
- * Non-EU visitors get scripts loaded immediately.
+ * Non-EU visitors get scripts immediately unless they decline or open settings.
  *
  * To reopen the banner, call window.__pf_manage_cookies() or click the
  * "Cookie Settings" footer link (which navigates to #manage-cookies).
@@ -112,7 +112,6 @@
 
   // Expose global method to reopen preferences (used by footer link)
   window.__pf_manage_cookies = function () {
-    document.cookie = COOKIE + '=;path=/;expires=Thu, 01 Jan 1970 00:00:00 GMT';
     showBanner();
   };
 
@@ -125,49 +124,18 @@
   }
   window.addEventListener('hashchange', checkHash);
 
-  // Non-EU visitors: load scripts immediately, unless #manage-cookies is present
-  if (!isEU()) {
-    // Check if user is actively requesting cookie settings before loading
-    if (window.location.hash === '#manage-cookies') {
-      var showOnReady = function () {
-        window.__pf_manage_cookies();
-        history.replaceState(null, '', window.location.pathname + window.location.search);
-      };
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', showOnReady);
-      } else {
-        showOnReady();
-      }
-    } else {
-      loadScripts();
-    }
-    return;
-  }
-
-  // EU visitors: check prior consent
   var consent = getCookie(COOKIE);
-  if (consent === '1') {
+  var openSettings = window.location.hash === '#manage-cookies';
+  if (!openSettings && consent !== '0' && (consent === '1' || !isEU())) {
     loadScripts();
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', checkHash);
-    } else {
-      checkHash();
-    }
     return;
   }
-  if (consent === '0') {
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', checkHash);
-    } else {
-      checkHash();
-    }
-    return;
-  }
+  if (!openSettings && consent === '0') return;
 
-  // First visit EU visitor: show banner once body is ready
+  var showOnReady = openSettings ? checkHash : showBanner;
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', showBanner);
+    document.addEventListener('DOMContentLoaded', showOnReady);
   } else {
-    showBanner();
+    showOnReady();
   }
 })();

@@ -1,6 +1,7 @@
 import async from 'async';
 import { Presets, SingleBar } from 'cli-progress';
 import dedent from 'dedent';
+import { FetchResponseError } from '../../cache';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
@@ -93,12 +94,8 @@ export async function generateMathPrompt(
 
     return allResults;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      'jsonParseStatus' in error &&
-      typeof error.jsonParseStatus === 'number'
-    ) {
-      throw remoteResponseError(error.jsonParseStatus);
+    if (error instanceof FetchResponseError && !error.cause) {
+      throw remoteResponseError(error.status);
     }
     throw error;
   } finally {

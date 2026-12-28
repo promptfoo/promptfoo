@@ -149,9 +149,12 @@ export function StrategyItem({
               {isDisabled && isAuthGated && (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge className="pointer-events-auto h-5 gap-1 bg-gradient-to-r from-amber-500 to-amber-600 text-[0.6rem] font-bold tracking-wider text-white shadow-sm">
+                    <Badge
+                      variant="outline"
+                      className="pointer-events-auto gap-1 text-muted-foreground"
+                    >
                       <Lock className="size-2.5" />
-                      ENTERPRISE
+                      Enterprise
                     </Badge>
                   </TooltipTrigger>
                   <TooltipContent>
