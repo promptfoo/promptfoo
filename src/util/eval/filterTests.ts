@@ -104,7 +104,7 @@ function createMetadataFilter(metadata: FilterOptions['metadata']) {
   return ({ metadata }: TestCase) =>
     !!metadata &&
     parsedFilters.every(({ key, values }) => {
-      if (!Object.hasOwn(metadata, key)) {
+      if (!Object.prototype.hasOwnProperty.call(metadata, key)) {
         return false;
       }
       const value = metadata[key];
