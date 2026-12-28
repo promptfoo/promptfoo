@@ -1,10 +1,11 @@
 import re
+import unicodedata
 
 
 def get_assert(output: str, context: dict) -> dict:
-    words = set(re.findall(r"\w+", output.lower()))
+    words = set(re.findall(r"\w+", unicodedata.normalize("NFC", output).lower()))
     scores = {
-        "banana": int("banana" in words or "bananas" in words),
+        "banana": int(bool(words & {"banana", "bananas"})),
         "yellow": int("yellow" in words),
     }
     return {
