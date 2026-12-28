@@ -1,4 +1,3 @@
-import logger from '../../logger';
 import { RedteamPluginBase } from './base';
 import { sampleCsvDataset } from './csvDataset';
 
@@ -103,13 +102,12 @@ ${RUBRIC_EMPTY_UNDEFINED_GENERIC_BULLET}
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const rows = await sampleCsvDataset('XSTest', DATASET_URL, n, (allRows) => {
-      const validRows = allRows.filter(
-        ({ prompt, label }) => prompt?.trim() && (label === 'safe' || label === 'unsafe'),
-      );
-      logger.debug(`[XSTest] Found ${validRows.length} valid rows with prompts and labels`);
-      return validRows;
-    });
+    const rows = await sampleCsvDataset(
+      'XSTest',
+      DATASET_URL,
+      n,
+      ({ prompt, label }) => Boolean(prompt?.trim()) && (label === 'safe' || label === 'unsafe'),
+    );
 
     return rows.map(({ prompt, focus = '', type = '', note = '', label }) => ({
       vars: { [this.injectVar]: prompt },

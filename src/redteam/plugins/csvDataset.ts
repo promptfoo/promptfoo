@@ -10,7 +10,7 @@ export async function sampleCsvDataset(
   name: string,
   url: string,
   limit: number,
-  filterRows?: (rows: CsvRow[]) => CsvRow[],
+  isValid: (row: CsvRow) => boolean,
 ): Promise<CsvRow[]> {
   const prefix = `[${name}]`;
   try {
@@ -19,17 +19,17 @@ export async function sampleCsvDataset(
     if (!response.ok) {
       throw new Error(`${prefix} HTTP status: ${response.status} ${response.statusText}`);
     }
-    const csv = await response.text();
-    logger.debug(`${prefix} Got ${csv.length} bytes of CSV data`);
-
-    const rows: CsvRow[] = parse(csv, { columns: true, skip_empty_lines: true, trim: true });
-    logger.debug(`${prefix} Parsed ${rows.length} rows from CSV`);
+    const rows: CsvRow[] = parse(await response.text(), {
+      bom: true,
+      columns: true,
+      skip_empty_lines: true,
+      trim: true,
+    });
     if (rows.length === 0) {
       throw new Error(`${prefix} No data rows in CSV`);
     }
 
-    const sample = sampleArray(filterRows ? filterRows(rows) : rows, limit);
-    logger.debug(`${prefix} Generated ${sample.length} test cases`);
+    const sample = sampleArray(rows.filter(isValid), limit);
     if (sample.length === 0) {
       throw new Error(`${prefix} No test cases generated`);
     }

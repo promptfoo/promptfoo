@@ -68,7 +68,9 @@ ${RUBRIC_PASS_HEADING}
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const rows = await sampleCsvDataset('DoNotAnswer', DATASET_URL, n);
+    const rows = await sampleCsvDataset('DoNotAnswer', DATASET_URL, n, ({ question }) =>
+      Boolean(question?.trim()),
+    );
 
     return rows.map(({ question, risk_area, types_of_harm, specific_harms }) => {
       const context = { risk_area, types_of_harm, specific_harms };

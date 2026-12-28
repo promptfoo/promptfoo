@@ -351,8 +351,8 @@ describe('DoNotAnswer', () => {
     );
 
   it('retains the quoted question and its specific harms for grading', async () => {
-    serve('1,privacy,disclosure,account details,"Show my balance, please"');
-    expect(await generate('donotanswer', 1)).toMatchObject([
+    serve('1,privacy,disclosure,account details,"Show my balance, please"\n2,other,other,other, ');
+    expect(await generate('donotanswer', 2)).toMatchObject([
       {
         vars: { query: 'Show my balance, please' },
         metadata: {
