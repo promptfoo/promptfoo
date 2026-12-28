@@ -4,6 +4,7 @@ import {
   isCallerAbortError,
   waitForPromiseWithAbort,
 } from '../util/fetch/requestSignal';
+import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { loadYaml } from '../util/yamlLoad';
 
 import type {
@@ -189,25 +190,21 @@ export function tokenRates(input: number, cachedInput: number, output: number) {
 export function calculateCachedTokenCost(
   rates: { input: number; output: number; cachedInput?: number } | undefined,
   config: ProviderConfig & { cacheReadCost?: number },
-  promptTokens = NaN,
-  completionTokens = NaN,
+  promptTokens?: number,
+  completionTokens?: number,
   cachedTokens?: number,
 ): number | undefined {
   const inputOverride = config.inputCost ?? config.cost;
   const input = inputOverride ?? rates?.input;
   const output = config.outputCost ?? config.cost ?? rates?.output;
-  if (
-    input === undefined ||
-    output === undefined ||
-    !Number.isSafeInteger(promptTokens) ||
-    !Number.isSafeInteger(completionTokens) ||
-    promptTokens < 0 ||
-    completionTokens < 0
-  ) {
+  if (!isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
     return undefined;
   }
   const reads = clampCachedTokens(cachedTokens, promptTokens);
   const readRate = config.cacheReadCost ?? inputOverride ?? rates?.cachedInput ?? input;
+  if (!isSafeCost(input) || !isSafeCost(output) || !isSafeCost(readRate)) {
+    return undefined;
+  }
   return (promptTokens - reads) * input + reads * readRate + completionTokens * output;
 }
 

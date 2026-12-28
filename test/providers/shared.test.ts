@@ -108,6 +108,8 @@ describe('calculateCost', () => {
     expect(calculateCost('model', {}, 1.5, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, Number.NaN, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, 10, Infinity, models)).toBeUndefined();
+    expect(calculateCost('model', {}, Number.MAX_SAFE_INTEGER, 2, models)).toBeUndefined();
+    expect(calculateCost('model', { cost: -1 }, 10, 2, models)).toBeUndefined();
   });
 });
 
