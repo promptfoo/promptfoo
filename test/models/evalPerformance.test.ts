@@ -6,6 +6,7 @@ import {
   clearCountCache,
   getCachedResultsCount,
   getCachedResultsCounts,
+  getCachedResultsSummary,
   getTotalResultRowCount,
 } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
@@ -215,4 +216,28 @@ describe('getCachedResultsCounts', () => {
     expect(await getCachedResultsCounts(ids)).toEqual(counts);
     expect(execute).toHaveBeenCalledTimes(1);
   });
+});
+
+it('invalidates saved report provenance for imported, mixed and updated results', async () => {
+  const record = await Eval.create({}, []);
+  const summary = () => getCachedResultsSummary(record.id);
+  expect((await summary()).savedReportPromptIndices).toEqual([]);
+  const result = await EvalResult.createFromEvaluateResult(record.id, {
+    ...row(1, 0),
+    metadata: { codexSecurity: { version: 1, source: { kind: 'saved-report' } } },
+  });
+  expect(await summary()).toEqual({
+    count: 1,
+    savedReportPromptIndices: [0],
+    onlySavedReportPromptIndices: [0],
+  });
+  await record.addResult(row(2, 0));
+  expect(await summary()).toEqual({
+    count: 2,
+    savedReportPromptIndices: [0],
+    onlySavedReportPromptIndices: [],
+  });
+  result.metadata = { codexSecurity: { version: 2, source: { kind: 'saved-report' } } };
+  await result.save();
+  expect((await summary()).savedReportPromptIndices).toEqual([]);
 });

@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 
 import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
+import { createCodexSecurityResult } from '@app/tests/fixtures/codexSecurity';
 import { useTestTimers } from '@app/tests/timers';
 import { fetchTraces, replayEvaluation } from '@app/utils/evalOperations';
 import { renderWithProviders } from '@app/utils/testutils';
@@ -384,5 +385,53 @@ it.each([
     expect(await screen.findByText(prompt)).toBeVisible();
     expect(screen.queryByRole('tab', { name: 'Traces' })).toBeNull();
     expect(requests).toHaveBeenCalledTimes(mode === 'unavailable' ? 1 : 2);
+  },
+);
+
+it.each(['sdk', 'saved-report'] as const)(
+  'keeps %s security evidence read-only after editing a prompt',
+  async (kind) => {
+    const user = userEvent.setup();
+    const onReplay = vi.fn();
+    const { rerender } = renderWithProviders(drawer({ onReplay }));
+    await user.click(button(edit));
+    expect(button('Replay')).toBeVisible();
+    const raw = { reportMarker: 'preserved SDK evidence' };
+    const metadata = {
+      codexSecurity: createCodexSecurityResult({ source: { kind, mocked: false } }),
+    };
+    rerender(drawer({ metadata, output: 'Processed', rawOutput: raw, onReplay }));
+    expect(screen.getByRole('region', { name: 'Codex Security result' })).toBeVisible();
+    expect(screen.getByText('Processed')).toBeVisible();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(edit)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Replay' })).not.toBeInTheDocument();
+    expect(onReplay).not.toHaveBeenCalled();
+    await user.click(button('Copy sdk report'));
+    expect(await navigator.clipboard.readText()).toBe(JSON.stringify(raw));
+    rerender(drawer({ metadata, output: JSON.stringify(raw), rawOutput: raw }));
+    expect(screen.queryByText('SDK report')).not.toBeInTheDocument();
+  },
+);
+
+it('shows a failed security operation even when output is missing', () => {
+  renderWithProviders(
+    drawer({
+      metadata: {
+        codexSecurity: createCodexSecurityResult({ status: 'failed', error: 'Interrupted' }),
+      },
+    }),
+  );
+  expect(screen.getByText('Interrupted')).toBeVisible();
+  expect(screen.getByText('Coverage').nextElementSibling).toHaveTextContent('unknown');
+  expect(screen.queryByText('Original Output')).not.toBeInTheDocument();
+});
+
+it.each([undefined, { version: 1 }])(
+  'falls back to raw output for malformed security evidence',
+  (codexSecurity) => {
+    renderWithProviders(drawer({ metadata: { codexSecurity }, output: 'findings' }));
+    expect(screen.queryByRole('region', { name: 'Codex Security result' })).not.toBeInTheDocument();
+    expect(screen.getByText('findings')).toBeVisible();
   },
 );

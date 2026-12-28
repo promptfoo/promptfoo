@@ -17,7 +17,6 @@ import {
   mergeComparisonTables,
 } from '../../util/eval/evalTableUtils';
 import invariant from '../../util/invariant';
-import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
 import {
   redactAzureBlobSasTokens,
   restoreAzureBlobSasTokens,
@@ -27,6 +26,7 @@ import { shouldShareResults } from '../../util/sharing';
 import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
+import { replayEvaluation } from './evalReplay';
 import type { Request, Response } from 'express';
 
 import type {
@@ -37,7 +37,6 @@ import type {
   GradingResult,
   PromptMetrics,
   ResultsFile,
-  Vars,
 } from '../../types/index';
 
 export const evalRouter = Router();
@@ -181,6 +180,9 @@ evalRouter.post('/job', async (req: Request, res: Response): Promise<void> => {
     {
       ...evaluateOptions,
       eventSource: 'web',
+      providerProgressCallback: (progress, completed) => {
+        evalJobService.setProviderProgress(id, progress, completed);
+      },
       progressCallback: (progress: number, total: number) => {
         invariant(evalJobService.setProgress(id, progress, total), 'Job not found');
         console.log(`[${id}] ${progress}/${total}`);
@@ -588,127 +590,7 @@ evalRouter.post('/:id/results', async (req: Request, res: Response) => {
   res.status(204).send();
 });
 
-evalRouter.post('/replay', async (req: Request, res: Response): Promise<void> => {
-  const bodyResult = EvalSchemas.Replay.Request.safeParse(req.body);
-  if (!bodyResult.success) {
-    res.status(400).json({ error: z.prettifyError(bodyResult.error) });
-    return;
-  }
-
-  const { evaluationId, testIndex, prompt, variables } = bodyResult.data;
-
-  try {
-    // Load the evaluation to get the provider configuration
-    const eval_ = await Eval.findById(evaluationId);
-    if (!eval_) {
-      res.status(404).json({ error: 'Evaluation not found' });
-      return;
-    }
-
-    // Get the provider configuration from the eval
-    const providers = eval_.config.providers;
-    if (!providers) {
-      res.status(400).json({ error: 'No providers found in evaluation' });
-      return;
-    }
-
-    // Handle different provider config formats
-    // biome-ignore lint/suspicious/noExplicitAny: FIXME
-    let providerConfig: any;
-    if (Array.isArray(providers)) {
-      if (providers.length === 0) {
-        res.status(400).json({ error: 'No providers found in evaluation' });
-        return;
-      }
-      // Use the first provider or the one at the specified test index
-      providerConfig = providers[(testIndex ?? 0) % providers.length];
-    } else if (typeof providers === 'string' || typeof providers === 'function') {
-      providerConfig = providers;
-    } else {
-      // providers might be a single provider object
-      providerConfig = providers;
-    }
-
-    // Replay is a one-prompt diagnostic. Keep the saved selection and local options,
-    // but replace evaluation routing filters after expanding provider config files.
-    const selectedRef = normalizeProviderRef(providerConfig);
-    const replayProviders = (
-      selectedRef.kind === 'file'
-        ? loadProviderConfigsFromFile(selectedRef.loadProviderPath, eval_.config.basePath)
-        : [providerConfig]
-    ).map((provider) => {
-      const ref = normalizeProviderRef(provider);
-      if (ref.kind === 'options' || ref.kind === 'map') {
-        const options = { ...ref.loadOptions, prompts: ['Replay'] };
-        return ref.kind === 'map' ? { [ref.loadProviderPath]: options } : options;
-      }
-      if (ref.kind === 'named') {
-        return { id: ref.loadProviderPath, prompts: ['Replay'] };
-      }
-      // Persisted refs are declarative; leave other forms for normal loader validation.
-      return provider;
-    });
-
-    // Run the prompt through the provider
-    const result = await evaluateWithSource(
-      {
-        prompts: [
-          {
-            raw: prompt,
-            label: 'Replay', // Add required label field
-          },
-        ],
-        providers: replayProviders,
-        basePath: eval_.config.basePath,
-        tests: [
-          {
-            vars: (variables || {}) as Vars,
-          },
-        ],
-      },
-      {
-        maxConcurrency: 1,
-        showProgressBar: false,
-        eventSource: 'web',
-        cache: false, // Always disable cache for replays to get fresh results
-      },
-    );
-
-    const summary = await result.toEvaluateSummary();
-
-    // Better output extraction - handle different response structures
-    const firstResult = summary.results[0];
-    let output: unknown = firstResult?.response?.output;
-
-    // If still no output, try the raw response
-    if (output === undefined && firstResult?.response?.raw) {
-      output = firstResult.response.raw;
-    }
-
-    // Serialize non-string outputs for UI compatibility
-    // Frontend expects string output; structured outputs (JSON/tools) would render as [object Object]
-    let serializedOutput: string;
-    if (output === null || output === undefined) {
-      serializedOutput = '';
-    } else if (typeof output === 'string') {
-      serializedOutput = output;
-    } else {
-      serializedOutput = JSON.stringify(output, null, 2);
-    }
-
-    // Return both output and any error information for debugging
-    res.json(
-      EvalSchemas.Replay.Response.parse({
-        output: serializedOutput,
-        error: firstResult?.response?.error,
-        response: firstResult?.response, // Include full response for debugging
-      }),
-    );
-  } catch (error) {
-    logger.error(`Failed to replay evaluation: ${error}`);
-    res.status(500).json({ error: 'Failed to replay evaluation' });
-  }
-});
+evalRouter.post('/replay', replayEvaluation);
 
 evalRouter.post(
   '/:evalId/results/:id/rating',

@@ -500,8 +500,10 @@ describe('Codex security scans', () => {
         throw new Error('token=synthetic-credential');
       });
       const call = () => p.callApi('Scan', undefined, { abortSignal: controller.signal });
-      expect(await call()).toEqual({
-        error: 'Codex Security operation failed: ' + (cancelled ? 'Interrupted' : '[redacted]'),
+      expect(await call()).toMatchObject({
+        error:
+          'Codex Security operation ' +
+          (cancelled ? 'canceled: Interrupted' : 'failed: [redacted]'),
         cost: cost.estimatedUsd,
         tokenUsage: {
           prompt: 500,
@@ -556,7 +558,7 @@ describe('Codex security scans', () => {
     expect(response.output).toContain('token=synthetic-source');
     for (const message of sensitive) {
       mockRun.mockRejectedValueOnce(new Error(message));
-      expect(await scan().callApi('Scan')).toEqual({
+      expect(await scan().callApi('Scan')).toMatchObject({
         error: 'Codex Security operation failed: [redacted]',
       });
     }
@@ -695,7 +697,10 @@ describe('Codex security lifecycle', () => {
     await waiting.started;
     await provider.cleanup();
     waiting.resolve();
-    expect(await call).toEqual({ error: 'Codex Security operation was interrupted by cleanup.' });
+    expect(await call).toMatchObject({
+      metadata: { codexSecurity: { status: 'canceled' } },
+      error: 'Codex Security operation was interrupted by cleanup.',
+    });
     expect(mockRun).not.toHaveBeenCalled();
     expect((await provider.callApi('Fresh')).metadata?.findingsCount).toBe(1);
   });
@@ -721,7 +726,8 @@ describe('Codex security lifecycle', () => {
       const pendingLoad = provider.callApi('Pending');
       const cleanup = provider.cleanup();
       await closing.started;
-      expect(await pendingLoad).toEqual({
+      expect(await pendingLoad).toMatchObject({
+        metadata: { codexSecurity: { status: 'canceled' } },
         error: 'Codex Security operation was interrupted by cleanup.',
       });
       task.resolve();
