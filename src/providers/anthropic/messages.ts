@@ -115,19 +115,17 @@ function initialThrottle(err: APIError, error: string): ProviderResponse {
     if (code == null || code === '429' || code === 429 || code === 'ramp_limit_exceeded') {
       continue;
     }
-    if (
-      typeof code === 'string' &&
-      (isHardQuotaCode(code) || code.endsWith('_spend_limit_reached'))
-    ) {
+    const name = typeof code === 'string' ? code : undefined;
+    if (isHardQuotaCode(name) || name?.endsWith('_spend_limit_reached')) {
       return { error, metadata: { rateLimitKind: 'quota' } };
     }
-    if (typeof code !== 'string' || !isTransientRateLimitCode(code)) {
+    if (!isTransientRateLimitCode(name)) {
       return { error, metadata: { rateLimitRetryable: false } };
     }
   }
   return {
     error,
-    metadata: { rateLimitKind: error.includes('Quota exceeded:') ? 'quota' : 'rate_limit' },
+    metadata: { rateLimitKind: /quota exceeded:/i.test(error) ? 'quota' : 'rate_limit' },
   };
 }
 
@@ -1349,7 +1347,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const message = err instanceof Error ? err.message : String(err);
       logger.error(`Anthropic Messages API call error: ${message}`);
       let error = `API call error: ${message}`;
-      const lastResponse = responses[responses.length - 1];
+      const lastResponse = responses.at(-1);
       const api = err instanceof APIError ? err : undefined;
       const veto = api?.headers?.get('x-should-retry') === 'false';
       if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
