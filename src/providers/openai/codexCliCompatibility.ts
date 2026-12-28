@@ -158,8 +158,30 @@ interface CompatibilityOptions {
   signal?: AbortSignal;
 }
 
+interface WindowsCleanupDetails {
+  phase: 'preflight' | 'spawn' | 'callback';
+  code: string | number | null;
+  killed: boolean | null;
+  signal: string | null;
+  elapsedMs: number;
+  directChildExitedAtStart: boolean;
+  directChildExitedAtFailure: boolean;
+}
+
+export class CodexCliCleanupError extends Error {
+  override name = 'CodexCliCleanupError';
+  readonly cleanup: WindowsCleanupDetails;
+
+  constructor(cleanup: WindowsCleanupDetails, cause: Error) {
+    super(`${cause.message}. Codex CLI process-tree cleanup failed: ${JSON.stringify(cleanup)}`);
+    this.cleanup = cleanup;
+    // The app also typechecks this module against ES2020, without ErrorOptions.
+    Object.defineProperty(this, 'cause', { value: cause, configurable: true });
+  }
+}
+
 /** Stop the trusted supervisor, or the direct Windows CLI process tree. */
-async function terminateProbe(child: ChildProcess): Promise<void> {
+async function terminateProbe(child: ChildProcess, cause: Error): Promise<void> {
   if (process.platform !== 'win32') {
     // EOF also reaches the supervisor when an embedding worker is killed. It
     // remains the sole group-signal sender during ordinary probe termination.
@@ -170,13 +192,38 @@ async function terminateProbe(child: ChildProcess): Promise<void> {
   if (pid === undefined) {
     return;
   }
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
+  const startedAt = performance.now();
+  const directChildExitedAtStart = child.exitCode !== null || child.signalCode !== null;
+  const cleanupFailure = (error: unknown, phase: WindowsCleanupDetails['phase']) => {
+    const details = error as { code?: unknown; killed?: unknown; signal?: unknown } | null;
+    const code = details?.code;
+    const signal = details?.signal;
+    const cleanup: WindowsCleanupDetails = {
+      phase,
+      code:
+        typeof code === 'number' && Number.isSafeInteger(code)
+          ? code
+          : typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+            ? code
+            : null,
+      killed: typeof details?.killed === 'boolean' ? details.killed : null,
+      signal: typeof signal === 'string' && /^SIG[A-Z0-9]{1,20}$/.test(signal) ? signal : null,
+      elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      directChildExitedAtStart,
+      directChildExitedAtFailure: child.exitCode !== null || child.signalCode !== null,
+    };
+    return new CodexCliCleanupError(cleanup, cause);
+  };
+  if (directChildExitedAtStart) {
+    // The PID may have been reused. Report unverified tree cleanup without
+    // risking a taskkill against a process this probe no longer owns.
+    throw cleanupFailure({ code: 'DIRECT_CHILD_EXITED' }, 'preflight');
   }
   const hostWindowsDir = process.env.SystemRoot;
   if (!hostWindowsDir || !/^[a-z]:[\\/]/i.test(hostWindowsDir) || hostWindowsDir.includes('\0')) {
+    const error = cleanupFailure({ code: 'INVALID_SYSTEM_ROOT' }, 'preflight');
     child.kill('SIGKILL');
-    throw new Error('Cannot locate the Windows system directory for Codex version cleanup');
+    throw error;
   }
   const windowsDir = path.win32.normalize(hostWindowsDir);
   const systemDir = path.win32.join(windowsDir, 'System32');
@@ -194,8 +241,9 @@ async function terminateProbe(child: ChildProcess): Promise<void> {
           env: { SystemRoot: windowsDir, WINDIR: windowsDir, PATH: systemDir },
         },
         (error) => {
-          if (error && child.exitCode === null && child.signalCode === null) {
-            reject(error);
+          // A direct-child exit is not proof that its descendants were stopped.
+          if (error) {
+            reject(cleanupFailure(error, 'callback'));
           } else {
             resolve();
           }
@@ -203,10 +251,12 @@ async function terminateProbe(child: ChildProcess): Promise<void> {
       );
     });
   } catch (error) {
+    const cleanupError =
+      error instanceof CodexCliCleanupError ? error : cleanupFailure(error, 'spawn');
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
     }
-    throw error;
+    throw cleanupError;
   }
 }
 
@@ -245,7 +295,6 @@ function parseProbeStatus(status: string): ProbeExit | { error: string } {
 }
 
 function runVersionProbe(options: CompatibilityOptions): Promise<string> {
-  options.signal?.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     const deadlineAt = Date.now() + VERSION_PROBE_TIMEOUT_MS;
     const supervised = process.platform !== 'win32';
@@ -284,7 +333,7 @@ function runVersionProbe(options: CompatibilityOptions): Promise<string> {
     let deadlineReached = false;
     const stop = (error: Error) => {
       failure ??= error;
-      termination ??= terminateProbe(child)
+      termination ??= terminateProbe(child, failure)
         .catch((cleanupError: unknown) => {
           failure = cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError));
         })
@@ -302,7 +351,7 @@ function runVersionProbe(options: CompatibilityOptions): Promise<string> {
           child.kill('SIGTERM');
           return;
         }
-        if (!supervised && commandExit) {
+        if (commandExit) {
           // A native Windows wrapper may exit while a descendant retains its
           // pipes. Keep draining until this deadline, then preserve the observed
           // command result instead of inventing a timeout for an exited process.
@@ -411,7 +460,9 @@ function runVersionProbe(options: CompatibilityOptions): Promise<string> {
       clearTimeout(timeout);
       options.signal?.removeEventListener('abort', onAbort);
       try {
-        await (termination ?? (supervised ? undefined : terminateProbe(child)));
+        // Natural close follows exit and closed pipes. Only a requested stop
+        // owns a pending cleanup operation; never target an already-exited PID.
+        await termination;
       } catch (error) {
         failure = error instanceof Error ? error : new Error(String(error));
       }
@@ -437,28 +488,24 @@ function runVersionProbe(options: CompatibilityOptions): Promise<string> {
   });
 }
 
-async function runCompatibilityCheck(options: CompatibilityOptions): Promise<void> {
+// Probe each turn to detect PATH and wrapper changes without caching caller credentials.
+export async function checkCodexCliCompatibility(options: CompatibilityOptions): Promise<void> {
   let supportedVersion: string;
-  try {
-    supportedVersion = getSupportedCliVersion(options.sdkEntryPoint);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new CodexCliCompatibilityError(
-      `Could not verify Codex CLI compatibility for ${options.codexPathOverride}: ${message}. For more information, see: ${CODEX_SDK_DOCS_URL}`,
-    );
-  }
   let output: string;
-
   try {
+    options.signal?.throwIfAborted();
+    supportedVersion = getSupportedCliVersion(options.sdkEntryPoint);
     output = await runVersionProbe(options);
   } catch (error) {
-    if (options.signal?.aborted) {
-      throw new DOMException('Codex compatibility check aborted', 'AbortError');
+    const failure = options.signal?.aborted
+      ? new DOMException('Codex compatibility check aborted', 'AbortError')
+      : new CodexCliCompatibilityError(
+          `Could not verify Codex CLI compatibility for ${options.codexPathOverride}: ${error instanceof Error ? error.message : String(error)}. For more information, see: ${CODEX_SDK_DOCS_URL}`,
+        );
+    if (error instanceof CodexCliCleanupError) {
+      Object.defineProperty(failure, 'cause', { value: error, configurable: true });
     }
-    const message = error instanceof Error ? error.message : String(error);
-    throw new CodexCliCompatibilityError(
-      `Could not verify Codex CLI compatibility for ${options.codexPathOverride}: ${message}. For more information, see: ${CODEX_SDK_DOCS_URL}`,
-    );
+    throw failure;
   }
 
   const version = CODEX_VERSION_PATTERN.exec(output)?.[1];
@@ -467,11 +514,4 @@ async function runCompatibilityCheck(options: CompatibilityOptions): Promise<voi
       `${CODEX_SDK_PACKAGE} supports Codex CLI/event schema ${supportedVersion}, but ${options.codexPathOverride} reports ${version ?? 'an unknown version'}. For more information, see: ${CODEX_SDK_DOCS_URL}`,
     );
   }
-}
-
-export function checkCodexCliCompatibility(options: CompatibilityOptions): Promise<void> {
-  // The environment may contain arbitrary credentials. Do not derive a
-  // process-lifetime cache key from it; probing each turn also detects PATH
-  // replacements and wrapper changes reliably.
-  return runCompatibilityCheck(options);
 }
