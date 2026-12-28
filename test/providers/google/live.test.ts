@@ -182,6 +182,33 @@ describe('GoogleLiveProvider', () => {
     return starting;
   }
 
+  it.each(['audio', 'text', 'ordinary'])(
+    'returns the rubric verdict for %s calls',
+    async (mode) => {
+      const verdict = { pass: true, score: 1, reason: 'Matches the rubric' };
+      const response = JSON.stringify(verdict);
+      if (mode === 'audio') {
+        provider = live(flashLive);
+        ws.respond(outputTranscript(response, { turnComplete: true }));
+      } else {
+        ws.respond(text(response), turnComplete);
+      }
+      const result = await provider.callApi('Grade this answer', {
+        isGrading: mode !== 'ordinary',
+        prompt: { label: 'llm-rubric', raw: 'Grade this answer' },
+        vars: {},
+      });
+      expect(ws.sent()[0].setup.outputAudioTranscription).toEqual(
+        mode === 'audio' ? {} : undefined,
+      );
+      if (mode === 'ordinary') {
+        expect(result.output).toMatchObject({ text: response, toolCall: { functionCalls: [] } });
+      } else {
+        expect(JSON.parse(String(result.output))).toEqual(verdict);
+      }
+    },
+  );
+
   describe('final state retrieval', () => {
     const complete = {
       serverContent: { modelTurn: { parts: [{ text: 'Done.' }] }, turnComplete: true },

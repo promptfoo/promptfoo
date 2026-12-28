@@ -1331,13 +1331,9 @@ describe('Provider Registry', () => {
     ])(
       'preserves custom IDs and model names for %s',
       async (providerPath, modelName, defaultId) => {
-        const factory = (await getProviderFactories(providerPath)).find((f) =>
-          f.test(providerPath),
-        );
-        expect(factory).toBeDefined();
         for (const id of ['media-eval-label', undefined, '']) {
           const config = { apiKey: 'test-api-key' };
-          const provider = await factory!.create(providerPath, { id, config }, bareContext);
+          const provider = await loadApiProvider(providerPath, { options: { id, config } });
           expect(provider.id()).toBe(id || defaultId);
           expect(provider).toMatchObject({ modelName, config });
         }
