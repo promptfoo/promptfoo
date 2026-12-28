@@ -816,6 +816,12 @@ describe('ClaudeCodeSDKProvider', () => {
           env: { ANTHROPIC_API_KEY: 'original', ANTHROPIC_BASE_URL: 'https://first.invalid' },
         },
       });
+      await expect(
+        provider.callApi(
+          'Test',
+          promptContext({ env: { ANTHROPIC_BASE_URL: 'blob:https://first.invalid/id' } }),
+        ),
+      ).rejects.toThrow('HTTP(S)');
       const env = { ANTHROPIC_BASE_URL: 'https://second.invalid' };
       await expect(provider.callApi('Test', promptContext({ env }))).rejects.toThrow(
         'ANTHROPIC_BASE_URL origin',

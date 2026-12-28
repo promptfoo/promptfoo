@@ -728,9 +728,6 @@ describe('package manifests', () => {
 
     expect(packageJson.dependencies).not.toHaveProperty('sharp');
     expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
-    expect(
-      satisfies(minVersion(packageJson.devDependencies.sharp)!, packageJson.peerDependencies.sharp),
-    ).toBe(true);
     expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');

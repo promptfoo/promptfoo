@@ -1435,6 +1435,14 @@ function isAskUserQuestionToolInput(input: unknown): input is AskUserQuestionToo
   );
 }
 
+function gatewayOrigin(value?: string) {
+  const url = URL.parse(value || 'https://api.anthropic.com');
+  if (!url || !['https:', 'http:'].includes(url.protocol)) {
+    throw new Error('ANTHROPIC_BASE_URL must be an HTTP(S) URL');
+  }
+  return url.origin;
+}
+
 export class ClaudeCodeSDKProvider implements ApiProvider {
   static ANTHROPIC_MODELS = ANTHROPIC_MODELS;
   static ANTHROPIC_MODELS_NAMES = ANTHROPIC_MODELS.map((model) => model.id);
@@ -2696,7 +2704,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
         }
       }
     }
-    const key = prompt?.apiKey ?? this.config.apiKey ?? env.ANTHROPIC_API_KEY;
+    const key = prompt?.apiKey ?? this.config.apiKey;
     if (key !== undefined) {
       env.ANTHROPIC_API_KEY = key;
     }
@@ -2706,8 +2714,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       inherited.ANTHROPIC_BASE_URL;
     if (
       base !== env.ANTHROPIC_BASE_URL &&
-      new URL(base || 'https://api.anthropic.com').origin !==
-        new URL(env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').origin
+      gatewayOrigin(base) !== gatewayOrigin(env.ANTHROPIC_BASE_URL)
     ) {
       // A prompt targeting a new gateway must opt in to each credential sent there.
       for (const name of [
