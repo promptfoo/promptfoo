@@ -287,6 +287,20 @@ export function accumulateAttackerTokenUsage(
   });
 }
 
+// Prefer explicit provenance. Older responses may report a replay only through
+// positive cached usage and zero requests, sometimes with an empty incurred ledger.
+export function getGradingCacheInfo(usage?: Partial<TokenUsage>, cached?: boolean) {
+  const reportedTotal = usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
+  const cachedTokens = usage?.cached ?? 0;
+  const cachedResponse =
+    cached ??
+    (usage?.numRequests === 0 &&
+      cachedTokens > 0 &&
+      reportedTotal <= cachedTokens &&
+      !Object.values(usage.incurredTokenUsage ?? {}).some(Boolean));
+  return { cachedResponse, reportedTotal, cachedTokens };
+}
+
 /** Record one grading task and retain its reported model usage. */
 export function accumulateGradingResponseTokenUsage(
   target: TokenUsage,
@@ -298,16 +312,7 @@ export function accumulateGradingResponseTokenUsage(
 
   const { cached, error, tokenUsage } = response;
   const reportedIncurredUsage = tokenUsage?.incurredTokenUsage;
-  const reportedTotal =
-    tokenUsage?.total ?? (tokenUsage?.prompt ?? 0) + (tokenUsage?.completion ?? 0);
-  const cachedTokens = tokenUsage?.cached ?? 0;
-  const cachedResponse =
-    cached === true ||
-    (cached === undefined &&
-      !reportedIncurredUsage &&
-      tokenUsage?.numRequests === 0 &&
-      cachedTokens > 0 &&
-      reportedTotal <= cachedTokens);
+  const { cachedResponse, reportedTotal, cachedTokens } = getGradingCacheInfo(tokenUsage, cached);
 
   // A sparse preflight rejection explicitly reports zero requests. An all-zero
   // normalized usage record can also follow a request that failed.
@@ -338,15 +343,10 @@ export function accumulateGradingTokenUsage(
   tokensUsed: Partial<TokenUsage> | undefined,
   options?: { cached?: boolean; fresh?: boolean },
 ): void {
-  const reportedTotal =
-    tokensUsed?.total ?? (tokensUsed?.prompt ?? 0) + (tokensUsed?.completion ?? 0);
-  const cachedTokens = tokensUsed?.cached ?? 0;
-  const cachedResponse =
-    options?.cached === true ||
-    (options?.cached === undefined &&
-      tokensUsed?.numRequests === 0 &&
-      cachedTokens > 0 &&
-      reportedTotal <= cachedTokens);
+  const { cachedResponse, reportedTotal, cachedTokens } = getGradingCacheInfo(
+    tokensUsed,
+    options?.cached,
+  );
 
   const logicalAssertions = createEmptyAssertions();
   const logicalTokensUsed =

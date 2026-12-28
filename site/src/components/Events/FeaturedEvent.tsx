@@ -2,15 +2,12 @@ import React from 'react';
 
 import Link from '@docusaurus/Link';
 import { formatEventDate, formatEventLocation } from '../../data/events';
+import { CardIcon } from './EventIcons';
 import styles from './FeaturedEvent.module.css';
 
 import type { Event } from '../../data/events';
 
-interface FeaturedEventProps {
-  event: Event;
-}
-
-export default function FeaturedEvent({ event }: FeaturedEventProps): React.ReactElement {
+export default function FeaturedEvent({ event }: { event: Event }): React.ReactElement {
   const hasExistingPage = Boolean(event.customPageUrl);
   const eventUrl = event.customPageUrl || `/events/${event.slug}`;
 
@@ -24,43 +21,18 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
 
           <div className={styles.meta}>
             <div className={styles.metaItem}>
-              <svg
-                className={styles.icon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
+              <CardIcon name="calendar" className={styles.icon} />
               <span>{formatEventDate(event.startDate, event.endDate)}</span>
             </div>
 
             <div className={styles.metaItem}>
-              <svg
-                className={styles.icon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                <path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
+              <CardIcon name="location" className={styles.icon} />
               <span>{formatEventLocation(event.location)}</span>
             </div>
 
             {event.booth && (
               <div className={styles.metaItem}>
-                <svg
-                  className={styles.icon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                </svg>
+                <CardIcon name="building" className={styles.icon} />
                 <span>{event.booth}</span>
               </div>
             )}
@@ -72,15 +44,7 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
             {hasExistingPage ? (
               <Link to={eventUrl} className={styles.primaryButton}>
                 View event details
-                <svg
-                  className={styles.buttonIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M9 5l7 7-7 7" />
-                </svg>
+                <CardIcon name="next" className={styles.buttonIcon} />
               </Link>
             ) : event.registrationUrl ? (
               <a
@@ -90,15 +54,7 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
                 rel="noopener noreferrer"
               >
                 Register now
-                <svg
-                  className={styles.buttonIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M9 5l7 7-7 7" />
-                </svg>
+                <CardIcon name="next" className={styles.buttonIcon} />
               </a>
             ) : event.meetingUrl ? (
               <a
@@ -108,28 +64,12 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
                 rel="noopener noreferrer"
               >
                 Book a meeting
-                <svg
-                  className={styles.buttonIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M9 5l7 7-7 7" />
-                </svg>
+                <CardIcon name="next" className={styles.buttonIcon} />
               </a>
             ) : (
               <Link to="/contact" className={styles.primaryButton}>
                 Get in touch
-                <svg
-                  className={styles.buttonIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M9 5l7 7-7 7" />
-                </svg>
+                <CardIcon name="next" className={styles.buttonIcon} />
               </Link>
             )}
           </div>
