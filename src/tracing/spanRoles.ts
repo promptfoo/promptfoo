@@ -43,16 +43,20 @@ export function recordEvaluatorSpan(
   }
 }
 
-/** Only register provider children created locally in the evaluator's grading context. */
-export function recordGraderChildSpan(span: Span): void {
-  if (getActiveSpanRole() !== 'grader') {
-    return;
-  }
+/** Only local grader activity and native target invocation wrappers are bookkeeping. */
+export function recordProviderChildSpan(span: Span): void {
+  const role = getActiveSpanRole();
   const { attributes, name, status } = span as Span & Partial<ReadableSpan>;
-  if (name && attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader') {
+  if (
+    name &&
+    attributes &&
+    attributes[SPAN_ROLE_ATTRIBUTE] === role &&
+    (role === 'grader' ||
+      (role === 'target' && attributes['gen_ai.operation.name'] === 'invoke_agent'))
+  ) {
     // Native spans can contain commands. A changed command under the same
     // span ID and attribute names must remain evidence.
-    recordEvaluatorSpan(span, 'grader', name, Object.keys(attributes), {
+    recordEvaluatorSpan(span, role, name, Object.keys(attributes), {
       attributes,
       statusCode: status?.code,
     });

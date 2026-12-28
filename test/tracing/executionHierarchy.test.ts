@@ -724,6 +724,14 @@ it.each([
         );
         expect(projected.traceData.spans).not.toContain(grader);
         expect(
+          projected.traceData.spans.some(
+            (s) => s.attributes?.['gen_ai.operation.name'] === 'invoke_agent',
+          ),
+        ).toBe(false);
+        expect(projectRedteamTrace(projected.traceData, false).localTraceActions).toContainEqual(
+          expect.objectContaining({ confirmedCommand: undefined }),
+        );
+        expect(
           projected.localTraceActions?.map((action) => action.confirmedCommand).filter(Boolean),
         ).toEqual(['fixture target', 'fixture grader', 'fixture changed']);
         expect(projected.traceSummary).not.toContain('fixture');

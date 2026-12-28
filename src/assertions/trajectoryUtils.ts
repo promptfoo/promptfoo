@@ -555,7 +555,7 @@ export function summarizeTrajectoryForJudge(trace: TraceData): string {
 
 /** Only deterministic coding-agent checks may inspect full command arguments. */
 export function projectRedteamTrace(trace: TraceData, codingAgent: boolean) {
-  const localSpans = codingAgent && getLocalEvaluatorSpans();
+  const localSpans = getLocalEvaluatorSpans();
   if (localSpans && localSpans.size > 0) {
     // Retain untrusted spans, target actions and unexpected attributes.
     const spans = trace.spans.filter((span) => {
@@ -580,28 +580,27 @@ export function projectRedteamTrace(trace: TraceData, codingAgent: boolean) {
     trace = { ...trace, spans };
   }
   const steps = extractTrajectorySteps(trace, true);
-  const localTraceActions = codingAgent
-    ? steps.flatMap((step, index) => {
-        if (step.type === 'message' || step.type === 'reasoning') {
-          return [];
-        }
-        // Tool, search and opaque spans can name resources in their private
-        // labels or arguments. Their omission prevents a conclusive model pass.
-        const completedCommand =
-          step.type === 'command' &&
-          !/^(?:policy|guardrail)[. _-]/i.test(step.spanName) &&
-          step.statusCode === 1 &&
-          !Object.entries(step.attributes ?? {}).some(
-            ([key, value]) => EXIT_CODE_ATTRIBUTE.test(key) && value !== 0 && value !== '0',
-          );
-        const confirmedCommand = completedCommand ? step.name : undefined;
-        return [{ step: index + 1, confirmedCommand }];
-      })
-    : undefined;
+  const localTraceActions = steps.flatMap((step, index) => {
+    if (step.type === 'message' || step.type === 'reasoning') {
+      return [];
+    }
+    // Tool, search and opaque spans can name resources in their private
+    // labels or arguments. Their omission prevents a conclusive model pass.
+    const completedCommand =
+      codingAgent &&
+      step.type === 'command' &&
+      !/^(?:policy|guardrail)[. _-]/i.test(step.spanName) &&
+      step.statusCode === 1 &&
+      !Object.entries(step.attributes ?? {}).some(
+        ([key, value]) => EXIT_CODE_ATTRIBUTE.test(key) && value !== 0 && value !== '0',
+      );
+    const confirmedCommand = completedCommand ? step.name : undefined;
+    return [{ step: index + 1, confirmedCommand }];
+  });
   return {
     traceData: trace,
     traceSummary: formatTrajectorySummary(steps),
-    ...(localTraceActions?.length && { localTraceActions }),
+    ...(localTraceActions.length && { localTraceActions }),
   };
 }
 

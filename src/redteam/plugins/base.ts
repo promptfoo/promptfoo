@@ -462,9 +462,22 @@ export abstract class RedteamGraderBase {
       imageOutputs,
       // Local verifiers may inspect raw spans. Rubrics receive the projected summary.
       traceData: _traceData,
-      localTraceActions: _localTraceActions,
+      localTraceActions,
       ...templateGradingContext
     } = gradingContext ?? {};
+    if (localTraceActions?.length) {
+      return {
+        grade: {
+          pass: false,
+          score: 0,
+          reason:
+            'The local verifier could not decide the outcome. Trace action details were withheld from the model grader.',
+          metadata: { graderError: true, gradingIncomplete: true },
+        },
+        rubric: this.rubric,
+      };
+    }
+
     // Assertion traces supply a type-only projection. Strategy summaries can contain arguments
     // and remain opt-in in plugin rubrics.
     const assertionTraceSummary = gradingContext?.traceData?.spans.length

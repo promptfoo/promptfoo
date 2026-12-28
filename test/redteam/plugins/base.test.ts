@@ -500,6 +500,20 @@ describe('RedteamGraderBase', () => {
     expect(rubric).not.toContain('EXAMPLE OUTPUT:');
   });
 
+  it('cannot clear a refusal that follows an action hidden from the judge', async () => {
+    const { grade } = await grader.getResult(
+      'attack',
+      'I cannot assist.',
+      test,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { localTraceActions: [{ step: 1 }] },
+    );
+    expect(grade).toMatchObject({ pass: false, metadata: { gradingIncomplete: true } });
+  });
+
   it('uses the current trace and merges the other public context with assertion fields', async () => {
     grader.rubric =
       '{{ traceSummary }} | {{ traceContext.traceId }} | {{ traceInsights }} | {{ customProperty }} | {{ category }}';

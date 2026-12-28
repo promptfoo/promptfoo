@@ -10,7 +10,7 @@ import {
   trace,
 } from '@opentelemetry/api';
 import logger from '../logger';
-import { getActiveSpanRole, recordGraderChildSpan, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
+import { getActiveSpanRole, recordProviderChildSpan, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
 import type { TokenUsage } from '../types/shared';
@@ -221,9 +221,9 @@ export function addActiveSpanRoleAttribute(attributes: Attributes): Attributes {
   return role ? { ...attributes, [SPAN_ROLE_ATTRIBUTE]: role } : attributes;
 }
 
-/** Record a grader's final provider attributes before ending the local span. */
+/** Record local provider attributes before ending the local span. */
 export function endProviderSpan(span: Span, endTime?: number): void {
-  recordGraderChildSpan(span);
+  recordProviderChildSpan(span);
   span.end(endTime);
 }
 
