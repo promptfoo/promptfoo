@@ -121,6 +121,14 @@ describe('video generation', () => {
     expect(row.metadata?.originalText).toBe('hello');
   });
 
+  it('releases a broken progress display while still generating videos', async () => {
+    vi.mocked(SingleBar.prototype.increment).mockImplementationOnce(() => {
+      throw new Error('broken');
+    });
+    expect(await encode([seed, seed], 'query', async () => 'encoded')).toHaveLength(2);
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
+  });
+
   it('stops progress and propagates an injected generator failure', async () => {
     const error = new Error('encoding failed');
     await expect(encode([seed], 'query', () => Promise.reject(error))).rejects.toBe(error);

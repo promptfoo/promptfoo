@@ -62,9 +62,9 @@ function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
   return `'if(gte(${room},0),${room}/2,${fontSize / 2}+${offset})'`;
 }
 
-const columns = pageCount('w');
-const rows = pageCount('h');
-// FFmpeg stores the count once per coordinate instead of expanding the
+const columns = 'ld(1)';
+const rows = 'ld(2)';
+// FFmpeg stores page, column and row counts once per coordinate instead of expanding the
 // same font metric calculations throughout the page schedule.
 const pages = 'ld(0)';
 
@@ -76,7 +76,7 @@ const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
 // Center the page sequence on the middle frame. This also distributes skipped
 // pages evenly when the text spans more pages than there are frames.
 const middle = `floor(${pages}/2+(n-${(frames - 1) / 2})*${middlePages}/${middleFrames})`;
-const page = `if(lte(st(0,${columns}*${rows}),${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+const page = `if(lte(st(0,st(1,${pageCount('w')})*st(2,${pageCount('h')})),${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
 const x = pagePosition('w', columns, `mod(${page},${columns})`);
 const y = pagePosition('h', rows, `floor(${page}/${columns})`);
 
@@ -128,6 +128,14 @@ async function textToVideo(text: string): Promise<string> {
 
 export function createProgressBar(total: number) {
   let progressBar: SingleBar | undefined;
+  function stop() {
+    try {
+      progressBar?.stop();
+    } catch (error) {
+      logger.warn(`Failed to stop progress bar: ${error}`);
+    }
+    progressBar = undefined;
+  }
 
   if (!cliState.webUI && logger.level !== 'debug') {
     try {
@@ -142,7 +150,7 @@ export function createProgressBar(total: number) {
       progressBar.start(total, 0);
     } catch (error) {
       logger.warn(`Failed to ${progressBar ? 'start' : 'create'} progress bar: ${error}`);
-      progressBar = undefined;
+      stop();
     }
   }
 
@@ -152,16 +160,10 @@ export function createProgressBar(total: number) {
         progressBar?.increment(1);
       } catch (error) {
         logger.warn(`Failed to increment progress bar: ${error}`);
-        progressBar = undefined;
+        stop();
       }
     },
-    stop() {
-      try {
-        progressBar?.stop();
-      } catch (error) {
-        logger.warn(`Failed to stop progress bar: ${error}`);
-      }
-    },
+    stop,
   };
 }
 
