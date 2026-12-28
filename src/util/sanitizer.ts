@@ -1201,32 +1201,43 @@ export function restoreAzureBlobSasTokens<T>(value: T, storedValue: unknown): T 
   return restoreAzureBlobSasTokensWithResult(value, storedValue).value;
 }
 
-/** Keep prompt formatting only when every JSON token survived sanitization.
- * Comparing decoded objects could restore credentials hidden by duplicate keys.
- */
-function retainJsonWhitespace(source: string, encoded: string): string {
-  if (source.length <= encoded.length) {
-    return encoded;
-  }
+// JSON.parse drops duplicate keys. Count key separators outside quoted strings so
+// restoring original formatting cannot restore a discarded credential.
+function countJsonKeys(json: string): number {
   let quoted = false;
-  let index = 0;
-  for (let offset = 0; offset < source.length; offset++) {
-    const ch = source[offset];
-    // JSON.parse already validated the input. Only whitespace between tokens is optional.
-    if (!quoted && source.charCodeAt(offset) <= 0x20) {
-      continue;
-    }
-    if (ch !== encoded[index++]) {
-      return encoded;
-    }
-    if (ch === '"') {
+  let keys = 0;
+  for (let i = 0; i < json.length; i++) {
+    if (quoted && json[i] === '\\') {
+      i++;
+    } else if (json[i] === '"') {
       quoted = !quoted;
-    }
-    if (quoted && ch === '\\' && source[++offset] !== encoded[index++]) {
-      return encoded;
+    } else if (!quoted && json[i] === ':') {
+      keys++;
     }
   }
-  return index === encoded.length ? source : encoded;
+  return keys;
+}
+
+function sanitizeParsedJson(
+  source: string,
+  parsed: unknown,
+  preserveFormat: boolean,
+  sanitize: () => unknown,
+): string {
+  try {
+    const original = preserveFormat ? JSON.stringify(parsed) : undefined;
+    const encoded = JSON.stringify(sanitize());
+    if (
+      encoded !== source &&
+      original === encoded &&
+      countJsonKeys(source) === countJsonKeys(encoded)
+    ) {
+      return source;
+    }
+    return encoded;
+  } catch {
+    return REDACTED;
+  }
 }
 
 /**
@@ -1264,20 +1275,9 @@ function sanitizeJsonString(
   }
 
   if (parsed && typeof parsed === 'object') {
-    try {
-      const sanitized = recursiveSanitize(
-        parsed,
-        depth,
-        maxDepth,
-        sanitizeUrls,
-        isEnvMap,
-        redactStringValues,
-      );
-      const encoded = JSON.stringify(sanitized);
-      return redactStringValues ? encoded : retainJsonWhitespace(str, encoded);
-    } catch {
-      return REDACTED;
-    }
+    return sanitizeParsedJson(str, parsed, !redactStringValues, () =>
+      recursiveSanitize(parsed, depth, maxDepth, sanitizeUrls, isEnvMap, redactStringValues),
+    );
   }
   if (typeof parsed === 'string') {
     // Bound nested JSON strings even when object traversal has no depth limit.
@@ -1353,16 +1353,10 @@ function redactNestedJsonValue(
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object') {
-    return null;
-  }
-  const sanitized = sanitizeObject(parsed, {
-    sanitizeUrls: true,
-    redactStringValues,
-    maxDepth: Number.POSITIVE_INFINITY,
-  });
-  const encoded = JSON.stringify(sanitized);
-  return retainJsonWhitespace(trimmed, encoded) === trimmed ? null : encoded;
+  const encoded = sanitizeParsedJson(trimmed, parsed, true, () =>
+    recursiveSanitize(parsed, 0, Number.POSITIVE_INFINITY, true, false, redactStringValues),
+  );
+  return encoded === trimmed ? null : encoded;
 }
 
 // Matches one `{{ ... }}` Nunjucks placeholder. `[^{}]*` excludes braces so it

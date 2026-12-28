@@ -887,6 +887,8 @@ it('preserves values with repeated field names in separate JSON objects', () => 
 it('preserves escaped JSON text and recognizes escaped credential keys', () => {
   const input = '{ "text": "Quoted \\"text\\" and a backslash \\\\", "id": 1 }';
   expect(sanitizeObject(input, { redactStringValues: false })).toBe(input);
+  const escaped = String.raw` {"id":1e2, "text":"\u0041:\/B"} `;
+  expect(sanitizeObject(escaped, { redactStringValues: false })).toBe(escaped);
   const duplicate = '{ "config": { "api\\u004bey": "fixture" }, "config": {} }';
   expect(sanitizeObject(duplicate, { redactStringValues: false })).toBe('{"config":{}}');
   const form = 'payload=' + encodeURIComponent(duplicate);
@@ -991,6 +993,8 @@ it('fails closed when sanitizing parsed JSON exceeds the call stack', () => {
   }
 
   expect(sanitizeObject(nested, { maxDepth: Number.POSITIVE_INFINITY })).toBe('[REDACTED]');
+  const form = 'payload=' + encodeURIComponent(nested);
+  expect(sanitizeObject(form)).toBe('payload=%5BREDACTED%5D');
 });
 
 it('preserves trailing sparse array slots', () => {
