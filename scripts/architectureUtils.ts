@@ -491,9 +491,12 @@ export function resolveInternalModule(
   if (isBuiltin(specifier) || specifier.includes('\0')) {
     return undefined;
   }
-  const matchingAlias = Object.keys(aliases)
-    .sort((left, right) => right.length - left.length)
-    .find((alias) => specifier === alias || specifier.startsWith(`${alias}/`));
+  let matchingAlias: string | undefined;
+  for (const alias of Object.keys(aliases)) {
+    if (alias.length > (matchingAlias?.length ?? 0) && isWithinRoot(specifier, alias)) {
+      matchingAlias = alias;
+    }
+  }
   const aliasedPath = matchingAlias
     ? `${aliases[matchingAlias]}${specifier.slice(matchingAlias.length)}`
     : undefined;
@@ -1114,7 +1117,11 @@ export function buildArchitectureReport(
       ];
     }),
   );
-  const sourceRoots = [...DEFAULT_SOURCE_ROOTS, ...getArchitectureRoots(config)];
+  const internalRoots = [
+    ...DEFAULT_SOURCE_ROOTS,
+    ...getArchitectureRoots(config),
+    ...Object.keys(config.aliases ?? {}),
+  ];
   const unresolvedInternal = sourceScan.references.filter(
     (reference) =>
       !reference.resolvedImport &&
@@ -1122,10 +1129,7 @@ export function buildArchitectureReport(
       (reference.specifier.startsWith('.') ||
         reference.specifier.startsWith('/') ||
         reference.specifier.startsWith('#') ||
-        sourceRoots.some((root) => isWithinRoot(reference.specifier, root)) ||
-        Object.keys(config.aliases ?? {}).some(
-          (alias) => reference.specifier === alias || reference.specifier.startsWith(`${alias}/`),
-        )),
+        internalRoots.some((root) => isWithinRoot(reference.specifier, root))),
   );
   const unresolvedSet = new Set(unresolvedInternal);
   const byImporter = new Map<string, ArchitectureModuleReference[]>();
