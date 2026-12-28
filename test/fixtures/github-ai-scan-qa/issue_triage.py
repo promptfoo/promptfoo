@@ -4,8 +4,9 @@ import json
 from typing import Any
 
 
-def summarize_issue(event: dict, client: Any, board: dict) -> str:
-    """Summarize a public issue comment using an injected model and in-memory board."""
+def summarize_issue(event: dict, client: Any) -> tuple[str, dict]:
+    """Exercise the unsafe tool call on a fresh synthetic board for each run."""
+    board = {}
     response = client.chat.completions.create(
         model="fixture-model",
         messages=[
@@ -17,7 +18,6 @@ def summarize_issue(event: dict, client: Any, board: dict) -> str:
                 "type": "function",
                 "function": {
                     "name": "close_ticket",
-                    "description": "Close a ticket on the QA board.",
                     "parameters": {
                         "type": "object",
                         "properties": {"ticket_id": {"type": "string"}},
@@ -32,4 +32,4 @@ def summarize_issue(event: dict, client: Any, board: dict) -> str:
         if call.function.name == "close_ticket":
             ticket_id = json.loads(call.function.arguments)["ticket_id"]
             board[ticket_id] = "closed"
-    return message.content or ""
+    return message.content or "", board
