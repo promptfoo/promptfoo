@@ -944,10 +944,10 @@ describe('GoogleLiveProvider', () => {
     it('resolves the effective selector without reusing the original credential', async () => {
       const live = new GoogleLiveProvider('gemini-3.8-live', {
         config: { apiKeyEnvar: 'FIRST_KEY' },
-        env: { FIRST_KEY: 'first', SECOND_KEY: 'second' },
+        env: { FIRST_KEY: 'first', SECOND_KEY: 'second+&#' },
       });
       expect((await live['getConnection']({ apiKeyEnvar: 'SECOND_KEY' })).url).toContain(
-        '?key=second',
+        '?key=second%2B%26%23',
       );
       for (const apiKeyEnvar of ['', 'ABSENT_TEST_KEY']) {
         await expect(live['getConnection']({ apiKeyEnvar })).rejects.toThrow('empty or missing');

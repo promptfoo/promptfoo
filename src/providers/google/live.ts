@@ -518,7 +518,9 @@ export class GoogleLiveProvider implements ApiProvider {
       this.modelName.startsWith('gemini-2.5-flash-native-audio-') ||
       this.modelName.startsWith('gemini-live-2.5-flash-preview-native-audio-');
     const apiVersion = config.apiVersion || (prefersV1beta ? 'v1beta' : 'v1alpha');
-    const auth = accessToken ? `access_token=${accessToken}` : `key=${apiKey}`;
+    const auth = new URLSearchParams([
+      accessToken ? ['access_token', accessToken] : ['key', apiKey!],
+    ]);
     return {
       url: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?${auth}`,
       model: `models/${this.modelName}`,
