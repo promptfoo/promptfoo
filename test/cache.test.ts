@@ -1,4 +1,7 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { Readable } from 'node:stream';
+import { rootCertificates } from 'node:tls';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,9 +14,11 @@ import {
   withCacheEnabled,
   withCacheNamespace,
 } from '../src/cache';
+import cliState from '../src/cliState';
 import { cloudConfig } from '../src/globalConfig/cloud';
 import logger from '../src/logger';
 import { clearAgentCache } from '../src/util/fetch/index';
+import { createTempDir, removeTempDir } from './util/utils';
 
 import type { CacheOptions } from '../src/types/cache';
 import type { FetchOptions } from '../src/util/fetch/types';
@@ -45,6 +50,45 @@ afterEach(() => {
 describe('request identity and replay', () => {
   const call = (options?: FetchOptions, input: RequestInfo = url, cache?: CacheOptions | boolean) =>
     fetchWithCache(input, options, 1000, 'json', cache);
+
+  it('replays only within the same TLS policy and effective public proxy route', async ({
+    onTestFinished,
+  }) => {
+    const directory = createTempDir();
+    onTestFinished(() => removeTempDir(directory));
+    const ca = path.join(directory, 'ca.pem');
+    writeFileSync(ca, rootCertificates[0]);
+    const proxy = { HTTPS_PROXY: 'http://proxy.test:80' };
+    const authenticated = { HTTPS_PROXY: 'http://user:secret@proxy.test' };
+    const customCA = { PROMPTFOO_CA_CERT_PATH: ca };
+    const cases: [Record<string, string>, number, boolean][] = [
+      [{ PROMPTFOO_INSECURE_SSL: 'true' }, 1, false],
+      [{}, 2, false],
+      [{ PROMPTFOO_INSECURE_SSL: 'true' }, 1, true],
+      [proxy, 3, false],
+      [{ HTTPS_PROXY: 'http://proxy.test/' }, 3, true],
+      [{ HTTPS_PROXY: 'http://other.test' }, 4, false],
+      [{ ...proxy, NO_PROXY: 'example.test' }, 2, true],
+      [authenticated, 5, false],
+      [authenticated, 6, false],
+      [customCA, 7, false],
+      [customCA, 8, false],
+      [{}, 2, true],
+      [proxy, 3, true],
+    ];
+    for (const [scope, data, cached] of cases) {
+      const env = {
+        PROMPTFOO_INSECURE_SSL: 'false',
+        PROMPTFOO_CA_CERT_PATH: '',
+        HTTPS_PROXY: '',
+        ALL_PROXY: '',
+        NO_PROXY: '',
+        ...scope,
+      };
+      expect(await cliState.withEnv(env, () => call())).toMatchObject({ data, cached });
+    }
+    expect(await stored()).toHaveLength(4);
+  });
 
   it('reuses equivalent methods and option order but separates bodies and response formats', async () => {
     const options = { method: 'POST', body: 'one', credentials: 'omit' } as const;
