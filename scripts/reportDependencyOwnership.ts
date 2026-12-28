@@ -970,9 +970,10 @@ export function reportDependencyOwnership(
         }
         const callee = unwrapTypeScriptExpression(node.callee);
         if (
-          callee.type === 'Identifier' &&
-          callee.name === 'require' &&
-          !isRequireShadowed(node.start)
+          (callee.type === 'Identifier' &&
+            callee.name === 'require' &&
+            !isRequireShadowed(node.start)) ||
+          isInlineResolver(callee)
         ) {
           load(node, argument, 'value');
           return;

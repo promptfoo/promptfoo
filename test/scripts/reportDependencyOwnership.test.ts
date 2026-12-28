@@ -1053,12 +1053,13 @@ describe('dependency ownership report', () => {
       'src/loader.mjs',
       `import {createRequire as load} from 'node:module';
       load(import.meta.url).resolve('driver');
+      load(import.meta.url)('plugin');
       load('/other/file').resolve('ignored');
       function inner(load) { load(import.meta.url).resolve('ignored'); }`,
     );
     expect(
       reportDependencyOwnership(root, config).undeclaredUsages.map((row) => row.dependency),
-    ).toEqual(['before', 'driver']);
+    ).toEqual(['before', 'driver', 'plugin']);
   });
 
   it('recognizes static computed resolve calls but ignores shadowed require', () => {
