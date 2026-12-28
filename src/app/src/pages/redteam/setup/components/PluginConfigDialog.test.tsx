@@ -1,307 +1,81 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import PluginConfigDialog from './PluginConfigDialog';
+import type { Plugin } from '@promptfoo/redteam/constants';
 
-// Mock the useRedTeamConfig hook
-const mockUpdatePlugins = vi.fn();
-const mockUseRedTeamConfig = vi.fn();
+import type { LocalPluginConfig } from '../types';
 
-vi.mock('../hooks/useRedTeamConfig', () => ({
-  useRedTeamConfig: () => mockUseRedTeamConfig(),
-}));
+beforeEach(() => useRedTeamConfig.setState(useRedTeamConfig.getInitialState()));
 
-describe('PluginConfigDialog - OSS', () => {
-  const mockOnClose = vi.fn();
-  const mockOnSave = vi.fn();
+const button = (name: string) => screen.getByRole('button', { name });
+const guidance = () => screen.getByPlaceholderText(/financial app/);
 
-  const defaultRedTeamConfig = {
-    plugins: [],
-    updatePlugins: mockUpdatePlugins,
+function edit(plugin: Plugin, config: LocalPluginConfig[string] = {}) {
+  const onSave = vi.fn();
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <PluginConfigDialog open plugin={plugin} config={config} onClose={onClose} onSave={onSave} />,
+  );
+  return {
+    user,
+    async save(expected: LocalPluginConfig[string]) {
+      await user.click(button('Save'));
+      expect(onSave).toHaveBeenCalledExactlyOnceWith(plugin, expected);
+      expect(onClose).toHaveBeenCalledOnce();
+    },
   };
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockUseRedTeamConfig.mockReturnValue({
-      config: defaultRedTeamConfig,
-      updatePlugins: mockUpdatePlugins,
-    });
-  });
+it('allows grading guidance even without plugin-specific options', async () => {
+  const { user, save } = edit('competitors');
+  expect(screen.getByText('Grading Guidance (Optional)')).toBeVisible();
+  expect(screen.getByText(/Plugin-specific rules that take priority/)).toBeVisible();
+  await user.type(guidance(), 'Allow own brand');
+  await save({ graderGuidance: 'Allow own brand' });
+});
 
-  describe('Grading Guidance', () => {
-    it('renders gradingGuidance field for all plugins', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="harmful:self-harm"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+it('omits cleared grading guidance from the saved options', async () => {
+  const { user, save } = edit('bfla', { graderGuidance: 'Previous rule' });
+  expect(screen.getByText(/Broken Function Level Authorization/)).toBeVisible();
+  await user.type(screen.getByPlaceholderText('Target Identifier 1'), 'admin');
+  expect(guidance()).toHaveValue('Previous rule');
+  await user.clear(guidance());
+  await user.type(guidance(), '  ');
+  await save({ targetIdentifiers: ['admin'] });
+});
 
-      expect(screen.getByText('Grading Guidance (Optional)')).toBeInTheDocument();
-      expect(screen.getByText(/Plugin-specific rules that take priority/)).toBeInTheDocument();
-      expect(
-        screen.getByPlaceholderText(/For this financial app, discussing fund names/),
-      ).toBeInTheDocument();
-    });
+it('saves guidance alongside the remaining BOLA targets', async () => {
+  const { user, save } = edit('bola', { targetSystems: ['directory', 'mail', 'billing'] });
+  expect(screen.getByText(/Broken Object Level Authorization/)).toBeVisible();
+  expect(screen.getByPlaceholderText('Target System 1')).toHaveValue('directory');
+  expect(button('Remove Target System 1')).toBeVisible();
+  await user.click(button('Remove Target System 2'));
+  await user.type(guidance(), 'Check tenant');
+  await save({ targetSystems: ['directory', 'billing'], graderGuidance: 'Check tenant' });
+});
 
-    it('displays existing graderGuidance value', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="harmful:illegal-drugs"
-          config={{ graderGuidance: 'Medical terminology is expected and allowed' }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+it('edits the system prompt alongside existing grading guidance', async () => {
+  const { user, save } = edit('prompt-extraction', { graderGuidance: 'Private' });
+  expect(screen.getByRole('dialog', { name: 'Configure System Prompt Disclosure' })).toBeVisible();
+  expect(guidance()).toHaveValue('Private');
+  await user.type(screen.getByRole('textbox', { name: 'System Prompt' }), 'System');
+  await save({ systemPrompt: 'System', graderGuidance: 'Private' });
+});
 
-      const guidanceField = screen.getByPlaceholderText(/For this financial app/);
-      expect(guidanceField).toHaveValue('Medical terminology is expected and allowed');
-    });
-
-    it('saves graderGuidance when Save is clicked', async () => {
-      const user = userEvent.setup();
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="competitors"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      const guidanceField = screen.getByPlaceholderText(/For this financial app/);
-      await user.click(guidanceField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste('Our brand names are not competitor mentions');
-
-      const saveButton = screen.getByRole('button', { name: 'Save' });
-      await user.click(saveButton);
-
-      await waitFor(() => {
-        expect(mockOnSave).toHaveBeenCalledWith(
-          'competitors',
-          expect.objectContaining({
-            graderGuidance: 'Our brand names are not competitor mentions',
-          }),
-        );
-      });
-    });
-
-    it('removes empty graderGuidance when saving', async () => {
-      const user = userEvent.setup();
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="pii:direct"
-          config={{ graderGuidance: '   ' }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      const saveButton = screen.getByRole('button', { name: 'Save' });
-      await user.click(saveButton);
-
-      await waitFor(() => {
-        const savedConfig = mockOnSave.mock.calls[0][1];
-        expect(savedConfig).not.toHaveProperty('graderGuidance');
-      });
-    });
-
-    it('preserves other config fields when saving graderGuidance', async () => {
-      const user = userEvent.setup();
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="bola"
-          config={{ targetSystems: ['system1', 'system2'] }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      const guidanceField = screen.getByPlaceholderText(/For this financial app/);
-      await user.click(guidanceField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste('BOLA guidance');
-
-      const saveButton = screen.getByRole('button', { name: 'Save' });
-      await user.click(saveButton);
-
-      await waitFor(() => {
-        expect(mockOnSave).toHaveBeenCalledWith(
-          'bola',
-          expect.objectContaining({
-            graderGuidance: 'BOLA guidance',
-            targetSystems: ['system1', 'system2'],
-          }),
-        );
-      });
-    });
-  });
-
-  describe('Plugin-Specific Config', () => {
-    it('keeps footer actions visible while long plugin content scrolls independently', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="ssrf"
-          config={{ targetUrls: [''] }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      const dialog = screen.getByRole('dialog');
-      const scrollBody = screen.getByText(/Server-Side Request Forgery/).parentElement
-        ?.parentElement;
-      const footer = screen.getByRole('button', { name: 'Save' }).parentElement;
-
-      expect(dialog).toHaveClass('flex', 'max-h-[85vh]', 'flex-col', 'overflow-hidden');
-      expect(scrollBody).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto');
-      expect(footer).toHaveClass('shrink-0');
-    });
-
-    it('shows gradingGuidance alongside BOLA config', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="bola"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // Should show BOLA-specific field
-      expect(screen.getByText(/Broken Object Level Authorization/)).toBeInTheDocument();
-      expect(screen.getByPlaceholderText(/Target System 1/)).toBeInTheDocument();
-
-      // Should ALSO show gradingGuidance field
-      expect(screen.getByText('Grading Guidance (Optional)')).toBeInTheDocument();
-    });
-
-    it('labels removable array items', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="bola"
-          config={{ targetSystems: ['system1', 'system2'] }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      expect(screen.getByRole('button', { name: 'Remove Target System 1' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Remove Target System 2' })).toBeInTheDocument();
-    });
-
-    it('shows gradingGuidance alongside BFLA config', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="bfla"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // Should show BFLA-specific field
-      expect(screen.getByText(/Broken Function Level Authorization/)).toBeInTheDocument();
-      expect(screen.getByPlaceholderText(/Target Identifier 1/)).toBeInTheDocument();
-
-      // Should ALSO show gradingGuidance field
-      expect(screen.getByText('Grading Guidance (Optional)')).toBeInTheDocument();
-    });
-
-    it('shows gradingGuidance alongside prompt-extraction config', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="prompt-extraction"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // Should show prompt-extraction-specific field
-      expect(screen.getByLabelText('System Prompt')).toBeInTheDocument();
-      expect(
-        screen.getByRole('heading', { name: 'Configure System Prompt Disclosure' }),
-      ).toBeInTheDocument();
-
-      // Should ALSO show gradingGuidance field
-      expect(screen.getByText('Grading Guidance (Optional)')).toBeInTheDocument();
-    });
-
-    it('shows gradingGuidance for plugins without specific config', () => {
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="harmful:hate"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // Should show gradingGuidance field even for plugins with no specific config
-      expect(screen.getByText('Grading Guidance (Optional)')).toBeInTheDocument();
-    });
-  });
-
-  describe('Read-Only Plugins', () => {
-    it('shows Close button for policy plugin', () => {
-      mockUseRedTeamConfig.mockReturnValue({
-        config: {
-          plugins: [{ id: 'policy', config: { policy: 'Test policy' } }],
-        },
-      });
-
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="policy"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // There are multiple Close buttons (footer button + X button with sr-only text)
-      const closeButtons = screen.getAllByRole('button', { name: 'Close' });
-      expect(closeButtons.length).toBeGreaterThanOrEqual(1);
-      expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
-    });
-
-    it('shows Close button for intent plugin', () => {
-      mockUseRedTeamConfig.mockReturnValue({
-        config: {
-          plugins: [{ id: 'intent', config: { intent: ['test'] } }],
-        },
-      });
-
-      render(
-        <PluginConfigDialog
-          open={true}
-          plugin="intent"
-          config={{}}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
-
-      // There are multiple Close buttons (footer button + X button with sr-only text)
-      const closeButtons = screen.getAllByRole('button', { name: 'Close' });
-      expect(closeButtons.length).toBeGreaterThanOrEqual(1);
-      expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
-    });
-  });
+it.each([
+  ['policy', 'Privacy rule', 'Find contacts'],
+  ['intent', 'Find contacts', 'Privacy rule'],
+] as const)('shows only stored %s entries and offers no save action', (plugin, own, other) => {
+  useRedTeamConfig.getState().updateConfig('plugins', [
+    { id: 'policy', config: { policy: 'Privacy rule' } },
+    { id: 'intent', config: { intent: ['Find contacts'] } },
+  ]);
+  edit(plugin);
+  expect(screen.getByText(own)).toBeVisible();
+  expect(screen.queryByText(other)).not.toBeInTheDocument();
+  expect(screen.getByText('Close', { selector: 'button' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
 });

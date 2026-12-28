@@ -1,3 +1,5 @@
+import { hasImageStep, loadSharp } from '../sharpAvailability';
+
 import type { ProviderFactory } from '../../providers/registryTypes';
 
 /**
@@ -16,6 +18,10 @@ export function withErrorContext(factory: ProviderFactory): ProviderFactory {
     test: factory.test,
     create: async (providerPath, providerOptions, context) => {
       try {
+        // Replayed tests bypass generation. A missing peer must never become a skipped turn.
+        if (hasImageStep(providerOptions.config?._perTurnLayers)) {
+          loadSharp('per-turn image layers');
+        }
         return await factory.create(providerPath, providerOptions, context);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

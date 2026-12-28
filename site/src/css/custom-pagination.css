@@ -19,23 +19,19 @@
 }
 
 /* Strip card styling — plain text links */
-.pagination-nav__link {
+.pagination-nav__link,
+.pagination-nav__link:hover {
   border: none;
   background: none;
   box-shadow: none;
+  text-decoration: none;
+}
+.pagination-nav__link {
   padding: 0;
   display: flex;
   flex-direction: column;
-  text-decoration: none;
   color: var(--ifm-font-color-base);
   transition: color 0.15s;
-}
-
-.pagination-nav__link:hover {
-  background: none;
-  box-shadow: none;
-  border: none;
-  text-decoration: none;
 }
 
 /* Sublabel: "Previous" / "Next" */
