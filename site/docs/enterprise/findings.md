@@ -83,7 +83,7 @@ You can also search for findings [using Promptfoo's API](https://www.promptfoo.d
 
 ### Share an existing eval
 
-Copy the eval URL from your browser to share it with people who already have access. For a local eval, `promptfoo share <evalId>` uploads it and returns a URL. Recipients of a private eval must sign in.
+Copy the hosted eval URL from your browser. A private eval URL only works for signed-in users who already have access.
 
 ### Invitation links
 

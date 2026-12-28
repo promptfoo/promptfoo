@@ -12,41 +12,23 @@ Sharing uploads the eval/report snapshot needed to view the result. This can inc
 
 ## Quick Start (Cloud)
 
-Most users will share to promptfoo.app cloud:
+Cloud uploads are private by default. Get an API key at [promptfoo.app](https://promptfoo.app/welcome), then sign in and run an eval.
 
 ```sh
-# Login (one-time setup)
-# First, get your API key from https://promptfoo.app/welcome
 promptfoo auth login -k YOUR_API_KEY
-
-# Run an eval and share it
 promptfoo eval
-promptfoo share
+promptfoo share my-eval-id
 ```
 
-:::note
-
-Cloud uploads are private by default. If you don't have an account, visit https://promptfoo.app/welcome to create one and get your API key.
-
-:::
+Replace `my-eval-id` with the ID of the eval you want to upload. Without an ID, `promptfoo share` selects the latest eval or model audit.
 
 ## Web Interface Sharing
 
-These steps apply to the local web interface. For hosted Cloud and Enterprise, see [Enterprise link access and public visibility](/docs/enterprise/findings.md#share-an-existing-eval).
+In the local viewer, review the eval and your sharing destination **before** selecting **Eval actions → Share**. Once the destination check passes, the upload starts automatically. The dialog shows the URL or setup instructions.
 
 ![Share button location in web interface](/img/docs/usage/sharing-webui.png)
 
-### Share an Eval via Web Interface
-
-1. Open your eval results in the web interface
-2. Click **"Eval actions"** in the top toolbar
-3. Select **"Share"** from the dropdown menu
-4. Follow the prompts to upload the eval and get its URL. If no destination is configured, the dialog shows setup instructions.
-
-### Sharing Behavior by Setup Type
-
-- **Cloud and Enterprise** uploads return an eval URL. Recipients need permission to view private evals.
-- **Self-hosted** deployments use your configured sharing endpoints.
+For hosted evals, see [link access and public visibility](/docs/enterprise/findings.md#share-an-existing-eval).
 
 ## Sharing Specific Evals
 
@@ -67,8 +49,8 @@ If you have a Promptfoo Enterprise account:
 # Get your API key from the "CLI Login Information" section in your profile
 promptfoo auth login --host https://your-company.promptfoo.app -k YOUR_API_KEY
 
-# Share your eval
-promptfoo share
+# Share by ID
+promptfoo share my-eval-id
 ```
 
 If your gateway reserves `Authorization` for its own authentication, add `--auth-header-name X-Promptfoo-Api-Key` to the API-key login command. Configure the gateway to copy that header into `Authorization` before forwarding to Promptfoo; its value remains `Bearer <token>`. Supply the gateway's own credential separately—this option only moves the Promptfoo credential.
