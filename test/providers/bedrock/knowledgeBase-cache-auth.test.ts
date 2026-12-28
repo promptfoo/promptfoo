@@ -11,10 +11,7 @@ vi.mock('@aws-sdk/credential-provider-sso', () => ({
 const fixtures = vi.hoisted(() => ({ cache: new Map<string, unknown>() }));
 vi.mock('../../../src/cache', () => ({
   isCacheEnabled: () => true,
-  getCache: async () => ({
-    get: async (key: string) => fixtures.cache.get(key),
-    set: async (key: string, value: unknown) => fixtures.cache.set(key, value),
-  }),
+  getCache: async () => fixtures.cache,
 }));
 const modelName = 'anthropic.claude-3-sonnet-20240229-v1:0';
 const baseConfig = { knowledgeBaseId: 'fixture-kb', region: 'us-east-1' };
@@ -87,7 +84,7 @@ describe('Knowledge Base selected-auth cache partition', () => {
       });
       expect(authorizations).toHaveLength(1);
       expect(authorizations[0]).toContain('Credential=host-access/');
-      expect([...fixtures.cache.keys()]).toEqual([expect.stringMatching(/^bedrock-kb:v3:/)]);
+      expect([...fixtures.cache.keys()]).toEqual([expect.stringMatching(/^bedrock-kb:v4:/)]);
     },
   );
 

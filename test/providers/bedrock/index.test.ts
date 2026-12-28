@@ -369,7 +369,9 @@ describe('Bedrock InvokeModel', () => {
 
   it('signs with credentials resolved from the configured SSO profile', async () => {
     await provider({ profile: 'team' }).callApi('Hi');
-    expect(fromSSO).toHaveBeenCalledWith({ profile: 'team' });
+    expect(fromSSO).toHaveBeenCalledWith(
+      expect.objectContaining({ profile: 'team', ignoreCache: true }),
+    );
     expect(send.mock.calls[0][0].headers.authorization).toContain('Credential=team-key/');
   });
 

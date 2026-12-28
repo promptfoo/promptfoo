@@ -214,7 +214,7 @@ describe('VertexLiveProvider', () => {
       },
       vars: {},
     });
-    expect(mockAuth).toHaveBeenCalledWith(authOptions);
+    expect(mockAuth).toHaveBeenCalledWith({ ...authOptions, projectId: 'override-project' });
     expect(ws.sent()[0].setup.model).toContain('projects/override-project/locations/us-east4/');
     expect(vi.mocked(WebSocket).mock.calls[0][0]).toContain(
       'wss://us-east4-aiplatform.googleapis.com/',

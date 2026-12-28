@@ -11,10 +11,7 @@ import { mockProcessEnv } from '../util/utils';
 const fixtures = vi.hoisted(() => ({ cache: new Map<string, unknown>() }));
 vi.mock('../../src/cache', () => ({
   isCacheEnabled: () => true,
-  getCache: async () => ({
-    get: async (key: string) => fixtures.cache.get(key),
-    set: async (key: string, value: unknown) => fixtures.cache.set(key, value),
-  }),
+  getCache: async () => fixtures.cache,
 }));
 let directory: string;
 let restore: () => void;
