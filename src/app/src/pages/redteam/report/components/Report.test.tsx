@@ -373,6 +373,7 @@ it('lets embedded users inspect other targets and avoids retries for unknown sel
       <Report evalId="scan" embedded />
     </MemoryRouter>,
   );
+  expect(await screen.findByText(/Some tests on other targets/)).toBeVisible();
   await selectOption(await screen.findByRole('combobox', { name: 'Target' }), 'Second');
   const warning = screen.getByRole('alert', { name: 'Test coverage' });
   expect(warning).toHaveTextContent('1 test could not be graded');

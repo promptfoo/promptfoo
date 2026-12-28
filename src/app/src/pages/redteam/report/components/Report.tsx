@@ -74,6 +74,7 @@ function reportTests(data: ResultsFile | null, target: number) {
   const strategies = new Set<string>();
   const tests: ReportTest[] = [];
   let probes = 0;
+  let otherErrors = false;
   const prompts = data
     ? ((data.version >= 4
         ? data.prompts
@@ -84,6 +85,7 @@ function reportTests(data: ResultsFile | null, target: number) {
   // Coverage and filter choices describe the selected target, regardless of active filters.
   for (const row of data?.results.results ?? []) {
     if (prompts.length > 1 && row.promptIdx !== target) {
+      otherErrors ||= row.failureReason === ResultFailureReason.ERROR;
       continue;
     }
     probes++;
@@ -113,6 +115,7 @@ function reportTests(data: ResultsFile | null, target: number) {
   return {
     tests,
     probes,
+    otherErrors,
     prompts,
     recovery: data && getRedteamInterruption(prompts, data.results.results),
     gradedPlugins,
@@ -258,8 +261,12 @@ const TargetReport = ({ evalId, embedded, onActionsReady }: ReportProps) => {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  const report = useMemo(
+    () => reportTests(evalData, selectedPromptIndex),
+    [evalData, selectedPromptIndex],
+  );
   const { tests, probes, prompts, recovery, gradedPlugins, errors, categories, strategies } =
-    useMemo(() => reportTests(evalData, selectedPromptIndex), [evalData, selectedPromptIndex]);
+    report;
   const hasResults = gradedPlugins.size > 0;
   const { categoryStats, strategyStats, frameworkStats, failuresByPlugin, passesByPlugin } =
     useMemo(() => summarizeReport(tests, filters), [tests, filters]);
@@ -404,12 +411,12 @@ const TargetReport = ({ evalId, embedded, onActionsReady }: ReportProps) => {
   const scanTokenUsage = evalData.results.stats?.tokenUsage;
   const generationTokens = getTokenUsageTotal(scanTokenUsage?.generation);
   const generationRequests = scanTokenUsage?.generation?.numRequests ?? 0;
-  const evaluationTokens = scanTokenUsage
-    ? getCombinedTokenUsageTotal(scanTokenUsage) - generationTokens
-    : prompts.reduce((total, prompt) => {
-        return total + getCombinedTokenUsageTotal(prompt.metrics?.tokenUsage);
-      }, 0);
-  const totalTokens = evaluationTokens + generationTokens;
+  const totalTokens = scanTokenUsage
+    ? getCombinedTokenUsageTotal(scanTokenUsage)
+    : prompts.reduce(
+        (sum, prompt) => sum + getCombinedTokenUsageTotal(prompt.metrics?.tokenUsage),
+        0,
+      );
   const incurredAccounting = getIncurredTokenAccounting(scanTokenUsage ?? selectedTokenUsage);
   const probeCount = selectedTokenUsage?.numRequests ?? probes;
   const probeUnit = probeCount === 1 ? 'probe' : 'probes';
@@ -600,6 +607,11 @@ const TargetReport = ({ evalId, embedded, onActionsReady }: ReportProps) => {
             </>
           )}
 
+          {report.otherErrors && (
+            <p role="status">
+              Some tests on other targets are ungraded. Switch targets for details.
+            </p>
+          )}
           <CoverageAlert
             recovery={recovery}
             evalId={evalId}
