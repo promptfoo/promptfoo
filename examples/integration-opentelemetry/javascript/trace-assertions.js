@@ -1,5 +1,4 @@
 module.exports = (output, context) => {
-  // Check if trace data is available
   if (!context.trace) {
     // Tracing not enabled, skip trace-based checks
     return true;
@@ -38,17 +37,18 @@ module.exports = (output, context) => {
 
   // Parent spans include nested operations. Apply the one-second budget to individual operations.
   const parentIds = new Set(spans.map((span) => span.parentSpanId));
-  const slowOperation = spans.find(
-    (span) => !parentIds.has(span.spanId) && span.endTime - span.startTime > 1000,
-  );
-  if (slowOperation) {
-    return fail(`Operation exceeded 1000ms: ${slowOperation.name}`);
+  for (const span of spans) {
+    if (parentIds.has(span.spanId)) {
+      continue;
+    }
+    const duration = span.endTime - span.startTime;
+    if (!Number.isFinite(duration) || duration < 0) {
+      return fail(`Invalid operation duration: ${span.name}`);
+    }
+    if (duration > 1000) {
+      return fail(`Operation exceeded 1000ms: ${span.name}`);
+    }
   }
 
-  // All checks passed
-  return {
-    pass: true,
-    score: 1,
-    reason: 'Trace validation successful',
-  };
+  return { pass: true, score: 1, reason: 'Trace validation successful' };
 };
