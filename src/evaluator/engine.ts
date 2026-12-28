@@ -528,63 +528,67 @@ function mergeComparisonTokenUsage(
   }
 }
 
-function mergeSelectBestGradingResult(
-  result: EvaluationStoreResult,
-  gradingResult: GradingResult,
-  evalTokenUsage: TokenUsage,
-) {
-  mergeComparisonTokenUsage(result, gradingResult, evalTokenUsage);
-
-  if (result.gradingResult) {
-    if (
-      result.gradingResult.metadata?.cachedResponse === true &&
-      gradingResult.metadata?.cachedResponse !== true
-    ) {
-      const { cachedResponse: _cachedResponse, ...metadata } = result.gradingResult.metadata;
-      result.gradingResult.metadata = Object.keys(metadata).length > 0 ? metadata : undefined;
-    }
-
-    result.success = result.gradingResult.pass = result.gradingResult.pass && gradingResult.pass;
-    if (!gradingResult.pass) {
-      result.gradingResult.reason = gradingResult.reason;
-      result.score = result.gradingResult.score = gradingResult.score;
-    }
-    result.gradingResult.componentResults ||= [];
-    result.gradingResult.componentResults.push(gradingResult);
-    return;
-  }
-
-  const newPass = result.success && gradingResult.pass;
-  result.gradingResult = {
-    ...gradingResult,
-    pass: newPass,
-  };
-  result.success = newPass;
-  if (!gradingResult.pass) {
-    result.score = result.gradingResult.score = gradingResult.score;
-  }
+function failedComparison(grade: GradingResult) {
+  return (
+    !grade.pass &&
+    (grade.assertion?.type === 'select-best' || grade.assertion?.type === 'max-score')
+  );
 }
 
-function mergeMaxScoreGradingResult(result: EvaluationStoreResult, gradingResult: GradingResult) {
-  const existing = result.gradingResult;
-  const passed = existing?.pass ?? result.success;
-  result.success = passed && gradingResult.pass;
-  if (!gradingResult.pass) {
-    result.score = gradingResult.score;
-  }
-  result.gradingResult = {
-    ...existing,
+function replaceComparisonVerdict(
+  result: EvaluationStoreResult,
+  grade: GradingResult,
+  metrics: CompletedPrompt['metrics'] | undefined,
+) {
+  const aggregate: GradingResult = (result.gradingResult ??= {
+    assertion: grade.assertion,
     pass: result.success,
     score: result.score,
-    reason:
-      !gradingResult.pass && (passed || result.error === gradingResult.reason)
-        ? gradingResult.reason
-        : (existing?.reason ?? ''),
-    componentResults: [...(existing?.componentResults ?? []), gradingResult],
-    namedScores: { ...existing?.namedScores, ...gradingResult.namedScores },
-    tokensUsed: existing?.tokensUsed || gradingResult.tokensUsed,
-    assertion: gradingResult.assertion,
-  };
+    reason: result.error ?? grade.reason,
+  });
+  const components = (aggregate.componentResults ??= []);
+  const previous = components.find(failedComparison);
+  const original = previous?.metadata;
+  if (typeof original?.scoreBeforeComparison === 'number') {
+    result.score = original.scoreBeforeComparison;
+    // Older rows recorded the score only if ordinary assertions passed.
+    result.success = original.passBeforeComparison !== false;
+    if (result.success) {
+      aggregate.reason = grade.reason;
+      result.error = undefined;
+      result.failureReason = ResultFailureReason.NONE;
+    }
+  }
+
+  const index = components.findIndex(
+    (component) => component.assertion?.type === grade.assertion?.type,
+  );
+  if (index < 0) {
+    components.push(grade);
+  } else {
+    if (metrics) {
+      metrics[components[index].pass ? 'assertPassCount' : 'assertFailCount']--;
+    }
+    components[index] = grade;
+  }
+  const loss = components.find(failedComparison);
+  if (loss) {
+    // Keep the score before either comparison on the first loss. Preserve
+    // ordinary failure reasons in place without copying grader output to metadata.
+    loss.metadata = {
+      ...loss.metadata,
+      scoreBeforeComparison: result.score,
+      passBeforeComparison: result.success,
+    };
+    if (result.success) {
+      result.error = aggregate.reason = loss.reason;
+      result.failureReason = ResultFailureReason.ASSERT;
+    }
+    result.success = false;
+    result.score = loss.score;
+  }
+  aggregate.pass = result.success;
+  aggregate.score = result.score;
 }
 
 async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> {
@@ -3911,43 +3915,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return;
     }
     const { success, score, failureReason } = result;
-    // Grading a recovered sibling replaces the previous comparison and its
-    // metric contribution. Ordinary assertions and billed usage remain.
-    const existing = result.gradingResult;
-    if (existing?.componentResults) {
-      existing.componentResults = existing.componentResults.filter((grade) => {
-        if (grade.assertion?.type !== type) {
-          return true;
-        }
-        if (metrics) {
-          metrics[grade.pass ? 'assertPassCount' : 'assertFailCount']--;
-        }
-        if (!grade.pass && result.error === grade.reason) {
-          const originalScore = grade.metadata?.scoreBeforeComparison;
-          if (typeof originalScore === 'number') {
-            existing.score = result.score = originalScore;
-            existing.pass = result.success = true;
-            existing.reason = gradingResult.reason;
-            result.failureReason = ResultFailureReason.NONE;
-            result.error = undefined;
-          } else if (!gradingResult.pass) {
-            result.error = gradingResult.reason;
-          }
-        }
-        return false;
-      });
-    }
-    // A later regrade can turn this loser into a winner. Preserve its original
-    // passing score without retaining assertion output or credential-bearing state.
-    if (!gradingResult.pass && result.success) {
-      gradingResult.metadata = { ...gradingResult.metadata, scoreBeforeComparison: result.score };
-      result.failureReason = ResultFailureReason.ASSERT;
-      result.error = gradingResult.reason;
-    }
+    replaceComparisonVerdict(result, gradingResult, metrics);
+    const aggregate = result.gradingResult!;
     if (type === 'select-best') {
-      mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
+      mergeComparisonTokenUsage(result, gradingResult, this.stats.tokenUsage);
+      if (aggregate.metadata?.cachedResponse && !gradingResult.metadata?.cachedResponse) {
+        const { cachedResponse: _cachedResponse, ...metadata } = aggregate.metadata;
+        aggregate.metadata = Object.keys(metadata).length ? metadata : undefined;
+      }
     } else {
-      mergeMaxScoreGradingResult(result, gradingResult);
+      aggregate.assertion = gradingResult.assertion;
+      aggregate.namedScores = { ...aggregate.namedScores, ...gradingResult.namedScores };
     }
     this.updateComparisonResultCounts(result, { success, score, failureReason }, metrics);
     await this.finalizeComparisonGrading({ gradingResult, metrics, result });
