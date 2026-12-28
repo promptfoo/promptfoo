@@ -108,14 +108,17 @@ export function sanitizeTraceAttributes(
     new TextEncoder().encode(hostedArguments).byteLength <= MAX_HOSTED_ARGUMENT_BYTES;
 
   const matches = (key: string) => customPatterns.some((pattern) => key.includes(pattern));
-  const hideArguments = preserveHosted && HOSTED_ARGUMENT_KEYS.some(matches);
+  // The aliases can carry the same payload even on untrusted or malformed spans.
+  if (HOSTED_ARGUMENT_KEYS.some(matches)) {
+    customPatterns.push(...HOSTED_ARGUMENT_KEYS);
+  }
   const sanitizeObject = (object: Record<string, unknown>): Record<string, unknown> =>
     Object.fromEntries(
       Object.entries(object).map(([key, value]) => {
         const lowerKey = key.toLowerCase();
         const argument =
           preserveHosted && object === attributes && HOSTED_ARGUMENT_KEYS.includes(key);
-        if (matches(lowerKey) || (argument && hideArguments)) {
+        if (matches(lowerKey)) {
           options.onRedact?.(value);
           return [key, '[REDACTED]'];
         }
