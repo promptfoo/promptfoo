@@ -10,7 +10,6 @@ import { PythonWorkerPool } from '../python/workerPool';
 import { sha256 } from '../util/createHash';
 import { processConfigFileReferences } from '../util/fileReference';
 import { parsePathOrGlob } from '../util/index';
-import { safeJsonStringify } from '../util/json';
 import { providerRegistry } from './providerRegistry';
 import { sanitizeScriptContext } from './scriptContext';
 import {
@@ -215,79 +214,47 @@ export class PythonProvider implements ApiProvider {
     signal?.throwIfAborted();
     const pool = this.pool;
 
-    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
-    logger.debug(`Computing file hash for script ${absPath}`);
-    const fileHash = sha256(await fs.readFile(absPath, { encoding: 'utf8', signal }));
-
-    // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(context?.vars)}`;
-    logger.debug(`PythonProvider cache key: ${cacheKey}`);
-
-    const cache = await getCache();
-    let cachedResult;
-    const cacheEnabled = isCacheEnabled();
-    logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
-
-    if (cacheEnabled) {
-      cachedResult = await cache.get(cacheKey);
-      logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
-    }
-    if (cachedResult) {
+    const cache = isCacheEnabled() ? await getCache() : undefined;
+    let cacheKey: string | undefined;
+    if (cache) {
+      const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
+      const fileHash = sha256(await fs.readFile(absPath, { encoding: 'utf8', signal }));
+      cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(this.options)}:${JSON.stringify(context?.vars)}`;
+      const cached = await cache.get<string>(cacheKey);
       signal?.throwIfAborted();
-      logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      const parsedResult = JSON.parse(cachedResult as string);
-
-      logger.debug(
-        `PythonProvider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-      );
-
-      return applyCachedCallApiMetadata(apiType, parsedResult, 'Python');
-    } else {
-      const sanitizedContext = sanitizeScriptContext('PythonProvider', context);
-
-      // Create a new options object with processed file references included in the config
-      // This ensures any file:// references are replaced with their actual content
-      const optionsWithProcessedConfig = {
-        ...this.options,
-        config: {
-          ...this.options?.config,
-          ...this.config, // Merge in the processed config containing resolved file references
-        },
-      };
-
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
-
-      logger.debug(
-        `Executing python script ${absPath} via worker pool with args: ${safeJsonStringify(args)}`,
-      );
-
-      const functionName = this.functionName || apiType;
-      // Use worker pool instead of runPython
-      signal?.throwIfAborted();
-      if (!pool || this.pool !== pool || !this.isInitialized) {
-        throw new Error('Python provider interrupted by cleanup');
+      if (cached) {
+        return applyCachedCallApiMetadata(apiType, JSON.parse(cached), 'Python');
       }
-      const result = await pool.execute(functionName, args);
-
-      validateScriptResult(apiType, functionName, result, 'Python');
-
-      // Store result in cache if enabled and no errors
-      const hasError = hasScriptResultError(result);
-
-      if (isCacheEnabled() && !hasError) {
-        logger.debug(`PythonProvider caching result: ${cacheKey}`);
-        await cache.set(cacheKey, JSON.stringify(result));
-      } else {
-        logger.debug(
-          `PythonProvider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
-        );
-      }
-
-      // Set cached=false on fresh results and ensure numRequests is set
-      return applyFreshCallApiMetadata(apiType, result);
     }
+
+    const sanitizedContext = sanitizeScriptContext('PythonProvider', context);
+
+    // Create a new options object with processed file references included in the config
+    // This ensures any file:// references are replaced with their actual content
+    const optionsWithProcessedConfig = {
+      ...this.options,
+      config: {
+        ...this.options?.config,
+        ...this.config, // Merge in the processed config containing resolved file references
+      },
+    };
+
+    const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
+
+    const functionName = this.functionName || apiType;
+    // Use worker pool instead of runPython
+    signal?.throwIfAborted();
+    if (!pool || this.pool !== pool || !this.isInitialized) {
+      throw new Error('Python provider interrupted by cleanup');
+    }
+    const result = await pool.execute(functionName, args);
+
+    validateScriptResult(apiType, functionName, result, 'Python');
+
+    if (cache && cacheKey && isCacheEnabled() && !hasScriptResultError(result)) {
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return applyFreshCallApiMetadata(apiType, result);
   }
 
   async callApi(
