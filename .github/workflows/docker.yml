@@ -355,8 +355,9 @@ jobs:
     timeout-minutes: 60
     needs: [test]
     outputs:
-      amd64_digest: ${{ steps.digest.outputs.amd64 }}
-      arm64_digest: ${{ steps.digest.outputs.arm64 }}
+      # GitHub combines distinct matrix outputs and skips empty values.
+      amd64_digest: ${{ matrix.platforms.arch == 'amd64' && steps.build.outputs.digest || '' }}
+      arm64_digest: ${{ matrix.platforms.arch == 'arm64' && steps.build.outputs.digest || '' }}
     permissions:
       contents: read
       packages: write
@@ -405,14 +406,6 @@ jobs:
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           outputs: |
             type=image,push-by-digest=true,name-canonical=true,push=true,annotation-index.org.opencontainers.image.description=promptfoo is a tool for testing evaluating and red-teaming LLM apps.
-
-      # Each matrix job sets only its own output so completion order does not matter.
-      - name: Record platform digest
-        id: digest
-        env:
-          ARCH: ${{ matrix.platforms.arch }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
 
   merge-docker-digests:
     runs-on: ubuntu-latest

@@ -112,20 +112,13 @@ docker() {
 }
 
 describe('Docker manifest publication', () => {
-  it.each([
-    ['amd64', amd64],
-    ['arm64', arm64],
-  ])('passes the %s build digest through its own matrix output', (arch, digest) => {
+  it.each(['amd64', 'arm64'])('publishes the %s digest only from its matrix job', (arch) => {
     const job = 'build-docker-and-push-digests';
     const build = workflow.jobs[job];
-    expect(build.steps.find((step) => step.id === 'digest')?.env).toMatchObject({
-      ARCH: '${{ matrix.platforms.arch }}',
-      DIGEST: '${{ steps.build.outputs.digest }}',
-    });
-    const result = runStep(job, 'digest', { ARCH: arch, DIGEST: digest });
-    expect(result.status, result.stderr).toBe(0);
-    expect(fs.readFileSync(`${temp}/output`, 'utf8').trim()).toBe(`${arch}=${digest}`);
-    expect(build.outputs?.[`${arch}_digest`]).toBe(`\${{ steps.digest.outputs.${arch} }}`);
+    expect(build.steps.some((step) => step.id === 'build')).toBe(true);
+    expect(build.outputs?.[`${arch}_digest`]).toBe(
+      `\${{ matrix.platforms.arch == '${arch}' && steps.build.outputs.digest || '' }}`,
+    );
     const step = workflow.jobs['merge-docker-digests'].steps.find((s) => s.id === 'publish');
     expect(step?.env?.[`${arch.toUpperCase()}_DIGEST`]).toBe(
       `\${{ needs.${job}.outputs.${arch}_digest }}`,
