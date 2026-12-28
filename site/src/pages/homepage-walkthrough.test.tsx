@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { loadYaml } from '../utils/yaml';
@@ -77,7 +77,8 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
 it('offers the open-source quickstart and a shared setup dialog without changing the walkthrough', () => {
   navigate('#evals');
   const { container } = render(<Home />);
-  const links = screen.getAllByRole('link', { name: 'Run your first eval' });
+  const main = within(screen.getByRole('main'));
+  const links = main.getAllByRole('link', { name: 'Run your first eval' });
   expect(links).toHaveLength(2);
   for (const link of links) {
     expect(link).toHaveAttribute('href', '#invoice-example');

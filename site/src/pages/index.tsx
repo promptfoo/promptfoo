@@ -303,7 +303,7 @@ function InvoiceExample() {
             <ol>
               <li>
                 Download{' '}
-                <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
+                <a href={`/examples/${INVOICE_EVAL}`} download={INVOICE_EVAL}>
                   {INVOICE_EVAL}
                 </a>
                 .
@@ -580,10 +580,10 @@ export default function Home(): React.ReactElement {
           <meta name="twitter:image" content={SHARE_IMAGE} />
           <meta name="twitter:card" content="summary_large_image" />
         </Head>
-        <HomepageHeader />
-        <HomepageAdoption />
-        <HomepageWalkthrough />
         <main>
+          <HomepageHeader />
+          <HomepageAdoption />
+          <HomepageWalkthrough />
           <InvoiceExample />
           <CommunitySection />
           <AsSeenOnSection />
