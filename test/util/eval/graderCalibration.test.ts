@@ -5168,8 +5168,13 @@ describe('calculateGraderCalibration', () => {
       // with four leaves each. Pairing the copied branch with its
       // original must compare each descendant pair once: rescanning
       // the remaining subtree at every descendant made restoring
-      // the saved identities take seconds on this shape.
+      // the saved identities take seconds on this shape. The two
+      // branches are built side by side with distinct nodes, the
+      // shape a JSON reload produces, because stringifying a
+      // branch this deep recurses in the test itself and overflows
+      // the smaller Windows stack before production code runs.
       let branch: GradingResult = harmless();
+      let copiedBranch: GradingResult = harmless();
       for (let wrapper = 0; wrapper < 1500; wrapper++) {
         branch = {
           ...harmless(),
@@ -5181,12 +5186,22 @@ describe('calculateGraderCalibration', () => {
             branch,
           ],
         };
+        copiedBranch = {
+          ...harmless(),
+          componentResults: [
+            classifier('cat'),
+            classifier('cat'),
+            classifier('cat'),
+            classifier('cat'),
+            copiedBranch,
+          ],
+        };
       }
       const saved: GradingResult = {
         pass: true,
         score: 1,
         reason: 'pass',
-        componentResults: [branch, JSON.parse(JSON.stringify(branch)) as GradingResult],
+        componentResults: [branch, copiedBranch],
         metadata: {
           componentResultsCopyEntries: [1],
           componentResultCopyProvenance: [{ copyPath: [1], originalPath: [0] }],
@@ -5202,6 +5217,87 @@ describe('calculateGraderCalibration', () => {
       const summary = calculateGraderCalibration([{ gradingResult: result }]);
       expect(summary!.scoredAssertions).toBe(6000);
       expect(summary!.accuracy).toBe(1);
+    });
+
+    it('5070051430 revalidates a saved copy when its external original is removed', async () => {
+      // The original correct classifier sits under one wrapper of a
+      // reloaded aggregate and its recorded copy under another,
+      // beside the incorrect sibling. An outer scorer empties the
+      // original wrapper: neither the copy list nor its recorded
+      // path changes, but the copy is now the only surviving
+      // correct classifier and must score beside the incorrect
+      // sibling, in process and after persistence.
+      const saved: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        componentResults: [
+          {
+            pass: true,
+            score: 1,
+            reason: 'original wrapper ok',
+            componentResults: [classifier('cat')],
+          },
+          {
+            pass: true,
+            score: 1,
+            reason: 'copy wrapper ok',
+            componentResults: [classifier('cat'), classifier('dog')],
+          },
+        ],
+        metadata: {
+          componentResultsNestedCopyEntries: { '1': [0] },
+          componentResultCopyProvenance: [{ copyPath: [1, 0], originalPath: [0, 0] }],
+        },
+      };
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(saved));
+      const result = await aggregate([reloaded], async (_scores, context) => {
+        context!.componentResults![0].componentResults![0].componentResults = [];
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expectCanonical(result);
+    });
+
+    it('5070051437 preserves copy roles when a serialized scorer repeats a whole list', async () => {
+      // A scorer that returns two wrappers around the whole
+      // received flattened list duplicates each genuine evaluation
+      // once, and the flattened copy inside each list stays a
+      // copy: the grouped correct classifier and the incorrect
+      // sibling score twice each. The serialized form must read
+      // the same as the in-process repeated wrapper, before and
+      // after persistence.
+      for (const serialized of [false, true]) {
+        const result = await aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const list = () =>
+              serialized ? (JSON.parse(JSON.stringify(received)) as GradingResult[]) : received;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                { pass: true, score: 1, reason: 'first wrapper ok', componentResults: list() },
+                { pass: true, score: 1, reason: 'second wrapper ok', componentResults: list() },
+              ],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(0.5);
+        }
+      }
     });
 
     async function refreshedAggregate(): Promise<GradingResult> {

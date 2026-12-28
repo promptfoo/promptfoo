@@ -2445,6 +2445,106 @@ function recordableSubtrees(
     }
     return indexes;
   };
+  // Genuine occurrences surviving in the retained tree, by canonical
+  // entry and effective assertion: an occurrence summaries reach
+  // without descending into a recorded copy. A saved copy whose
+  // supporting occurrence is gone from everywhere else in the tree
+  // is the surviving evaluation, even when neither its own list
+  // nor its recorded path changed, as when a scorer empties the
+  // wrapper that held the original beside the wrapper holding the
+  // copy. Such a list loses its authoritative reading below and
+  // is recorded again, so the refreshed roles replace the stale
+  // saved record summaries would otherwise apply. Occurrences
+  // inside a copy subtree do not support: summaries skip that
+  // subtree, and a flattened alias of the original wrapper still
+  // holding the original in its shared list is exactly that shape.
+  const survivingOccurrences = new Map<GradingResult, Set<string>>();
+  {
+    const visitedContexts = new Map<GradingResult, Set<string>>();
+    const stack: {
+      node: GradingResult;
+      excluded: boolean;
+      inheritedAssertion: GradingResult['assertion'];
+    }[] = [];
+    for (let index = scoringComponents.length - 1; index >= 0; index--) {
+      stack.push({
+        node: scoringComponents[index],
+        excluded: rootCopies?.has(index) ?? false,
+        inheritedAssertion: undefined,
+      });
+    }
+    while (stack.length > 0) {
+      const { node, excluded, inheritedAssertion } = stack.pop()!;
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      const assertion = node.assertion ?? inheritedAssertion;
+      const contextKey = `${excluded ? 'x' : 'g'}:${effectiveAssertionKey(assertion)}`;
+      let contexts = visitedContexts.get(node);
+      if (contexts?.has(contextKey)) {
+        continue;
+      }
+      if (!contexts) {
+        contexts = new Set();
+        visitedContexts.set(node, contexts);
+      }
+      contexts.add(contextKey);
+      const resolved = resolveIdentity(node);
+      const copyEntry =
+        flattenedCopyOriginals.has(resolved) || isSavedCopyEntry(resolved, savedCopyOriginals);
+      if (!excluded && !copyEntry) {
+        const canonical = canonicalWithSaved(node, resolveIdentity, savedCopyOriginals);
+        let keys = survivingOccurrences.get(canonical);
+        if (!keys) {
+          keys = new Set();
+          survivingOccurrences.set(canonical, keys);
+        }
+        keys.add(occurrenceAssertionKey(node, inheritedAssertion));
+      }
+      if (Array.isArray(node.componentResults)) {
+        for (let index = node.componentResults.length - 1; index >= 0; index--) {
+          const child = node.componentResults[index];
+          const childResolved =
+            child && typeof child === 'object' ? resolveIdentity(child) : undefined;
+          stack.push({
+            node: child,
+            excluded:
+              excluded ||
+              (childResolved !== undefined &&
+                (flattenedCopyOriginals.has(childResolved) ||
+                  isSavedCopyEntry(childResolved, savedCopyOriginals))),
+            inheritedAssertion: assertion,
+          });
+        }
+      }
+    }
+  }
+  const savedCopiesSupported = (node: GradingResult, components: GradingResult[]): boolean =>
+    components.every((component) => {
+      if (
+        !component ||
+        typeof component !== 'object' ||
+        !isSavedCopyEntry(resolveIdentity(component), savedCopyOriginals) ||
+        isLegacyCanonical(component, resolveIdentity, savedCopyOriginals)
+      ) {
+        return true;
+      }
+      const canonical = canonicalWithSaved(component, resolveIdentity, savedCopyOriginals);
+      const keys = survivingOccurrences.get(canonical);
+      if (!keys || keys.size === 0) {
+        return false;
+      }
+      // The copy is scored under its own assertion, or the list
+      // owner's when it carries none. With neither recorded here,
+      // the assertion it inherits from above the owner is not
+      // known at this walk, so any surviving occurrence keeps the
+      // authoritative reading rather than re-recording on a guess.
+      const assertion = component.assertion ?? node.assertion;
+      return (
+        assertion === undefined ||
+        keys.has(effectiveAssertionKey(assertion, component.metadata?.renderedAssertionValue))
+      );
+    });
   const parents = new Map<GradingResult, Set<GradingResult>>();
   const graphSeen = new Set<GradingResult>();
   const graphStack: GradingResult[] = [];
@@ -2484,13 +2584,16 @@ function recordableSubtrees(
     // where two maps covered the same entries. A list is recorded
     // again only when this call emitted copies into it, its owner
     // list changed while the scorer ran, its saved path went stale,
-    // or a scorer relocated it under a wrapper no record reaches.
+    // a scorer relocated it under a wrapper no record reaches, or
+    // a saved copy in it lost the supporting occurrence elsewhere
+    // in the tree that its recorded role depends on.
     const authoritativeSavedList =
       savedCopy &&
       !freshCopy &&
       receivedOwners.has(resolveIdentity(node)) &&
       !changedListOwners.has(resolveIdentity(node)) &&
       !nestedMapStaleAddressed.has(node) &&
+      savedCopiesSupported(node, components) &&
       ((Array.isArray(node.metadata?.componentResultsCopyEntries) &&
         node.metadata.componentResultsCopyEntries.length > 0) ||
         nestedMapAddressed.has(node));
@@ -2662,10 +2765,42 @@ function nestedCopyEntryIndexes(
     // returned tree: a copy entry was emitted once, so its first
     // occurrence in any nested list can be the redundant copy and
     // every repeat in another list is a genuine addition summaries
-    // descend into. The same list object retained at two paths is
-    // one list occurrence expanded by persistence, so its copies
-    // keep their roles at each path instead of becoming repeats.
-    const seenCopies = new Map<GradingResult, { list: GradingResult[]; index: number }>();
+    // descend into. The same list retained at two paths is one
+    // list occurrence expanded by persistence, so its copies keep
+    // their roles at each path instead of becoming repeats. A
+    // serialized repeat of a whole list is distinct objects
+    // resolving to the same entries in the same order, so list
+    // identity here is that resolved sequence, not the array
+    // object: the copy at the same index of a repeated whole list
+    // keeps its role, while the same copy in any other list is a
+    // genuine repeat.
+    const resolvedEntryIds = new Map<GradingResult, number>();
+    const listSignatures = new Map<GradingResult[], string>();
+    const listSignature = (list: GradingResult[]): string => {
+      let signature = listSignatures.get(list);
+      if (signature === undefined) {
+        signature = list
+          .map((entry) => {
+            if (!entry || typeof entry !== 'object') {
+              return -1;
+            }
+            const resolved = resolveIdentity(entry);
+            let id = resolvedEntryIds.get(resolved);
+            if (id === undefined) {
+              id = resolvedEntryIds.size;
+              resolvedEntryIds.set(resolved, id);
+            }
+            return id;
+          })
+          .join(',');
+        listSignatures.set(list, signature);
+      }
+      return signature;
+    };
+    const seenCopies = new Map<
+      GradingResult,
+      { list: GradingResult[]; index: number; signature: string }
+    >();
     const rootSeenCopies = new Set<GradingResult>();
     const rootRepeatIndexes = new Set<number>();
     scoringComponents.forEach((component, index) => {
@@ -2684,7 +2819,11 @@ function nestedCopyEntryIndexes(
           // redundant occurrence, so the same entry under a wrapper
           // a scorer appended is a genuine repeat, not a second
           // copy summaries may also skip.
-          seenCopies.set(resolved, { list: scoringComponents, index });
+          seenCopies.set(resolved, {
+            list: scoringComponents,
+            index,
+            signature: listSignature(scoringComponents),
+          });
         }
         rootSeenCopies.add(resolved);
       }
@@ -2758,9 +2897,12 @@ function nestedCopyEntryIndexes(
           ) {
             const resolved = resolveIdentity(component);
             const seen = seenCopies.get(resolved);
-            const repeat = seen !== undefined && (seen.list !== components || seen.index !== index);
+            const signature = listSignature(components);
+            const repeat =
+              seen !== undefined &&
+              (seen.index !== index || (seen.list !== components && seen.signature !== signature));
             if (!seen) {
-              seenCopies.set(resolved, { list: components, index });
+              seenCopies.set(resolved, { list: components, index, signature });
             }
             for (const candidateAncestor of candidateAncestors ?? []) {
               taintedCandidatePaths.add(candidateAncestor);
@@ -3480,22 +3622,83 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
           }
         }
       }
+      // A returned list that repeats a whole received list, entry
+      // for entry in order, duplicates that list as a unit: the
+      // genuine evaluations in it count once per repeat and the
+      // copies inside it keep their copy roles, exactly as an
+      // in-process scorer repeating the same list object under two
+      // wrappers reads. Its clones therefore resolve past the
+      // per-entry allowance, which exists to tell a repeated
+      // standalone entry, a genuine addition, from the received
+      // occurrence. A list with any entry added, removed, or
+      // reordered is not a whole-list repeat and its clones claim
+      // the allowance as usual.
+      const receivedListSignatures = new Set<string>();
+      const signatureOf = (
+        list: GradingResult[],
+        idOf: (entry: GradingResult) => string | undefined,
+      ) => {
+        if (list.length === 0) {
+          return undefined;
+        }
+        const ids: string[] = [];
+        for (const entry of list) {
+          if (!entry || typeof entry !== 'object') {
+            return undefined;
+          }
+          const id = idOf(entry);
+          if (id === undefined) {
+            return undefined;
+          }
+          ids.push(id);
+        }
+        return ids.join('\n');
+      };
+      const rootSignature = signatureOf(roots, (entry) => stamped.get(entry)?.id);
+      if (rootSignature !== undefined) {
+        receivedListSignatures.add(rootSignature);
+      }
+      for (const node of stamped.keys()) {
+        if (Array.isArray(node.componentResults)) {
+          const signature = signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id);
+          if (signature !== undefined) {
+            receivedListSignatures.add(signature);
+          }
+        }
+      }
+      const wholeListRepeatEntries = new Set<GradingResult>();
+      for (const node of returned) {
+        if (!Array.isArray(node.componentResults)) {
+          continue;
+        }
+        const signature = signatureOf(node.componentResults, (entry) => provenanceId(entry));
+        if (signature !== undefined && receivedListSignatures.has(signature)) {
+          for (const entry of node.componentResults) {
+            wholeListRepeatEntries.add(entry);
+          }
+        }
+      }
       // Retained stamped entries claim their allowance first, wherever
       // they sit in the returned tree: a clone the scorer prepended
       // ahead of the retained list must not consume the claim and
-      // leave both entries marked as copies. Only the allowance left
-      // over goes to clones, in returned order.
-      for (const retainedFirst of [true, false]) {
+      // leave both entries marked as copies. Whole-list repeats
+      // resolve next, past the allowance. Only the allowance left
+      // over goes to the remaining clones, in returned order.
+      for (const phase of ['retained', 'wholeListRepeat', 'clone'] as const) {
         for (const node of returned) {
-          if (stamped.has(node) !== retainedFirst) {
+          const retained = stamped.has(node);
+          if (
+            (phase === 'retained') !== retained ||
+            (phase === 'wholeListRepeat') !== (!retained && wholeListRepeatEntries.has(node))
+          ) {
             continue;
           }
           const id = provenanceId(node);
           if (id !== undefined) {
             const claims = claimed.get(id) ?? 0;
-            if (claims < (occurrences.get(issued.get(id)!) ?? 1)) {
+            if (phase === 'wholeListRepeat' || claims < (occurrences.get(issued.get(id)!) ?? 1)) {
               claimed.set(id, claims + 1);
-              if (!stamped.has(node)) {
+              if (!retained) {
                 clones.set(node, issued.get(id)!);
               }
             }
