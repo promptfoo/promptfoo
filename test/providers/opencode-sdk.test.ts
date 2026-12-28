@@ -63,7 +63,9 @@ function sdkExports(name: string, sdk: Sdk) {
       return (...args: unknown[]) => {
         if (failAuthClient) {
           failAuthClient = false;
-          throw new Error('auth client failed');
+          throw new Error(
+            'auth client failed: ' + Buffer.from('opencode:local').toString('base64'),
+          );
         }
         return clientOverride ? clientOverride() : sdk.createOpencodeClient(...args);
       };
@@ -278,7 +280,9 @@ it('sends the selected provider key, MCP credentials and agent settings through 
 it('closes the owned server if Basic auth client setup fails, and retries on the next call', async () => {
   failAuthClient = true;
   const instance = provider({ max_retries: 0 }, { OPENCODE_SERVER_PASSWORD: 'local' });
-  expect((await instance.callApi('hello')).error).toContain('auth client failed');
+  const result = await instance.callApi('hello');
+  expect(result.error).toContain('auth client failed');
+  expect(result.error).not.toContain(Buffer.from('opencode:local').toString('base64'));
   expect(http.servers[0].kill).toHaveBeenCalled();
   expect((await instance.callApi('hello')).output).toBe('ok');
   expect(http.servers).toHaveLength(2);
@@ -1215,28 +1219,36 @@ describe('SDK response envelopes', () => {
       },
     );
 
-    it('keeps the next persisted turn queued until the remote abort completes', async () => {
-      const controller = new AbortController();
-      const prompt = createDeferred<unknown>();
-      const abort = createDeferred<void>();
-      mockSessionPrompt.mockReturnValueOnce(prompt.promise);
-      mockSessionAbort.mockReturnValueOnce(abort.promise);
-      const provider = createProvider({
-        config: { persist_sessions: true },
-        env: { ANTHROPIC_API_KEY: 'test-api-key' },
-      });
-      const first = provider.callApi('First', undefined, { abortSignal: controller.signal });
-      await vi.waitFor(() => expect(mockSessionPrompt).toHaveBeenCalledOnce());
-      const second = provider.callApi('Second');
-      controller.abort();
-      await expect(first).resolves.toEqual({ error: 'OpenCode SDK call aborted' });
-      await setImmediate();
-      expect(mockSessionAbort).toHaveBeenCalledOnce();
-      expect(mockSessionPrompt).toHaveBeenCalledOnce();
-      abort.resolve();
-      await expect(second).resolves.toMatchObject({ output: 'Test response' });
-      prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
-    });
+    it.each([true, false])(
+      'holds the next turn through remote abort (success=%s)',
+      async (success) => {
+        const controller = new AbortController();
+        const prompt = createDeferred<unknown>();
+        const abort = createDeferred<unknown>();
+        mockSessionPrompt.mockReturnValueOnce(prompt.promise);
+        mockSessionAbort.mockReturnValueOnce(abort.promise);
+        const provider = createProvider({
+          config: { persist_sessions: true },
+          env: { ANTHROPIC_API_KEY: 'test-api-key' },
+        });
+        const first = provider.callApi('First', undefined, { abortSignal: controller.signal });
+        await vi.waitFor(() => expect(mockSessionPrompt).toHaveBeenCalledOnce());
+        const second = provider.callApi('Second');
+        controller.abort();
+        await expect(first).resolves.toEqual({ error: 'OpenCode SDK call aborted' });
+        await setImmediate();
+        expect(mockSessionAbort).toHaveBeenCalledOnce();
+        expect(mockSessionPrompt).toHaveBeenCalledOnce();
+        abort.resolve(success ? { data: true } : { error: 'busy' });
+        if (!success) {
+          await setImmediate();
+          expect(mockSessionPrompt).toHaveBeenCalledOnce();
+          prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
+        }
+        await expect(second).resolves.toMatchObject({ output: 'Test response' });
+        prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
+      },
+    );
 
     it('keeps the next persisted v1 turn queued while the cancelled prompt is still pending', async () => {
       unavailable.add(sdkV2);

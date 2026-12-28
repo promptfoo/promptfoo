@@ -128,6 +128,8 @@ describe('redactDiagnosticText', () => {
       'digest authorization',
       'Proxy-Authorization: Digest username="upstream-1", response="upstream-2"',
     ],
+    ['API key header', 'X-API-Key: Token upstream-1'],
+    ['apostrophe in URL', "https://u'upstream-1:upstream-2@api.test/?token=a'upstream-3"],
     ['cookies', 'Cookie: sid=upstream-1; csrf=upstream-2, context'],
     ['set-cookie', 'set-cookie: sid=upstream-1; Path=/'],
     [

@@ -1346,7 +1346,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
   }
 
   /** Keep configured credentials and their encoded forms for subsequent diagnostics. */
-  private rememberCredentials(config: OpenCodeSDKConfig): void {
+  private rememberCredentials(config: OpenCodeSDKConfig, basicToken?: string): void {
     const remember = (value: unknown, strong: boolean) => {
       if (typeof value !== 'string' || !value.trim()) {
         return;
@@ -1370,6 +1370,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     };
     const add = (value: unknown) => remember(value, false);
     const addStrong = (value: unknown) => remember(value, true);
+    addStrong(basicToken);
     addStrong(config.apiKey);
     addStrong(this.getApiKey(config));
     addOpenCodeUrlCredentials(config.baseUrl, addStrong);
@@ -1930,15 +1931,17 @@ export class OpenCodeSDKProvider implements ApiProvider {
             )
           : serverEnv;
       const password = authEnv.OPENCODE_SERVER_PASSWORD;
+      const token = password
+        ? Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString(
+            'base64',
+          )
+        : undefined;
+      if (token) {
+        this.rememberCredentials(config, token);
+      }
       this.client = createOpencodeClient({
         baseUrl: server.url,
-        ...(password
-          ? {
-              headers: {
-                Authorization: `Basic ${Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`,
-              },
-            }
-          : {}),
+        ...(token && { headers: { Authorization: `Basic ${token}` } }),
       });
       this.activeTraceparent = desiredTraceparent;
       this.activeClientHasMcp = hasEnabledMcp(config);
@@ -2279,36 +2282,39 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     const isV2 = this.opencodeModule?.apiVersion === 'v2';
-    let remoteAbort: Promise<unknown> | undefined;
-    const logAbortError = (error: unknown) => {
-      logger.debug('[OpenCode SDK] Failed to abort session', {
-        error: this.formatCallError(error, config),
-      });
-    };
+    let request: ReturnType<typeof client.session.prompt>;
     const abortRemoteSession = () => {
-      try {
-        remoteAbort = client.session
-          .abort?.({
-            sessionID: session.sessionId,
-            ...session.sessionQuery,
+      deferQueueRelease(
+        Promise.resolve()
+          .then(() =>
+            client.session.abort?.({
+              sessionID: session.sessionId,
+              ...session.sessionQuery,
+            }),
+          )
+          .then((result) => {
+            if (asRecord(result)?.error || unwrapOpenCodeResult(result) === false) {
+              throw new Error('OpenCode did not acknowledge cancellation');
+            }
           })
-          .catch(logAbortError);
-        if (remoteAbort) {
-          deferQueueRelease(remoteAbort);
-        }
-      } catch (error) {
-        logAbortError(error);
-      }
+          .catch((error) => {
+            logger.debug('[OpenCode SDK] Failed to abort session', {
+              error: this.formatCallError(error, config),
+            });
+            return request;
+          }),
+      );
     };
-    if (isV2 && client.session.abort) {
+    const canAbort = isV2 && client.session.abort;
+    if (canAbort) {
       abortSignal.addEventListener('abort', abortRemoteSession, { once: true });
     }
     try {
-      const request = isV2
+      request = isV2
         ? client.session.prompt(options, { signal: abortSignal })
         : client.session.prompt({ ...options, signal: abortSignal });
       return await waitForPromiseWithAbort(request, abortSignal).catch((error) => {
-        if (abortSignal.aborted && !remoteAbort) {
+        if (abortSignal.aborted && !canAbort) {
           // A custom transport can ignore the signal, leaving the request active.
           deferQueueRelease(request);
         }

@@ -128,7 +128,7 @@ export function getHeadersCredentialForms(headers: unknown): string[] {
   );
 }
 
-const DIAGNOSTIC_URL = /\b[a-z][a-z\d+.-]{0,31}:\/\/[^\s"'<>]+/gi;
+const DIAGNOSTIC_URL = /\b[a-z][a-z\d+.-]{0,31}:\/\/[^\s"<>]+/gi;
 // `name: value`, `name=value`, and quoted or (repeatedly) JSON-escaped `"name": "value"` fields.
 const CREDENTIAL_FIELD =
   /(?<![\w.\\-])(\\{0,8}["']?)([A-Za-z_][\w.-]{0,63})\1\s*[:=]\s*(\\{0,8}["'])?/g;
@@ -187,7 +187,7 @@ function matchDiagnosticFields(source: string, redact: Redact) {
       redact(start, source.length);
       return;
     }
-    if (!quote && /authorization|cookie/i.test(name)) {
+    if (!quote && (field.includes(':') || /authorization|cookie/i.test(name))) {
       copied = credentialHeaderEnd(source, start, name);
     } else {
       const end = quote === '"' ? /(?<!\\)"/g : quote ? /(?<!\\)'/g : /(?<!\\)[\s,;&})\]"']/g;
