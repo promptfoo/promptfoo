@@ -301,11 +301,11 @@ tests:
 
 ### Audio transcription
 
-Set `MISTRAL_API_KEY` and run each example with `promptfoo eval --no-share`. Use non-sensitive audio and text. These requests are billable, and the HTTP provider does not estimate their cost. Both configs disable HTTP retries.
+Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills both audio endpoints. These HTTP examples disable retries and do not estimate cost.
 
-Place `sample.wav` next to your config and replace `good morning` with a phrase from the recording. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
+Place `sample.wav` beside `transcribe.yaml`, replace `good morning` with a phrase from the recording, then run `promptfoo eval -c transcribe.yaml --no-share`. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
 
-```yaml
+```yaml title="transcribe.yaml"
 prompts:
   - voxtral-mini-transcribe-3-1
   - voxtral-small-transcribe-3-1
@@ -324,9 +324,7 @@ providers:
           - kind: file
             name: file
             contentType: audio/wav
-            source:
-              type: path
-              path: file://sample.wav
+            source: { type: path, path: file://sample.wav }
       transformResponse: json.text
 tests:
   - assert:
@@ -336,9 +334,9 @@ tests:
 
 ### Text to speech
 
-The synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. Keep result storage enabled to play the WAV. Choose a [voice ID](https://docs.mistral.ai/studio/audio/text-to-speech/voices) available to your account. The assertion checks the header and minimum size only. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+Set `MISTRAL_VOICE_ID` to an available [voice ID](https://docs.mistral.ai/studio/audio/text-to-speech/voices), then run `promptfoo eval -c speech.yaml --no-share`. The [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. Keep storage enabled for playback. The assertion checks only the WAV signature and minimum size. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
 
-```yaml
+```yaml title="speech.yaml"
 prompts: ['Good morning.']
 providers:
   - id: http
@@ -350,7 +348,7 @@ providers:
         Authorization: 'Bearer {{env.MISTRAL_API_KEY}}'
       body:
         model: voxtral-mini-tts-3-1
-        voice_id: voice_478
+        voice_id: '{{env.MISTRAL_VOICE_ID}}'
         response_format: wav
         input: '{{prompt}}'
       transformResponse: |
