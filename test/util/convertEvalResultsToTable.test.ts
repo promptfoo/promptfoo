@@ -137,8 +137,9 @@ it.each([-1, 0.5, 1000000000])('rejects an output outside the prompt columns (%s
   expect(() => convert([{ promptIdx }])).toThrow('Invalid prompt index');
 });
 
-it('retains result cells for reports that omit the prompt headers', () => {
-  const table = convert([{ promptIdx: 0 }], [], []);
-  expect(table.head.prompts).toEqual([]);
-  expect(table.body[0].outputs[0]).toBeDefined();
+it.each([0, 1])('retains cells when only %s prompt headers were reported', (count) => {
+  const headers = prompts.slice(0, count);
+  const table = convert([{ promptIdx: 1 }], [], headers);
+  expect(table.head.prompts).toEqual(headers);
+  expect(table.body[0].outputs[1]).toBeDefined();
 });

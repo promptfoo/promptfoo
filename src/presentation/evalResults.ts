@@ -74,6 +74,7 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   const orderedVars = [...persistedVars, ...additionalVars];
   const rows = buildTableRows(results.results, orderedVars, eval_.prompts.length, {
     display: varValuesForRow,
+    pendingHeaders: true,
   });
   return {
     head: { prompts: eval_.prompts, vars: orderedVars },
