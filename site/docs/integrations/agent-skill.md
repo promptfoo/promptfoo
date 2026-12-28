@@ -277,7 +277,7 @@ prompts:
   - file://prompts/chat.json
 
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
       temperature: 0
       response_format:

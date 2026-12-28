@@ -167,7 +167,7 @@ Contains your provider configuration and metadata:
     "id": "file://my_provider.py",
     "config": {
         # Your custom configuration from promptfooconfig.yaml
-        "model": "gpt-4.1-mini",
+        "model": "gpt-6-luna",
         "temperature": 0.7,
         "max_tokens": 100,
 
@@ -321,10 +321,11 @@ def call_api(prompt, options, context):
     # Make API call
     try:
         response = client.chat.completions.create(
-            model=config.get('model', 'gpt-4.1-mini'),
+            model=config.get('model', 'gpt-6-luna'),
             messages=messages,
+            reasoning_effort='none',
             temperature=config.get('temperature', 0.7),
-            max_tokens=config.get('max_tokens', 150)
+            max_completion_tokens=config.get('max_tokens', 150)
         )
 
         return {

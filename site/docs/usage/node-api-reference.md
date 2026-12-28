@@ -156,7 +156,7 @@ const providers = await loadApiProviders([
   'openai:gpt-5.5',
   'anthropic:messages:claude-opus-5',
   {
-    id: 'openai:gpt-4.1-mini',
+    id: 'openai:gpt-6-luna',
     config: {
       temperature: 0.7,
     },
