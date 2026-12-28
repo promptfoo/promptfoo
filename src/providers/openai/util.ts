@@ -1134,13 +1134,19 @@ export const OPENAI_REALTIME_MODELS = excludeRetiredModels([
   ...RETIRED_OPENAI_REALTIME_MODELS,
 ]);
 
-export type RetiredOpenAiModelRoute =
-  | 'chat'
-  | 'completion'
-  | 'moderation'
-  | 'responses'
-  | 'tts'
-  | 'realtime';
+// Shorthand follows the first matching catalog, including historical audio and research IDs.
+const RETIRED_ROUTE_CATALOGS = [
+  ['chat', OPENAI_CHAT_AND_RETIRED_MODELS],
+  ['chat', LEGACY_OPENAI_AUDIO_MODELS],
+  ['completion', OPENAI_COMPLETION_AND_RETIRED_MODELS],
+  ['tts', OPENAI_TTS_AND_RETIRED_MODELS],
+  ['realtime', OPENAI_REALTIME_AND_RETIRED_MODELS],
+  ['realtime', RETIRED_OPENAI_REALTIME_MODELS],
+  ['responses', OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS],
+  ['responses', OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS],
+] as const;
+
+export type RetiredOpenAiModelRoute = (typeof RETIRED_ROUTE_CATALOGS)[number][0] | 'moderation';
 
 /**
  * Returns the endpoint family historically used by a retired model ID, including gateway prefixes.
@@ -1161,34 +1167,10 @@ export function getRetiredOpenAiModelRoute(modelName: string): RetiredOpenAiMode
   if (modelId !== modelName && RETIRED_UNPREFIXED_RESPONSES_MODELS.has(modelId)) {
     return 'chat';
   }
-  if (
-    OPENAI_CHAT_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    LEGACY_OPENAI_AUDIO_MODELS.some(({ id }) => id === modelId)
-  ) {
-    return 'chat';
-  }
-  if (OPENAI_COMPLETION_AND_RETIRED_MODELS.some(({ id }) => id === modelId)) {
-    return 'completion';
-  }
-  if (OPENAI_TTS_AND_RETIRED_MODELS.some(({ id }) => id === modelId)) {
-    return 'tts';
-  }
-  if (
-    OPENAI_REALTIME_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    RETIRED_OPENAI_REALTIME_MODELS.some(({ id }) => id === modelId)
-  ) {
-    return 'realtime';
-  }
   if (modelId.startsWith('text-moderation-')) {
     return 'moderation';
   }
-  if (
-    OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS.some(({ id }) => id === modelId)
-  ) {
-    return 'responses';
-  }
-  return undefined;
+  return RETIRED_ROUTE_CATALOGS.find(([, models]) => models.some(({ id }) => id === modelId))?.[0];
 }
 
 export const OPENAI_BILLING_MODELS: OpenAIModelInfo[] = [
