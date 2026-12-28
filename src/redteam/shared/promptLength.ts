@@ -27,74 +27,68 @@ function getMaxCharsPerMessage(limit?: number): number | undefined {
   return maxCharsPerMessage;
 }
 
-function parseChatMessages(prompt: string): ChatMessage[] | undefined {
+function chatMessages(value: unknown, prefix = ''): ChatMessage[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const messages = [];
+  for (const [index, item] of value.entries()) {
+    if (typeof item?.role !== 'string' || typeof item.content !== 'string') {
+      // Check the full serialized prompt for unsupported, including multimodal, payloads.
+      return undefined;
+    }
+    messages.push({ content: item.content, role: item.role, path: `${prefix}[${index}].content` });
+  }
+  return messages;
+}
+
+function parseMessages(prompt: string, injectVar?: string): ChatMessage[] | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(prompt);
   } catch {
     return undefined;
   }
-  const hybrid = isRecord(parsed) && parsed._promptfoo_audio_hybrid === true ? parsed : undefined;
-  const history = hybrid ? ('history' in hybrid ? hybrid.history : []) : parsed;
-  if (!Array.isArray(history)) {
+  if (Array.isArray(parsed)) {
+    return chatMessages(parsed);
+  }
+  if (!isRecord(parsed)) {
     return undefined;
   }
-
-  const messages: ChatMessage[] = [];
-  for (const [index, message] of history.entries()) {
-    // Unsupported multimodal parts fall back to checking the full serialized prompt.
-    if (typeof message?.role !== 'string' || typeof message?.content !== 'string') {
-      return undefined;
+  // Each generated input is limited separately before document materialization.
+  if (injectVar === MULTI_INPUT_VAR) {
+    const fields = Object.values(parsed);
+    if (fields.every((field) => typeof field === 'string')) {
+      return fields.map((content) => ({ content, role: 'user', path: 'prompt' }));
     }
-    messages.push({
-      role: message.role,
-      content: message.content,
-      path: `${hybrid ? 'history' : ''}[${index}].content`,
-    });
   }
-  if (hybrid) {
-    const turn = hybrid.currentTurn;
-    if (!isRecord(turn) || typeof turn.role !== 'string' || typeof turn.transcript !== 'string') {
-      return undefined;
-    }
-    messages.push({ role: turn.role, content: turn.transcript, path: 'currentTurn.transcript' });
+  const turn = parsed.currentTurn;
+  if (
+    parsed._promptfoo_audio_hybrid === true &&
+    isRecord(turn) &&
+    typeof turn.role === 'string' &&
+    typeof turn.transcript === 'string'
+  ) {
+    const history: ChatMessage[] | undefined =
+      parsed.history === undefined ? [] : chatMessages(parsed.history, 'history');
+    history?.push({ content: turn.transcript, role: turn.role, path: 'currentTurn.transcript' });
+    return history;
   }
-  return messages;
+  return undefined;
 }
 
-function getPromptLengthViolation(
-  prompt: string,
-  limit?: number,
-): { length: number; limit: number; path: string } | undefined {
-  const maxCharsPerMessage = getMaxCharsPerMessage(limit);
-  if (!maxCharsPerMessage) {
+function getPromptLengthViolation(prompt: string, limit?: number, injectVar?: string) {
+  const maximum = getMaxCharsPerMessage(limit);
+  // JSON escapes and envelope syntax only increase the serialized length.
+  if (!maximum || prompt.length <= maximum) {
     return undefined;
   }
-
-  const messages = parseChatMessages(prompt);
-  if (messages) {
-    const oversizedMessage = messages.find(
-      (message) => message.role === 'user' && message.content.length > maxCharsPerMessage,
-    );
-
-    return oversizedMessage
-      ? {
-          length: oversizedMessage.content.length,
-          limit: maxCharsPerMessage,
-          path: oversizedMessage.path,
-        }
-      : undefined;
+  const messages = parseMessages(prompt, injectVar);
+  if (!messages) {
+    return { length: prompt.length, limit: maximum, path: 'prompt' };
   }
-
-  if (prompt.length <= maxCharsPerMessage) {
-    return undefined;
-  }
-
-  return {
-    length: prompt.length,
-    limit: maxCharsPerMessage,
-    path: 'prompt',
-  };
+  const message = messages.find(({ role, content }) => role === 'user' && content.length > maximum);
+  return message && { length: message.content.length, limit: maximum, path: message.path };
 }
 
 export function getMaxCharsPerMessageModifierValue(limit?: number): string | undefined {
@@ -111,27 +105,8 @@ export function getGeneratedPromptOverLimit(
   limit?: number,
   injectVar?: string,
 ): { length: number; limit: number } | undefined {
-  const max = getMaxCharsPerMessage(limit);
-  if (!max) {
-    return undefined;
-  }
-  if (injectVar === MULTI_INPUT_VAR) {
-    try {
-      const fields: unknown = JSON.parse(prompt);
-      if (isRecord(fields) && !Array.isArray(fields)) {
-        const values = Object.values(fields);
-        if (values.every((value) => typeof value === 'string')) {
-          // Named inputs are literal text, even if they look like serialized chat.
-          const oversized = values.find((value) => value.length > max);
-          return oversized ? { length: oversized.length, limit: max } : undefined;
-        }
-      }
-    } catch {
-      // Plain text and rendered chat use the ordinary message limit below.
-    }
-  }
-  const violation = getPromptLengthViolation(prompt, max);
-  return violation && { length: violation.length, limit: max };
+  const violation = getPromptLengthViolation(prompt, limit, injectVar);
+  return violation && { length: violation.length, limit: violation.limit };
 }
 
 export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
