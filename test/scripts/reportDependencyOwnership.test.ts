@@ -52,20 +52,17 @@ afterEach(() => {
 });
 
 describe('dependency ownership report', () => {
-  it.skipIf(process.platform === 'win32')(
-    'ignores linked installed sources and traversals in type directives',
-    () => {
-      write('node_modules/vendor/index.ts', "import 'vendor-private'");
-      fs.symlinkSync(
-        path.join(root, 'node_modules/vendor/index.ts'),
-        path.join(root, 'src/linked.ts'),
-        'file',
-      );
-      write('node_modules/other/package.json', '{');
-      write('src/source.ts', '/// <reference types="pkg/../../other" />');
-      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
-    },
-  );
+  it('ignores linked installed sources and traversals in type directives', () => {
+    write('node_modules/vendor/index.ts', "import 'vendor-private'");
+    fs.symlinkSync(
+      path.join(root, 'node_modules/vendor'),
+      path.join(root, 'src/linked'),
+      'junction',
+    );
+    write('node_modules/other/package.json', '{');
+    write('src/source.ts', '/// <reference types="pkg/../../other" />\nimport "./linked/index";');
+    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+  });
 
   it('attributes declarations and undeclared imports to their own workspace', () => {
     write('src/index.ts', "import 'shared';");
