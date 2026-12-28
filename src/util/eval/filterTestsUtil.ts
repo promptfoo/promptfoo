@@ -10,9 +10,9 @@ import {
   extractRuntimeVars,
   filterRuntimeVars,
   matchesProviderAndScenario,
-} from '../../util/comparison';
-import { pathExists } from '../../util/file';
-import { readOutput, resultIsForTestCase } from '../../util/index';
+  resultIsForTestCase,
+} from '../comparison';
+import { pathExists, readOutput } from '../file';
 import { providerToIdentifier } from '../provider';
 
 import type { EvaluateResult, TestCase, TestSuite, UnifiedConfig } from '../../types/index';
@@ -178,6 +178,22 @@ async function matchResults(
       ? []
       : scenario.config.map(({ vars }) => ({ vars, tests: scenario.tests })),
   );
+  // Scenario positions can change between the saved and current configs.
+  // Group explicit conversation IDs, keeping positional IDs out of the key.
+  const generated = /^__scenario_\d+__$/;
+  const groups = new Map<string, Set<number>>();
+  for (const test of tests) {
+    const index = test.metadata?.__promptfoo?.scenarioIndex;
+    if (index === undefined) {
+      continue;
+    }
+    const id = test.metadata?.conversationId;
+    const key = generated.test(id) ? '' : id;
+    if (!groups.has(key)) {
+      groups.set(key, new Set());
+    }
+    groups.get(key)!.add(index);
+  }
   // Older exports may lack the original config. In that case a unique
   // name and transform can still identify the definition without running it.
   function matchSource(saved: EvaluateResult, definitions: Candidate[]) {
@@ -194,7 +210,27 @@ async function matchResults(
     // A provider module may use a different runtime ID. Compare declarations
     // before constructing providers so excluded modules need not be available.
     const id = original && 'provider' in original && providerToIdentifier(original.provider);
-    const result = id ? { ...saved, provider: { id } } : saved;
+    let result = id ? { ...saved, provider: { id } } : saved;
+    let currentIndex = scenario;
+    if (scenario !== undefined) {
+      const conversation = previous.metadata?.conversationId;
+      const synthetic = generated.test(conversation);
+      const indices = groups.get(synthetic ? '' : conversation);
+      if (indices && (!synthetic || savedScenario)) {
+        const compatible = [...indices].filter(
+          (index) => !savedScenario || isDeepStrictEqual(savedScenario.vars, data?.[index]?.vars),
+        );
+        if (compatible.length === 1 && compatible[0] !== scenario) {
+          currentIndex = compatible[0];
+          const metadata = {
+            ...previous.metadata,
+            conversationId: synthetic ? `__scenario_${currentIndex}__` : conversation,
+            __promptfoo: { ...internal, scenarioIndex: currentIndex },
+          };
+          result = { ...result, testCase: { ...previous, metadata } };
+        }
+      }
+    }
     let matches: typeof candidates = [];
     if (previous && (transform || hasHooks)) {
       const sourceVars =
@@ -210,7 +246,7 @@ async function matchResults(
       );
       if (
         original &&
-        (!matches.length || !isDeepStrictEqual(savedScenario?.vars, data?.[scenario]?.vars))
+        (!matches.length || !isDeepStrictEqual(savedScenario?.vars, data?.[currentIndex]?.vars))
       ) {
         // Never replace a removed transformed row with another rendered input.
         return undefined;
@@ -358,38 +394,20 @@ export async function filterTestsByResults(
     filteredResults,
     config,
   );
-  const extractedTests: TestCase[] = [];
-
-  // Extract tests from unmatched results
-  for (const result of unmatched) {
-    // Skip if no testCase data available
-    if (!result.testCase) {
-      logger.debug('[filterTestsByResults] Skipping result without testCase data for extraction');
-      continue;
-    }
-
-    // An unmatched configured scenario row is not a runtime-generated test.
+  // Unmatched scenario rows belong to the old config. Only recover generated
+  // tests, omitting provider credentials and runtime variables.
+  const extractedTests = unmatched.flatMap(({ testCase }) => {
     if (
-      result.testCase.metadata?.__promptfoo?.scenarioIndex !== undefined ||
-      /^__scenario_\d+__$/.test(result.testCase.metadata?.conversationId)
+      !testCase ||
+      testCase.metadata?.__promptfoo?.scenarioIndex !== undefined ||
+      /^__scenario_\d+__$/.test(testCase.metadata?.conversationId) ||
+      (extractedTestFilter && !extractedTestFilter(testCase))
     ) {
-      continue;
+      return [];
     }
-    if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
-      continue;
-    }
-
-    // Extract test case, filtering runtime vars and omitting provider (security)
-    const extractedTest: TestCase = {
-      description: result.testCase.description,
-      vars: filterRuntimeVars(result.testCase.vars) || {},
-      assert: result.testCase.assert,
-      metadata: result.testCase.metadata,
-      options: result.testCase.options,
-      // Intentionally omit: provider (security - may contain stale credentials)
-    };
-    extractedTests.push(extractedTest);
-  }
+    const { description, assert, metadata, options, vars } = testCase;
+    return [{ description, assert, metadata, options, vars: filterRuntimeVars(vars) ?? {} }];
+  });
 
   if (extractedTests.length > 0) {
     logger.info(

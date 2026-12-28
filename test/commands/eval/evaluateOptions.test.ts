@@ -1164,11 +1164,37 @@ it.each([
   [{ filterFirstN: 1 }, 'Alice'],
 ] as const)('restores the selected input on a replacement retry (%j)', async (flags, expected) => {
   vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
-  const prior = await run({ tests }, { ...flags, write: true, cache: false });
+  const original = tests.map(({ vars }) => ({ vars: { ...vars, locale: 'en' } }));
+  const prior = await run({ tests: original }, { ...flags, write: true, cache: false });
   const config = file(
     'retry.yaml',
-    JSON.stringify({ ...base, tests: [tests[2], tests[0], tests[1]] }),
+    JSON.stringify({
+      ...base,
+      tests: [tests[2], tests[0], tests[1]].map(({ vars }) => ({
+        vars: { locale: 'en', ...vars },
+      })),
+    }),
   );
   await retryCommand(prior.id, { config });
   expect(await outputs(prior)).toEqual(['Hello ' + expected]);
 });
+
+it.each([undefined, 'team'])(
+  'retains a moved failing scenario (conversation=%s)',
+  async (conversationId) => {
+    const scenario = {
+      config: [{ vars: { name: 'Ada' }, metadata: { conversationId } }],
+      tests: [
+        {
+          options: { transformVars: '({name: vars.name.toUpperCase()})' },
+          assert: [{ type: 'equals', value: 'wrong' }],
+        },
+      ],
+    };
+    const prior = await run({ scenarios: [scenario] }, { write: true });
+    scenario.config.unshift({ vars: { name: 'Bob' }, metadata: { conversationId } });
+    expect(
+      await outputs(await run({ scenarios: [scenario] }, { filterFailing: prior.id })),
+    ).toEqual(['Hello ADA']);
+  },
+);

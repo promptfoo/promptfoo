@@ -75,12 +75,18 @@ export function getTestCaseDeduplicationKey(test: TestCase): string {
       scenarioRows: undefined,
     },
   };
-  return JSON.stringify([
-    providerToIdentifier(test.provider),
-    test.description,
-    filterRuntimeVars(test.vars),
-    metadata,
-  ]);
+  // YAML mappings have no order. Arrays still define the order of expansions.
+  return JSON.stringify(
+    [providerToIdentifier(test.provider), test.description, filterRuntimeVars(test.vars), metadata],
+    (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+  );
 }
 
 export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
@@ -116,14 +122,10 @@ export function matchesProviderAndScenario(result: EvaluateResult, testCase: Tes
     return false;
   }
 
-  const testProviderId = testCase.provider ? providerToIdentifier(testCase.provider) : undefined;
+  const testProviderId = providerToIdentifier(testCase.provider);
   const resultProviderId = providerToIdentifier(result.provider);
 
-  // Provider matching rules:
-  // 1. If test doesn't specify a provider, any result matches
-  // 2. If test has provider but result doesn't, still match (result provider info may be missing,
-  //    e.g., agentic providers store target provider, or cloud results may not include provider)
-  // 3. If both have providers, they must match
+  // Older exports and agentic providers can omit the provider ID.
   return !testProviderId || !resultProviderId || testProviderId === resultProviderId;
 }
 
