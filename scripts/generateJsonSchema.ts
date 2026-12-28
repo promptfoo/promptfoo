@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { UnifiedConfigSchema } from '../src/types';
 import { CONFIG_PROVIDER_INPUT_KEYS } from '../src/types/configAliases';
 import { TRANSFORM_KEYS } from '../src/util/transform';
+import { ApiProviderSchema } from '../src/validators/providers';
 import { StringOrFunctionSchema } from '../src/validators/shared';
 
 const transformSchemaKeys: Set<string> = new Set(TRANSFORM_KEYS);
@@ -39,6 +40,10 @@ const schemaContent = z.toJSONSchema(UnifiedConfigSchema, {
   unrepresentable: 'any',
   reused: 'ref',
   override: ({ zodSchema, jsonSchema }) => {
+    // Live providers require callable methods and cannot be represented in JSON.
+    if (zodSchema === ApiProviderSchema) {
+      jsonSchema.not = {};
+    }
     // Config files can only represent string transforms. Preserve runtime support for function
     // transforms in the Zod schema, but keep generated JSON Schema string-only for editor/Ajv use.
     if (zodSchema === StringOrFunctionSchema) {

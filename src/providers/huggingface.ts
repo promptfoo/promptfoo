@@ -3,7 +3,11 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
+import {
+  getRequestTimeoutMs,
+  inheritProviderCapabilities,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -307,6 +311,10 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 }
 
 export class HuggingfaceTextClassificationProvider implements ApiProvider {
+  static readonly declaredProviderCapabilities = ['callClassificationApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(
+    HuggingfaceTextClassificationProvider,
+  );
   modelName: string;
   config: HuggingfaceProviderOptions;
   env?: EnvOverrides;
@@ -414,6 +422,10 @@ type HuggingfaceInferenceOptions = HuggingfaceProviderOptions & {
 };
 
 export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(
+    HuggingfaceFeatureExtractionProvider,
+  );
   readonly supportsEmbeddingCancellation = true;
 
   modelName: string;
@@ -511,6 +523,10 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
 }
 
 export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvider {
+  static readonly declaredProviderCapabilities = ['callSimilarityApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(
+    HuggingfaceSentenceSimilarityProvider,
+  );
   modelName: string;
   config: HuggingfaceInferenceOptions;
   env?: EnvOverrides;
@@ -617,6 +633,8 @@ type HuggingfaceTokenClassificationOptions = HuggingfaceProviderOptions & {
 };
 
 export class HuggingfaceTokenExtractionProvider implements ApiProvider {
+  static readonly declaredProviderCapabilities = ['callClassificationApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(HuggingfaceTokenExtractionProvider);
   modelName: string;
   config: HuggingfaceTokenClassificationOptions;
   env?: EnvOverrides;

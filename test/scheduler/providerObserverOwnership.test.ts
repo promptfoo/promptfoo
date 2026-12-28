@@ -138,11 +138,7 @@ it.each(['stopped', new DOMException('request timeout', 'AbortError')])(
       child.callApi('x', undefined, { abortSignal: AbortSignal.abort(reason) }),
     ).rejects.toBe(reason);
     expect(callApi).not.toHaveBeenCalled();
-    expect(registry.getMetrics().child).toMatchObject({
-      failedRequests: 0,
-      activeRequests: 0,
-      queueDepth: 0,
-    });
+    expect(registry.getMetrics()).not.toHaveProperty('child');
   },
 );
 

@@ -1,7 +1,7 @@
 import { fetchWithCache } from '../cache';
 import { getEnvFloat, parseEnvFloat } from '../envars';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import { getRequestTimeoutMs, inheritProviderCapabilities, parseChatPrompt } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -107,6 +107,8 @@ export class LocalAiChatProvider extends LocalAiGenericProvider {
 }
 
 export class LocalAiEmbeddingProvider extends LocalAiGenericProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(LocalAiEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   async callEmbeddingApi(

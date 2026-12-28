@@ -16,7 +16,7 @@ import { ellipsize } from '../util/text';
 import { sleep, sleepWithAbort } from '../util/time';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { resolveProviderApiKey } from './credentials';
-import { parseChatPrompt } from './shared';
+import { inheritProviderCapabilities, parseChatPrompt } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -532,6 +532,8 @@ export class ReplicateModerationProvider
   extends ReplicateProvider
   implements ApiModerationProvider
 {
+  static readonly declaredProviderCapabilities = ['callModerationApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(ReplicateModerationProvider);
   async callModerationApi(
     prompt: string,
     assistant: string,

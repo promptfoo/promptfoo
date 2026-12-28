@@ -7,6 +7,7 @@ import { usesGenerateContentApi } from '../constants';
 import { resolveProviderEnv } from '../env';
 import {
   getRequestTimeoutMs,
+  inheritProviderCapabilities,
   parseChatPrompt,
   shouldBustProviderCache,
   withResponseCacheMetadata,
@@ -598,6 +599,8 @@ export class AIStudioEmbeddingProvider
   extends AIStudioChatProvider
   implements ApiEmbeddingProvider
 {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(AIStudioEmbeddingProvider);
   hasWebSearchCapability(): boolean {
     return false;
   }

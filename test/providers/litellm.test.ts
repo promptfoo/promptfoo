@@ -2,7 +2,7 @@ import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { LiteLLMProviderOptionsInputSchema } from '../../src/contracts/providerConfig/litellm';
 import { getAndCheckProvider } from '../../src/matchers/providers';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
-import { createLiteLLMProvider } from '../../src/providers/litellm';
+import { createLiteLLMProvider, LiteLLMProvider } from '../../src/providers/litellm';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withoutCache } from './openai/shared';
@@ -263,4 +263,44 @@ describe('GPT-6 chat tool routing', () => {
     );
     expect(http).not.toHaveBeenCalled();
   });
+});
+
+it('keeps reserved config keys as own properties without changing prototypes', () => {
+  const config = JSON.parse('{"__proto__":{"polluted":true},"temperature":0.4}');
+  const provider = createLiteLLMProvider('litellm:chat:gpt-4', { config: { config } });
+
+  expect(Object.getPrototypeOf(provider.config)).toBe(Object.prototype);
+  expect(Object.hasOwn(provider.config, '__proto__')).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(provider.config, '__proto__')?.value).toEqual({
+    polluted: true,
+  });
+  expect(provider.config.temperature).toBe(0.4);
+  expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+});
+
+it('preserves an explicitly empty custom id', () => {
+  expect(createLiteLLMProvider('litellm:gpt-4', { id: '' }).id()).toBe('');
+});
+
+it.each([null, undefined, ''])('keeps the LiteLLM proxy for base URL %s', (apiBaseUrl) => {
+  const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
+    config: { config: { apiBaseUrl } },
+  });
+  expect(provider.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
+});
+
+it('uses gateway defaults for direct construction and the factory', () => {
+  const restore = mockProcessEnv({
+    LITELLM_API_BASE: 'http://127.0.0.1:4000',
+    LITELLM_API_KEY: 'fixture',
+    OPENAI_API_KEY: 'other',
+  });
+  try {
+    for (const provider of [new LiteLLMProvider('gpt-4'), createLiteLLMProvider('litellm:gpt-4')]) {
+      expect(provider.config.apiBaseUrl).toBe('http://127.0.0.1:4000');
+      expect((provider as LiteLLMProvider).getApiKey()).toBe('fixture');
+    }
+  } finally {
+    restore();
+  }
 });

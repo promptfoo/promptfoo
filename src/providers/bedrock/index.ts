@@ -20,7 +20,7 @@ import {
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
 import { getChatFinishFields } from '../finishReason';
-import { parseChatPrompt, shouldBustProviderCache } from '../shared';
+import { inheritProviderCapabilities, parseChatPrompt, shouldBustProviderCache } from '../shared';
 import {
   AwsBedrockGenericProvider,
   type BedrockOptions,
@@ -2905,6 +2905,8 @@ export class AwsBedrockEmbeddingProvider
   extends AwsBedrockGenericProvider
   implements ApiEmbeddingProvider
 {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(AwsBedrockEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   declare config: BedrockEmbeddingOptions;

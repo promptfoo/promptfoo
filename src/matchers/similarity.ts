@@ -6,7 +6,9 @@ import {
   callEmbeddingProvider,
   callGradingProvider,
   getAndCheckProvider,
+  getGradingProviderCallOptions,
   getRemoteGradingContext,
+  hasProviderCapability,
   shouldUseRemoteGrading,
 } from './providers';
 import {
@@ -89,11 +91,12 @@ async function calculateProviderSimilarity(
   tokensUsed: TokenUsage,
   callContext?: CallApiContextParams,
 ): Promise<number | Omit<GradingResult, 'assertion'>> {
-  if (metric === 'cosine' && 'callSimilarityApi' in finalProvider) {
+  if (metric === 'cosine' && hasProviderCapability(finalProvider, 'callSimilarityApi')) {
     const similarityResp = await callGradingProvider(
       finalProvider,
       'similarity',
-      () => finalProvider.callSimilarityApi(expected, output),
+      (context) =>
+        finalProvider.callSimilarityApi(expected, output, context, getGradingProviderCallOptions()),
       { callContext },
     );
     accumulateTokenUsage(tokensUsed, similarityResp.tokenUsage);
@@ -109,10 +112,8 @@ async function calculateProviderSimilarity(
     return similarityResp.similarity;
   }
 
-  const callEmbeddingApi =
-    'callEmbeddingApi' in finalProvider ? finalProvider.callEmbeddingApi : undefined;
-  if (typeof callEmbeddingApi !== 'function') {
-    if ('callSimilarityApi' in finalProvider) {
+  if (!hasProviderCapability(finalProvider, 'callEmbeddingApi')) {
+    if (hasProviderCapability(finalProvider, 'callSimilarityApi')) {
       return fail(
         `Provider ${finalProvider.id()} only supports cosine similarity via callSimilarityApi`,
         tokensUsed,
@@ -121,20 +122,14 @@ async function calculateProviderSimilarity(
     throw new Error('Provider must implement callSimilarityApi or callEmbeddingApi');
   }
 
-  const [expectedEmbedding, outputEmbedding] = await Promise.all([
+  const embed = (input: string) =>
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      (context) => callEmbeddingProvider(finalProvider, expected, context),
+      (context) => callEmbeddingProvider(finalProvider, input, context),
       { operationName: 'embeddings', callContext },
-    ),
-    callGradingProvider(
-      finalProvider,
-      'similarity.embedding',
-      (context) => callEmbeddingProvider(finalProvider, output, context),
-      { operationName: 'embeddings', callContext },
-    ),
-  ]);
+    );
+  const [expectedEmbedding, outputEmbedding] = await Promise.all([embed(expected), embed(output)]);
 
   accumulateTokenUsage(tokensUsed, expectedEmbedding.tokenUsage);
   accumulateTokenUsage(tokensUsed, outputEmbedding.tokenUsage);

@@ -172,7 +172,12 @@ it('selects native cosine and embedding dot products on a hybrid grader', async 
   const hybrid = { ...provider(), callSimilarityApi };
   const check = (metric: 'cosine' | 'dot_product') =>
     matchesSimilarity('small', 'large', 0.4, false, { provider: hybrid }, metric);
-  expect(await check('cosine')).toMatchObject({
+  const abortSignal = new AbortController().signal;
+  const context = { prompt: { raw: 'test', label: 'test' }, vars: {} };
+  const cosine = await withProviderCallExecutionContext({ abortSignal }, () =>
+    matchesSimilarity('small', 'large', 0.4, false, { provider: hybrid }, 'cosine', context),
+  );
+  expect(cosine).toMatchObject({
     pass: false,
     score: 0.1,
     tokensUsed: {
@@ -181,7 +186,7 @@ it('selects native cosine and embedding dot products on a hybrid grader', async 
     },
   });
   expect(await check('dot_product')).toMatchObject({ pass: true, score: 50 });
-  expect(callSimilarityApi).toHaveBeenCalledWith('small', 'large');
+  expect(callSimilarityApi).toHaveBeenCalledWith('small', 'large', context, { abortSignal });
   const native = { ...createMockProvider(), callSimilarityApi };
   expect(
     await matchesSimilarity('small', 'large', 0.1, false, { provider: native }, 'dot_product'),
@@ -353,3 +358,21 @@ it.each([
     }
   }
 });
+
+it.each(['dot_product', 'euclidean'] as const)(
+  'does not call a declared unsupported embedding stub for %s',
+  async (metric) => {
+    const callEmbeddingApi = vi.fn().mockRejectedValue(new Error('unsupported embedding stub'));
+    const provider = Object.assign(createMockProvider({ id: 'similarity-only' }), {
+      promptfooCapabilities: ['callSimilarityApi'] as const,
+      callSimilarityApi: vi.fn().mockResolvedValue({ similarity: 0.9 }),
+      callEmbeddingApi,
+    });
+    const result = await matchesSimilarity('expected', 'output', 0.5, false, { provider }, metric);
+    expect(result).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('only supports cosine similarity'),
+    });
+    expect(callEmbeddingApi).not.toHaveBeenCalled();
+  },
+);
