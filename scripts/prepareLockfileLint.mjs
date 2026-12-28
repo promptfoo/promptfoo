@@ -13,6 +13,7 @@ const shimFiles = ['LICENSE', 'README.md', 'index.cjs', 'package.json', 'setup.c
 const workspaceLinks = new Map([
   ['node_modules/app', 'src/app'],
   ['node_modules/promptfoo-docs', 'site'],
+  ['node_modules/@promptfoo-internal/contracts', 'packages/contracts'],
 ]);
 
 function regularFile(filename) {
@@ -43,7 +44,7 @@ assert.deepEqual(shimManifest, {
   files: ['index.cjs', 'setup.cjs', 'LICENSE', 'README.md'],
 });
 const manifest = JSON.parse(regularFile(path.join(root, 'package.json')));
-assert.deepEqual(manifest.workspaces, ['src/app', 'site']);
+assert.deepEqual(manifest.workspaces, [...workspaceLinks.values()]);
 assert.deepEqual(manifest.overrides?.['puppeteer-extra-plugin-user-preferences@2.4.1'], {
   'puppeteer-extra-plugin-user-data-dir': { '.': '2.4.1', rimraf: `file:./${shimPath}` },
 });
@@ -54,7 +55,7 @@ function readLock(filename, isRoot) {
   const lock = JSON.parse(bytes);
   assert(lock.lockfileVersion === 3 && object(lock.packages), 'Expected an npm v3 packages lock');
   assert(object(lock.packages['']) && Object.keys(lock.packages).length > 1, 'Empty packages lock');
-  const metadataKeys = new Set(isRoot ? ['', 'src/app', 'site'] : ['']);
+  const metadataKeys = new Set(isRoot ? ['', ...workspaceLinks.values()] : ['']);
   for (const [location, row] of Object.entries(lock.packages)) {
     assert(object(row), `Invalid package row: ${location}`);
     if (metadataKeys.has(location)) {
