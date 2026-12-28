@@ -280,3 +280,10 @@ it('handles a non-JSON denial without surfacing the response body', async () => 
   await expect(response).rejects.toThrow(/403.*HF_TOKEN/);
   await expect(response).rejects.not.toThrow(/private/);
 });
+
+it('skips null records without replaying their offsets', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ num_rows_total: 2, rows: [{ row: null }] }));
+  fetch.mockResolvedValueOnce(page(2, 1, 1));
+  expect((await run()).map((t) => t.vars?.n)).toEqual([1]);
+  expect(query(fetch.mock.calls[1][0]).offset).toBe(1);
+});

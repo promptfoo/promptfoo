@@ -27,82 +27,25 @@ const MAX_CONCURRENT_REQUESTS = 3;
 /** Frequency of progress logging (every N pages) */
 const PROGRESS_LOG_FREQUENCY_PAGES = 5;
 
-/**
- * Manages progress bar for HuggingFace dataset downloads
- */
-class DatasetProgressBar {
-  private progressBar: cliProgress.SingleBar | undefined;
-  private isWebUI: boolean;
-  private totalRows: number = 0;
-  private fetchedRows: number = 0;
-
-  constructor() {
-    this.isWebUI = Boolean(cliState.webUI);
+function startProgress(total: number) {
+  if (cliState.webUI || isCI() || total <= MAX_PAGE_SIZE) {
+    return;
   }
-
-  /**
-   * Initialize progress bar for dataset fetching
-   */
-  initialize(totalRows: number, userLimit?: number): void {
-    if (this.isWebUI || isCI()) {
-      return;
-    }
-
-    this.totalRows = userLimit || totalRows;
-    this.fetchedRows = 0;
-
-    // Only show progress bar for datasets with multiple pages (>100 rows)
-    if (this.totalRows <= 100) {
-      return;
-    }
-
-    this.progressBar = new cliProgress.SingleBar(
-      {
-        format: 'Downloading dataset [{bar}] {percentage}% | {value}/{total} rows | ETA: {eta}s',
-        hideCursor: true,
-        stopOnComplete: true,
-      },
-      cliProgress.Presets.shades_classic,
-    );
-
-    this.progressBar.start(this.totalRows, 0);
-  }
-
-  /**
-   * Update progress with newly fetched rows
-   */
-  update(newRows: number): void {
-    if (this.isWebUI || isCI() || !this.progressBar) {
-      return;
-    }
-
-    this.fetchedRows += newRows;
-    this.progressBar.update(Math.min(this.fetchedRows, this.totalRows));
-  }
-
-  /**
-   * Complete and stop the progress bar
-   */
-  stop(): void {
-    if (this.progressBar) {
-      this.progressBar.stop();
-    }
-  }
+  const bar = new cliProgress.SingleBar(
+    {
+      format: 'Downloading dataset [{bar}] {percentage}% | {value}/{total} rows | ETA: {eta}s',
+      hideCursor: true,
+      stopOnComplete: true,
+    },
+    cliProgress.Presets.shades_classic,
+  );
+  bar.start(total, 0);
+  return bar;
 }
 
 interface HuggingFaceResponse {
   num_rows_total: number;
-  num_rows_per_page: number;
-  features: Array<{
-    name: string;
-    type: {
-      dtype: string;
-      _type: string;
-    };
-  }>;
-  rows: Array<{
-    row: Record<string, unknown> | null;
-  }>;
+  rows: Array<{ row: Vars | null }>;
 }
 
 export function parseDatasetPath(path: string): {
@@ -263,7 +206,7 @@ export async function fetchHuggingFaceDataset(
     return response;
   }
 
-  const progressBar = new DatasetProgressBar();
+  let progressBar: cliProgress.SingleBar | undefined;
   const prefetched = new Map<number, Awaited<ReturnType<typeof fetchPage>>>();
 
   async function prefetch() {
@@ -311,7 +254,7 @@ export async function fetchHuggingFaceDataset(
         logger.info(
           `[HF Dataset] ${dataset} [${queryParams.get('split')}/${queryParams.get('config')}]: ${totalNeeded} of ${data.num_rows_total} rows${response.cached ? ' [cached]' : ''}`,
         );
-        progressBar.initialize(data.num_rows_total, userLimit);
+        progressBar = startProgress(totalNeeded);
         pageSize = adjustPageSize(data, pageSize);
       }
 
@@ -321,10 +264,10 @@ export async function fetchHuggingFaceDataset(
         if (row === null) {
           continue;
         }
-        tests.push({ vars: row as Vars, options: { disableVarExpansion: true } });
+        tests.push({ vars: row, options: { disableVarExpansion: true } });
       }
-      progressBar.update(data.rows.length);
       offset += data.rows.length;
+      progressBar?.update(Math.min(offset, totalNeeded));
       if (offset < totalNeeded && offset % (pageSize * PROGRESS_LOG_FREQUENCY_PAGES) === 0) {
         const progress = Math.round((offset / totalNeeded) * 100);
         logger.info(`[HF Dataset] ${dataset}: ${progress}% (${offset}/${totalNeeded} rows)`);
@@ -334,6 +277,6 @@ export async function fetchHuggingFaceDataset(
 
     return tests.length > totalNeeded ? tests.slice(0, totalNeeded) : tests;
   } finally {
-    progressBar.stop();
+    progressBar?.stop();
   }
 }
