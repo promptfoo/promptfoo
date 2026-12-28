@@ -1,6 +1,7 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
+import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +13,12 @@ import { useResultsViewSettingsStore, useTableStore } from './store';
 
 // The grid manages its own pagination requests and detail hashes.
 vi.mock('./ResultsTable', () => ({ default: () => null }));
+vi.mock('@app/constants', async (original) => ({
+  ...(await original<typeof import('@app/constants')>()),
+  get IS_RUNNING_LOCALLY() {
+    return !import.meta.env.VITE_IS_HOSTED;
+  },
+}));
 
 type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
 const socket = {
@@ -82,6 +89,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   router.dispose();
+  vi.unstubAllEnvs();
+  restoreTestTimers();
   useTableStore.setState(useTableStore.getInitialState(), true);
   useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
   useApiConfig.setState(useApiConfig.getInitialState(), true);
@@ -297,6 +306,15 @@ it.each([
   },
 );
 
+it('clears a deleted evaluation on the root even if discovery fails', async () => {
+  await visit('/eval');
+  await init();
+  expectResults('first');
+  recents = null;
+  await send({ deletedEvalIds: ['first'] });
+  expectEmpty();
+});
+
 it('loads the survivor when a bulk delete on the root reports no IDs', async () => {
   await visit('/eval');
   await init();
@@ -343,12 +361,40 @@ it('uses the new filter mode on the same socket and reconnects and refetches aft
   expect(io).toHaveBeenLastCalledWith('', { path: '/proxy/socket.io' });
 });
 
-it('uses the linked search on the first page and restores it when navigating', async () => {
+it('restores the search for each evaluation on navigation and Back', async () => {
   await visit('/eval/first?search=weather');
-  expect(table.mock.calls[0][1].searchParams.get('search')).toBe('weather');
-  await go('/eval/next?search=sunny');
-  expect(screen.getByDisplayValue('sunny')).toBeVisible();
-  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('sunny');
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  await userEvent.type(screen.getByDisplayValue('weather'), 's');
+  await go('/eval/next?search=rain');
+  expect(screen.getByDisplayValue('rain')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
+  await act(() => router.navigate(-1));
+  await act(() => timers.advanceByAsync(350));
+  expect(new URLSearchParams(location.search).get('search')).toBe('weather');
+  expect(screen.getByDisplayValue('weather')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
+});
+
+it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  if (fails) {
+    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  }
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  if (fails) {
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  } else {
+    expectResults('first');
+  }
 });
 
 it('opens another eval without its predecessor’s row hints and preserves the source URL on Back', async () => {
@@ -473,4 +519,71 @@ it('preserves the comparison and unfinished filters when changing the result mod
   await go('/eval/first?mode=failures');
   expect(useResultsViewSettingsStore.getState().comparisonEvalIds).toEqual(['second']);
   expect(state().filters.values).toEqual([draft]);
+});
+
+it('does not restore a deleted table when the initial request completes', async () => {
+  const finish = deferTable();
+  await visit();
+  await send(null);
+  await act(async () => finish('Deleted'));
+  expectEmpty();
+});
+
+it('does not retain previous server results when a newer table request fails', async () => {
+  await visit();
+  const pending = deferred<Response>();
+  table.mockReturnValueOnce(pending.promise);
+  await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+  expect(state().table).toBeNull();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(async () => {
+    await state().fetchEvalData('first');
+    pending.resolve(result('Stale'));
+  });
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+  expect(state().table).toBeNull();
+});
+
+it('recovers from a failed socket discovery on the next update', async () => {
+  await visit('/eval');
+  recents = [''];
+  await init();
+  expect(screen.getByText('Unable to load evaluations')).toBeVisible();
+  recents = ['first'];
+  await send({ evalId: 'first' });
+  expectResults('first');
+});
+
+it.each(['hosted', 'local'])('retries %s discovery after clearing failed state', async (mode) => {
+  if (mode === 'hosted') {
+    vi.stubEnv('VITE_IS_HOSTED', 'true');
+  } else {
+    await visit();
+  }
+  recents = null;
+  await (mode === 'hosted' ? visit('/eval') : go('/eval'));
+  expect(screen.getByText('Unable to load evaluations')).toBeVisible();
+  recents = ['first'];
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expectResults('first');
+});
+
+it.each([0, 7])('preserves numeric metadata equality for %s', async (value) => {
+  const numeric = { ...filter, field: 'rank', value };
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([numeric])));
+  expect(JSON.parse(table.mock.calls[0][1].searchParams.get('filter')!)).toMatchObject(numeric);
+  act(() => state().addFilter(filter));
+  expect(JSON.parse(new URLSearchParams(location.search).get('filter')!)[0]).toMatchObject(numeric);
+});
+
+it('keeps the picker and retries the requested page after a failed update', async () => {
+  await visit();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(() => state().fetchEvalData('first', { pageIndex: 1, searchText: 'rain' }));
+  expectResults('first');
+  expect(screen.getByText(/Showing the last successful table/)).toBeVisible();
+  const failedUrl = table.mock.lastCall![1].href;
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(table.mock.lastCall![1].href).toBe(failedUrl);
+  expect(screen.queryByText(/Showing the last successful table/)).toBeNull();
 });

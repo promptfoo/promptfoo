@@ -35,6 +35,7 @@ export type ActiveView = 'results' | 'report';
 
 interface EvalHeaderProps {
   recentEvals: ResultLightweightWithLabel[];
+  pickerRef?: React.Ref<HTMLButtonElement>;
   onRecentEvalSelected: (evalId: string) => void;
   defaultEvalId?: string;
   activeView: ActiveView;
@@ -47,6 +48,7 @@ interface EvalHeaderProps {
 
 export default function EvalHeader({
   recentEvals,
+  pickerRef,
   onRecentEvalSelected,
   defaultEvalId,
   activeView,
@@ -142,6 +144,7 @@ export default function EvalHeader({
                 <BreadcrumbItem className="min-w-0">
                   <button
                     type="button"
+                    ref={pickerRef}
                     aria-current="page"
                     aria-haspopup="dialog"
                     aria-expanded={evalSelectorDialogOpen}

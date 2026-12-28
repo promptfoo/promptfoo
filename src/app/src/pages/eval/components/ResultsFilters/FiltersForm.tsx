@@ -290,7 +290,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
       {/* Value input */}
       {showValueInput &&
         (selectValue ? (
-          <Select value={filter.value} onValueChange={handleValueChange}>
+          <Select value={String(filter.value)} onValueChange={handleValueChange}>
             <SelectTrigger className="h-8 flex-1 min-w-[150px]">
               <SelectValue placeholder={valuePlaceholder}>{currentValueLabel}</SelectValue>
             </SelectTrigger>
@@ -341,7 +341,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
         ) : (
           <DebouncedInput
             key={filter.type}
-            value={filter.value}
+            value={String(filter.value)}
             onChange={handleValueChange}
             placeholder={valuePlaceholder}
             className="h-8 flex-1 min-w-[150px]"

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
+import { Alert } from '@app/components/ui/alert';
+import { Button } from '@app/components/ui/button';
 import { Spinner } from '@app/components/ui/spinner';
 import { IS_RUNNING_LOCALLY } from '@app/constants';
 import { EVAL_ROUTES } from '@app/constants/routes';
@@ -54,12 +56,11 @@ export default function Eval({ fetchId }: EvalOptions) {
 
   const {
     table,
-    setTable,
+    tableError,
+    activeEvalQuery,
     config,
-    setConfig,
     evalId,
     setEvalId,
-    setAuthor,
     fetchEvalData,
     setIsStreaming,
   } = useTableStore();
@@ -72,40 +73,60 @@ export default function Eval({ fetchId }: EvalOptions) {
   // State
   // ================================
 
-  const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const filterParam = new URLSearchParams(search).get('filter');
-  const routeId = useRef(fetchId);
-  routeId.current = fetchId;
+  const discovery = useRef<AbortController | null>(null);
+
+  // Loading another table unmounts the picker. Preserve keyboard focus across Back.
+  const restoreFocus = useRef(false);
+  const pickerRef = useCallback((picker: HTMLButtonElement | null) => {
+    if (!picker) {
+      return;
+    }
+    if (restoreFocus.current && document.activeElement === document.body) {
+      picker.focus();
+    }
+    return () => {
+      restoreFocus.current = document.activeElement === picker;
+    };
+  }, []);
+
+  // Evaluation IDs are scoped to the server.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: invalidate on a server switch
+  useLayoutEffect(() => {
+    setEvalId(null);
+    setRecentEvals([]);
+  }, [apiBaseUrl, setEvalId]);
 
   // ================================
   // Handlers
   // ================================
 
   const fetchRecentFileEvals = async () => {
+    const signal = discovery.current?.signal;
     try {
-      const resp = await callApi('/results', { cache: 'no-store' });
+      const resp = await callApi('/results', { cache: 'no-store', signal });
       if (!resp.ok) {
         return;
       }
       const { data } = (await resp.json()) as { data: ResultLightweightWithLabel[] };
-      if (routeId.current === fetchId) {
+      if (
+        !signal?.aborted &&
+        Array.isArray(data) &&
+        data.every((row) => typeof row?.evalId === 'string' && row.evalId.trim())
+      ) {
         setRecentEvals(data);
+        return data;
       }
-      return data;
     } catch (error) {
-      logger.warn('Error loading recent evaluations', { error });
+      if (!signal?.aborted) {
+        logger.warn('Error loading recent evaluations', { error });
+      }
     }
   };
 
-  /**
-   * Triggers the fetching of a specific eval by id. Eval data is populated in the table store.
-   *
-   * @param {string} id - The eval ID to load
-   * @param {boolean} isBackgroundUpdate - Whether this is a background update (e.g., from socket) that shouldn't show loading state
-   * @returns {Boolean} Whether the eval was loaded successfully.
-   */
   const loadEvalById = useEffectEvent(async (id: string, isBackgroundUpdate = false) => {
     const { evalId: currentId, filters, activeEvalQuery } = useTableStore.getState();
     if (currentId !== id) {
@@ -126,19 +147,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     return Boolean(data);
   });
 
-  const clearEvalState = useCallback(() => {
-    setTable(null);
-    setConfig(null);
-    setEvalId('');
-    setAuthor(null);
-    setLoaded(true);
-  }, [setAuthor, setConfig, setEvalId, setTable]);
-
   // Explicit routes stay pinned. Only the root route follows the latest eval.
   const handleResultsFile = useEffectEvent(async (data: EvalRefreshSignal) => {
     if (!data) {
-      logger.debug('[Eval] No eval data available', {});
-      clearEvalState();
+      setFailed(false);
+      setEvalId('');
       return;
     }
 
@@ -166,18 +179,20 @@ export default function Eval({ fetchId }: EvalOptions) {
       return;
     }
 
+    const signal = discovery.current?.signal;
     const newRecentEvals = await fetchRecentFileEvals();
-    if (routeId.current !== fetchId) {
+    if (signal?.aborted) {
       return;
     }
-    // A temporary recents failure only invalidates a pin we know was deleted.
+    // A temporary recents failure only invalidates an eval we know was deleted.
     const displayedEvalId = fetchId ?? useTableStore.getState().evalId;
     const deleted = displayedEvalWasDeleted(displayedEvalId, deletedEvalIds);
-    if (!newRecentEvals && !(fetchId && deleted)) {
+    setFailed(!newRecentEvals && !deleted && !displayedEvalId);
+    if (!newRecentEvals && !deleted) {
       return;
     }
     if (!newRecentEvals?.length) {
-      clearEvalState();
+      setEvalId('');
       if (fetchId) {
         navigate(EVAL_ROUTES.ROOT, { replace: true });
       }
@@ -254,48 +269,43 @@ export default function Eval({ fetchId }: EvalOptions) {
   }, [fetchId, filterParam, showToast]);
 
   // The table owns subsequent page and filter requests.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a route or server change starts a new eval.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restart on route or server changes and explicit retries.
   useEffect(() => {
+    const controller = new AbortController();
+    discovery.current = controller;
     setFailed(false);
     setInComparisonMode(false);
     setComparisonEvalIds([]);
-    if (!fetchId && IS_RUNNING_LOCALLY) {
-      return;
+    if (!attempt && !fetchId && IS_RUNNING_LOCALLY && !useTableStore.getState().activeEvalQuery) {
+      return () => controller.abort();
     }
 
-    let cancelled = false;
     const run = async () => {
       let id = fetchId;
       if (!id) {
         const evals = await fetchRecentFileEvals();
-        if (cancelled) {
+        if (controller.signal.aborted) {
           return;
         }
         if (!evals?.length) {
           setFailed(!evals);
-          clearEvalState();
+          setEvalId('');
           return;
         }
         id = evals[0].evalId;
       }
 
       const success = await loadEvalById(id);
-      if (cancelled || useTableStore.getState().evalId !== id) {
+      if (controller.signal.aborted || useTableStore.getState().evalId !== id) {
         return;
       }
-      if (!success) {
-        setFailed(true);
-        return;
-      }
-      if (fetchId) {
+      if (success && fetchId) {
         void fetchRecentFileEvals();
       }
     };
     void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [apiBaseUrl, fetchId]);
+    return () => controller.abort();
+  }, [apiBaseUrl, fetchId, attempt]);
 
   // Changing filters or navigating to a different eval must not reconnect the socket.
   useEffect(() => {
@@ -340,10 +350,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     // would otherwise run their async table reloads concurrently — and whichever DB response
     // landed last, possibly an OLDER eval's, would win the table. Serialize the handler runs so
     // events apply in arrival order. The returned promise lets tests await the queued work.
+    let connected = true;
     let pending: Promise<void> = Promise.resolve();
     const enqueue = (data: EvalRefreshSignal): Promise<void> => {
       pending = pending
-        .then(() => handleResultsFile(data))
+        .then(() => (connected ? handleResultsFile(data) : undefined))
         .catch((error) => {
           logger.error('[Eval] Error handling socket update', { error });
         });
@@ -365,6 +376,7 @@ export default function Eval({ fetchId }: EvalOptions) {
       });
 
     return () => {
+      connected = false;
       socket.disconnect();
       setIsStreaming(false);
     };
@@ -375,28 +387,18 @@ export default function Eval({ fetchId }: EvalOptions) {
     description: 'View evaluation results',
   });
 
-  /**
-   * If and when a table is available, set loaded to true.
-   *
-   * Constructing the table is a time-expensive operation; therefore `setLoaded(true)` is not called
-   * immediately after the table store is populated. Otherwise, `loaded` will be true before
-   * the table is defined resulting in a race condition.
-   */
-  useEffect(() => {
-    if (table && !loaded) {
-      setLoaded(true);
-    }
-  }, [table, loaded]);
-
-  // ================================
-  // Rendering
-  // ================================
-
-  if (failed) {
-    return <div className="notice">404 Eval not found</div>;
+  if (failed || (tableError && (!table || activeEvalQuery?.evalId !== evalId))) {
+    return (
+      <div className="notice" role="alert">
+        <div>{tableError ?? 'Unable to load evaluations'}</div>
+        <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
   }
 
-  if (!loaded) {
+  if (evalId !== '' && (!table || (fetchId && fetchId !== evalId))) {
     return (
       <div className="notice">
         <div>
@@ -416,9 +418,21 @@ export default function Eval({ fetchId }: EvalOptions) {
 
   return (
     <ShiftKeyProvider>
+      {tableError && activeEvalQuery && (
+        <Alert variant="warning">
+          Could not update results. Showing the last successful table.
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => fetchEvalData(activeEvalQuery.evalId, activeEvalQuery.options)}
+          >
+            Retry
+          </Button>
+        </Alert>
+      )}
       {isRedteam && evalId && <EnterpriseBanner evalId={evalId} className="mb-4 mt-4 mx-4" />}
       <ResultsView
-        defaultEvalId={recentEvals[0]?.evalId}
+        pickerRef={pickerRef}
         recentEvals={recentEvals}
         onRecentEvalSelected={handleRecentEvalSelection}
       />
