@@ -1,4 +1,8 @@
-import { traceAttributesError } from '../contracts/validators/traceAssertionConfig';
+import {
+  isTraceRecord,
+  isTraceScalar,
+  traceAttributesError,
+} from '../contracts/validators/traceAssertionConfig';
 
 /**
  * Shared utilities for trace assertions
@@ -9,17 +13,13 @@ export type TraceSpanAttributeFilter = Record<string, string | number | boolean>
 // Script results can contain target data. Substitute named variables once without
 // interpreting that data as template code or mutating the original configuration.
 export function renderTraceFilters<T>(config: T, vars: Record<string, unknown>): T {
-  if (
-    !config ||
-    typeof config !== 'object' ||
-    ![Object.prototype, null].includes(Object.getPrototypeOf(config))
-  ) {
+  if (!isTraceRecord(config)) {
     return config;
   }
   const rendered = { ...config } as Record<string, unknown>;
   const getVariable = (key: string | undefined) => {
     const value = key && Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : undefined;
-    if (typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value)) {
+    if (!isTraceScalar(value)) {
       throw new Error('Trace filters require a named test variable with a scalar value');
     }
     return value;

@@ -287,3 +287,13 @@ it('matches rendered names and typed attributes without evaluating target templa
     (await runAssertion({ ...options, assertion: { type: 'not-trace-span-count', value } })).pass,
   ).toBe(false);
 });
+
+it('keeps the displayed passing error rate below its precise budget', async () => {
+  const spans = createTrace([2, 2, 0].map((statusCode) => ({ name: 'tool', statusCode })));
+  const grade = await runTraceAssertion(
+    { type: 'trace-error-spans', value: { max_percentage: 66.68 } },
+    spans,
+  );
+  expect(grade.pass).toBe(true);
+  expect(grade.reason).toContain('66.66');
+});

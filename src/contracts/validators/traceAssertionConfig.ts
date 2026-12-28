@@ -11,16 +11,21 @@ function finiteNonNegativeIntegerError(value: unknown, label: string): string | 
     : `${label} must be a finite non-negative integer`;
 }
 
+export function isTraceScalar(value: unknown) {
+  return typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+}
+export function isTraceRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    [Object.prototype, null].includes(Object.getPrototypeOf(value))
+  );
+}
+
 export function traceAttributesError(attributes: unknown): string | undefined {
   if (
     attributes !== undefined &&
-    (!attributes ||
-      typeof attributes !== 'object' ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(attributes)) ||
-      Object.values(attributes).some(
-        (value) =>
-          typeof value !== 'string' && typeof value !== 'boolean' && !Number.isFinite(value),
-      ))
+    (!isTraceRecord(attributes) || !Object.values(attributes).every(isTraceScalar))
   ) {
     return 'Trace assertion attributes must be an object with string, boolean, or finite number values';
   }
@@ -86,20 +91,10 @@ export function traceErrorSpansConfigError(value: unknown): string | undefined {
   if (value === undefined) {
     return undefined;
   }
-  if (
-    !value ||
-    typeof value !== 'object' ||
-    ![Object.prototype, null].includes(Object.getPrototypeOf(value))
-  ) {
+  if (!isTraceRecord(value)) {
     return 'trace-error-spans assertion requires a number or a configuration object';
   }
-  const {
-    pattern,
-    requirePresence,
-    max_count = 0,
-    max_percentage = 0,
-    attributes,
-  } = value as Record<string, unknown>;
+  const { pattern, requirePresence, max_count = 0, max_percentage = 0, attributes } = value;
   return (
     filterError('trace-error-spans', pattern, requirePresence) ??
     finiteNonNegativeIntegerError(max_count, 'trace-error-spans assertion max_count') ??

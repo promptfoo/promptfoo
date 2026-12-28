@@ -113,7 +113,12 @@ export const handleTraceErrorSpans = ({
   const countExceeded = maxCount !== undefined && errorCount > maxCount;
   const percentageExceeded = maxPercentage !== undefined && errorPercentage > maxPercentage;
   const basePass = !countExceeded && !percentageExceeded;
-  let reason = '';
+  const rounded = errorPercentage.toFixed(1);
+  const displayPercentage =
+    maxPercentage === undefined || Number(rounded) > maxPercentage === percentageExceeded
+      ? rounded
+      : String(errorPercentage);
+  let reason: string;
 
   if (countExceeded) {
     const errorDetails = errorSpans.slice(0, 3).map((span) => {
@@ -132,14 +137,12 @@ export const handleTraceErrorSpans = ({
       reason += ` and ${errorSpans.length - 3} more`;
     }
   } else if (percentageExceeded) {
-    const rounded = errorPercentage.toFixed(1);
-    const displayPercentage = Number(rounded) > maxPercentage ? rounded : String(errorPercentage);
     reason = `Error rate ${displayPercentage}% exceeds threshold ${maxPercentage}% `;
     reason += `(${errorCount} errors out of ${matchingSpans.length} spans)`;
   } else if (errorCount === 0) {
     reason = `No errors found in ${matchingSpans.length} spans matching pattern "${pattern}"`;
   } else {
-    reason = `Found ${errorCount} error(s) in ${matchingSpans.length} spans (${errorPercentage.toFixed(1)}%)`;
+    reason = `Found ${errorCount} error(s) in ${matchingSpans.length} spans (${displayPercentage}%)`;
     if (maxCount !== undefined) {
       reason += `, within threshold of ${maxCount}`;
     }
