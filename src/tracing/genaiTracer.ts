@@ -222,8 +222,8 @@ export function addActiveSpanRoleAttribute(attributes: Attributes): Attributes {
 }
 
 /** Record local provider attributes before ending the local span. */
-export function endProviderSpan(span: Span, endTime?: number): void {
-  recordProviderChildSpan(span);
+export function endProviderSpan(span: Span, endTime?: number, wrapper = false): void {
+  recordProviderChildSpan(span, wrapper);
   span.end(endTime);
 }
 
@@ -452,7 +452,7 @@ export async function withGenAISpan<T>(
 
       throw error;
     } finally {
-      endProviderSpan(span);
+      endProviderSpan(span, undefined, operationName === 'invoke_agent');
     }
   };
 
@@ -813,7 +813,7 @@ export function openTurnSpan(
         code: SpanStatusCode.ERROR,
         message: 'Turn span not properly closed before next turn started',
       });
-      endProviderSpan(state.activeTurnSpan, opts.eventTime);
+      endProviderSpan(state.activeTurnSpan, opts.eventTime, true);
     } catch {
       // ignore
     }
@@ -872,7 +872,7 @@ export function closeTurnSpan(
         ? { code: SpanStatusCode.ERROR, message: opts.errorMessage }
         : { code: SpanStatusCode.OK },
     );
-    endProviderSpan(span, opts.eventTime);
+    endProviderSpan(span, opts.eventTime, true);
   } catch (err) {
     logger.warn(`[${opts.logLabel ?? 'TurnSpan'}] Failed to end turn span: ${err}`);
   }
@@ -905,7 +905,7 @@ export function emitTurnMarkerSpan(opts: {
         ? { code: SpanStatusCode.ERROR, message: opts.errorMessage }
         : { code: SpanStatusCode.OK },
     );
-    endProviderSpan(span, opts.endTime);
+    endProviderSpan(span, opts.endTime, true);
   } catch (err) {
     logger.warn(`[${opts.logLabel ?? 'TurnSpan'}] Failed to emit turn span: ${err}`);
   }

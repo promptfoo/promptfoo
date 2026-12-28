@@ -603,6 +603,45 @@ it('excludes only the current evaluator-owned target wrapper from private action
   });
 });
 
+it('retains an explicit tool action attached directly to a local target invocation', async () => {
+  const root = getGenAITracer().startSpan('test case');
+  const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };
+  await withTestCaseSpan(root, async () => {
+    await withTracedProviderCall({ provider }, () =>
+      withGenAISpan(
+        { system: 'fixture', operationName: 'invoke_agent', model: 'fixture', providerId: 'echo' },
+        async (span) => {
+          emitTurnMarkerSpan({
+            tracer: getGenAITracer(),
+            index: 1,
+            startTime: 1,
+            endTime: 2,
+            attributes: {},
+          });
+          span.setAttribute('tool.name', 'private-fixture');
+          return { output: 'done' };
+        },
+      ),
+    );
+    const spans = exporter.getFinishedSpans().map((span) => ({
+      spanId: span.spanContext().spanId,
+      name: span.name,
+      startTime: 1,
+      attributes: span.attributes,
+    }));
+    const trace = {
+      traceId: root.spanContext().traceId,
+      evaluationId: 'eval',
+      testCaseId: 'case',
+      spans,
+    };
+    const projected = projectRedteamTrace(trace, false);
+    expect(projected.localTraceActions).toHaveLength(1);
+    expect(projected.traceData.spans[0]?.attributes?.['tool.name']).toBe('private-fixture');
+    expect(projected.traceSummary).not.toContain('private-fixture');
+  });
+});
+
 it('excludes locally recorded grading activity but retains untrusted grader claims', async () => {
   const root = getGenAITracer().startSpan('test case');
   const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };

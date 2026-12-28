@@ -44,15 +44,14 @@ export function recordEvaluatorSpan(
 }
 
 /** Only local grader activity and native target invocation wrappers are bookkeeping. */
-export function recordProviderChildSpan(span: Span): void {
+export function recordProviderChildSpan(span: Span, wrapper: boolean): void {
   const role = getActiveSpanRole();
   const { attributes, name, status } = span as Span & Partial<ReadableSpan>;
   if (
     name &&
     attributes &&
     attributes[SPAN_ROLE_ATTRIBUTE] === role &&
-    (role === 'grader' ||
-      (role === 'target' && attributes['gen_ai.operation.name'] === 'invoke_agent'))
+    (role === 'grader' || (role === 'target' && wrapper))
   ) {
     // Native spans can contain commands. A changed command under the same
     // span ID and attribute names must remain evidence.

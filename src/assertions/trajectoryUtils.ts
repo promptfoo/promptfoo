@@ -563,6 +563,10 @@ export function projectRedteamTrace(trace: TraceData, codingAgent: boolean) {
       if (
         local?.traceId !== trace.traceId ||
         local.name !== span.name ||
+        (local.role === 'target' &&
+          (extractToolName(span) ||
+            getFirstStringAttribute(span.attributes, COMMAND_ATTRIBUTE_KEYS) ||
+            getFirstStringAttribute(span.attributes, SEARCH_ATTRIBUTE_KEYS))) ||
         span.attributes?.[SPAN_ROLE_ATTRIBUTE] !== local.role ||
         Object.keys(span.attributes).some((key) => !local.attributes.includes(key))
       ) {
