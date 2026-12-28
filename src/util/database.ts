@@ -357,9 +357,7 @@ async function loadHistoryPluginRows(db: Awaited<ReturnType<typeof getDb>>, eval
       evalId: evalResultsTable.evalId,
       testIdx: evalResultsTable.testIdx,
       promptIdx: evalResultsTable.promptIdx,
-      pluginId: sql`${evalResultsTable.testCase} -> ${'$.metadata.pluginId'}`.mapWith(
-        (value: string): unknown => JSON.parse(value),
-      ),
+      pluginId: sql`${evalResultsTable.testCase} -> '$.metadata.pluginId'`.mapWith(JSON.parse),
       success: evalResultsTable.success,
     })
     .from(evalResultsTable)
@@ -385,7 +383,10 @@ async function loadHistoryPluginRows(db: Awaited<ReturnType<typeof getDb>>, eval
   return pluginRows;
 }
 
-function expandHistoryEval(result: HistoryEval, pluginRows: HistoryPluginRow[]): StandaloneEval[] {
+function expandHistoryEval(
+  result: HistoryEval,
+  pluginRows?: Map<number, HistoryPluginRow>,
+): StandaloneEval[] {
   const { description, createdAt, evalId, datasetId, isRedteam, legacyResult } = result;
   const prompts = legacyResult ? (legacyResult.table?.head.prompts ?? []) : (result.prompts ?? []);
   const rows: HistoryPluginRow[] = legacyResult
@@ -393,8 +394,9 @@ function expandHistoryEval(result: HistoryEval, pluginRows: HistoryPluginRow[]):
         pluginId: row.test.metadata?.pluginId ? String(row.test.metadata.pluginId) : undefined,
         outputs: row.outputs.map((output) => output?.pass),
       }))
-    : pluginRows;
+    : [...(pluginRows?.values() ?? [])];
   const linkedIds = new Set<string>(JSON.parse(result.linkedPromptIds));
+  const linked = (id?: string) => (id && linkedIds.has(id) ? id : null);
 
   return prompts.map((col, index) => {
     const counts = new Map<string, { pass: number; fail: number }>();
@@ -407,13 +409,11 @@ function expandHistoryEval(result: HistoryEval, pluginRows: HistoryPluginRow[]):
         counts.set(row.pluginId, count);
       }
     }
+    // Older writers hashed even an empty label when an authored ID was present.
     const promptId =
-      [
-        col.id,
-        generateIdFromPrompt(col),
-        // Older writers hashed even an empty label when an authored ID was present.
-        col.id && col.label === '' ? sha256('') : undefined,
-      ].find((id) => id && linkedIds.has(id)) ?? null;
+      linked(col.id) ??
+      linked(generateIdFromPrompt(col)) ??
+      (col.id && col.label === '' ? linked(sha256('')) : null);
 
     return {
       evalId,
@@ -514,9 +514,7 @@ export async function getStandaloneEvals({
       .map((result) => result.evalId);
     const pluginRows = await loadHistoryPluginRows(db, normalizedIds);
     for (const result of batch) {
-      for (const row of expandHistoryEval(result, [
-        ...(pluginRows.get(result.evalId)?.values() ?? []),
-      ])) {
+      for (const row of expandHistoryEval(result, pluginRows.get(result.evalId))) {
         standaloneEvals.push(row);
       }
     }
