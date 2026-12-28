@@ -704,6 +704,21 @@ describe('required tool-set evidence', () => {
     expect((await run(provider, options)).prompt.raw).toBe('Prior: Previous answer');
   });
 
+  it('does not mistake local spans for external evidence in metric-only checks', async () => {
+    vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+    const provider = createMockProvider({ response: { output: 'ok' } });
+    const row = await run(provider, {
+      test: {
+        assert: [
+          equals,
+          { type: 'trajectory:tool-set', value: [], weight: 0, metric: 'empty' },
+          { type: 'not-trajectory:tool-set', value: ['lookup'], weight: 0, metric: 'inverse' },
+        ],
+      },
+    });
+    expect(row).toMatchObject({ success: true, namedScores: { empty: 0, inverse: 0 } });
+  });
+
   it.each(['missing', 'rejected', 'cached'])(
     'fails closed for %s external evidence without changing the target',
     async (mode) => {

@@ -258,7 +258,7 @@ interface RenderedRunEvalPrompt {
 
 interface ProviderCallResult {
   latencyMs: number;
-  missingRequiredTrace: boolean;
+  missingExternalTrace: boolean;
   response: ProviderResponse;
 }
 
@@ -670,10 +670,7 @@ async function callProviderForRunEval({
   return {
     latencyMs,
     response,
-    missingRequiredTrace:
-      externalTraceConfigured &&
-      !externalTraceCollected &&
-      (test.assert?.some(assertionRequiresTrace) ?? false),
+    missingExternalTrace: externalTraceConfigured && !externalTraceCollected,
   };
 }
 
@@ -1144,7 +1141,7 @@ async function gradeRunEvalResponse({
   deferredGradingAbortSignal,
   evalId,
   latencyMs,
-  missingRequiredTrace,
+  missingExternalTrace,
   prompt,
   promptIdx,
   provider,
@@ -1164,7 +1161,7 @@ async function gradeRunEvalResponse({
   deferredGradingAbortSignal?: AbortSignal;
   evalId?: string;
   latencyMs: number;
-  missingRequiredTrace: boolean;
+  missingExternalTrace: boolean;
   prompt: Prompt;
   promptIdx: number;
   provider: ApiProvider;
@@ -1190,7 +1187,7 @@ async function gradeRunEvalResponse({
     vars,
   });
   ret.response = processedResponse;
-  if (missingRequiredTrace) {
+  if (missingExternalTrace && test.assert?.some(assertionRequiresTrace)) {
     // Local spans alone would make missing external evidence look like an empty trace.
     applyGradingError(
       ret,
@@ -1200,7 +1197,7 @@ async function gradeRunEvalResponse({
     );
     return;
   }
-  const traceId = getTraceId(traceContext);
+  const traceId = missingExternalTrace ? undefined : getTraceId(traceContext);
   if (
     traceId &&
     hasTraceAwareAssertions(test.assert) &&
@@ -1595,7 +1592,7 @@ export async function runEvalInternal(
             deferGrading,
             evalId,
             latencyMs,
-            missingRequiredTrace: providerCall.missingRequiredTrace,
+            missingExternalTrace: providerCall.missingExternalTrace,
             prompt,
             promptIdx: promptIndex,
             provider,
