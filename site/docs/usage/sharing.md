@@ -190,7 +190,7 @@ sharing: false
 
 ### Disable via Environment Variable
 
-Set `PROMPTFOO_DISABLE_SHARING=true` in the process environment to block eval and model-audit sharing, including associated media uploads. Eval restrictions also accumulate across suite `env` settings and the environment files selected after CLI and config precedence. Replacing `commandLineOptions.envPath` can skip an earlier file. Use the process setting for an unconditional block. Media remains available locally.
+Set `PROMPTFOO_DISABLE_SHARING=true` in the process environment to block eval and model-audit sharing, including associated media uploads. For evals, an opt-out in any suite `env` or loaded environment file also blocks sharing. `--env-file` skips files from `commandLineOptions.envPath`, and a later config can replace that path. Set the flag in the process environment to enforce it across all invocations. Media remains available locally.
 
 ```sh
 export PROMPTFOO_DISABLE_SHARING=true
