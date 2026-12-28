@@ -927,6 +927,8 @@ function recordedCopyProvenance(
     canonical: GradingResult;
     assertionKey: string;
     legacy: boolean;
+    originParent?: GradingResult;
+    originOriginal?: GradingResult;
   }
   const records: CopyRecord[] = [];
   const needed = new Map<GradingResult, Map<string, number[] | undefined>>();
@@ -952,7 +954,15 @@ function recordedCopyProvenance(
     const legacy = isLegacyCanonical(copy, resolveIdentity, savedCopyOriginals);
     const canonical = canonicalOf(copy);
     const assertionKey = occurrenceAssertionKey(copy, inheritedAssertion);
-    records.push({ copyPath, canonical, assertionKey, legacy });
+    const resolvedCopy = resolveIdentity(copy);
+    records.push({
+      copyPath,
+      canonical,
+      assertionKey,
+      legacy,
+      originParent: flattenedCopyOriginParents.get(resolvedCopy),
+      originOriginal: flattenedCopyOriginals.get(resolvedCopy),
+    });
     if (!legacy) {
       let byAssertion = needed.get(canonical);
       if (!byAssertion) {
@@ -1056,6 +1066,86 @@ function recordedCopyProvenance(
       }
     }
   }
+  // A copy emitted beside a group records the occurrence in
+  // that group, not the first genuine occurrence of a shared
+  // child: two groups reusing one child emit copies originating
+  // at different paths, and sharing the first path makes a
+  // reloaded aggregate retaining only the second group read
+  // its copy as a genuine addition.
+  const originPaths = new Map<CopyRecord, number[]>();
+  {
+    const neededParents = new Map<GradingResult, CopyRecord[]>();
+    for (const record of records) {
+      if (record.legacy || !record.originParent || !record.originOriginal) {
+        continue;
+      }
+      const childIndex = record.originParent.componentResults?.indexOf(record.originOriginal);
+      if (childIndex === undefined || childIndex < 0) {
+        continue;
+      }
+      const parentKey = resolveIdentity(record.originParent);
+      let list = neededParents.get(parentKey);
+      if (!list) {
+        list = [];
+        neededParents.set(parentKey, list);
+      }
+      list.push(record);
+    }
+    if (neededParents.size > 0) {
+      interface ParentFrame {
+        node: GradingResult;
+        index: number;
+        parent: ParentFrame | undefined;
+        exit?: boolean;
+      }
+      const ancestors = new Set<GradingResult>();
+      const stack: ParentFrame[] = [];
+      for (let index = components.length - 1; index >= 0; index--) {
+        stack.push({ node: components[index], index, parent: undefined });
+      }
+      while (stack.length > 0 && neededParents.size > 0) {
+        const frame = stack.pop()!;
+        const { node, exit } = frame;
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        if (exit) {
+          ancestors.delete(node);
+          continue;
+        }
+        if (ancestors.has(node)) {
+          continue;
+        }
+        const waiting = neededParents.get(resolveIdentity(node));
+        if (waiting) {
+          const parentPath: number[] = [];
+          let current: ParentFrame | undefined = frame;
+          while (current) {
+            parentPath.push(current.index);
+            current = current.parent;
+          }
+          parentPath.reverse();
+          for (const record of waiting) {
+            const childIndex = record.originParent!.componentResults!.indexOf(
+              record.originOriginal!,
+            );
+            originPaths.set(record, [...parentPath, childIndex]);
+          }
+          neededParents.delete(resolveIdentity(node));
+          if (neededParents.size === 0) {
+            break;
+          }
+        }
+        ancestors.add(node);
+        stack.push({ ...frame, exit: true });
+        if (Array.isArray(node.componentResults)) {
+          for (let index = node.componentResults.length - 1; index >= 0; index--) {
+            stack.push({ node: node.componentResults[index], index, parent: frame });
+          }
+        }
+      }
+    }
+  }
   const provenance: Array<{ copyPath: number[]; originalPath: number[] | null }> = [];
   for (const record of records) {
     if (record.legacy) {
@@ -1066,7 +1156,8 @@ function recordedCopyProvenance(
       provenance.push({ copyPath: record.copyPath, originalPath: null });
       continue;
     }
-    const originalPath = needed.get(record.canonical)?.get(record.assertionKey);
+    const originalPath =
+      originPaths.get(record) ?? needed.get(record.canonical)?.get(record.assertionKey);
     // A copy whose genuine occurrence is gone gets an explicit
     // null entry, like a legacy copy, so the other copies in the
     // aggregate keep their exact provenance instead of the whole

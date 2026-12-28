@@ -5910,6 +5910,39 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5070988653 persists per origin paths for shared child copies', async () => {
+      // Two groups reuse the same classifier child. Each emitted
+      // copy records the occurrence in its own originating
+      // group, so after a JSON reload retaining only the second
+      // group, its copy, and the incorrect sibling scores two
+      // at 1 / 2 instead of three at 2 / 3.
+      const shared = classifier('cat');
+      const inner = await aggregate([
+        { pass: true, score: 1, reason: 'first group ok', componentResults: [shared] },
+        { pass: true, score: 1, reason: 'second group ok', componentResults: [shared] },
+        classifier('dog'),
+      ]);
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [3], originalPath: [2, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[2], embedded[3], embedded[4]],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    });
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {
