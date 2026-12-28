@@ -1,7 +1,10 @@
-import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
+import { isDeepStrictEqual } from 'node:util';
+
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
+import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
-import { evalResultsTable } from '../database/tables';
+import { evalResultsTable, evalsTable } from '../database/tables';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
   getStripFlags,
@@ -33,6 +36,7 @@ import {
   type ProviderResponse,
   ResultFailureReason,
 } from '../types/index';
+import { outcomeSql } from '../util/calculateFilteredMetrics';
 import { updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { getCurrentTimestamp } from '../util/time';
 import {
@@ -40,8 +44,32 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { invalidateEvaluationCache } from './evalMutation';
+import { invalidateEvaluationCache, notifyEvaluationChanged } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
+
+function resolveRatingComponents(
+  update: GradingResult,
+  previous: NonNullable<GradingResult['componentResults']>,
+  ratingChanged: boolean,
+) {
+  if (update.componentResults !== undefined) {
+    return update.componentResults;
+  }
+  if (!ratingChanged) {
+    return previous;
+  }
+
+  // A score or verdict edit without components should also update an existing human rating.
+  const reason =
+    typeof update.reason === 'string'
+      ? update.reason
+      : 'Manual result (overrides all other grading results)';
+  return previous.map((component) =>
+    component.assertion?.type === HUMAN_ASSERTION_TYPE
+      ? { ...component, pass: update.pass, score: update.score, reason }
+      : component,
+  );
+}
 
 export default class EvalResult {
   static async createFromEvaluateResult(
@@ -189,6 +217,103 @@ export default class EvalResult {
     return returnResults;
   }
 
+  /** Commit a manual rating and its prompt totals together, then refresh cached views. */
+  static async updateRating(
+    evalId: string,
+    id: string,
+    update: GradingResult,
+    echoedComponents?: unknown,
+  ) {
+    const db = await getDb();
+    const target = and(eq(evalResultsTable.id, id), eq(evalResultsTable.evalId, evalId));
+    const saved = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({ result: evalResultsTable, prompts: evalsTable.prompts })
+        .from(evalResultsTable)
+        .innerJoin(evalsTable, eq(evalsTable.id, evalResultsTable.evalId))
+        .where(target);
+      if (!row) {
+        return 'missing-result' as const;
+      }
+      const { result, prompts } = row;
+      const metrics = prompts?.[result.promptIdx]?.metrics;
+      if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) {
+        return 'missing-metrics' as const;
+      }
+
+      const passChange = Number(update.pass) - Number(result.success);
+      const scoreChange = update.score - result.score;
+      const stored = result.gradingResult?.componentResults;
+      const previous = Array.isArray(stored)
+        ? stored.filter((component) => component !== null && typeof component === 'object')
+        : [];
+      if (
+        echoedComponents !== undefined &&
+        (passChange !== 0 || scoreChange !== 0 || !isDeepStrictEqual(echoedComponents, previous))
+      ) {
+        return 'invalid-components' as const;
+      }
+      const componentResults = resolveRatingComponents(
+        update,
+        previous,
+        passChange !== 0 || scoreChange !== 0,
+      );
+      // Partial annotations must keep prior evidence such as the grader's reason and token usage.
+      const gradingResult = {
+        ...(update.componentResults === undefined &&
+          !passChange &&
+          !scoreChange &&
+          result.gradingResult),
+        ...update,
+        componentResults,
+      };
+      const updated = componentResults ?? [];
+      // Historical counters used truthiness, even for non-boolean legacy verdicts.
+      const assertPassChange =
+        updated.filter((component) => component.pass).length -
+        previous.filter((component) => component.pass).length;
+      // The evaluator counts unsuccessful provider errors separately from assertion failures.
+      const nonPassingCount =
+        result.failureReason === ResultFailureReason.ERROR ? 'testErrorCount' : 'testFailCount';
+      const deltas = [
+        ['testPassCount', passChange],
+        [nonPassingCount, -passChange],
+        ['score', scoreChange],
+        ['assertPassCount', assertPassChange],
+        ['assertFailCount', updated.length - previous.length - assertPassChange],
+      ] as const;
+      let metricsChanged = false;
+      for (const [key, delta] of deltas) {
+        if (delta === 0) {
+          continue;
+        }
+        // An absent historical total cannot be inferred from a single row.
+        const current = metrics[key];
+        if (!Number.isFinite(current) || !Number.isFinite(current + delta)) {
+          return 'missing-metrics' as const;
+        }
+        metrics[key] = current + delta;
+        metricsChanged = true;
+      }
+
+      const rating = {
+        gradingResult: sanitizeGradingResultForDb(gradingResult),
+        success: gradingResult.pass,
+        score: gradingResult.score,
+        updatedAt: getCurrentTimestamp(),
+      };
+      await tx.update(evalResultsTable).set(rating).where(target);
+      if (metricsChanged) {
+        await tx.update(evalsTable).set({ prompts }).where(eq(evalsTable.id, evalId));
+      }
+      return new EvalResult({ ...result, ...rating, persisted: true });
+    });
+    if (saved instanceof EvalResult) {
+      notifyEvaluationChanged(evalId);
+    }
+    return saved;
+  }
+
   static async findById(id: string) {
     const db = await getDb();
     const result = await db.select().from(evalResultsTable).where(eq(evalResultsTable.id, id));
@@ -241,12 +366,7 @@ export default class EvalResult {
     return db
       .select({ id, testIdx, promptIdx })
       .from(evalResultsTable)
-      .where(
-        and(
-          eq(evalResultsTable.evalId, evalId),
-          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
-        ),
-      )
+      .where(and(eq(evalResultsTable.evalId, evalId), outcomeSql.errors))
       .all();
   }
 
@@ -269,7 +389,7 @@ export default class EvalResult {
           eq(evalResultsTable.evalId, evalId),
           // Exclude ERROR results so they can be retried
           // This prevents resume mode from skipping ERROR results during retry
-          ne(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+          sql`NOT (${outcomeSql.errors})`,
         )
       : eq(evalResultsTable.evalId, evalId);
 

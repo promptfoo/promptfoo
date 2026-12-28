@@ -411,22 +411,28 @@ it('reads existing trace and repeat metadata and discards malformed links (#9027
 
 it('scopes result lookup and resume indices by evaluation, with a separate key for each prompt', async () => {
   const seed = (testIdx: number, promptIdx: number, failureReason: ResultFailureReason) =>
-    createEvaluateResult({ testIdx, promptIdx, failureReason });
+    createEvaluateResult({
+      testIdx,
+      promptIdx,
+      failureReason,
+      success: failureReason === ResultFailureReason.NONE,
+    });
   const { NONE, ERROR, ASSERT } = ResultFailureReason;
   await EvalResult.createManyFromEvaluateResult(
     [
       seed(0, 1, NONE),
       { ...seed(0, 2, ASSERT), testCase: { metadata: { otherField: 'value' } } },
       seed(3, 1, ERROR),
+      { ...seed(4, 1, ERROR), success: true }, // Reviewer accepted the original error.
     ],
     'scope',
   );
   await EvalResult.createFromEvaluateResult('sibling', seed(0, 4, NONE));
-  const all = new Set(['0:1', '0:2', '3:1']);
+  const all = new Set(['0:1', '0:2', '3:1', '4:1']);
   expect(await EvalResult.getCompletedIndexPairs('scope')).toEqual(all);
   expect(await EvalResult.getCompletedIndexPairs('scope', { excludeErrors: false })).toEqual(all);
   expect(await EvalResult.getCompletedIndexPairs('scope', { excludeErrors: true })).toEqual(
-    new Set(['0:1', '0:2']),
+    new Set(['0:1', '0:2', '4:1']),
   );
   expect(await EvalResult.getCompletedIndexPairs('unknown')).toEqual(new Set());
   expect(await EvalResult.getErrorIndexRows('scope')).toEqual([

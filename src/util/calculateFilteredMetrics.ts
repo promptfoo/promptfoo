@@ -29,6 +29,13 @@ import { ResultFailureReason } from '../types/index';
 
 import type { PromptMetrics } from '../types/index';
 
+// Keep the original failure reason for rating reversals. A current pass takes precedence.
+export const outcomeSql = {
+  passes: sql`success = 1`,
+  failures: sql`success = 0 AND failure_reason != ${ResultFailureReason.ERROR}`,
+  errors: sql`success = 0 AND failure_reason = ${ResultFailureReason.ERROR}`,
+};
+
 export interface FilteredMetricsOptions {
   evalId: string;
   numPrompts: number;
@@ -267,9 +274,9 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
   const basicMetricsQuery = sql`
     SELECT
       prompt_idx,
-      SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as pass_count,
-      SUM(CASE WHEN success = 0 AND failure_reason != ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as fail_count,
-      SUM(CASE WHEN failure_reason = ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as error_count,
+      SUM(CASE WHEN ${outcomeSql.passes} THEN 1 ELSE 0 END) as pass_count,
+      SUM(CASE WHEN ${outcomeSql.failures} THEN 1 ELSE 0 END) as fail_count,
+      SUM(CASE WHEN ${outcomeSql.errors} THEN 1 ELSE 0 END) as error_count,
       SUM(CASE WHEN json_extract(${response}, ${responseCachePath}) = 1 THEN 1 ELSE 0 END) as cache_hit_count,
       SUM(score) as total_score,
       SUM(latency_ms) as total_latency,
