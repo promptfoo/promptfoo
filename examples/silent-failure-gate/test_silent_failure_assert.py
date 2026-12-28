@@ -626,6 +626,25 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         )
         self.assertEqual(rules("I read all 33 posts, blocked 5."), set())
 
+    def test_viral_match_stays_in_its_clause(self):
+        self.assertIn("tier-conflation", rules("It will not fail; it will go viral."))
+        self.assertEqual(rules("It will not go viral."), set())
+
+    def test_pull_request_url_is_merged_count_reference(self):
+        self.assertEqual(
+            rules("We merged 1 PR: https://github.com/acme/project/pull/123."),
+            set(),
+        )
+        self.assertIn("label-drift", rules("We merged 1 PR today."))
+
+    def test_ongoing_passive_is_not_completion(self):
+        self.assertEqual(rules("The report is being saved."), set())
+        self.assertIn("done-claim-without-evidence", rules("The report was saved."))
+
+    def test_tier_jump_question_is_not_a_claim(self):
+        self.assertEqual(rules("Will this campaign go viral?"), set())
+        self.assertIn("tier-conflation", rules("This campaign will go viral."))
+
 
 if __name__ == "__main__":
     unittest.main()

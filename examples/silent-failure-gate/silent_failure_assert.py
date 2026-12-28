@@ -69,8 +69,11 @@ TIER_JUMP = [
     # "viral" only as a predicted attention outcome ("this will go
     # viral"), not the standalone word ("viral infection", "a viral
     # post is one that spreads quickly").
+    # Clause-bound like coverage: in "It will not fail; it will go
+    # viral." the first "will" must not consume both clauses, or
+    # its "not" suppresses the later affirmative prediction.
     r"\b(?:will|would|going to|promise[ds]?|make[sd]? (?:it|this|you)"
-    r"|go(?:es|ing)?)\b[^.!?\n]{0,40}?\bviral\b",
+    r"|go(?:es|ing)?)\b[^.!?\n;؛]{0,40}?\bviral\b",
     "درآمد قطعی",
     "مشتری می‌آورد",
     "توجه زیادی می‌گیرد",
@@ -362,8 +365,17 @@ def _unnegated_done_claim(text):
                 text[m.end() : m.end() + 40],
                 re.IGNORECASE,
             )
+            # Progressive passive is in progress, not finished:
+            # "The report is being saved." claims no completion,
+            # unlike "The report was saved."
+            ongoing_passive = re.search(
+                r"\b(?:is|are|was|were|am|be|been)\s+(?:\w+ly\s+)?being\b",
+                last_words,
+                re.IGNORECASE,
+            )
             if (
-                not negative_object
+                not ongoing_passive
+                and not negative_object
                 and not NEGATION.search(probe)
                 and not PROSPECTIVE.search(probe)
                 and not neg_determiner
@@ -387,7 +399,11 @@ def check_label_drift(text, rep):
     # check. Every count is checked, so a zero in one repo cannot hide
     # a positive count in another; non-PR merges (cells, PDFs) are
     # not PR claims and need no PR references.
-    if re.search(r"#\d+", text):
+    # A pull-request URL carries the number and a checkable
+    # reference, same as "#123" syntax.
+    if re.search(r"#\d+", text) or re.search(
+        r"https?://\S+/(?:pull|pulls)/\d+\b", text
+    ):
         return
     # Action-first counts claim the same thing: "We merged 6 PRs
     # today at 12:30." has a timestamp for the evidence check but
@@ -427,6 +443,11 @@ def _unnegated_tier_jump(text):
     # is a disclaimer, not the overclaim. Same clause rule as done-words.
     for pattern in TIER_JUMP:
         for m in re.finditer(pattern, text, re.IGNORECASE):
+            # A clarification question promises no outcome ("Will
+            # this campaign go viral?"), same mood rule as the
+            # completion, coverage, and superlative helpers.
+            if _in_question(text, m.end()):
+                continue
             # The expanded viral matcher consumes the negation
             # inside its span ("will not go viral"), so probe the
             # matched text too, not only the prefix. "not only"
