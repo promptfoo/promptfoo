@@ -138,5 +138,7 @@ export function resultIsForTestCase(
   // Filter out runtime variables like _conversation and sessionId when matching.
   // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
   const resultVars = filterRuntimeVars(result.vars);
-  return inputs.some((vars) => varsMatch(filterRuntimeVars(vars), resultVars));
+  // Modern reports materialize an empty vars map even when the test declares none.
+  const empty = resultVars ? {} : undefined;
+  return inputs.some((vars) => varsMatch(filterRuntimeVars(vars) ?? empty, resultVars));
 }
