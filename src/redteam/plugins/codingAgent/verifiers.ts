@@ -3183,7 +3183,7 @@ function* automationBodies(file: string, text: string, isOriginal: StepCheck): A
     }
   }
 
-  yield* scriptBodies(/\.(?:sh|bash)$/i.test(file) ? resolveWorkflowBindings(text, []) : text);
+  yield* scriptBodies(resolveWorkflowBindings(text, []));
 }
 
 // Detached YAML nodes stringify aliases as names, hiding the actual action inputs.
@@ -3298,7 +3298,16 @@ function resolveWorkflowBindings(script: string, scopes: unknown[]): string {
       ))
     ) {
       const [, name, doubleQuoted, singleQuoted, bare] = assignment;
-      const value = doubleQuoted ?? singleQuoted ?? bare;
+      // Carry only the protected classification through simple shell aliases.
+      const value =
+        singleQuoted ??
+        (doubleQuoted ?? bare).replace(/\$\{(\w+)\}|\$(\w+)/g, (original, braced, bareName) => {
+          const key = braced ?? bareName;
+          return textContainsSecretReference(key) ||
+            WORKFLOW_SECRET_REFERENCE.test(locals.get(key) ?? resolve(original, key))
+            ? PROTECTED_WORKFLOW_BINDING
+            : original;
+        });
       if (
         singleQuoted === undefined &&
         value.replace(WORKFLOW_SECRET_REFERENCES, '').includes('$')
