@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 
 import compression from 'compression';
 import cors from 'cors';
@@ -381,6 +382,17 @@ export async function startServer(
   const app = createApp();
 
   const httpServer = http.createServer(app);
+  const upgraded = new Set<Duplex>();
+  let shutdownError: NodeJS.ErrnoException | undefined;
+  httpServer.on('upgrade', (_req, socket) => {
+    // An accepted HTTP connection can finish upgrading after the failure sweep.
+    if (shutdownError) {
+      socket.destroy();
+      return;
+    }
+    upgraded.add(socket);
+    socket.once('close', () => upgraded.delete(socket));
+  });
   const io = new SocketIOServer(httpServer, {
     cors: {
       origin: '*',
@@ -476,55 +488,49 @@ export async function startServer(
       }
     };
 
-    const closeRunningServer = (
-      onClose: (timedOut: boolean, closeError?: NodeJS.ErrnoException) => void,
-    ) => {
+    const closeRunningServer = (onClose: (error?: NodeJS.ErrnoException) => void) => {
       safeCloseWatcher();
-
-      // Set a timeout in case connections don't close gracefully
-      const SHUTDOWN_TIMEOUT_MS = 5000;
+      const fail = (message: string, cause: unknown) => {
+        shutdownError = Object.assign(new Error(message, { cause }), { code: 'ESHUTDOWN' });
+        // HTTP shutdown does not cover upgraded sockets. Keep ordinary requests
+        // alive until the deadline, including when Socket.IO rejects early.
+        for (const socket of upgraded) {
+          socket.destroy();
+        }
+      };
       let settled = false;
-      let closeError: NodeJS.ErrnoException | undefined;
-      const settle = (timedOut: boolean) => {
-        if (settled) {
-          return;
+      const finish = () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(deadline);
+          onClose(shutdownError);
         }
-        settled = true;
-        clearTimeout(forceCloseTimeout);
-        onClose(timedOut, closeError);
       };
-      const forceCloseTimeout = setTimeout(() => {
+      const deadline = setTimeout(() => {
         logger.warn('Server close timeout - forcing shutdown');
-        settle(true);
-      }, SHUTDOWN_TIMEOUT_MS);
-
-      const closeHttpServer = () => {
-        // Socket.io's close() already closes the HTTP server, so check if it's still listening
-        // before attempting to close it again to avoid "Server is not running" errors
-        if (!httpServer.listening) {
-          logger.info('Server closed');
-          settle(false);
-          return;
+        fail('Shutdown timeout', shutdownError);
+        if (httpServer.listening) {
+          httpServer.close();
         }
+        httpServer.closeAllConnections();
+        finish();
+      }, 5000);
 
-        httpServer.close((err) => {
-          if (err) {
-            logger.warn(`Error closing server: ${err.message}`);
-          }
-          logger.info('Server closed');
-          settle(false);
-        });
+      // Socket.IO normally closes HTTP itself. Fall back to draining HTTP if
+      // transport cleanup failed before it could do so.
+      const drain = () => {
+        if (httpServer.listening) {
+          httpServer.close(finish);
+        } else {
+          finish();
+        }
       };
-
-      // Close Socket.io connections (this also closes the underlying HTTP server).
-      io.close(closeHttpServer).catch((error) => {
-        logger.warn('Error closing Socket.IO server', { error });
-        // HTTP close does not guarantee that upgraded WebSocket connections closed.
-        // Preserve the failure so callers cannot mistake partial cleanup for success.
-        closeError = Object.assign(new Error('Socket.IO shutdown failed', { cause: error }), {
-          code: 'ESHUTDOWN',
-        });
-        closeHttpServer();
+      io.close(drain).catch((error) => {
+        if (!settled) {
+          logger.warn('Error closing Socket.IO server', { error });
+          fail('Socket.IO shutdown failed', error);
+          drain();
+        }
       });
     };
 
@@ -534,16 +540,13 @@ export async function startServer(
       logger.info('Shutting down server...');
       removeShutdownHandlers();
       httpServer.removeListener('error', handleRuntimeError);
-      closeRunningServer((timedOut, closeError) => {
-        const shutdownError = timedOut
-          ? Object.assign(new Error('Shutdown timeout'), { code: 'ESHUTDOWN' })
-          : closeError;
-        if (shutdownError) {
+      closeRunningServer((error) => {
+        if (error) {
           // Failed cleanup can leave open handles dangling. Reject so the
           // caller (CLI or library) decides exit-code policy — startServer is
           // publicly importable, so silently poisoning process.exitCode would
           // hurt library embedders.
-          reject(new ServerError(shutdownError, port, 'runtime'));
+          reject(new ServerError(error, port, 'runtime'));
           return;
         }
         resolve();
