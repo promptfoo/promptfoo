@@ -418,6 +418,12 @@ it('keeps identically named policies separate and falls back to the ID of an unn
 it.each([
   { status: 403 },
   { rejectWith: new Error('offline') },
+  { response: { data: { version: 4, config: {}, prompts: [null], results: { results: [] } } } },
+  {
+    response: {
+      data: { version: 4, config: {}, prompts: [target('One')], results: { results: [{}] } },
+    },
+  },
   { response: { data: { config: { redteam: {} }, results: { results: [] } } } },
   { response: { data: { version: 4, config: { redteam: {} }, results: { results: [] } } } },
 ])('offers a retry for failed or incomplete reports (%#)', async (failure) => {

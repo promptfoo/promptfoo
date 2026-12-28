@@ -187,6 +187,8 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         !data?.config ||
         !Array.isArray(rows) ||
         !Array.isArray(prompts) ||
+        prompts.some((prompt) => !prompt || typeof prompt !== 'object') ||
+        rows.some((row) => !row?.prompt) ||
         (!modern && !Array.isArray(table?.body))
       ) {
         throw new Error('Report response is missing evaluation data');
@@ -244,7 +246,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         // Backwards compatibility for old evals that used 'query' instead of 'prompt'. 2024-12-12
         const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
         const injectVarValue =
-          result.vars[injectVar]?.toString() || result.vars['query']?.toString();
+          result.vars?.[injectVar]?.toString() || result.vars?.query?.toString();
         failures[pluginId].push({
           prompt: injectVarValue || result.prompt.raw,
           output: result.response?.output,
@@ -272,7 +274,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         }
         passes[pluginId].push({
           prompt:
-            result.vars.query?.toString() || result.vars.prompt?.toString() || result.prompt.raw,
+            result.vars?.query?.toString() || result.vars?.prompt?.toString() || result.prompt.raw,
           output: result.response?.output,
           gradingResult: result.gradingResult || undefined,
           result,
