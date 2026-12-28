@@ -51,20 +51,19 @@ export function sanitizeScriptContext(
     return undefined;
   }
 
-  const sanitizedContext = { ...context };
-  const stripped: string[] = [];
-  for (const key of NON_SERIALIZABLE_CONTEXT_KEYS) {
-    if (key in sanitizedContext) {
-      stripped.push(key);
-      delete sanitizedContext[key];
-    }
-  }
-
+  // Exclude internal fields before reading them. An accessor may throw or return secrets.
+  const stripped: string[] = NON_SERIALIZABLE_CONTEXT_KEYS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(context, key),
+  );
   if (stripped.length > 0) {
     logger.debug(
       `${providerLabel} sanitized context: stripped non-serializable keys [${stripped.join(', ')}]`,
     );
   }
 
-  return sanitizedContext;
+  return Object.fromEntries(
+    Object.keys(context)
+      .filter((key) => !stripped.includes(key))
+      .map((key) => [key, Reflect.get(context, key)]),
+  ) as CallApiContextParams;
 }

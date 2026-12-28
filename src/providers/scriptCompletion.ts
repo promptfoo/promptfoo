@@ -8,7 +8,7 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
 import { requireLocalCommand } from '../util/scriptExecution';
-import { NON_SERIALIZABLE_CONTEXT_KEYS } from './scriptContext';
+import { sanitizeScriptContext } from './scriptContext';
 
 import type {
   ApiProvider,
@@ -94,12 +94,7 @@ function serializeScriptContext(context?: CallApiContextParams) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return safeJsonStringify(value);
   }
-  // Skip internal fields before reading properties, including accessors.
-  const filtered = Object.fromEntries(
-    Object.keys(value)
-      .filter((key) => !NON_SERIALIZABLE_CONTEXT_KEYS.some((internal) => internal === key))
-      .map((key) => [key, value[key]]),
-  );
+  const filtered = sanitizeScriptContext('ScriptCompletionProvider', value);
   // A back-reference to either original root must not bypass filtering.
   return safeJsonStringify(filtered, false, new Set(context ? [value, context] : [value]));
 }
