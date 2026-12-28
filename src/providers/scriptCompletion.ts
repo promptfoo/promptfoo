@@ -8,6 +8,7 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
 import { requireLocalCommand } from '../util/scriptExecution';
+import { NON_SERIALIZABLE_CONTEXT_KEYS } from './scriptContext';
 
 import type {
   ApiProvider,
@@ -85,20 +86,22 @@ export function prepareScript(scriptPath: string, cwd?: string, timeout?: number
   });
 }
 
-function scriptContext(context?: CallApiContextParams) {
+function serializeScriptContext(context?: CallApiContextParams) {
   const value =
     context && 'toJSON' in context && typeof context.toJSON === 'function'
       ? context.toJSON('')
       : (context ?? {});
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return value;
+    return safeJsonStringify(value);
   }
   // Skip internal fields before reading properties, including accessors.
-  return Object.fromEntries(
+  const filtered = Object.fromEntries(
     Object.keys(value)
-      .filter((key) => !['getCache', 'logger', 'filters', 'originalProvider'].includes(key))
+      .filter((key) => !NON_SERIALIZABLE_CONTEXT_KEYS.some((internal) => internal === key))
       .map((key) => [key, value[key]]),
   );
+  // A back-reference to either original root must not bypass filtering.
+  return safeJsonStringify(filtered, false, new Set(context ? [value, context] : [value]));
 }
 
 export class ScriptCompletionProvider implements ApiProvider {
@@ -133,7 +136,7 @@ export class ScriptCompletionProvider implements ApiProvider {
     const output = await this.#script.run([
       prompt,
       safeJsonStringify(this.options ?? {}) as string,
-      safeJsonStringify(scriptContext(context)) as string,
+      serializeScriptContext(context) as string,
     ]);
     const result = { output };
     await cache?.set(cacheKey, JSON.stringify(result));

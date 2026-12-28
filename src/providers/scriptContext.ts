@@ -12,7 +12,7 @@ import type { CallApiContextParams } from '../types/index';
  * adding a new non-serializable field to `CallApiContextParams` requires only
  * a single update here so every script provider stays in lockstep.
  */
-const NON_SERIALIZABLE_CONTEXT_KEYS = [
+export const NON_SERIALIZABLE_CONTEXT_KEYS = [
   'getCache',
   'logger',
   'filters',

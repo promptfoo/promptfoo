@@ -138,13 +138,24 @@ async function resolveReplayConfigs(
     };
   }
 
-  const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  const configs = await withSavedScriptPolicy(replayConfig, () =>
+    resolveConfigs(providerFilterOptions, replayConfig),
+  );
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
   // from its raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
   return configs;
+}
+
+// Legacy cloud runs only stored inlinePrompts. New runs retain origin even
+// when the caller overrides prompts with local files.
+function withSavedScriptPolicy<T>(config: UnifiedConfig, run: () => T): T {
+  const saved = config.metadata?.__promptfoo;
+  return saved?.cloudOrigin === true || saved?.inlinePrompts === true
+    ? withCloudScriptPolicy(run)
+    : run();
 }
 
 // Compatibility export for existing source consumers.
@@ -985,14 +996,17 @@ async function doEvalWithEnv(
         }
       }
 
-      ret = await evaluate(testSuite, evalRecord, {
-        ...options,
-        restorePromptColumns: Boolean(resumeEval),
-        filterRange: hasScenarios || resumeEval ? filterRange : undefined,
-        abortSignal: evaluateOptions.abortSignal,
-        pauseSignal: isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,
-        isRedteam: Boolean(config.redteam),
-      });
+      ret = await withSavedScriptPolicy(config, () =>
+        evaluate(testSuite, evalRecord, {
+          ...options,
+          restorePromptColumns: Boolean(resumeEval),
+          filterRange: hasScenarios || resumeEval ? filterRange : undefined,
+          abortSignal: evaluateOptions.abortSignal,
+          pauseSignal:
+            isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,
+          isRedteam: Boolean(config.redteam),
+        }),
+      );
 
       // Paused retries still need their original error rows.
       if (retryErrors && cliState._retryErrorResultIds && !paused) {

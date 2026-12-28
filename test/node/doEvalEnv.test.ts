@@ -97,6 +97,10 @@ describe('doEval environment files', () => {
       prompts: ['file://ignored.txt'],
     });
     expect(override.testSuite.prompts[0].raw).toBe('Local prompt');
+    expect(override.config.metadata?.__promptfoo).toMatchObject({
+      inlinePrompts: false,
+      cloudOrigin: true,
+    });
   });
 
   it('keeps path-like text literal even on replay', async () => {

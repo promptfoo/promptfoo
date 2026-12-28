@@ -100,7 +100,11 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  * @param prettyPrint - Whether to format the JSON with indentation
  * @returns JSON string representation, or undefined if serialization fails
  */
-export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
+export function safeJsonStringify<T>(
+  value: T,
+  prettyPrint: boolean = false,
+  omitted?: ReadonlySet<object>,
+): string | undefined {
   const ancestors: any[] = [];
   const space = prettyPrint ? 2 : undefined;
 
@@ -113,7 +117,7 @@ export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): st
             while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
               ancestors.pop();
             }
-            if (ancestors.includes(val)) {
+            if (omitted?.has(val) || ancestors.includes(val)) {
               return;
             }
             ancestors.push(val);
@@ -124,7 +128,11 @@ export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): st
       ) || undefined
     );
   } catch (error) {
-    if (error instanceof RangeError && error.message.includes('Invalid string length')) {
+    if (
+      !omitted &&
+      error instanceof RangeError &&
+      error.message.includes('Invalid string length')
+    ) {
       return safeJsonStringifyTruncated(value, prettyPrint);
     }
     return undefined;

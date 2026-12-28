@@ -71,6 +71,7 @@ process.stdin.on('end', () => process.stdout.write(process.argv.at(-1)));`,
         throw new Error('internal getter must not run');
       },
     });
+    Object.assign(context.vars, { owner: context });
     const response = await new ScriptCompletionProvider(command).callApi('hello', context);
     expect(JSON.parse(response.output as string)).toEqual({ vars: {}, prompt });
   });

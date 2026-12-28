@@ -1180,10 +1180,10 @@ async function resolveLoadedConfig(
   const savedInline = config.metadata?.__promptfoo?.inlinePrompts === true;
   const inline =
     !cmdObj.prompts && !cmdObj.assertions && (cloudConfig !== undefined || savedInline);
-  if (inline !== savedInline) {
+  if (cloudConfig || savedInline) {
     config.metadata = {
       ...config.metadata,
-      __promptfoo: { ...config.metadata?.__promptfoo, inlinePrompts: inline },
+      __promptfoo: { ...config.metadata?.__promptfoo, inlinePrompts: inline, cloudOrigin: true },
     };
   }
   if (cmdObj.prompts) {
