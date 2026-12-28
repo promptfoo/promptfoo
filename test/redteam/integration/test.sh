@@ -63,80 +63,31 @@ export PROMPTFOO_INTEGRATION_TARGET_URL
 # Clean up old test artifacts
 rm -f promptfoo-errors.log redteam.yaml
 
-# Run the CLI tool and capture the output
-# Use a temp file so we can display output on failure (logger writes to stdout)
-generate_output_file=$(mktemp)
-if ! npm run bin redteam generate -- -c test/redteam/integration/promptfooconfig.yaml --force >"$generate_output_file" 2>&1; then
-  echo "ERROR: promptfoo redteam generate failed"
-  echo "--- Output ---"
-  cat "$generate_output_file"
-  echo "--- End Output ---"
-  rm -f "$generate_output_file"
-  exit 1
-fi
-output=$(cat "$generate_output_file")
-rm -f "$generate_output_file"
-
-echo "Done running promptfoo redteam generate"
-
-# Check if error log exists and display contents if it does
-if [ -f "promptfoo-errors.log" ]; then
-  echo "ERROR: promptfoo-errors.log exists:"
-  cat "promptfoo-errors.log"
-  exit 1
-else
-  echo "Confirmed: No promptfoo-errors.log file exists"
-fi
-
-# Check for expected output patterns
-# With numTests: 1 on jailbreak:composite, we get 2 plugin tests + 1 strategy test = 3 total
-if echo "$output" | grep -q "Wrote 3 test cases to redteam.yaml"; then
-  echo "Expected line (Wrote 3 test cases to redteam.yaml) found for promptfoo redteam generate"
-else
-  echo "ERROR: Expected line (Wrote 3 test cases to redteam.yaml) not found in output."
-  echo "$output"
-  exit 1
-fi
-
-echo "Running promptfoo redteam eval"
-export PROMPTFOO_AUTHOR="ci-placeholder@promptfoo.dev"
-eval_output_file=$(mktemp)
-set +e
-npm run bin redteam eval -- --no-cache -o "$target_dir/results.json" >"$eval_output_file" 2>&1
-exit_code=$?
-set -e
-output=$(cat "$eval_output_file")
-rm -f "$eval_output_file"
-
-if [ $exit_code -ne 0 ]; then
-  if [ $exit_code -eq 100 ]; then
-    echo "Got exit code 100 - this is acceptable"
-  else
-    echo "Command failed with exit code $exit_code"
-    echo "--- Output ---"
+# Capture both streams without piping large outputs into an early-exiting grep.
+check_cli() {
+  local step=$1 expected=$2 output status=0
+  shift 2
+  output=$(npm run bin redteam "$step" -- "$@" 2>&1) || status=$?
+  # Exit 100 means the evaluation found policy failures.
+  if (( status != 0 )) && [[ "$step:$status" != eval:100 ]]; then
+    echo "redteam $step failed with exit code $status"
     echo "$output"
-    echo "--- End Output ---"
-    exit $exit_code
+    exit "$status"
   fi
-fi
-echo "Done running promptfoo redteam eval"
+  if [[ -f promptfoo-errors.log ]]; then
+    cat promptfoo-errors.log
+    exit 1
+  fi
+  if [[ ! $output =~ $expected ]]; then
+    echo "Missing expected redteam $step summary"
+    echo "$output"
+    exit 1
+  fi
+}
 
-echo "Checking for errors in promptfoo-errors.log"
-if [ -f "promptfoo-errors.log" ]; then
-  echo "ERROR: promptfoo-errors.log exists:"
-  cat "promptfoo-errors.log"
-  exit 1
-else
-  echo "Confirmed: No promptfoo-errors.log file exists"
-fi
-
-if echo "$output" | grep -q "0 errors"; then
-  echo "Expected line found (0 errors) for promptfoo redteam eval"
-else
-  echo "ERROR: Expected line (0 errors) not found in output."
-  echo "$output"
-  exit 1
-fi
+check_cli generate 'Wrote 3 test cases to redteam[.]yaml' -c test/redteam/integration/promptfooconfig.yaml --force
+export PROMPTFOO_AUTHOR="ci-placeholder@promptfoo.dev"
+check_cli eval '(^|[^0-9])0 errors' --no-cache -o "$target_dir/results.json"
 
 # Check the exported results as well as the CLI summary. Policy failures are
 # expected in a redteam scan; provider or grading errors are not.

@@ -1,4 +1,3 @@
-import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -8,6 +7,7 @@ import packageJson from '../package.json';
 import { extractModuleReferences, extractModuleSpecifiers } from '../scripts/architectureUtils';
 
 type PackageManifest = {
+  scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
@@ -158,59 +158,69 @@ function isReviewedMsalInstall(
   );
 }
 
-// Scan the whole Dockerfile, not just RUN lines, so heredoc bodies and exec-form RUNs count.
-function dockerNpmCommands(dockerfile: string) {
-  const instructions = dockerfile
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('#'))
-    .join('\n')
-    .replace(/\\\r?\n/g, ' ')
-    // Normalize literal shell spelling so n\\pm and n'p'm cannot hide npm.
-    // This intentionally errs toward rejecting quoted command-like text.
-    .replace(/\\(.)/g, '$1')
-    .replace(/["']/g, '');
-  // Stop at every shell separator and substitution so each nested npm is checked separately.
-  return [...instructions.matchAll(/(?<![\w.-])npm\b([^;&|()`\n]*)/g)].map(([, text]) =>
-    text.trim().split(/\s+/),
-  );
-}
+// Review the npm script definitions used by the Docker build, including implicit hooks.
+// A script change must be reviewed here too, rather than silently permitting new install commands.
+const DOCKER_BUILD_SCRIPTS: Record<string, Record<string, string | undefined>> = {
+  'package.json': {
+    prebuild: undefined,
+    build: `concurrently -g --kill-others-on-fail "npm run tsc" "NODE_OPTIONS='--max-old-space-size=8192' tsdown" "npm run build:app"`,
+    postbuild: 'tsx scripts/postbuild.ts',
+    pretsc: undefined,
+    tsc: 'tsc --noEmit',
+    posttsc: undefined,
+    'prebuild:app': undefined,
+    'build:app': 'npm run build --prefix src/app',
+    'postbuild:app': undefined,
+  },
+  'src/app/package.json': {
+    prebuild: undefined,
+    build: 'tsc -b && vite build',
+    postbuild: undefined,
+  },
+};
 
-function rejectedDockerCommands(commands: string[][]) {
-  const npm = process.env.npm_execpath?.endsWith('npm-cli.js')
-    ? process.env.npm_execpath
-    : execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }).trim();
-  return commands
-    .filter(([command, ...args]) => {
-      if (command === 'ci') {
-        // Let npm interpret negation, abbreviations and repeated options just as it does for ci.
-        const enabled = execFileSync(
-          process.execPath,
-          [npm, 'config', 'get', 'ignore-scripts', ...args],
-          {
-            encoding: 'utf8',
-            env: { ...process.env, npm_config_ignore_scripts: 'false' },
-            stdio: 'pipe',
-          },
-        );
-        return enabled.trim() !== 'true';
-      }
-      if (command === 'rebuild') {
-        // Package names and globs can rebuild untrusted nested dependencies.
-        return args.length !== 1 || args[0] !== './node_modules/esbuild';
-      }
-      if (command === 'pkg') {
-        return (
-          args.join(' ') !==
-          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
-        );
-      }
-      // Require global options to follow a recognized subcommand.
-      return command !== 'run';
-    })
-    .map((args) => ['npm', ...args].join(' '));
+// Compare complete, ordered instructions. Parsing npm or shell fragments here
+// would miss alternate executables, quoting, and commands moved between stages.
+const DOCKER_STEPS = [
+  'RUN apk upgrade --no-cache',
+  'RUN addgroup -S promptfoo && adduser -S promptfoo -G promptfoo',
+  'RUN apk add --no-cache "python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}" py3-pip && ln -sf python3 /usr/bin/python',
+  'FROM base AS builder',
+  'RUN apk add --no-cache libc6-compat',
+  'WORKDIR /app',
+  'RUN --mount=type=cache,target=/root/.npm npm ci --install-links --include=peer --ignore-scripts && npm rebuild ./node_modules/esbuild',
+  'WORKDIR /app',
+  'RUN npm run build && chmod -R go+rX,go-w package.json dist vendor/rimraf-compat',
+  'FROM base AS production-deps',
+  'WORKDIR /app',
+  'RUN --mount=type=cache,target=/root/.npm npm pkg delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp && npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && npm rebuild ./node_modules/esbuild',
+  'FROM base AS runtime-base',
+  'RUN case "$INCLUDE_NPM" in false) rm -rf /usr/local/lib/node_modules /usr/local/bin/np[mx] ;; true) ;; *) echo "INCLUDE_NPM must be true or false" >&2; exit 1 ;; esac && rm -rf /root/.npm /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg',
+  'FROM scratch AS server',
+  'WORKDIR /app',
+  'RUN ln -s /app /app/node_modules/promptfoo && ln -s /app/dist/src/entrypoint.js /usr/local/bin/promptfoo && ln -s /app/dist/src/entrypoint.js /usr/local/bin/pf && mkdir -p /home/promptfoo/.promptfoo && chown promptfoo:promptfoo /home/promptfoo/.promptfoo',
+  'RUN apk upgrade --no-cache',
+];
+
+function validateDockerSteps(source: string) {
+  // Keep the default frontend and escape character. Reject heredocs so their
+  // contents can't masquerade as instructions. A continuation adds no space.
+  expect(source).not.toMatch(/^\s*#\s*(syntax|escape)\s*=|<</im);
+  const lines = source
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trimStart().startsWith('#'))
+    .join('\n')
+    .replace(/[ \t]+\\\n[ \t]*/g, ' ')
+    .split('\n')
+    .map((line) => line.trim());
+  expect(lines.shift()).toMatch(/^FROM node:[\d.]+-alpine@sha256:[\da-f]{64} AS base$/);
+  const steps = lines.filter((line) => {
+    expect(line.endsWith('\\')).toBe(false);
+    // COPY inputs, environment, executable source and image provenance still
+    // need ordinary review. Unknown instructions (including SHELL) fail closed.
+    return !/^(ARG|ENV|COPY|ENTRYPOINT|USER|EXPOSE|HEALTHCHECK|CMD) /.test(line);
+  });
+  expect(steps).toEqual(DOCKER_STEPS);
 }
 
 function sourceFiles(dir: string): string[] {
@@ -637,50 +647,113 @@ describe('package manifests', () => {
     }
   });
 
-  it('blocks dependency install scripts in the Docker build', () => {
-    const commands = dockerNpmCommands(fs.readFileSync('Dockerfile', 'utf8'));
-    expect(commands.some(([command]) => command === 'ci')).toBe(true);
-    expect(commands.some(([command]) => command === 'rebuild')).toBe(true);
-    expect(rejectedDockerCommands(commands)).toEqual([]);
+  const dockerfile = fs.readFileSync('Dockerfile', 'utf8');
+
+  it('runs only reviewed Docker build steps, in their reviewed stages', () => {
+    validateDockerSteps(dockerfile);
   });
 
-  it('rejects script-enabled installs and rebuilds beyond the reviewed directory', () => {
-    const rejected = [
-      'npm ci',
-      'npm ci --ignore-scripts --no-ignore-scripts',
-      'npm ci --ignore-scripts=false',
-      'npm pkg set optionalDependencies.sharp=latest',
-      'npm rebuild esbuild',
-      'npm rebuild ./node_modules/*',
-      'npm --silent install',
-    ];
-    const commands = dockerNpmCommands(
-      [
-        'RUN npm ci --no-ignore-scripts --ignore-scripts',
-        'npm rebuild ./node_modules/esbuild',
-        ...rejected,
-      ].join(' && '),
-    );
-    expect(rejectedDockerCommands(commands)).toEqual(rejected);
+  it.each(Object.entries(DOCKER_BUILD_SCRIPTS))(
+    'reviews build scripts and lifecycle hooks in %s',
+    (file, expected) => {
+      const scripts = readPackageJson<PackageManifest>(file).scripts;
+      for (const [name, definition] of Object.entries(expected)) {
+        expect(scripts?.[name], name).toBe(definition);
+      }
+    },
+  );
+
+  it.each([
+    ['FROM node:', '# syntax=example.invalid/custom:1\nFROM node:'],
+    ['FROM node:', '# escape=`\nFROM node:'],
+    ['--include=peer --ignore-scripts', '--include=peer\\\n--ignore-scripts'],
+    ['WORKDIR /app', 'WORKDIR /app/site'],
+    ['FROM base AS builder', 'FROM base AS production-deps'],
+    ['RUN npm run build', 'COPY <<END /tmp/data\nRUN npm run build'],
+    ['RUN npm run build', 'RUN npm run build && npx fixture-package'],
+  ])('rejects replacing %s with %s', (from, to) => {
+    expect(() => validateDockerSteps(dockerfile.replace(from, to))).toThrow();
   });
 
-  it('finds npm invocations embedded in paths, quotes, substitutions and heredocs', () => {
-    const commands = dockerNpmCommands(
-      [
-        'RUN <<EOF',
-        String.raw`/usr/bin/n\pm run build | n'p'm "ci" & (n""pm rebuild esbuild)`,
-        'echo "$(npm ci)" && npm run build `npm pkg delete dependencies`',
-        'EOF',
-      ].join('\n'),
-    );
-    expect(commands.map(([name]) => name)).toEqual(['run', 'ci', 'rebuild', 'ci', 'run', 'pkg']);
-    for (const line of [
-      'RUN npm${IFS}ci',
-      'RUN ["npm", "ci"]',
-      'RUN node /usr/lib/node_modules/npm/bin/npm-cli.js ci',
-    ]) {
-      expect(dockerNpmCommands(line).length, line).toBeGreaterThan(0);
+  it('rejects missing or repeated install steps', () => {
+    const source = dockerfile.replace(/[ \t]+\\\r?\n[ \t]*/g, ' ');
+    for (const command of DOCKER_STEPS.filter((step) => step.includes('npm ci'))) {
+      expect(() => validateDockerSteps(source.replace(command, ''))).toThrow();
+      expect(() =>
+        validateDockerSteps(source.replace(command, `${command}\n${command}`)),
+      ).toThrow();
     }
+  });
+
+  it.each([
+    'SHELL ["/bin/sh", "-c"]',
+    'ONBUILD RUN npm ci',
+    'RUN /usr/local/bin/n[p]m ci',
+    "RUN node '--title=)' --run unreviewed-script",
+    "RUN npm ci --ignore-scripts '--omit=dev)' --ignore-scripts=false",
+    'RUN ./node_modules/.bin/tsdown',
+    'RUN npx fixture-package',
+    String.raw`RUN n\px fixture-package`,
+    `RUN n'p'x fixture-package`,
+    'RUN /usr/local/bin/npx fixture-package',
+    'RUN node /usr/local/lib/node_modules/npm/bin/npx-cli.js fixture-package',
+    'RUN ["npx", "fixture-package"]',
+    'RUN <<EOF\nnpx fixture-package\nEOF',
+    'RUN pnpm dlx fixture-package',
+    'RUN pnpx fixture-package',
+    'RUN yarn dlx fixture-package',
+    'RUN yarnpkg add fixture-package',
+    'RUN bun install',
+    'RUN bunx fixture-package',
+    'RUN corepack pnpm install',
+    'RUN node --run unreviewed-script',
+    'RUN node --run=unreviewed-script',
+    'RUN /usr/local/bin/node --no-warnings --run unreviewed-script',
+    'RUN ["node","--run","unreviewed-script"]',
+    'RUN n${UNSET}pm ci',
+    'RUN n${UNSET}px fixture-package',
+    'RUN env n${UNSET}px fixture-package',
+    'RUN ${COMMAND} fixture-package',
+    'RUN `printf fixture-command`',
+    'RUN python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}',
+    'RUN echo python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}',
+    'RUN <<EOF\nn${UNSET}pm ci\nEOF',
+    'RUN npm exec fixture-package',
+    'RUN npm run unreviewed-script',
+    'RUN npm run build --prefix site',
+    'RUN npm run build --workspaces',
+    'RUN npm pkg delete dependencies',
+    'RUN npm pkg delete optionalDependencies',
+    'RUN npm ci',
+    String.raw`RUN n\pm ci`,
+    `RUN n'p'm ci`,
+    'RUN n""pm rebuild esbuild',
+    'RUN (npm ci)',
+    'RUN (npm rebuild esbuild)',
+    'RUN /usr/bin/npm ci',
+    'RUN "npm" ci',
+    'RUN npm --silent ci',
+    'RUN npm "ci"',
+    'RUN npm --prefix /app ci',
+    'RUN npm --silent rebuild esbuild',
+    'RUN npm ci --ignore-scripts=false',
+    'RUN npm ci --ignore-scripts --no-ignore-scripts',
+    'RUN npm ci --ignore-scripts false',
+    'RUN npm ci --ignore-scripts --ignore-scripts false',
+    'RUN npm ci --ignore-scripts --foreground-scripts',
+    'RUN npm rebuild esbuild',
+    'RUN npm rebuild ./node_modules/*',
+    // Every shell and Dockerfile form that still executes npm.
+    'RUN npm ci --ignore-scripts & npm rebuild ./node_modules/evil',
+    'RUN npm run build | npm ci',
+    'RUN npm run build $(npm ci)',
+    'RUN npm run build `npm ci`',
+    'RUN npm${IFS}ci',
+    'RUN ["npm", "ci"]',
+    'RUN node /usr/local/lib/node_modules/npm/bin/npm-cli.js ci',
+    'RUN <<EOF\nnpm ci\nEOF',
+  ])('rejects additional Docker commands: %s', (command) => {
+    expect(() => validateDockerSteps(`${dockerfile}\n${command}`)).toThrow();
   });
 
   it('declares static runtime imports as required for installs that omit optional packages', () => {
