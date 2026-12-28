@@ -30,6 +30,21 @@ describe('assertion schema projection', () => {
   const privateUrl = 'https://example.test/?token=opaque';
   const constraint = { type: 'string', pattern: '^opaque$' };
 
+  it('scrubs complete credential patterns that contain numeric diagnostics', () => {
+    const pattern = 'must be >= 354621 opaque';
+    const schema = {
+      properties: {
+        token: { allOf: [{ minimum: 354621 }, { exclusiveMaximum: 354622 }] },
+        password: { pattern },
+      },
+    };
+    const message =
+      'data/password must match pattern "' + pattern + '", data/token must be < 354622';
+    const sanitized = sanitizeSchemaValidationMessage(message, schema);
+    expect(sanitized).not.toContain('opaque');
+    expect(sanitized).not.toContain('35462');
+  });
+
   function project<T>(value: T): T {
     const output = projectAssertionSchemas({ type: 'is-json', value });
     expect(JSON.stringify(output)).not.toContain('opaque');

@@ -1636,15 +1636,6 @@ export class SchemaDiagnostics {
         return reason;
       }
     }
-    if (this.numericConstraints.size || this.incompletePatterns) {
-      message = message.replace(
-        /(must be (?:[<>]=?|multiple of) )(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/gi,
-        (match, prefix, value) =>
-          this.incompletePatterns || this.numericConstraints.has(Number(value))
-            ? prefix + REDACTED
-            : match,
-      );
-    }
     const prefix = 'must match pattern "';
     if (message.includes(prefix)) {
       // AJV does not escape the pattern when formatting an error. If its
@@ -1666,6 +1657,16 @@ export class SchemaDiagnostics {
     for (const [name, safe] of [...this.names].sort(([a], [b]) => b.length - a.length)) {
       message = message.split(name).join(safe);
       message = message.split(escapePointerToken(name)).join(escapePointerToken(safe));
+    }
+    // Scrub exact patterns and names before replacing text that may be inside them.
+    if (this.numericConstraints.size || this.incompletePatterns) {
+      message = message.replace(
+        /(must be (?:[<>]=?|multiple of) )(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/gi,
+        (match, prefix, value) =>
+          this.incompletePatterns || this.numericConstraints.has(Number(value))
+            ? prefix + REDACTED
+            : match,
+      );
     }
     return sanitizeDiagnosticNames(message);
   }
