@@ -3,6 +3,7 @@ import {
   calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
   extractOpenAIBillingUsage,
+  getBedrockGptInferenceProfile,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
 import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
@@ -1181,3 +1182,14 @@ it.each([
   expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
   expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
 });
+
+it.each([
+  ['aws', 'us-gov-west-1', 'global'],
+  ['aws-us-gov', 'us-east-1', 'us-gov'],
+])(
+  'keeps inference profiles with inconsistent AWS geography opaque',
+  (partition, region, profile) => {
+    const arn = `arn:${partition}:bedrock:${region}:123456789012:inference-profile/${profile}.openai.gpt-6-cyber`;
+    expect(getBedrockGptInferenceProfile(arn)).toBeNull();
+  },
+);

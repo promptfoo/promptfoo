@@ -740,13 +740,19 @@ export function getBedrockGptInferenceProfile(modelId: string, region?: string) 
     return null;
   }
   const [, partition, arnRegion, scope, model] = match;
+  if (!partition) {
+    return { scope, model, region };
+  }
+  const gov = partition === 'aws-us-gov';
+  const regions = gov ? BEDROCK_GOVCLOUD_REGION : BEDROCK_COMMERCIAL_REGION;
   if (
-    partition &&
-    ((partition === 'aws-us-gov') !== (scope === 'us-gov') || (region && arnRegion !== region))
+    gov !== (scope === 'us-gov') ||
+    !regions.test(arnRegion) ||
+    (region && arnRegion !== region)
   ) {
     return null;
   }
-  return { scope, model, region: region ?? arnRegion };
+  return { scope, model, region: arnRegion };
 }
 
 function applyOpenAIProcessingRates(
@@ -935,12 +941,10 @@ function getBedrockGptRates(
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
-  if (!rates) {
-    return null;
+  if (!rates || (route.runtime && route.profile === 'global')) {
+    return rates ?? null;
   }
-  return route.runtime && route.profile === 'global'
-    ? rates
-    : applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
+  return applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
 }
 
 function getBedrockTextRates(
