@@ -37,36 +37,6 @@ export async function prepareSavedShare(record: Eval | ModelAudit, allowBrowser 
   return isSharingEnabled(evaluation);
 }
 
-export async function createAndDisplayShareableUrl(
-  evalRecord: Eval,
-  showAuth: boolean,
-): Promise<string | null> {
-  const url = await createShareableUrl(evalRecord, { showAuth });
-
-  if (url) {
-    logger.info(`View results: ${chalk.greenBright.bold(url)}`);
-  } else {
-    logger.error(`Failed to create shareable URL for eval ${evalRecord.id}`);
-    process.exitCode = 1;
-  }
-  return url;
-}
-
-export async function createAndDisplayShareableModelAuditUrl(
-  auditRecord: ModelAudit,
-  showAuth: boolean,
-): Promise<string | null> {
-  const url = await createShareableModelAuditUrl(auditRecord, showAuth);
-
-  if (url) {
-    logger.info(`View ModelAudit Scan Results: ${chalk.greenBright.bold(url)}`);
-  } else {
-    logger.error(`Failed to create shareable URL for model audit ${auditRecord.id}`);
-    process.exitCode = 1;
-  }
-  return url;
-}
-
 // Cloud preserves local IDs. Self-hosted shares receive a fresh server ID.
 export async function getExistingShareUrl(record: Eval | ModelAudit, showAuth: boolean) {
   if (!cloudConfig.isEnabled()) {
@@ -138,11 +108,17 @@ export function shareCommand(program: Command) {
         if (existing && !(await confirmOverwrite(existing))) {
           return;
         }
-        if (isEval) {
-          await createAndDisplayShareableUrl(record, showAuth);
-        } else {
-          await createAndDisplayShareableModelAuditUrl(record, showAuth);
+        const url = isEval
+          ? await createShareableUrl(record, { showAuth })
+          : await createShareableModelAuditUrl(record, showAuth);
+        if (!url) {
+          throw new Error(
+            `Failed to create shareable URL for ${isEval ? 'eval' : 'model audit'} ${record.id}`,
+          );
         }
+        logger.info(
+          `View ${isEval ? 'results' : 'ModelAudit Scan Results'}: ${chalk.greenBright.bold(url)}`,
+        );
       } catch (error) {
         if (error instanceof AbortPromptError || error instanceof ExitPromptError) {
           return;

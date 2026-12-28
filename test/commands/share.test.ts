@@ -488,6 +488,18 @@ describe('interactive hosted share', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('rejects an environment credential changed while verifying the project', async () => {
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host);
+    vi.stubEnv('PROMPTFOO_API_KEY', token);
+    send.mockImplementationOnce(async () => {
+      vi.stubEnv('PROMPTFOO_API_KEY', 'sk-promptfoo-cli-other');
+      return Response.json(identity);
+    });
+    await share();
+    expect(messages('error')).toContain('login changed');
+    expect(await uploads()).toEqual([]);
+  });
+
   it('honors an explicit environment key without prompting or persisting it', async () => {
     const evaluation = (await Eval.findById('eval-local'))!;
     evaluation.config.metadata = { configId: 'config', teamId: 'project' };

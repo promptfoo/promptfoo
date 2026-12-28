@@ -741,6 +741,7 @@ describe('config permissions', () => {
     expect(config.redteam.purpose).toBe('private');
   });
   it.each([
+    'ruby:private.rb',
     'exec:python chain.py --api-key private',
     'https://internal.example/chat?key=private',
     'file:///private/target.yaml',

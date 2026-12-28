@@ -181,7 +181,11 @@ export async function ensureShareLogin(
     }
   }
   const current = readGlobalConfig();
-  if (!isDeepStrictEqual(saved, current.cloud) || account?.email !== current.account?.email) {
+  if (
+    existing !== (current.cloud?.apiKey || process.env.PROMPTFOO_API_KEY) ||
+    !isDeepStrictEqual(saved, current.cloud) ||
+    account?.email !== current.account?.email
+  ) {
     throw new Error('Promptfoo login changed during verification. Retry sharing.');
   }
   if (newToken) {

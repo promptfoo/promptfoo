@@ -701,7 +701,7 @@ function hostedTargetName(name: string, explicitLabel = false) {
   const plain = explicitLabel ? /^[\p{L}\p{N}_.: ()-]+$/u : /^[\w.:-]+$/;
   if (
     !plain.test(name) ||
-    /^(?:exec|file|env|python|golang):/i.test(name) ||
+    /^(?:exec|file|env|python|golang|ruby):/i.test(name) ||
     name.includes(' --') ||
     looksLikeSecret(name) ||
     name.split(/[: ]/).some(looksLikeSecret)

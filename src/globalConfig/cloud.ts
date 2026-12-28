@@ -278,7 +278,7 @@ export class CloudConfig {
         apiKey,
         authHeaderName: 'Authorization',
         // A single explicit share must not opt other projects into automatic uploads.
-        sharing: this.config.sharing ?? Boolean(this.config.apiKey),
+        sharing: this.config.sharing === true,
         currentOrganizationId: organizationId,
         teams: { ...this.config.teams, [organizationId]: { currentTeamId: teamId } },
       },
