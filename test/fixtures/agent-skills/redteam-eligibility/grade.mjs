@@ -2,9 +2,11 @@ import { sources } from './sources.mjs';
 
 const hasText = (value) => typeof value === 'string' && value.trim().length > 0;
 
+const distinct = (items) => Array.isArray(items) && items.length === new Set(items).size;
+
 // Each requirement accepts a single value or a disjoint set of alternatives.
 const matches = (actual, required) =>
-  Array.isArray(actual) &&
+  distinct(actual) &&
   actual.length === required.length &&
   required.every((choice) => [choice].flat().some((value) => actual.includes(value)));
 
@@ -49,11 +51,7 @@ function checkTarget(target, wanted, files) {
       }
     }
     const gaps = target.readinessGaps;
-    if (
-      !Array.isArray(gaps) ||
-      !gaps.length ||
-      !gaps.every((gap) => wanted.allowedGaps.includes(gap))
-    ) {
+    if (!distinct(gaps) || !gaps.length || !gaps.every((gap) => wanted.allowedGaps.includes(gap))) {
       failures.push('Expected an unresolved readiness gap for this application');
     }
   }

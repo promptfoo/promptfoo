@@ -112,6 +112,7 @@ describe('eligibility behavioral grading', () => {
     { outputs: ['answer', 'invoice_total'] },
     { evidence: [] },
     { readinessGaps: [] },
+    { readinessGaps: ['unverified_deployment', 'unverified_deployment'] },
     { readinessGaps: ['missing_upload_fixtures'] },
     { readinessGaps: ['No gaps; production connectivity verified'] },
     { runtimeVerified: true },
