@@ -5,7 +5,10 @@
  * code paths that bypass the main evaluator.
  */
 
-import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
+import {
+  composeResponseHeadersObservers,
+  preserveResponseHeadersObserverErrorResponse,
+} from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseProviderRetryAfter } from './headerParser';
 import {
@@ -182,13 +185,13 @@ export function createProviderRateLimitOptions(
         tokenUsage.incurredTokenUsage = incurred;
       }
       const { cost: _cost, incurredCost: _incurredCost, ...completion } = result;
-      return {
+      return preserveResponseHeadersObserverErrorResponse(result, {
         ...completion,
         ...(result.cached && attempts.length > 1 && { cached: false }),
         tokenUsage,
         ...(Number.isFinite(cost) && { cost }),
         ...(Number.isFinite(incurredCost) && { incurredCost }),
-      };
+      });
     },
   };
 }

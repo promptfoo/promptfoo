@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDeferred, mockProcessEnv } from '../util/utils';
 
 import type * as CacheModule from '../../src/cache';
-import type { ApiProvider, ProviderResponse } from '../../src/types';
+import type { ApiProvider } from '../../src/types';
 
 const headers = { 'content-type': 'application/json', 'x-request-id': 'publication-fixture' };
 const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, cost: 0.05 };
@@ -51,6 +51,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
   let cacheModule: typeof CacheModule;
   let createOpenRouterProvider: typeof import('../../src/providers/openrouter').createOpenRouterProvider;
   let observers: typeof import('../../src/util/fetch/responseHeadersObserver');
+  let directory: string;
   let restoreEnvironment: () => void;
   let provider: ApiProvider;
   const publications: Promise<unknown>[] = [];
@@ -58,7 +59,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
 
   beforeAll(async () => {
     vi.resetModules();
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openrouter-disk-publication-'));
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'openrouter-disk-publication-'));
     restoreEnvironment = mockProcessEnv({
       PROMPTFOO_CACHE_TYPE: 'disk',
       PROMPTFOO_CACHE_PATH: directory,
@@ -98,7 +99,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
   afterAll(async () => {
     await cacheModule.getCache().disconnect();
     restoreEnvironment();
-    // Keep the isolated task-owned cache; never clear a user's cache.
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   function holdPublication() {
@@ -128,9 +129,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
     it.each([false, true])('preserves the logical cost on replay (BYOK=%s)', async (byok) => {
       const prompt = randomUUID();
       const payload = { choices: [choice], usage: { ...usage, is_byok: byok } };
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        new Response(JSON.stringify(payload), { headers }),
-      );
+      vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json(payload, { headers }));
       const first = await provider.callApi(prompt);
       const replay = await provider.callApi(prompt);
       expect(first.cost).toBe(byok ? undefined : usage.cost);
@@ -147,20 +146,15 @@ describe('OpenRouter completed refusals during disk publication', () => {
       'retains the completed envelope with cancellation=%s',
       async (cancel) => {
         const payload = { choices: [choice], usage };
-        const response = new Response(JSON.stringify(payload), { status: 200, headers });
+        const response = Response.json(payload, { headers });
         vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
         const publication = holdPublication();
         const prepared = createDeferred<void>();
         const controller = new AbortController();
-        const outcome = provider
-          .callApi(randomUUID(), undefined, {
-            abortSignal: controller.signal,
-            onResponseHeaders: () => prepared.resolve(),
-          })
-          .then(
-            (result) => ({ result }),
-            (error: unknown) => ({ error }),
-          );
+        const outcome = provider.callApi(randomUUID(), undefined, {
+          abortSignal: controller.signal,
+          onResponseHeaders: () => prepared.resolve(),
+        });
         await Promise.all([publication.started, prepared.promise]);
         expect(response.bodyUsed).toBe(true);
         expect(publication.response).toMatchObject({ data: payload, status: 200 });
@@ -171,17 +165,14 @@ describe('OpenRouter completed refusals during disk publication', () => {
         } else {
           publication.release();
         }
-        const settled = await outcome;
-        expect(settled).toMatchObject({
-          result: {
-            output,
-            cached: false,
-            isRefusal: true,
-            guardrails: { flagged: true },
-            tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
-            cost: 0.05,
-            raw: payload,
-          },
+        expect(await outcome).toMatchObject({
+          output,
+          cached: false,
+          isRefusal: true,
+          guardrails: { flagged: true },
+          tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+          cost: 0.05,
+          raw: payload,
         });
         expect(globalThis.fetch).toHaveBeenCalledOnce();
       },
@@ -263,7 +254,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
     const choice = refusals[0].choice;
     for (const choices of [{ 0: choice }, [choice]]) {
       vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        new Response(JSON.stringify({ choices, usage }), { headers }),
+        Response.json({ choices, usage }, { headers }),
       );
     }
     expect((await provider.callApi(prompt)).error).toContain('Malformed response');
@@ -300,38 +291,55 @@ describe('OpenRouter completed refusals during disk publication', () => {
     expect(globalThis.fetch).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])(
-    'preserves observer errors with a composed callback %s',
-    async (composed) => {
+  it.each(['shared', 'direct abort', 'scheduled abort'])(
+    'preserves observer errors and billing for %s',
+    async (mode) => {
+      const cancel = mode !== 'shared';
       vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        new Response(JSON.stringify({ choices: [refusals[0].choice], usage }), {
-          status: 200,
-          headers,
-        }),
+        Response.json({ choices: [refusals[0].choice], usage }, { headers }),
       );
       const publication = holdPublication();
       const controller = new AbortController();
       const reason = new DOMException('synthetic observer failure', 'AbortError');
-      const fail = () => {
-        controller.abort(reason);
+      const onHeaders = () => {
+        if (cancel) {
+          controller.abort(reason);
+        }
         throw reason;
       };
-      const observer = composed
-        ? observers.composeResponseHeadersObservers(
-            observers.createResponseHeadersObserver({}, () => true),
-            fail,
-          )
-        : fail;
-      const result: ProviderResponse = await provider.callApi(randomUUID(), undefined, {
+      const observer =
+        mode === 'direct abort'
+          ? onHeaders
+          : observers.composeResponseHeadersObservers(
+              observers.createResponseHeadersObserver({}, () => true),
+              onHeaders,
+            );
+      const prompt = randomUUID();
+      const origin = provider.callApi(prompt, undefined, {
         abortSignal: controller.signal,
         onResponseHeaders: observer,
       });
+      const joined = cancel
+        ? undefined
+        : provider.callApi(prompt, undefined, { abortSignal: controller.signal });
+      const result = await origin;
+      expect(result).toMatchObject({
+        cached: false,
+        cost: usage.cost,
+        tokenUsage: { numRequests: 1 },
+      });
       expect(result.error).toContain('synthetic observer failure');
-      expect(result).toMatchObject({ cost: 0.05, tokenUsage: { numRequests: 1 } });
       expect(result.isRefusal).toBeUndefined();
       expect(observers.isResponseHeadersObserverErrorResponse(result)).toBe(true);
       expect(globalThis.fetch).toHaveBeenCalledOnce();
       publication.release();
+      if (joined) {
+        expect(await joined).toMatchObject({
+          cached: true,
+          isRefusal: true,
+          tokenUsage: { numRequests: 0 },
+        });
+      }
     },
   );
 });

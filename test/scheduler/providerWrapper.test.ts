@@ -270,22 +270,49 @@ it.each([true, false])(
   },
 );
 
-it('charges only the live retry when the completion was shared', () => {
-  const result = createProviderRateLimitOptions().finalizeResult!(
-    { cached: true, isRefusal: true, cost: 0.05, tokenUsage: { completion: 50 } },
-    [{ cost: 0.02 }],
-  );
-  expect(result).toMatchObject({
-    cached: false,
-    isRefusal: true,
+it('retains the cost of a paid retry that joins a cached refusal', async () => {
+  vi.useFakeTimers();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({
+      error: 'busy',
+      metadata: { retryableErrorKind: 'transient_availability' },
+      cost: 0.02,
+      tokenUsage: { prompt: 4, total: 4 },
+    })
+    .mockResolvedValueOnce({
+      cached: true,
+      isRefusal: true,
+      cost: 0.05,
+      tokenUsage: { completion: 6, total: 6 },
+    });
+  const pending = wrap(request).callApi('x');
+  await vi.runAllTimersAsync();
+  expect(await pending).toMatchObject({
     cost: 0.07,
     incurredCost: 0.02,
+    cached: false,
+    isRefusal: true,
     tokenUsage: {
       numRequests: 2,
-      completion: 50,
-      cached: 50,
-      incurredTokenUsage: { numRequests: 1 },
+      prompt: 4,
+      completion: 6,
+      total: 10,
+      cached: 6,
+      incurredTokenUsage: { prompt: 4, total: 4, numRequests: 1 },
     },
+  });
+});
+
+it('preserves a live completion with partially replayed usage', () => {
+  const result = createProviderRateLimitOptions().finalizeResult!(
+    { cost: 3, incurredCost: 1, tokenUsage: { total: 30, incurredTokenUsage: { total: 10 } } },
+    [{ cost: 1, tokenUsage: { total: 10 } }],
+  );
+  expect(result).toMatchObject({
+    cost: 4,
+    incurredCost: 2,
+    tokenUsage: { total: 40, incurredTokenUsage: { total: 20 } },
   });
 });
 
