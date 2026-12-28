@@ -1192,8 +1192,22 @@ function recordedCopyProvenance(
           for (const [identity, group] of waitingByIdentity) {
             const positions = positionsByIdentity.get(identity) ?? [];
             group.sort((a, b) => (a.originChildIndex ?? 0) - (b.originChildIndex ?? 0));
-            for (let rank = 0; rank < group.length && rank < positions.length; rank++) {
-              originPaths.set(group[rank], [...parentPath, positions[rank]]);
+            // Retained copies keep their originating slot rank
+            // when every source slot survives in the returned
+            // parent, including slots whose emitted copy was
+            // filtered out. When a source slot itself is gone,
+            // the surviving positions go to the earliest
+            // originating copies and the rest stay genuine.
+            const maxOrigin = Math.max(...group.map((record) => record.originChildIndex ?? 0));
+            for (let rank = 0; rank < group.length; rank++) {
+              const record = group[rank];
+              const position =
+                positions.length > maxOrigin
+                  ? positions[record.originChildIndex ?? rank]
+                  : positions[rank];
+              if (position !== undefined) {
+                originPaths.set(record, [...parentPath, position]);
+              }
             }
           }
           neededParents.delete(resolveIdentity(node));
@@ -2160,6 +2174,25 @@ function retainedCopyEntryIndexes(
   // not suppress every emitted copy of a shared child: support
   // settles only the copy whose originating group still holds
   // the occurrence under a genuine root.
+  // An occurrence inside a recorded aggregate list whose copy
+  // entries do not name it holds a genuine role there, even when
+  // the same object is also a root candidate in this list: a
+  // surviving orphan copy recopied by a later aggregation is
+  // settled by that genuine occurrence, while the root repeat
+  // beside it remains a genuine addition.
+  const recordedGenuineOccurrence = (occurrence: OccurrenceContext): boolean => {
+    for (const parent of parents.get(occurrence) ?? []) {
+      const entries = parent.node.metadata?.componentResultsCopyEntries;
+      if (!Array.isArray(entries) || !Array.isArray(parent.node.componentResults)) {
+        continue;
+      }
+      const index = parent.node.componentResults.indexOf(occurrence.node);
+      if (index >= 0 && !entries.includes(index)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const genuineAncestorsCache = new Map<
     OccurrenceIdentity,
     { ancestors: Set<GradingResult>; candidateRoots: Set<number> }
@@ -2176,7 +2209,10 @@ function retainedCopyEntryIndexes(
     const visited = new Set<OccurrenceContext>();
     const stack: OccurrenceContext[] = [];
     for (const occurrence of occurrenceNodes.get(identity) ?? []) {
-      if (!candidateEntries.has(occurrence.resolved) && !visited.has(occurrence)) {
+      if (
+        (!candidateEntries.has(occurrence.resolved) || recordedGenuineOccurrence(occurrence)) &&
+        !visited.has(occurrence)
+      ) {
         visited.add(occurrence);
         stack.push(occurrence);
       }
@@ -4188,7 +4224,33 @@ function stampComponentProvenance(
       // reordered is not a whole-list repeat and its clones claim
       // the allowance as usual.
       const wholeListRepeatEntries = new Set<GradingResult>();
-      const seenReceivedOwners = new Set<GradingResult>();
+      // Serialized clones of each received owner holding its
+      // received list, counted before marking: a lone clone is
+      // the received occurrence and keeps its roles unmarked,
+      // while repeated clones of one owner each preserve the
+      // internal copy roles as whole list repeats.
+      const receivedOwnerCloneCounts = new Map<GradingResult, number>();
+      for (const node of returned) {
+        if (!Array.isArray(node.componentResults) || node.componentResults.length < 2) {
+          continue;
+        }
+        const ownerId = provenanceId(node);
+        const issuedOwner = ownerId === undefined ? undefined : issued.get(ownerId);
+        const receivedList = issuedOwner ? receivedListsByOwner.get(issuedOwner) : undefined;
+        if (!issuedOwner || !receivedList) {
+          continue;
+        }
+        const receivedSignature = signatureOf(receivedList, (entry) => stamped.get(entry)?.id);
+        const returnedSignature = signatureOf(node.componentResults, (entry) =>
+          provenanceId(entry),
+        );
+        if (receivedSignature !== undefined && receivedSignature === returnedSignature) {
+          receivedOwnerCloneCounts.set(
+            issuedOwner,
+            (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) + 1,
+          );
+        }
+      }
       for (const node of returned) {
         if (!Array.isArray(node.componentResults)) {
           continue;
@@ -4211,7 +4273,7 @@ function stampComponentProvenance(
         // owner earns this: a second clone is a repeat.
         const ownerId = provenanceId(node);
         const issuedOwner = ownerId === undefined ? undefined : issued.get(ownerId);
-        if (issuedOwner && !seenReceivedOwners.has(issuedOwner)) {
+        if (issuedOwner) {
           const receivedList = receivedListsByOwner.get(issuedOwner);
           if (receivedList) {
             const receivedSignature = signatureOf(receivedList, (entry) => stamped.get(entry)?.id);
@@ -4219,7 +4281,21 @@ function stampComponentProvenance(
               provenanceId(entry),
             );
             if (receivedSignature !== undefined && receivedSignature === returnedSignature) {
-              seenReceivedOwners.add(issuedOwner);
+              // Repeated clones of the same received owner repeat
+              // that owner subtree. Owner identity names the
+              // occurrence even when received aliases make the
+              // list signature non unique, so each occurrence
+              // preserves its internal copy roles as a whole list
+              // repeat. A lone clone stays unmarked above.
+              if (
+                node.componentResults.length >= 2 &&
+                (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2
+              ) {
+                wholeListRepeatLists.set(node.componentResults, [...node.componentResults]);
+                for (const entry of node.componentResults) {
+                  wholeListRepeatEntries.add(entry);
+                }
+              }
               continue;
             }
           }
