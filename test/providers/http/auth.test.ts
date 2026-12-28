@@ -349,6 +349,19 @@ it('calls the relative Python get_auth default and reports a missing selected fu
   expect(requests.map((r) => r.headers.authorization)).toEqual(['Bearer py-input']);
 });
 
+it('calls the default get_auth for a mixed-case Python auth hook', async () => {
+  const { origin, requests } = await receiveHttp();
+  const dir = configDirectory({
+    'auth_mixed.PY': "def get_auth(ctx):\n    return {'token': 'mixed-' + ctx['vars']['prompt']}\n",
+  });
+  const client = await load(origin, {
+    auth: fileAuth('file://./auth_mixed.PY'),
+    headers: bearer,
+  });
+  await cliState.withBasePath(dir, () => client.callApi('input'));
+  expect(requests[0].headers.authorization).toBe('Bearer mixed-input');
+});
+
 it('calls a named Python auth hook whose filename contains #', async () => {
   const { origin, requests } = await receiveHttp();
   const dir = configDirectory({

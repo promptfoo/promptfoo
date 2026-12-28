@@ -27,7 +27,6 @@ import {
   maybeLoadFromExternalFile,
   pathExists,
 } from '../util/file';
-import { isPythonFile } from '../util/fileExtensions';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import { renderVarsInObject } from '../util/index';
 import invariant from '../util/invariant';
@@ -2044,7 +2043,7 @@ export class HttpProvider implements ApiProvider {
       this.config.auth.path,
       cliState.basePath || '',
     );
-    const defaultFunctionName = isPythonFile(filePath) ? 'get_auth' : 'default';
+    const defaultFunctionName = filePath.toLowerCase().endsWith('.py') ? 'get_auth' : 'default';
 
     try {
       logger.debug(
