@@ -119,6 +119,13 @@ describe('llm-rubric', () => {
     });
   });
 
+  it('reports usage without a public price on private endpoints', async () => {
+    reply({ model: 'jev-1.16.0', answers: { grade: noul(0.9) }, usage });
+    const result = await grade({ apiBaseUrl: 'http://localhost:8080' });
+    expect(result.tokenUsage?.prompt).toBe(1_000);
+    expect(result.cost).toBeUndefined();
+  });
+
   it('reports live costs, replays cached tokens and keeps bypasses out of cache', async () => {
     const provider = createProvider({ threshold: 0.7 });
     const call = (flags?: Pick<CallApiContextParams, 'bustCache' | 'debug'>) =>

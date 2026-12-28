@@ -56,7 +56,11 @@ function inputCostPerToken(model: string, baseUrl: string, responseDate?: string
   // A cached response may predate the end of the introductory rate.
   const date = Date.parse(responseDate ?? '') || Date.now();
   const discounted = model === 'jev-1.16.0' && date < Date.UTC(2027, 0, 1);
-  const regional = new URL(baseUrl).hostname === 'api.us.typesafe.ai';
+  const origin = new URL(baseUrl).origin;
+  const regional = origin === 'https://api.us.typesafe.ai';
+  if (!regional && origin !== DEFAULT_API_BASE_URL) {
+    return undefined;
+  }
   return ((discounted ? 0.021 : 0.042) * (regional ? 1.1 : 1)) / 1_000_000;
 }
 
