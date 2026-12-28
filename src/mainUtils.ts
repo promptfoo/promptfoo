@@ -261,6 +261,7 @@ export const shutdownGracefully = async (): Promise<void> => {
   const dbClosePromise = closeDbIfOpen();
   await withTimeout(dbClosePromise, 'closeDbIfOpen()');
 
+  await providerShutdown;
   clearAgentCache();
 
   try {
@@ -272,7 +273,6 @@ export const shutdownGracefully = async (): Promise<void> => {
 
   // Keep logging available until the database cleanup settles.
   await dbClosePromise;
-  await providerShutdown;
 
   logger.debug('Closing logger file transports');
   try {

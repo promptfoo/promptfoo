@@ -568,6 +568,7 @@ describe('shutdownGracefully', () => {
     const shutdownPromise = shutdownGracefully();
 
     await vi.advanceTimersByTimeAsync(999);
+    expect(mockDispatcherDestroy).not.toHaveBeenCalled();
     expect(process.exit).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     await shutdownPromise;
