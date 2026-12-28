@@ -4960,4 +4960,323 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.accuracy).toBeCloseTo(legacy ? 0 : 0.5);
     }
   });
+
+  describe('copy provenance regressions', () => {
+    const distribution = { cat: 0.8, dog: 0.2 };
+
+    function classifier(expected: string): GradingResult {
+      return {
+        pass: expected === 'cat',
+        score: expected === 'cat' ? 1 : 0,
+        reason: expected === 'cat' ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification: distribution },
+      };
+    }
+
+    function harmless(): GradingResult {
+      return {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        assertion: { type: 'contains', value: 'x' },
+      };
+    }
+
+    async function aggregate(
+      results: GradingResult[],
+      scoringFunction?: Parameters<AssertionsResult['testResult']>[0],
+    ): Promise<GradingResult> {
+      const parent = new AssertionsResult({});
+      results.forEach((result, index) => parent.addResult({ index, result }));
+      return parent.testResult(scoringFunction);
+    }
+
+    function expectCanonical(result: GradingResult, excludedAssertions = 0): void {
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.excludedAssertions).toBe(excludedAssertions);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+        expect(summary!.brierScore).toBeCloseTo(0.68);
+        expect(summary!.expectedCalibrationError).toBeCloseTo(0.3);
+        expect(summary!.confusionMatrix).toEqual({
+          cat: { cat: 1, dog: 0 },
+          dog: { cat: 1, dog: 0 },
+        });
+      }
+    }
+
+    async function promotedAggregate(children: GradingResult[]): Promise<GradingResult> {
+      return aggregate(children, async (_scores, context) => context!.componentResults![0]);
+    }
+
+    it('5069463930 refreshes a promoted path when an outer scorer reorders descendants', async () => {
+      const inner = await promotedAggregate([classifier('cat'), classifier('dog')]);
+      expect(inner.metadata?.promotedComponentPath).toEqual([0]);
+      expectCanonical(inner);
+
+      const outer = await aggregate([inner], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.reverse();
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expect(outer.componentResults![0].metadata?.promotedComponentPath).toEqual([1]);
+      expectCanonical(outer);
+    });
+
+    it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
+      // An identical twin remains: the root is the surviving
+      // occurrence of the selected evaluation and scores beside
+      // the twin, so three assertions score at 2 / 3.
+      const inner = await promotedAggregate([
+        classifier('cat'),
+        classifier('cat'),
+        classifier('dog'),
+      ]);
+      const outer = await aggregate([inner], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.splice(0, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      // The selected occurrence survives as the flattened copy
+      // beside the embedded aggregate, so the root stays
+      // suppressed through the legacy content search and no path
+      // inside the embedded list names it.
+      expect(outer.componentResults![0].metadata?.promotedComponentResult).toBe(true);
+      expect(outer.componentResults![0].metadata?.promotedComponentPath).toBeUndefined();
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5069463930 refreshes a supplied promoted aggregate returned as the root', async () => {
+      const reordered = await aggregate(
+        [await promotedAggregate([classifier('cat'), classifier('dog')])],
+        async (_scores, context) => {
+          const embedded = context!.componentResults![0];
+          embedded.componentResults!.reverse();
+          return embedded;
+        },
+      );
+      expect(reordered.metadata?.promotedComponentResult).toBe(true);
+      expect(reordered.metadata?.promotedComponentPath).toEqual([1]);
+      expectCanonical(reordered);
+
+      const removed = await aggregate(
+        [await promotedAggregate([classifier('cat'), classifier('dog')])],
+        async (_scores, context) => {
+          const embedded = context!.componentResults![0];
+          embedded.componentResults!.splice(0, 1);
+          return embedded;
+        },
+      );
+      expect(removed.metadata?.promotedComponentResult).toBeUndefined();
+      expect(removed.metadata?.promotedComponentPath).toBeUndefined();
+      expectCanonical(removed);
+    });
+
+    it('5069463930 keeps the legacy promoted reading after a reorder', async () => {
+      const inner = await promotedAggregate([classifier('cat'), classifier('dog')]);
+      delete inner.metadata!.promotedComponentPath;
+      const outer = await aggregate([inner], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.reverse();
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expect(outer.componentResults![0].metadata?.promotedComponentResult).toBe(true);
+      expect(outer.componentResults![0].metadata?.promotedComponentPath).toBeUndefined();
+      expectCanonical(outer);
+    });
+
+    async function refreshedAggregate(): Promise<GradingResult> {
+      const inner = await aggregate([
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        },
+        classifier('dog'),
+      ]);
+      return aggregate([inner], async (_scores, context) => {
+        // Remove the flattened child; the genuine incorrect
+        // classifier moves into the index the inner record names,
+        // and the outer record settles the embedded list as
+        // holding no copies.
+        context!.componentResults![0].componentResults!.splice(1, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+    }
+
+    it('5069463939 honors an ancestor override when rebuilding saved provenance', async () => {
+      const refreshed = await refreshedAggregate();
+      expect(refreshed.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [] });
+      expectCanonical(refreshed);
+
+      for (const legacyOuter of [false, true]) {
+        const reloaded: GradingResult = JSON.parse(JSON.stringify(refreshed));
+        if (legacyOuter) {
+          // Indexes alone are the record: without provenance the
+          // ancestor override still suppresses the inner record.
+          delete reloaded.metadata!.componentResultCopyProvenance;
+        }
+        const appended = await aggregate([reloaded], async (_scores, context) => {
+          context!.componentResults![0].componentResults!.push(harmless());
+          return { pass: true, score: 1, reason: 'custom scoring' };
+        });
+        expectCanonical(appended);
+      }
+
+      // The same override when the ancestor record also holds a
+      // recorded copy elsewhere, so its provenance is valid and
+      // not empty: the empty list it settled still overrides the
+      // embedded list's own older record after a reload.
+      const innerWithCopy = await aggregate([
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        },
+        classifier('dog'),
+      ]);
+      const outerWithCopy = await aggregate(
+        [
+          innerWithCopy,
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('dog')],
+          },
+        ],
+        async (_scores, context) => {
+          context!.componentResults![0].componentResults!.splice(1, 1);
+          return { pass: true, score: 1, reason: 'custom scoring' };
+        },
+      );
+      expect(outerWithCopy.metadata?.componentResultsNestedCopyEntries?.['0']).toEqual([]);
+      expect(outerWithCopy.metadata?.componentResultCopyProvenance?.length).toBeGreaterThan(0);
+      const reloadedWithCopy: GradingResult = JSON.parse(JSON.stringify(outerWithCopy));
+      const appendedWithCopy = await aggregate([reloadedWithCopy], async (_scores, context) => {
+        context!.componentResults![0].componentResults![0].componentResults!.push(harmless());
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      for (const candidate of [appendedWithCopy, JSON.parse(JSON.stringify(appendedWithCopy))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(1 / 3);
+      }
+
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(refreshed));
+      const appendedClassifier = await aggregate([reloaded], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.push(classifier('dog'));
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      for (const candidate of [
+        appendedClassifier,
+        JSON.parse(JSON.stringify(appendedClassifier)),
+      ]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(1 / 3);
+      }
+    });
+
+    it('5069463944 includes inherited assertions in canonical copy identities', async () => {
+      const sharedChild: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        metadata: { classification: distribution },
+      };
+      const group = (expected: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        assertion: { type: 'classifier', value: expected },
+        componentResults: [sharedChild],
+      });
+      const sliced = await aggregate([group('cat'), group('dog')], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      expectCanonical(sliced, 1);
+
+      // The same shape after a JSON reload: provenance recorded
+      // for each copy names the occurrence beneath the group
+      // carrying its own expected class, so removing that group
+      // on a later pass leaves its copy genuine.
+      const recorded = await aggregate([group('cat'), group('dog')]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(recorded));
+      const regrouped = await aggregate([reloaded], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.splice(0, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expectCanonical(regrouped, 2);
+    });
+
+    it('5069463944 still deduplicates a copy under one inherited assertion', async () => {
+      const child: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        metadata: { classification: distribution },
+      };
+      const grouped: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        assertion: { type: 'classifier', value: 'cat' },
+        componentResults: [child],
+      };
+      expectCanonical(await aggregate([grouped, classifier('dog')]), 1);
+      const removed = await aggregate([grouped, classifier('dog')], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      expectCanonical(removed, 0);
+    });
+
+    it('5069463942 reconstructs paths only for identities referenced by copies', async () => {
+      // A deep genuine branch beside one shallow recorded copy:
+      // aggregation must not materialize an ancestry array for
+      // every node in the branch.
+      let deep: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf ok',
+        componentResults: Array.from({ length: 10 }, () => harmless()),
+      };
+      for (let level = 0; level < 2000; level++) {
+        deep = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [deep, ...Array.from({ length: 9 }, () => harmless())],
+        };
+      }
+      const inner = await aggregate([
+        {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        },
+        classifier('dog'),
+      ]);
+      const started = Date.now();
+      const outer = await aggregate([deep, inner]);
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(outer.metadata?.componentResultCopyProvenance?.length).toBeGreaterThan(0);
+      const summary = calculateGraderCalibration([{ gradingResult: outer }]);
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }, 30000);
+  });
 });
