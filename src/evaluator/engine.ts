@@ -1783,10 +1783,12 @@ async function filterCompletedResumeSteps(
   const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step]));
   for (const row of selected) {
     const target = byPair.get(getResultIndexKey(row));
-    const expansion = row.testCase?.metadata?.__promptfoo?.expansionId;
+    const source = row.testCase?.metadata?.__promptfoo;
     invariant(
-      !target || expansion == null || expansion === target.test.metadata?.__promptfoo?.expansionId,
-      'Cannot retry because the planned test differs in its variable expansion. Existing errors were preserved.',
+      !target || (['expansionId', 'sourceTestIndex', 'scenarioIndex'] as const).every(
+        (field) => source?.[field] == null || source[field] === target.test.metadata?.__promptfoo?.[field],
+      ),
+      'Cannot retry because the planned test differs in test order or variable expansion. Existing errors were preserved.',
     );
   }
   const ambiguous = override ? await ambiguousRetryInputs(runEvalOptions) : undefined;
@@ -4073,7 +4075,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    if (
+      cliState.resume &&
+      !this.store.evaluation.runtimeOptions?.testSelection &&
+      firstN !== undefined &&
+      testSuite.tests
+    ) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange

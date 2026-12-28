@@ -90,17 +90,19 @@ function disambiguate(matches: Candidate[], result: EvaluateResult) {
     : matches;
   // The saved source index belongs to the prior config, not the current one.
   const metadata = (test: TestCase) => ({
-    ...test?.metadata,
+    ...test.metadata,
     __promptfoo: undefined,
     tracingEnabled: undefined,
     evaluationId: undefined,
   });
-  const sameMetadata = named.filter(({ merged }) =>
-    isDeepStrictEqual(metadata(merged), metadata(result.testCase)),
-  );
-  if (sameMetadata.length === 1 && result.testCase?.metadata) {
-    return sameMetadata;
+  if (named.length > 1 && result.testCase?.metadata) {
+    const saved = metadata(result.testCase);
+    const exact = named.filter(({ merged }) => isDeepStrictEqual(metadata(merged), saved));
+    if (exact.length === 1) {
+      return exact;
+    }
   }
+
   const byKey = new Map<string, Candidate>();
   for (const candidate of named) {
     const { test } = candidate;
@@ -162,8 +164,14 @@ async function matchResults(
     suite.eligible && legacyReport
       ? candidates.filter(({ test }) => suite.eligible?.has(test))
       : candidates;
-  const matched = new Map<TestCase, { vars: TestCase['vars']; rank: number }>();
-  const combinations = new Map<TestCase, Map<string, TestCase['vars']>>();
+  const matched = new Map<
+    TestCase,
+    {
+      rank: number;
+      runtime?: TestCase['vars'];
+      combinations?: Map<string, TestCase['vars']>;
+    }
+  >();
   const unmatched: EvaluateResult[] = [];
   const savedScenarios = config?.scenarios?.flatMap((scenario) =>
     typeof scenario === 'string'
@@ -189,16 +197,15 @@ async function matchResults(
     const result = id ? { ...saved, provider: { id } } : saved;
     let matches: typeof candidates = [];
     if (previous && (transform || hasHooks)) {
+      const sourceVars =
+        filterRuntimeVars(original && 'vars' in original ? original.vars : undefined) ?? {};
       matches = definitions.filter(
         ({ test, merged }) =>
           (scenario !== undefined ||
             (test.options?.transformVars || defaultTest?.options?.transformVars) === transform) &&
           matchesProviderAndScenario(result, merged) &&
           (original
-            ? isDeepStrictEqual(
-                filterRuntimeVars(test.vars) ?? {},
-                filterRuntimeVars('vars' in original ? original.vars : undefined) ?? {},
-              )
+            ? isDeepStrictEqual(filterRuntimeVars(test.vars) ?? {}, sourceVars)
             : test.description === previous.description),
       );
       if (
@@ -249,23 +256,6 @@ async function matchResults(
     return matchVars(result, possible);
   }
 
-  function selectExpansion(
-    { test, merged }: Candidate,
-    result: EvaluateResult,
-    runtime: TestCase['vars'],
-  ) {
-    const saved = result.testCase;
-    const key =
-      saved?.metadata?.__promptfoo?.expansionId ??
-      expansionId(merged.vars, saved?.vars ?? result.vars);
-    if (!key) {
-      return;
-    }
-    const selected = combinations.get(test) ?? new Map<string, TestCase['vars']>();
-    selected.set(key, selected.get(key) ?? runtime);
-    combinations.set(test, selected);
-  }
-
   for (const saved of filteredResults) {
     const source = matchSource(saved, saved.testCase ? candidates : literals);
     if (!source) {
@@ -287,41 +277,49 @@ async function matchResults(
     const selected = disambiguate(matches, result);
     const runtime = extractRuntimeVars(result.vars);
     const rank = (legacy ? 0 : 2) + Number(Boolean(runtime));
-    for (const candidate of selected) {
-      const { test } = candidate;
-      // Keep the authored input intact. Pin individual expansions and their
-      // sessions after the transform, even when several prompts failed.
-      if (fromSource || candidate.inputs) {
-        selectExpansion(candidate, result, runtime);
+    for (const { test, inputs, merged } of selected) {
+      const match = matched.get(test) ?? { rank: -1 };
+      if (match.rank < rank) {
+        match.rank = rank;
+        match.runtime = runtime;
       }
-      if ((matched.get(test)?.rank ?? -1) < rank) {
-        matched.set(test, { vars: runtime, rank });
-      }
-    }
-  }
-  const matchedTests = tests
-    .filter((test) => matched.has(test))
-    .map((test) => {
-      const vars = suite.prepared?.get(test);
-      const result = { ...test };
-      if (vars) {
-        suite.prepared?.set(result, vars);
-      }
-      const selected = combinations.get(test);
-      if (selected) {
-        const choices = Object.fromEntries(
-          [...selected].map(([index, vars]) => [index, vars ?? {}]),
-        );
-        const internal = { ...test.metadata?.__promptfoo, combinations: choices };
-        result.metadata = { ...test.metadata, __promptfoo: internal };
-      } else {
-        const runtime = matched.get(test)?.vars;
-        if (runtime) {
-          result.vars = { ...test.vars, ...runtime };
+      // Pin individual expansions and their sessions after the transform.
+      if (fromSource || inputs) {
+        const key =
+          result.testCase?.metadata?.__promptfoo?.expansionId ??
+          expansionId(merged.vars, result.testCase?.vars ?? result.vars);
+        if (key) {
+          const choices = (match.combinations ??= new Map());
+          choices.set(key, choices.get(key) ?? runtime);
         }
       }
-      return result;
-    });
+      matched.set(test, match);
+    }
+  }
+
+  const matchedTests: TestCase[] = [];
+  for (const test of tests) {
+    const match = matched.get(test);
+    if (!match) {
+      continue;
+    }
+    const result = { ...test };
+    if (suite.prepared?.has(test)) {
+      suite.prepared.set(result, suite.prepared.get(test));
+    }
+    if (match.combinations) {
+      const combinations = Object.fromEntries(
+        [...match.combinations].map(([key, vars]) => [key, vars ?? {}]),
+      );
+      result.metadata = {
+        ...test.metadata,
+        __promptfoo: { ...test.metadata?.__promptfoo, combinations },
+      };
+    } else if (match.runtime) {
+      result.vars = { ...test.vars, ...match.runtime };
+    }
+    matchedTests.push(result);
+  }
   return { matchedTests, unmatched };
 }
 

@@ -141,7 +141,9 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  if (!evalRecord.runtimeOptions?.testSelection) {
+    await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  }
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -728,13 +730,14 @@ async function doEvalWithEnv(
       ? 'report'
       : cmdObj.filterMetadata
         ? 'metadata'
-        : cmdObj.filterPattern || filterSample !== undefined
+        : cmdObj.filterPattern ||
+            filterSample !== undefined ||
+            filterRange !== undefined ||
+            filterFirstN !== undefined
           ? 'configured'
           : undefined;
-    const hasActiveTestFilter =
-      filterRange !== undefined || testSelection !== undefined || filterFirstN !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
-      hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
+      testSelection !== undefined && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
     // Apply filtering only when not resuming, to preserve test indices
     if (!resumeEval) {
