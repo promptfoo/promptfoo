@@ -197,7 +197,7 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@anthropic-ai/claude-agent-sdk": "0.3.352",
     "@asteasolutions/zod-to-openapi": "^9.3.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
@@ -276,7 +276,7 @@
     "read-excel-file": "^9.3.29"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.21.0",
+    "@anthropic-ai/sdk": "1.22.0",
     "@apidevtools/json-schema-ref-parser": "^16.1.4",
     "@hono/node-server": "2.1.13",
     "@inquirer/checkbox": "^7.0.1",
