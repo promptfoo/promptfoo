@@ -425,12 +425,7 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
 
   const db = await getDb();
   const asset = await db
-    .select({
-      hash: blobAssetsTable.hash,
-      mimeType: blobAssetsTable.mimeType,
-      sizeBytes: blobAssetsTable.sizeBytes,
-      provider: blobAssetsTable.provider,
-    })
+    .select({ mimeType: blobAssetsTable.mimeType })
     .from(blobAssetsTable)
     .where(eq(blobAssetsTable.hash, hash))
     .get();
@@ -501,5 +496,9 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  // Reuse the content address instead of hashing the entire asset for every seek.
+  if (req.app.get('etag') === 'weak' && !res.hasHeader('ETag')) {
+    res.setHeader('ETag', `W/"${hash}"`);
+  }
   sendMediaBytes(req, res, dataResult.data);
 });

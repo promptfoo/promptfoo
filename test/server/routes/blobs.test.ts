@@ -102,6 +102,7 @@ describe('serving stored bytes', () => {
       .expect(200)
       .expect('Content-Type', 'image/png')
       .expect('Content-Length', '68')
+      .expect('ETag', `W/"${hash}"`)
       .expect('Cache-Control', 'public, max-age=31536000, immutable')
       .expect('Accept-Ranges', 'bytes')
       .expect('X-Content-Type-Options', 'nosniff');
@@ -116,6 +117,7 @@ describe('serving stored bytes', () => {
       .set('Range', 'bytes=2-4')
       .expect(206)
       .expect('Content-Range', 'bytes 2-4/68')
+      .expect('ETag', `W/"${hash}"`)
       .expect('Content-Length', '3')
       .expect('Content-Type', 'image/png')
       .expect('X-Content-Type-Options', 'nosniff');
