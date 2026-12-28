@@ -269,15 +269,19 @@ export class GoogleDecisionsProvider implements ApiProvider {
       }
       throw new Error('Vertex Decisions authentication failed. Check Google Cloud credentials.');
     };
+    const endpointFor = (project: string | null | undefined) => {
+      if (!project || !/^[a-zA-Z0-9][a-zA-Z0-9.:-]*$/.test(project)) {
+        throw new Error('Vertex Decisions requires a valid projectId or GOOGLE_CLOUD_PROJECT.');
+      }
+      return `https://${getVertexApiHostForRegion(region)}/${version}/projects/${encodeURIComponent(project)}/locations/${region}/decisions`;
+    };
+    const project = GoogleAuthManager.configuredProjectId(config, env);
+    const configuredUrl = project && endpointFor(project);
     const oauthOptions = GoogleAuthManager.getScopedOAuthOptions(config, env);
     const { client, projectId } =
       await GoogleAuthManager.getOAuthClient(oauthOptions).catch(authFailure);
     signal?.throwIfAborted();
-    const project = GoogleAuthManager.configuredProjectId(config, env) || projectId;
-    if (!project || !/^[a-zA-Z0-9][a-zA-Z0-9.:-]*$/.test(project)) {
-      throw new Error('Vertex Decisions requires a valid projectId or GOOGLE_CLOUD_PROJECT.');
-    }
-    const url = `https://${getVertexApiHostForRegion(region)}/${version}/projects/${encodeURIComponent(project)}/locations/${region}/decisions`;
+    const url = configuredUrl || endpointFor(projectId);
     let authHeaders: Headers;
     try {
       authHeaders = new Headers(await client.getRequestHeaders(url));

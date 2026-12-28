@@ -109,6 +109,7 @@ describe('Vertex Decisions', () => {
 
   it.each([
     { region: 'us-central1' },
+    { projectId: '../other' },
     { apiBaseUrl: 'https://example.com' },
     { apiKey: 'wrong' },
     { service_tier: 'flex' },
