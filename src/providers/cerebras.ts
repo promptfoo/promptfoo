@@ -1,4 +1,3 @@
-import { isSafeTokenCount } from '../util/numeric';
 import { resolveProviderCreatorInput } from './creator';
 import { calculateCustomUsageCost, extractOpenAIBillingUsage } from './openai/billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from './openai/chat';
@@ -54,7 +53,7 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
       return undefined;
     }
     const { prompt_tokens: input, completion_tokens: output } = data.usage;
-    if ([input, output].some((n) => typeof n === 'number' && !isSafeTokenCount(n))) {
+    if ([input, output].some((n) => typeof n === 'number' && (!Number.isSafeInteger(n) || n < 0))) {
       return undefined;
     }
     const rates = { ...config.passthrough, ...config };
