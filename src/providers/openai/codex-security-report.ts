@@ -83,18 +83,12 @@ const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
 const REPORT_TOO_LARGE = 'Codex Security report_file exceeds the 64 MiB maximum size.';
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) {
-    throw new Error('Codex Security report_file read was aborted.');
-  }
-}
-
 async function readReportFile(file: string, signal?: AbortSignal): Promise<Buffer> {
-  throwIfAborted(signal);
+  signal?.throwIfAborted();
   // Nonblocking open allows us to reject non-regular files without waiting for a writer.
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    throwIfAborted(signal);
+    signal?.throwIfAborted();
     const stat = await handle.stat();
     if (!stat.isFile()) {
       throw new Error('Codex Security report_file must be a regular JSON file.');
@@ -107,11 +101,11 @@ async function readReportFile(file: string, signal?: AbortSignal): Promise<Buffe
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     while (true) {
-      throwIfAborted(signal);
+      signal?.throwIfAborted();
       // Read at most one byte beyond the remaining allowance to detect post-stat growth.
       const length = Math.min(READ_CHUNK_BYTES, MAX_REPORT_BYTES - totalBytes + 1);
       const { bytesRead } = await handle.read(buffer, 0, length, null);
-      throwIfAborted(signal);
+      signal?.throwIfAborted();
       if (bytesRead === 0) {
         break;
       }
@@ -121,7 +115,6 @@ async function readReportFile(file: string, signal?: AbortSignal): Promise<Buffe
       }
       chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
     }
-    throwIfAborted(signal);
     return Buffer.concat(chunks, totalBytes);
   } finally {
     await handle.close();
@@ -273,7 +266,7 @@ function validateReplay(replay: CodexSecurityReplay): CodexSecurityResult['revie
 /** Read a bounded SDK result or replay envelope. Referenced artifacts are never opened. */
 export async function readCodexSecurityReport(file: string, signal?: AbortSignal) {
   const contents = await readReportFile(file, signal);
-  throwIfAborted(signal);
+  signal?.throwIfAborted();
   let raw: unknown;
   try {
     raw = JSON.parse(contents.toString('utf8'));

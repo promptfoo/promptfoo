@@ -84,6 +84,13 @@ describe('Codex Security replay evidence validation', () => {
     expect(envelope).toEqual(original);
   });
 
+  it('preserves the caller’s pause reason before opening a report', async () => {
+    const reason = new Error('Paused');
+    await expect(readCodexSecurityReport('absent.json', AbortSignal.abort(reason))).rejects.toBe(
+      reason,
+    );
+  });
+
   it('rejects changed payloads without printing their contents', async () => {
     const envelope = replay();
     envelope.payload.findings.findings[0].findingId = 'private-replacement';
