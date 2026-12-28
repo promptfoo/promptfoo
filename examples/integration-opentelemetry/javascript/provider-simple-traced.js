@@ -29,23 +29,22 @@ const explanations = {
 };
 
 const propagator = new W3CTraceContextPropagator();
+const loopback = new BlockList();
+loopback.addSubnet('127.0.0.0', 8);
+loopback.addAddress('::1', 'ipv6');
 
 // The OTLP exporter now reads HTTP_PROXY even for local collectors.
 // Only override the agent for cleartext loopback. HTTPS needs the SDK's TLS settings.
 function isLoopbackHttp(endpoint) {
   const { protocol, hostname } = new URL(endpoint);
-  if (protocol !== 'http:') {
-    return false;
-  }
-  if (hostname === 'localhost' || hostname === 'localhost.') {
-    return true;
-  }
-  const loopback = new BlockList();
-  loopback.addSubnet('127.0.0.0', 8);
-  loopback.addAddress('::1', 'ipv6');
-  return hostname.startsWith('[')
-    ? loopback.check(hostname.slice(1, -1), 'ipv6')
-    : loopback.check(hostname);
+  return (
+    protocol === 'http:' &&
+    (hostname === 'localhost' ||
+      hostname === 'localhost.' ||
+      (hostname.startsWith('[')
+        ? loopback.check(hostname.slice(1, -1), 'ipv6')
+        : loopback.check(hostname)))
+  );
 }
 
 function traceUrl() {

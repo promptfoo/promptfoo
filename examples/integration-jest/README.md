@@ -19,7 +19,7 @@ Use a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#n
    npm install
    ```
 
-   Run `npm test -- smoke.test.ts` to check the Jest setup without credentials.
+   Run `npm test` to check both matchers offline. The full suites below make paid API calls.
 
 2. **Set your OpenAI API key** for the embedding and grading requests:
 
