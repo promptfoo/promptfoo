@@ -15,9 +15,8 @@ import { DeleteIcon } from '@app/components/ui/icons';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
-import { stringifyCsv } from '@app/utils/csv';
+import { downloadCsv } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
-import { downloadBlob } from '@app/utils/downloadBlob';
 import invariant from '@promptfoo/util/invariant';
 import { Link, useLocation } from 'react-router';
 import type { EvalSummary } from '@promptfoo/types';
@@ -152,7 +151,7 @@ export default function EvalsTable({
   // Export CSV handler
   const handleExportCSV = useCallback(() => {
     const headers = ['ID', 'Created', 'Type', 'Description', 'Pass Rate', '# Tests'];
-    const csvContent = stringifyCsv([
+    downloadCsv(`evals-${new Date().toISOString().slice(0, 10)}.csv`, [
       headers,
       ...rows.map((row) => [
         row.evalId,
@@ -163,8 +162,6 @@ export default function EvalsTable({
         row.numTests,
       ]),
     ]);
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    downloadBlob(blob, `evals-${new Date().toISOString().slice(0, 10)}.csv`);
   }, [rows]);
 
   // Column definitions

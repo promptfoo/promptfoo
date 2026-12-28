@@ -22,8 +22,7 @@ import {
 import { Separator } from '@app/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { cn } from '@app/lib/utils';
-import { stringifyCsv } from '@app/utils/csv';
-import { downloadBlob } from '@app/utils/downloadBlob';
+import { downloadCsv } from '@app/utils/csv';
 import { getCheckSummary, getIssueFilePath, getSeverityLabel, isCriticalSeverity } from '../utils';
 import ChecksSection from './ChecksSection';
 
@@ -192,7 +191,7 @@ export default function ResultsTab({
   }, [stringifiedScanResults]);
 
   const handleDownloadCSV = () => {
-    const csvContent = stringifyCsv([
+    downloadCsv(`model-audit-${new Date().toISOString().slice(0, 10)}.csv`, [
       ['Severity', 'Message', 'Why', 'Location'],
       ...scanResults.issues.map((issue) => [
         getSeverityLabel(issue.severity),
@@ -201,10 +200,6 @@ export default function ResultsTab({
         getIssueFilePath(issue),
       ]),
     ]);
-    downloadBlob(
-      new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
-      `model-audit-${new Date().toISOString().slice(0, 10)}.csv`,
-    );
   };
 
   return (

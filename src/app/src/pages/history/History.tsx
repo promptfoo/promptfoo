@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from '@app/components/ui/dialog';
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
-import { stringifyCsv } from '@app/utils/csv';
+import { downloadCsv } from '@app/utils/csv';
 import { downloadBlob } from '@app/utils/downloadBlob';
 import { Link } from 'react-router';
 import type { StandaloneEval } from '@promptfoo/types/standaloneEval';
@@ -92,10 +92,7 @@ export default function History({
       ];
     });
 
-    const csvContent = stringifyCsv([headers, ...rows]);
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    downloadBlob(blob, 'promptfoo-eval-history.csv');
+    downloadCsv('promptfoo-eval-history.csv', [headers, ...rows]);
   };
 
   const columns: ColumnDef<StandaloneEval>[] = useMemo(

@@ -5,9 +5,8 @@ import { Badge } from '@app/components/ui/badge';
 import { EVAL_ROUTES, REDTEAM_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
-import { stringifyCsv } from '@app/utils/csv';
+import { downloadCsv } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
-import { downloadBlob } from '@app/utils/downloadBlob';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { Link } from 'react-router';
 import type { EvalSummary } from '@promptfoo/types';
@@ -77,7 +76,7 @@ export default function ReportsTable({ onReportSelected }: ReportsTableProps) {
   // Export CSV handler
   const handleExportCSV = useCallback(() => {
     const headers = ['Name', 'Target', 'Scanned At', 'Attack Success Rate', '# Tests', 'Eval ID'];
-    const csvContent = stringifyCsv([
+    downloadCsv(`redteam-reports-${new Date().toISOString().slice(0, 10)}.csv`, [
       headers,
       ...reports.map((row) => {
         const target =
@@ -92,8 +91,6 @@ export default function ReportsTable({ onReportSelected }: ReportsTableProps) {
         ];
       }),
     ]);
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    downloadBlob(blob, `redteam-reports-${new Date().toISOString().slice(0, 10)}.csv`);
   }, [reports]);
 
   // Column definitions
