@@ -199,7 +199,7 @@ describe('VVAH example provider', () => {
     expect(result.cost).toBeUndefined();
   });
 
-  it.each(['report', 'error', 'completed_with_errors', 's9', 'exit'])(
+  it.each(['report', '', 'error', ' Error ', 'completed_with_errors', 's9', 'exit'])(
     'does not grade %s as clean',
     async (mode) => {
       const report = { findings: [], degraded: mode === 'report' };
