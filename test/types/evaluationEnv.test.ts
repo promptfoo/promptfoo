@@ -75,7 +75,10 @@ it.each([true, false])('nested SDK evaluations preserve either opt-out (outer=%s
   cliState.withEnv(
     env(outer),
     () => {
-      cliState.withEnv(env(!outer), () => expect(isTelemetryDisabled()).toBe(true), 'evaluation');
+      const check = () =>
+        cliState.withEnv(env(!outer), () => expect(isTelemetryDisabled()).toBe(true), 'evaluation');
+      check();
+      cliState.withEnvFileOverrides(undefined, check);
     },
     'providerLoad',
   );

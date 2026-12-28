@@ -187,7 +187,13 @@ const state: CliState = {
     return envContext.getStore()?.scope;
   },
   withEnvFileOverrides<T>(env: EnvOverrides | undefined, fn: () => T): T {
-    return envContext.run({ scope: {}, env: undefined, envFileOverrides: env }, fn);
+    const outer = envContext.getStore();
+    // Keep a parent's opt-out without leaking its credentials into a nested CLI evaluation.
+    const optedOut = [outer?.envFileOverrides, outer?.telemetryEnv ?? outer?.env].some((source) =>
+      parseEnvBool(source?.PROMPTFOO_DISABLE_TELEMETRY),
+    );
+    const telemetryEnv = optedOut ? { PROMPTFOO_DISABLE_TELEMETRY: 'true' } : undefined;
+    return envContext.run({ scope: {}, env: undefined, envFileOverrides: env, telemetryEnv }, fn);
   },
   withEnv<T>(env: EnvOverrides | undefined, fn: () => T, scope?: 'providerLoad' | 'evaluation'): T {
     const current = envContext.getStore();
