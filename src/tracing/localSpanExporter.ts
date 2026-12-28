@@ -87,6 +87,8 @@ export class LocalSpanExporter implements SpanExporter {
       ]),
     );
     delete attributes[SPAN_ORIGIN_ATTRIBUTE];
+    // Only the hosted importer can attribute a native span to its local wrapper.
+    delete attributes['promptfoo.openai.hosted_trace'];
     // Persist with the span even when a delayed child outlives its row tracker.
     // A caller-provided false value cannot override detected attribute loss.
     if (this.hasUnreliableAttributes(span)) {

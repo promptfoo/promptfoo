@@ -28,6 +28,29 @@ describe('TraceStore span persistence', () => {
     );
   const targetOnly = { includeInternalSpans: false };
 
+  it('withholds native spans until their target wrapper is stored', async () => {
+    await create(traceId);
+    const roles = ['target', 'grader'];
+    await insert(
+      roles.map((owner) => ({
+        name: 'tool ' + owner,
+        parentSpanId: owner,
+        attributes: { 'promptfoo.openai.hosted_trace': owner, 'gen_ai.tool.name': owner },
+      })),
+    );
+    expect(await select()).toHaveLength(2);
+    const filtered = { ...targetOnly, spanFilter: ['*tool*'] };
+    expect(await select(filtered)).toEqual([]);
+    await insert(
+      roles.map((role) => ({
+        spanId: role,
+        name: 'invoke_agent',
+        attributes: { 'promptfoo.span.role': role },
+      })),
+    );
+    expect(await select(filtered)).toEqual(['tool target']);
+  });
+
   it('keeps valid spans when depth filtering encounters parent cycles', async () => {
     await create('cycles');
     await store.addSpans('cycles', [

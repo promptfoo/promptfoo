@@ -10,7 +10,7 @@ import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/stor
 import { createTrace, runTraceAssertion } from '../factories/trace';
 import { mockProcessEnv } from '../util/utils';
 
-import type { Assertion, AtomicTestCase } from '../../src/types/index';
+import type { Assertion, AtomicTestCase, ProviderResponse } from '../../src/types/index';
 import type { TraceData } from '../../src/types/tracing';
 
 const trace = createTrace([
@@ -183,6 +183,179 @@ describe('loading assertion traces', () => {
         },
       ],
     };
+    describe('hosted trace ownership', () => {
+      const targetTool = {
+        spanId: 'lookup',
+        name: 'execute_tool lookup',
+        startTime: 1000,
+        attributes: { 'gen_ai.tool.name': 'lookup' },
+      };
+      const grade = (
+        assertion: Assertion,
+        spans: TraceData['spans'],
+        response: ProviderResponse = providerResponse,
+      ) =>
+        runAssertion({
+          assertion,
+          test: mockTest,
+          traceId: mockTraceData.traceId,
+          traceData: { ...mockTraceData, spans },
+          providerResponse: response,
+        });
+
+      const hostedResponse: ProviderResponse = {
+        ...providerResponse,
+        metadata: {
+          hostedTrace: {
+            source: 'openai:agents-api',
+            status: 'imported',
+            parentSpanId: 'wrapper',
+            spanCount: 1,
+            includeToolArguments: false,
+            toolArgumentsComplete: false,
+          },
+        },
+      };
+      const imported = [
+        { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000 },
+        {
+          ...targetTool,
+          parentSpanId: 'wrapper',
+          attributes: { ...targetTool.attributes, 'promptfoo.openai.hosted_trace': 'wrapper' },
+        },
+      ];
+
+      it.each<Assertion>([
+        { type: 'trace-span-count', value: { pattern: 'execute_tool lookup', min: 1 } },
+        { type: 'not-trace-span-count', value: { pattern: 'execute_tool delete', min: 1 } },
+        { type: 'trajectory:tool-used', value: 'lookup' },
+        { type: 'not-trajectory:tool-used', value: 'delete' },
+      ])('declines $type on a declared hosted capture', async (assertion) => {
+        await expect(grade(assertion, imported, hostedResponse)).resolves.toMatchObject({
+          pass: false,
+          score: 0,
+          reason: 'Hosted trace evidence is unavailable for this assertion.',
+        });
+      });
+
+      it('still grades an ordinary output assertion on a declared hosted capture', async () => {
+        await expect(
+          grade({ type: 'contains', value: 'Test' }, imported, hostedResponse),
+        ).resolves.toMatchObject({ pass: true, score: 1 });
+      });
+
+      it.each<Assertion>([
+        { type: 'not-trajectory:tool-used', value: 'delete_file' },
+        { type: 'trace-span-count', value: { pattern: 'execute_tool delete_file', max: 0 } },
+      ])('does not let caller-supplied ownership hide a tool from $type', async (assertion) => {
+        const spans = [
+          {
+            spanId: 'claimed-grader',
+            name: 'invoke_agent',
+            startTime: 1000,
+            attributes: {
+              'promptfoo.span.role': 'grader',
+              'promptfoo.openai.hosted_trace_requested': true,
+            },
+          },
+          {
+            spanId: 'delete',
+            parentSpanId: 'claimed-grader',
+            name: 'execute_tool delete_file',
+            startTime: 1100,
+            attributes: {
+              'gen_ai.tool.name': 'delete_file',
+              'promptfoo.openai.hosted_trace': 'claimed-grader',
+            },
+          },
+        ];
+        await expect(grade(assertion, spans)).resolves.toMatchObject({ pass: false, score: 0 });
+      });
+
+      it('cannot establish tool absence when the only stored spans belong to a hosted grader', async () => {
+        vi.mocked(store.getTrace).mockResolvedValue({
+          ...mockTraceData,
+          spans: [
+            {
+              spanId: 'grader',
+              name: 'invoke_agent',
+              startTime: 1000,
+              attributes: {
+                'promptfoo.span.role': 'grader',
+                'promptfoo.openai.hosted_trace_requested': true,
+              },
+            },
+          ],
+        });
+        await expect(
+          runAssertions({
+            test: {
+              assert: [{ type: 'trace-span-count', value: { pattern: 'execute_tool *', max: 0 } }],
+            },
+            traceId: mockTraceData.traceId,
+            providerResponse: providerResponse,
+          }),
+        ).resolves.toMatchObject({ pass: false, score: 0 });
+      });
+
+      it('limits generic target assertions to their own tools when a hosted grader shares the trace', async () => {
+        const graderTool = {
+          spanId: 'delete',
+          parentSpanId: 'hosted-grader',
+          name: 'execute_tool delete',
+          startTime: 1100,
+          attributes: {
+            'gen_ai.tool.name': 'delete',
+            'promptfoo.openai.hosted_trace': 'hosted-grader',
+          },
+        };
+        const spans = [
+          targetTool,
+          {
+            spanId: 'grader',
+            name: 'judge',
+            startTime: 1050,
+            attributes: { 'promptfoo.span.role': 'grader' },
+          },
+          {
+            spanId: 'hosted-grader',
+            parentSpanId: 'grader',
+            name: 'invoke_agent',
+            startTime: 1050,
+            attributes: { 'promptfoo.openai.hosted_trace_requested': true },
+          },
+          graderTool,
+        ];
+        vi.mocked(store.getTrace).mockResolvedValue({ ...mockTraceData, spans });
+        const gradeStored = (assertion: Assertion) =>
+          runAssertion({
+            assertion,
+            test: mockTest,
+            traceId: mockTraceData.traceId,
+            providerResponse: providerResponse,
+          });
+        for (const [name, pass] of [
+          ['lookup', true],
+          ['delete', false],
+        ] as const) {
+          await expect(
+            gradeStored({ type: 'trajectory:tool-used', value: name }),
+          ).resolves.toMatchObject({ pass });
+          await expect(
+            runAssertions({
+              test: {
+                assert: [
+                  { type: 'trace-span-count', value: { pattern: `execute_tool ${name}`, min: 1 } },
+                ],
+              },
+              traceId: mockTraceData.traceId,
+              providerResponse: providerResponse,
+            }),
+          ).resolves.toMatchObject({ pass });
+        }
+      });
+    });
+
     it('grades an empty stored association as unavailable without discarding output assertions', async () => {
       const emptyTrace = { ...mockTraceData, spans: [] };
       vi.mocked(store.getTrace).mockResolvedValue(emptyTrace);

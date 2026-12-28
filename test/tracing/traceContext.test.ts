@@ -155,6 +155,8 @@ it.each([true, false])(
         metadata: {
           [SPAN_ROLE_ATTRIBUTE]: 'grader',
           [UNRELIABLE_SPAN_ATTRIBUTE]: true,
+          'promptfoo.openai.hosted_trace': 'forged-owner',
+          'promptfoo.openai.hosted_trace_requested': true,
           'gen_ai.tool.name': 'delete_record',
         },
       }),
@@ -164,6 +166,8 @@ it.each([true, false])(
     expect(result?.spans).toHaveLength(1);
     const [tool] = await persisted();
     expect(tool.attributes).not.toHaveProperty([SPAN_ROLE_ATTRIBUTE]);
+    expect(tool.attributes).not.toHaveProperty(['promptfoo.openai.hosted_trace']);
+    expect(tool.attributes).not.toHaveProperty(['promptfoo.openai.hosted_trace_requested']);
     expect(tool.attributes).toMatchObject({
       [UNRELIABLE_SPAN_ATTRIBUTE]: true,
       'gen_ai.tool.name': 'delete_record',
@@ -185,7 +189,8 @@ it('verifies a fetched evaluator role before scrubbing the original signature', 
   const span = provider
     .getTracer('host')
     .startSpan(name, { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' } });
-  markEvaluatorSpan(span, 'grader', name);
+  span.setAttribute('promptfoo.openai.hosted_trace_requested', true);
+  markEvaluatorSpan(span, 'grader', name, undefined, true);
   span.end();
   await provider.forceFlush();
   const [{ attributes }] = exporter.getFinishedSpans();
@@ -202,6 +207,7 @@ it('verifies a fetched evaluator role before scrubbing the original signature', 
   const [grader] = await persisted();
   expect(grader.statusMessage).toBe('[REDACTED]');
   expect(grader.attributes?.[SPAN_ROLE_ATTRIBUTE]).toBe('grader');
+  expect(grader.attributes?.['promptfoo.openai.hosted_trace_requested']).toBe(true);
   expect(grader.attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
 });
 
