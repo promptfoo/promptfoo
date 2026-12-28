@@ -1,5 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
+import cliState from '../../../cliState';
+import { getEvalTimeoutMs } from '../../../envars';
 import logger from '../../../logger';
 import { doEval } from '../../../node/doEval';
 import { loadDefaultConfig } from '../../../util/config/default';
@@ -137,29 +139,16 @@ export function registerRunEvaluationTool(server: McpServer) {
           );
         }
 
-        // Check if promptFilter contains numeric indices (backwards compatibility)
-        const promptFilters = promptFilter
-          ? Array.isArray(promptFilter)
-            ? promptFilter
-            : [promptFilter]
-          : null;
-
-        // Validate mixed input: error if both numeric and non-numeric filters are present
-        if (promptFilters && promptFilters.length > 1) {
-          const hasNumeric = promptFilters.some((f) => /^\d+$/.test(f));
-          const hasNonNumeric = promptFilters.some((f) => !/^\d+$/.test(f));
-
-          if (hasNumeric && hasNonNumeric) {
-            return createToolResponse(
-              'run_evaluation',
-              false,
-              undefined,
-              'Cannot mix numeric indices and regex patterns in promptFilter. Use either all numeric indices (e.g., ["0", "2"]) or all regex patterns (e.g., ["morning.*", "evening.*"]), but not both.',
-            );
-          }
+        const promptFilters = [promptFilter ?? []].flat();
+        const indices = promptFilters.filter((f) => /^\d+$/.test(f)).map(Number);
+        if (indices.length && indices.length !== promptFilters.length) {
+          return createToolResponse(
+            'run_evaluation',
+            false,
+            undefined,
+            'Cannot mix numeric indices and regex patterns in promptFilter.',
+          );
         }
-
-        const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
@@ -207,8 +196,7 @@ export function registerRunEvaluationTool(server: McpServer) {
           }
 
           if (promptFilter) {
-            if (hasNumericPromptFilter && promptFilters) {
-              const indices = promptFilters.map((f) => parseInt(f, 10));
+            if (indices.length) {
               const prompts = testSuite.prompts || [];
 
               const invalidIndices = indices.filter((i) => i < 0 || i >= prompts.length);
@@ -223,9 +211,7 @@ export function registerRunEvaluationTool(server: McpServer) {
 
               filteredTestSuite.prompts = indices.map((i) => prompts[i]);
             } else {
-              const filterPattern = Array.isArray(promptFilter)
-                ? promptFilter.join('|')
-                : promptFilter;
+              const filterPattern = promptFilters.join('|');
 
               try {
                 filteredTestSuite.prompts = filterPrompts(testSuite.prompts, filterPattern);
@@ -243,7 +229,7 @@ export function registerRunEvaluationTool(server: McpServer) {
                   'run_evaluation',
                   false,
                   undefined,
-                  `No prompts found after applying filter: ${Array.isArray(promptFilter) ? promptFilter.join(', ') : promptFilter}`,
+                  `No prompts found after applying filter: ${promptFilters.join(', ')}`,
                 );
               }
             }
@@ -305,7 +291,9 @@ export function registerRunEvaluationTool(server: McpServer) {
 
           // Run the evaluation
           const effectiveTimeoutMs =
-            timeoutMs ?? config.evaluateOptions?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+            timeoutMs ??
+            config.evaluateOptions?.timeoutMs ??
+            cliState.withEnv(testSuite.env, () => getEvalTimeoutMs(DEFAULT_TIMEOUT_MS));
           const startTime = Date.now();
           const result = await evaluate(filteredTestSuite, evalRecord, {
             maxConcurrency,

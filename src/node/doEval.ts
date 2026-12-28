@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
-import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt, getEvalTimeoutMs, isCI } from '../envars';
 import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
@@ -817,7 +817,10 @@ async function doEvalWithEnv(
     } = evaluateOptions as InternalEvaluateOptions & { providerFilter?: unknown };
     const options: InternalEvaluateOptions = {
       ...safeEvaluateOptions,
-      timeoutMs: callerTimeoutMs ?? config.evaluateOptions?.timeoutMs ?? defaultTimeoutMs,
+      timeoutMs:
+        callerTimeoutMs ??
+        config.evaluateOptions?.timeoutMs ??
+        (defaultTimeoutMs === undefined ? undefined : getEvalTimeoutMs(defaultTimeoutMs)),
       showProgressBar:
         getLogLevel() === 'debug'
           ? false

@@ -1,3 +1,4 @@
+import { promisify } from 'node:util';
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -23,6 +24,8 @@ const ANSI_ESCAPE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 export function stripText(text: string) {
   return text.replace(ANSI_ESCAPE, '');
 }
+
+const exec = promisify(execFile);
 
 export function parseScriptParts(scriptPath: string): string[] {
   const scriptPartsRegex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
@@ -101,35 +104,20 @@ export class ScriptCompletionProvider implements ApiProvider {
       safeJsonStringify(value === undefined ? {} : value) as string,
     );
     signal?.throwIfAborted();
-    const output = await new Promise<string>((resolve, reject) => {
-      const child = execFile(
-        command,
-        args,
-        {
-          cwd: this.options?.config?.basePath,
-          env: getProcessEnv(),
-          signal,
-          killSignal: 'SIGKILL',
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          const text = stripText(stdout.toString().trim());
-          const errorText = stripText(stderr.toString().trim());
-          if (!text && errorText) {
-            reject(new Error(errorText));
-          } else {
-            resolve(text);
-          }
-        },
-      );
-      // Let commands that read stdin see EOF immediately.
-      child.stdin?.end();
+    const pending = exec(command, args, {
+      cwd: this.options?.config?.basePath,
+      env: getProcessEnv(),
+      signal,
+      killSignal: 'SIGKILL',
     });
-
+    pending.child.stdin?.end();
+    const { stdout, stderr } = await pending;
     signal?.throwIfAborted();
+    const output = stripText(stdout.trim());
+    const errorText = stripText(stderr.trim());
+    if (!output && errorText) {
+      throw new Error(errorText);
+    }
     const result = { output };
     if (cacheKey !== undefined && isCacheEnabled()) {
       const cache = await getCache();

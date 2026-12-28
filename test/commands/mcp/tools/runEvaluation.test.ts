@@ -68,6 +68,19 @@ describe('running evaluations over MCP', () => {
     },
   );
 
+  it.each([undefined, 0])(
+    'enforces the scoped timeout for selection %s',
+    async (testCaseIndices) => {
+      const script = join(configPath, '..', 'slow.cjs');
+      writeFileSync(script, "setTimeout(() => console.log('late'), 1000)");
+      save({ providers: [`exec:node "${script}"`], env: { PROMPTFOO_EVAL_TIMEOUT_MS: '50' } });
+      const data = await run({ testCaseIndices });
+      expect(data.configuration.options.timeoutMs).toBe(50);
+      expect(data.results.stats.successes).toBe(0);
+      expect(JSON.stringify(data.results)).toMatch(/timed? ?out/i);
+    },
+  );
+
   it.each([
     { testCaseIndices: -1 },
     { testCaseIndices: 0.5 },
