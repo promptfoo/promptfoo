@@ -5,7 +5,7 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { readAssertions } from '../../assertions/index';
@@ -16,7 +16,6 @@ import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../..
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
-import { providerRegistry } from '../../providers/providerRegistry';
 import telemetry from '../../telemetry';
 import {
   type CommandLineOptions,
@@ -1194,8 +1193,8 @@ async function resolveLoadedConfig(
   const parsedProviders = await loadApiProviders(filteredProviderConfigs, {
     env: runtimeEnv,
     basePath,
+    evaluationOwned: true,
   });
-  providerRegistry.trackTargets(parsedProviders, filteredProviderConfigs);
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources

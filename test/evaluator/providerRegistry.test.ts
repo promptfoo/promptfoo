@@ -20,6 +20,50 @@ function deferred() {
   return { promise, resolve };
 }
 
+it.each([false, true])(
+  'leaves a shared provider open when an overlapping evaluation borrows it (borrowerFinishesFirst=%s)',
+  async (borrowerFinishesFirst) => {
+    const registry = new ProviderRegistry(false);
+    const provider = {
+      id: () => 'shared',
+      callApi: async () => ({ output: 'ok' }),
+      cleanup: vi.fn(),
+    };
+    const finishOwner = deferred();
+    const finishBorrower = deferred();
+    const owned = deferred();
+    const borrowed = deferred();
+    const owner = registry.withEvaluation(async () => {
+      registry.ownProvider(provider);
+      owned.resolve();
+      await finishOwner.promise;
+    });
+    await owned.promise;
+    const borrower = registry.withEvaluation(async () => {
+      registry.borrowProvider(provider);
+      borrowed.resolve();
+      await finishBorrower.promise;
+      await registry.useProvider(provider);
+    });
+    try {
+      await borrowed.promise;
+      if (borrowerFinishesFirst) {
+        finishBorrower.resolve();
+        await borrower;
+      } else {
+        finishOwner.resolve();
+        await owner;
+      }
+      expect(provider.cleanup).not.toHaveBeenCalled();
+    } finally {
+      finishOwner.resolve();
+      finishBorrower.resolve();
+      await Promise.all([owner, borrower]);
+    }
+    expect(provider.cleanup).not.toHaveBeenCalled();
+  },
+);
+
 it('keeps the registry reusable across nonterminal beforeExit events', async () => {
   const events = ['beforeExit', 'SIGINT', 'SIGTERM'] as const;
   const existing = new Map(events.map((event) => [event, new Set(process.rawListeners(event))]));
@@ -1245,4 +1289,17 @@ describeEvaluator('registered resources across overlapping evaluations', () => {
       }
     },
   );
+});
+
+it('keeps delegates alive when a cancelled evaluation returns before its strategy settles', async () => {
+  const registry = new ProviderRegistry(false);
+  const gate = deferred();
+  const delegate = { id: () => 'delegate', cleanup: vi.fn() };
+  await registry.withEvaluation(async () => {
+    registry.ownProvider(delegate);
+    void registry.withProvider({ id: () => 'strategy' }, () => gate.promise);
+  });
+  expect(delegate.cleanup).not.toHaveBeenCalled();
+  gate.resolve();
+  await vi.waitFor(() => expect(delegate.cleanup).toHaveBeenCalledOnce());
 });

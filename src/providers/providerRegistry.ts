@@ -15,7 +15,7 @@ interface IdleCleanupProvider {
 
 interface EvaluationScope {
   active: boolean;
-  borrowed?: WeakSet<object>;
+  calls: Set<Promise<void>>;
   closed: Promise<void>;
   close: () => void;
   providers: Set<ProviderState>;
@@ -27,6 +27,7 @@ interface ProviderState {
   users: Set<EvaluationScope>;
   resources: Set<ResourceState>;
   activeCalls: number;
+  callerOwned: boolean;
   cleanupRequested: boolean;
   cleanup?: Promise<void>;
   processCleanup?: Promise<void>;
@@ -82,6 +83,7 @@ export class ProviderRegistry {
     });
     const scope: EvaluationScope = {
       active: true,
+      calls: new Set(),
       closed,
       close,
       providers: new Set(),
@@ -93,7 +95,14 @@ export class ProviderRegistry {
       } finally {
         scope.active = false;
         scope.close();
-        await this.releaseEvaluation(scope);
+        // A cancelled strategy may still be using an evaluation-owned delegate
+        // directly. Release the scope after physical calls settle without
+        // making a hard evaluation deadline wait for a non-cooperative provider.
+        if (scope.calls.size) {
+          void Promise.all(scope.calls).then(() => this.releaseEvaluation(scope));
+        } else {
+          await this.releaseEvaluation(scope);
+        }
       }
     });
   }
@@ -136,6 +145,7 @@ export class ProviderRegistry {
       finish = resolve;
     });
     this.activeCalls.add(finished);
+    scope?.calls.add(finished);
     return this.currentProvider.run({ state, signal }, async () => {
       try {
         if (ready) {
@@ -152,6 +162,7 @@ export class ProviderRegistry {
       } finally {
         state.activeCalls--;
         this.activeCalls.delete(finished);
+        scope?.calls.delete(finished);
         finish();
         this.releaseIfIdle(state);
       }
@@ -168,35 +179,40 @@ export class ProviderRegistry {
     }
   }
 
-  /** Enroll freshly constructed targets before reading tests or other fallible setup. */
-  trackTargets(providers: IdleCleanupProvider[], configured: unknown): void {
+  /** A caller-supplied singleton takes precedence over factory ownership. */
+  borrowProvider(provider: IdleCleanupProvider) {
     const scope = this.evaluation.getStore();
-    if (!scope) {
+    if (!scope?.active) {
       return;
     }
-    scope.borrowed ??= new WeakSet();
-    const supplied = new Set<unknown>(Array.isArray(configured) ? configured : [configured]);
-    for (const provider of providers) {
-      if (supplied.has(provider)) {
-        scope.borrowed.add(provider);
-      } else {
-        this.ownProvider(provider);
-      }
-    }
+    const state = this.getProvider(provider);
+    state.callerOwned = true;
+    state.cleanupRequested = false;
+    this.ownedProviders.delete(state);
+    void this.claimProvider(scope, state);
+  }
+
+  hasCleanupOwner(provider: IdleCleanupProvider): boolean {
+    const state = this.providers.get(provider);
+    return Boolean(
+      state?.callerOwned || state?.cleanupRequested || state?.cleanup || state?.processCleanup,
+    );
   }
 
   ownProvider(provider: IdleCleanupProvider) {
     const scope = this.evaluation.getStore();
-    if (!scope || scope.borrowed?.has(provider)) {
+    if (!scope) {
       return;
     }
     const state = this.getProvider(provider);
+    if (state.callerOwned) {
+      return;
+    }
     state.cleanupRequested = true;
     this.ownedProviders.add(state);
     if (this.processShuttingDown) {
       void this.forceProviderCleanup(state);
     } else if (scope.active) {
-      this.ensureShutdownHandlers();
       void this.claimProvider(scope, state);
     } else {
       // A concurrent load may finish after another setup step failed.
@@ -209,6 +225,7 @@ export class ProviderRegistry {
     providers: Iterable<IdleCleanupProvider>,
     signal?: AbortSignal,
   ): Promise<void> {
+    this.ensureShutdownHandlers();
     for (const provider of providers) {
       this.ownProvider(provider);
     }
@@ -467,6 +484,7 @@ export class ProviderRegistry {
         users: new Set(),
         resources: new Set(),
         activeCalls: 0,
+        callerOwned: false,
         cleanupRequested: false,
       };
       this.providers.set(provider, state);

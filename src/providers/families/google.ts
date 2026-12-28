@@ -25,6 +25,11 @@ function validateGoogleModelRoute(
   serviceType?: string,
   allowNativeInteractions = false,
 ): void {
+  if (serviceType === 'responses' || (serviceType === undefined && modelName === 'responses')) {
+    throw new Error(
+      'OpenAI Responses on Google Cloud requires vertex:responses:<model> and Google OAuth credentials.',
+    );
+  }
   if (modelName === GEMINI_DECISION_MODEL) {
     throw new Error(
       `Model "${modelName}" requires the Gemini Decisions API. Use google:decisions:${modelName}.`,
@@ -62,6 +67,16 @@ export const googleProviderFactories: ProviderFactory[] = [
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const firstPart = splits[1];
+      if (firstPart === 'responses') {
+        const modelName =
+          splits.length === 2 ? providerOptions.config?.model : splits.slice(2).join(':');
+        const { VertexResponsesProvider } = await import('../google/responses');
+        return new VertexResponsesProvider(modelName, {
+          ...providerOptions,
+          // A bare route is not a unique runtime identity. Preserve explicit aliases.
+          id: providerOptions.id === 'vertex:responses' ? undefined : providerOptions.id,
+        });
+      }
       if (firstPart === 'decisions') {
         throw new Error(
           `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,

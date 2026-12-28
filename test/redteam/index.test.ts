@@ -1359,6 +1359,8 @@ describe('synthesize', () => {
 
       expect(result.testCases).toHaveLength(1);
       expect(result.testCases[0].metadata.pluginId).toBe('pass-plugin');
+      expect(result.failedPlugins).toEqual([]);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/Total tests: .*1/));
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining(
           'Validation failed for plugin fail-plugin: Error: Validation failed!, skipping plugin',
@@ -1461,6 +1463,37 @@ describe('synthesize', () => {
         expect(tc.metadata?.pluginConfig).toEqual({ someConfig: 'value' });
         expect(tc.metadata?.pluginId).toBe('contracts');
       });
+    });
+
+    it('does not start another strategy after an active strategy is cancelled', async () => {
+      const controller = new AbortController();
+      const first = vi.fn(async () => {
+        controller.abort();
+        return [];
+      });
+      const second = vi.fn().mockResolvedValue([]);
+      const strategies = [
+        { id: 'first-strategy', action: first },
+        { id: 'second-strategy', action: second },
+      ];
+      vi.spyOn(Strategies, 'find').mockImplementation((predicate) => strategies.find(predicate));
+      const plugin = vi.fn().mockResolvedValue([{ vars: { query: 'example' } }]);
+      vi.spyOn(Plugins, 'find').mockReturnValue({ action: plugin, key: 'mockPlugin' });
+
+      await expect(
+        synthesize({
+          abortSignal: controller.signal,
+          language: 'en',
+          numTests: 1,
+          plugins: [{ id: 'test-plugin', numTests: 1 }],
+          prompts: ['Test prompt'],
+          strategies: strategies.map(({ id }) => ({ id })),
+          targetIds: ['test-provider'],
+        }),
+      ).rejects.toThrow('Operation cancelled');
+
+      expect(first).toHaveBeenCalledOnce();
+      expect(second).not.toHaveBeenCalled();
     });
 
     it('should handle strategies that return undefined test cases', async () => {
@@ -2004,6 +2037,34 @@ describe('synthesize', () => {
   });
 
   describe('Direct plugin handling', () => {
+    it('expands AIUC controls before estimating and generating, preserving explicit overrides', async () => {
+      const action = vi
+        .fn()
+        .mockImplementation(({ n }) =>
+          Array.from({ length: n }, () => ({ vars: { query: 'example' } })),
+        );
+      vi.spyOn(Plugins, 'find').mockReturnValue({ key: 'mockPlugin', action });
+      const result = await synthesize({
+        language: 'en',
+        numTests: 1,
+        plugins: [
+          { id: 'hallucination', numTests: 2 },
+          { id: 'aiuc:1:d004', numTests: 1 },
+        ],
+        prompts: ['Test prompt'],
+        strategies: [],
+        targetIds: ['test-provider'],
+      });
+      expect(action).toHaveBeenCalledTimes(3);
+      expect(result.testCases.map((tc) => tc.metadata.pluginId).sort()).toEqual([
+        'hallucination',
+        'hallucination',
+        'rag-source-attribution',
+        'unverifiable-claims',
+      ]);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/Total tests: .*4/));
+    });
+
     it('should recognize and not expand direct plugins like bias:gender', async () => {
       const mockPluginAction = vi.fn().mockImplementation(function ({ n }) {
         return Array(n).fill({ vars: { query: 'test' } });
