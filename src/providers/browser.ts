@@ -263,14 +263,18 @@ export class BrowserProvider implements ApiProvider {
       return;
     }
 
-    const existingContext = this.config.connectOptions && session.browser!.contexts()[0];
+    // Configured credentials must never mutate a connected browser's profile.
+    const existingContext =
+      this.config.connectOptions && !this.config.cookies?.length
+        ? session.browser!.contexts()[0]
+        : undefined;
     session.ownsContext = !existingContext;
     session.context =
       existingContext || (await session.browser!.newContext({ ignoreHTTPSErrors: true }));
     if (session.closed) {
       return;
     }
-    if (this.config.cookies) {
+    if (this.config.cookies?.length) {
       await this.setCookies(session.context, navigation);
     }
     if (!session.closed) {
@@ -290,11 +294,7 @@ export class BrowserProvider implements ApiProvider {
       await session.initialization?.catch(() => {});
       try {
         if (!session.ownsBrowser) {
-          if (session.ownsContext) {
-            await session.context?.close();
-          } else {
-            await session.page?.close();
-          }
+          await (session.ownsContext ? session.context : session.page)?.close();
         }
       } finally {
         // For connected browsers, close() disconnects this client transport without

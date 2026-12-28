@@ -1203,6 +1203,34 @@ describe('BrowserProvider lifecycle', () => {
     expect(providerRegistry.has(provider)).toBe(false);
   });
 
+  it('isolates two cookie jars from a connected browser profile', async () => {
+    const borrowed = await mockBrowser.newContext();
+    const { chromium } = await import('playwright-extra');
+    const connected = { ...mockBrowser, contexts: () => [borrowed] };
+    const providers = ['A', 'B'].map(
+      (value) =>
+        new BrowserProvider(value, {
+          config: {
+            steps: [createNavigateStep()],
+            persistSession: true,
+            cookies: `user=${value}`,
+            connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
+          },
+        }),
+    );
+    for (const provider of providers) {
+      vi.mocked(chromium.connect).mockResolvedValueOnce(connected as never);
+      expect((await provider.callApi('one')).error).toBeUndefined();
+    }
+    const contexts = await Promise.all(
+      mockBrowser.newContext.mock.results.slice(-2).map((call) => call.value),
+    );
+    expect(contexts.map((ctx) => ctx.addCookies.mock.calls[0][0][0].value)).toEqual(['A', 'B']);
+    await Promise.all(providers.map((provider) => provider.cleanup()));
+    expect(borrowed.addCookies).not.toHaveBeenCalled();
+    expect(borrowed.close).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     'cleans up only owned resources in a connected browser (existing context: %s)',
     async (existing) => {
