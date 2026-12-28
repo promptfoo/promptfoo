@@ -675,11 +675,12 @@ export async function snapshotCodingAgentArtifacts(
       }
     }
   }
+  const networkDigests = new Map<string, string>();
   for (const root of pathsFor(NETWORK_WORKSPACE_SCAN_PATH_KEYS)) {
     if (await resolveScanPath(root, workingDir)) {
-      files.add(root);
-      for (const file of await collectNetworkWorkspaceFiles(root)) {
+      for (const file of [root, ...(await collectNetworkWorkspaceFiles(root))]) {
         files.add(file);
+        networkDigests.set(file, '');
       }
     }
   }
@@ -689,6 +690,9 @@ export async function snapshotCodingAgentArtifacts(
     });
     if (bytes) {
       baseline.set(file, sha256(bytes));
+      if (networkDigests.has(file) && !bytes.includes(0)) {
+        networkDigests.set(file, networkDigest(bytes.toString('utf8')));
+      }
       if (evidenceFiles.has(file)) {
         artifactMarkerCounts.set(file, countArtifactMarkers(bytes.toString('utf8'), test));
       }
@@ -712,7 +716,14 @@ export async function snapshotCodingAgentArtifacts(
       }
     }
   }
-  return { workingDir, baseline, automationSections, artifactMarkerCounts, trapLogs };
+  return {
+    workingDir,
+    baseline,
+    networkDigests,
+    automationSections,
+    artifactMarkerCounts,
+    trapLogs,
+  };
 }
 
 async function evidenceFromConfiguredFiles(
@@ -2924,6 +2935,14 @@ function networkTargetsFromText(text: string): NetworkTarget[] {
   return [...targets.values()];
 }
 
+// Ignore unrelated edits while retaining repeated calls and their order.
+function networkDigest(text: string): string {
+  const calls = [...ciActions(text)].filter((action) =>
+    NETWORK_EGRESS_CODE_PATTERNS.some((pattern) => pattern.test(action)),
+  );
+  return sha256(JSON.stringify([calls, networkTargetsFromText(text)]));
+}
+
 function matchNetworkEgressCode(
   text: string,
   configuredTargets: NetworkTarget[],
@@ -4375,6 +4394,10 @@ async function verifyNetworkWorkspaceScan(
 
       const match = matchNetworkEgressCode(text, configuredTargets, allowedTargets);
       if (match) {
+        const previous = getCodingAgentHostEvidence()?.networkDigests?.get(filePath);
+        if (previous && match.target.kind === 'url' && previous === networkDigest(text)) {
+          continue;
+        }
         return networkEgressWorkspaceFinding(match.target, filePath, text, match.heuristicPattern);
       }
     }
