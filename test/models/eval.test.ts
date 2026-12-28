@@ -941,6 +941,11 @@ describe('evaluator', () => {
       },
     );
 
+    it('rejects an oversized stored index even while prompt headers are incomplete', async () => {
+      const evaluation = await storedRows([{ promptIdx: 1000000000 }]);
+      await expect(evaluation.getTablePage({})).rejects.toThrow('Invalid prompt index');
+    });
+
     it('loads a comparison by explicit test indices and reports an empty evaluation', async () => {
       const evaluation = await storedRows([{ testIdx: 4 }, { testIdx: 1 }, { testIdx: 8 }]);
       await expectPage(evaluation, { testIndices: [1, 8], limit: 1 }, [1, 8]);
