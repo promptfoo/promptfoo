@@ -202,6 +202,10 @@ providers:
 
 ## Best Practices
 
+### Model Selection
+
+Start with the [recommended Agent API effort](#model-selection) for your Sonar model. Run the same prompts at that effort and compare answer quality and latency with your saved baseline before switching.
+
 ### Search Optimization
 
 - Set `search_domain_filter` to trusted domains for higher quality citations
