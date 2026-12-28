@@ -2300,7 +2300,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
           });
         }
         // A failed or malformed acknowledgement leaves the original prompt in flight.
-        await request;
+        // Stateless calls have no queue to observe the transport rejection.
+        await Promise.allSettled([request]);
       });
     };
     const canAbort = isV2 && client.session.abort;

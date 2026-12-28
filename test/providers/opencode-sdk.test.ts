@@ -1621,9 +1621,10 @@ describe('SDK response envelopes', () => {
       const pending = provider.callApi('abort', undefined, { abortSignal: controller.signal });
       await vi.waitFor(() => expect(mockSessionPrompt).toHaveBeenCalled());
       controller.abort();
-      prompt.resolve(createMockPromptResponse([{ type: 'text', text: 'late' }]));
+      prompt.reject(new Error('Transport aborted'));
 
       expect(await pending).toEqual({ error: 'OpenCode SDK call aborted' });
+      await setImmediate();
       expect(debugSpy).toHaveBeenCalledWith('[OpenCode SDK] Failed to abort session', {
         error: 'abort failed for [REDACTED]',
       });
