@@ -17,7 +17,7 @@ import {
   type ScanResponse,
 } from '../../types/codeScan';
 import { formatDuration } from '../../util/formatDuration';
-import { printBorder } from '../../util/index';
+import { printBorder } from '../../util/runtime';
 import { scanResponseToSarif } from '../util/sarif';
 
 /**
@@ -74,6 +74,12 @@ export function displayScanResults(
     return;
   }
   if (options.format === CodeScanOutputFormat.SARIF) {
+    if (response.success !== true) {
+      throw new Error('Refusing to emit SARIF for an unsuccessful scan');
+    }
+    if (response.skipReason || (response.skippedFiles ?? 0) !== 0) {
+      throw new Error('Refusing to emit SARIF for a partial scan with skipped files');
+    }
     console.log(JSON.stringify(scanResponseToSarif(response), null, 2));
     return;
   }
