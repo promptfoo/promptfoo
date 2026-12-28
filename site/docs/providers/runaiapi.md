@@ -28,7 +28,7 @@ providers:
       apiKeyEnvar: RUNAIAPI_API_KEY
       headers:
         OpenAI-Organization: ''
-      temperature: 0
+      omitDefaults: true # Omit Promptfoo's default temperature for Claude 5.6
       max_tokens: 512
   - id: openai:chat:gpt-5.4
     config:
@@ -37,7 +37,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       temperature: 0
-      max_tokens: 512
+      max_completion_tokens: 512
 ```
 
 `apiBaseUrl` routes requests to RunAIAPI's `/api/v1/chat/completions` endpoint. `apiKeyEnvar` binds strictly to `RUNAIAPI_API_KEY` without falling back to the default OpenAI key environment variable, and setting an empty `OpenAI-Organization` header prevents any inherited organization header from being forwarded.
@@ -46,4 +46,4 @@ providers:
 
 - Query `GET https://runaiapi.com/api/v1/models` with your Bearer token to list active models.
 - Fetch the keyless public catalog and live per-token rates from [`https://runaiapi.com/pricing.json`](https://runaiapi.com/pricing.json) or inspect them on the [RunAIAPI pricing page](https://runaiapi.com/pricing).
-- New accounts include `$0.20` welcome credit for testing, with prepaid pay-as-you-go top-ups and no monthly subscription.
+- New accounts include `$0.20` welcome credit for testing, with prepaid pay-as-you-go top-ups starting at `$5` and no monthly subscription.

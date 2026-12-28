@@ -12,7 +12,7 @@ providers:
       apiKeyEnvar: RUNAIAPI_API_KEY
       headers:
         OpenAI-Organization: ''
-      temperature: 0
+      omitDefaults: true # Omit Promptfoo's default temperature for Claude 5.6
       max_tokens: 256
   - id: openai:chat:deepseek-v4-pro
     label: 'RunAIAPI: deepseek-v4-pro'
