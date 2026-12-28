@@ -166,7 +166,9 @@ function startOtel(config: OtelConfig, hostOwned: boolean): void {
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
   const handlers = getHandlers();
-  if (handlers.registered) return;
+  if (handlers.registered) {
+    return;
+  }
 
   // SIGTERM only flushes. The CLI shuts tracing down after its own SIGTERM cleanup, and the
   // evaluator does when a run ends, so spans that end during that cleanup are still exported.
