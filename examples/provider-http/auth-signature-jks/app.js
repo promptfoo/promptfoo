@@ -3,7 +3,7 @@ const defaultErrorHandler = require('./defaultErrorHandler.cjs');
 const crypto = require('crypto');
 const fs = require('fs');
 const jks = require('jks-js');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 
 const app = express();
 app.use(express.json());

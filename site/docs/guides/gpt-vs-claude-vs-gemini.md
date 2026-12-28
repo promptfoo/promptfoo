@@ -36,7 +36,7 @@ Specify the models you want to compare under `providers`:
 
 ```yaml
 providers:
-  - openai:chat:gpt-5.4
+  - openai:gpt-5.4
   - anthropic:messages:claude-sonnet-5
   - google:gemini-3.1-pro-preview
 ```
@@ -45,9 +45,9 @@ Configure token limits separately for each model. Claude Sonnet 5 uses `effort` 
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5.4
+  - id: openai:gpt-5.4
     config:
-      max_tokens: 1024
+      max_output_tokens: 1024
   - id: anthropic:messages:claude-sonnet-5
     config:
       max_tokens: 1024
@@ -98,7 +98,7 @@ prompts:
 providers:
   - id: google:gemini-3.1-pro-preview
     prompts: gemini_prompt
-  - id: openai:chat:gpt-5.4
+  - id: openai:gpt-5.4
     prompts:
       - gpt_prompt
   - id: anthropic:messages:claude-sonnet-5
@@ -268,7 +268,7 @@ If you're working on an application that involves classifying images, you can se
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:chat:gpt-5.4
+  - openai:gpt-5.4
   - anthropic:messages:claude-sonnet-5
   - google:gemini-3.1-pro-preview
 

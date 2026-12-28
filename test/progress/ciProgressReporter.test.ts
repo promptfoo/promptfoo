@@ -1,152 +1,119 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
+import Eval from '../../src/models/eval';
 import { CIProgressReporter } from '../../src/progress/ciProgressReporter';
-import { mockConsole, mockProcessEnv } from '../util/utils';
+import { createMockProvider } from '../factories/provider';
 
-// Mock the logger
-vi.mock('../../src/logger', () => ({
-  default: {
-    info: vi.fn(),
-    error: vi.fn(),
-  },
-}));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
-describe('CIProgressReporter', () => {
-  let consoleLogMock: ReturnType<typeof mockConsole>;
-  let restoreEnv: () => void;
+function capture(actions = false) {
+  vi.stubEnv('GITHUB_ACTIONS', actions ? 'true' : undefined);
+  const info = vi.spyOn(logger, 'info');
+  const workflow = vi.spyOn(console, 'log').mockImplementation(() => {});
+  return { info, workflow };
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers();
-    consoleLogMock = mockConsole('log');
-    restoreEnv = mockProcessEnv({ GITHUB_ACTIONS: undefined });
-  });
+it('reports evaluated and comparison rows to GitHub Actions', async () => {
+  const { info, workflow } = capture(true);
+  await evaluate(
+    {
+      providers: [createMockProvider()],
+      prompts: [
+        { raw: 'a', label: 'a' },
+        { raw: 'b', label: 'b' },
+      ],
+      tests: [{ assert: [{ type: 'contains', value: 'output' }, { type: 'max-score' }] }],
+    },
+    new Eval({}),
+    {},
+  );
+  expect(info).toHaveBeenCalledWith(expect.stringContaining('Starting 2 test cases'));
+  expect(workflow).toHaveBeenCalledWith(
+    expect.stringContaining('::notice::Evaluation completed: 3/3'),
+  );
+});
 
-  afterEach(() => {
-    vi.useRealTimers();
-    consoleLogMock.mockRestore();
-    restoreEnv();
-  });
+it('reports milestones once as evaluations progress, even after delayed and repeated updates', () => {
+  const { workflow } = capture(true);
+  const reporter = new CIProgressReporter(100);
+  reporter.update(25);
+  reporter.update(25);
+  reporter.updateTotalTests(200);
+  for (const count of [50, 100, 52, 150, 200]) {
+    reporter.update(count);
+  }
+  expect(workflow.mock.calls.map(([s]) => s)).toEqual([
+    '::notice::Evaluation 25% complete',
+    '::notice::Evaluation 50% complete',
+    '::notice::Evaluation 75% complete',
+  ]);
+});
 
-  it('should log start message', () => {
-    const reporter = new CIProgressReporter(100);
-    reporter.start();
+it('ignores a delayed lower milestone after a higher update', () => {
+  const { info, workflow } = capture();
+  const reporter = new CIProgressReporter(100);
+  reporter.update(50);
+  reporter.update(25);
+  expect(info).toHaveBeenCalledWith(expect.stringContaining('50% complete (50/100)'));
+  expect(info).not.toHaveBeenCalledWith(expect.stringContaining('25% complete'));
+  expect(workflow).not.toHaveBeenCalled();
+});
 
-    expect(logger.info).toHaveBeenCalledWith('[Evaluation] Starting 100 test cases...');
-  });
+it('reports progress periodically while work remains and releases the timer after a restart', () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const { info } = capture();
+  const reporter = new CIProgressReporter(20);
+  reporter.start();
+  reporter.start();
+  const periodic = () =>
+    info.mock.calls.map(([s]) => String(s)).filter((s) => s.includes('Completed'));
+  vi.advanceTimersByTime(30_000);
+  expect(periodic()).toEqual([]);
+  reporter.update(4);
+  vi.advanceTimersByTime(30_000);
+  expect(periodic()).toEqual([expect.stringContaining('Completed 4/20 tests (20%)')]);
+  expect(info).toHaveBeenCalledWith(expect.stringContaining('~4 tests/minute, ETA: 4 minutes'));
+  reporter.update(20);
+  vi.advanceTimersByTime(30_000);
+  expect(periodic()).toHaveLength(1);
+  reporter.finish();
+  expect(info).toHaveBeenCalledWith(expect.stringContaining('20/20 tests in 1m 30s'));
+  expect(vi.getTimerCount()).toBe(0);
+});
 
-  it('should log milestone updates at 25%, 50%, 75%', () => {
-    const reporter = new CIProgressReporter(100);
-    reporter.start();
-    vi.clearAllMocks();
+it.each([
+  [100, 2, '~60 tests/minute, ETA: 0 minutes'],
+  [60_000, 2000, 'ETA: >24 hours'],
+  [660_000, 2, 'ETA: calculating...'],
+])('bounds the reported rate and ETA at %d ms for %d tests', (ms, total, display) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const { info } = capture();
+  const reporter = new CIProgressReporter(total, ms);
+  reporter.start();
+  reporter.update(1);
+  vi.advanceTimersByTime(ms);
+  expect(info).toHaveBeenCalledWith(expect.stringContaining(display));
+  reporter.finish();
+});
 
-    // Update to 25%
-    reporter.update(25);
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('[Evaluation] ✓ 25% complete (25/100)'),
-    );
-
-    // Update to 50%
-    reporter.update(50);
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('[Evaluation] ✓ 50% complete (50/100)'),
-    );
-
-    // Update to 75%
-    reporter.update(75);
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('[Evaluation] ✓ 75% complete (75/100)'),
-    );
-  });
-
-  it('should log periodic updates at intervals', () => {
-    const reporter = new CIProgressReporter(100, 1000); // 1 second interval
-    reporter.start();
-    reporter.update(30);
-    vi.clearAllMocks();
-
-    // Advance time by 1 second
-    vi.advanceTimersByTime(1000);
-
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('[CI Progress] Evaluation running for'),
-    );
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('Completed 30/100 tests (30%)'),
-    );
-  });
-
-  it('should log finish message', () => {
-    const reporter = new CIProgressReporter(100);
-    reporter.start();
-    reporter.update(100);
-    vi.clearAllMocks();
-
-    reporter.finish();
-
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('[Evaluation] ✓ Complete! 100/100 tests in'),
-    );
-  });
-
-  it('should emit GitHub Actions annotations when GITHUB_ACTIONS is set', () => {
-    const restoreGithubActions = mockProcessEnv({ GITHUB_ACTIONS: 'true' });
-    try {
-      const reporter = new CIProgressReporter(100);
-
-      reporter.update(25);
-      expect(consoleLogMock).toHaveBeenCalledWith('::notice::Evaluation 25% complete');
-
-      reporter.finish();
-      expect(consoleLogMock).toHaveBeenCalledWith(
-        expect.stringContaining('::notice::Evaluation completed: 25/100 tests in'),
-      );
-    } finally {
-      restoreGithubActions();
-    }
-  });
-
-  it('should handle errors', () => {
-    const reporter = new CIProgressReporter(100);
-    reporter.error('Test error message');
-
-    expect(logger.error).toHaveBeenCalledWith('[Evaluation Error] Test error message');
-  });
-
-  it('should emit GitHub Actions error annotation', () => {
-    const restoreGithubActions = mockProcessEnv({ GITHUB_ACTIONS: 'true' });
-    try {
-      const reporter = new CIProgressReporter(100);
-
-      reporter.error('Test error');
-      expect(consoleLogMock).toHaveBeenCalledWith('::error::Test error');
-    } finally {
-      restoreGithubActions();
-    }
-  });
-
-  it('should clear interval on finish', () => {
-    const reporter = new CIProgressReporter(100, 1000);
-    reporter.start();
-
-    // Verify interval is set
-    expect(vi.getTimerCount()).toBe(1);
-
-    reporter.finish();
-
-    // Verify interval is cleared
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('should format elapsed time correctly', () => {
-    const reporter = new CIProgressReporter(100);
-    reporter.start();
-
-    // Advance time by 65 seconds
-    vi.advanceTimersByTime(65000);
-
-    reporter.finish();
-
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('1m 5s'));
-  });
+it('emits safe workflow annotations for failures and throttles both channels for five seconds', () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const { workflow } = capture(true);
+  const errors = vi.spyOn(logger, 'error');
+  const reporter = new CIProgressReporter(1);
+  reporter.error('offline\r\n::warning::oops');
+  vi.advanceTimersByTime(4999);
+  reporter.error('repeat');
+  vi.advanceTimersByTime(1);
+  reporter.error('later');
+  expect(errors.mock.calls.map(([s]) => s)).toEqual([
+    expect.stringContaining('offline\r\n::warning::oops'),
+    expect.stringContaining('later'),
+  ]);
+  expect(workflow.mock.calls).toEqual([['::error::offline  warning oops'], ['::error::later']]);
 });
