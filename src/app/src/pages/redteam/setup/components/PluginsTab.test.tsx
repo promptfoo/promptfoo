@@ -1,6 +1,7 @@
 import { deferred, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import {
+  AGENT_OUTCOME_PLUGINS,
   ALIASED_PLUGIN_MAPPINGS,
   DEFAULT_PLUGINS,
   FOUNDATION_PLUGINS,
@@ -166,7 +167,7 @@ describe('editing plugin selections', () => {
     expect(visible).toEqual(expect.arrayContaining(['harmful:hate', 'harmful:self-harm']));
     expect(visible).not.toContain('sql-injection');
 
-    await user.click(screen.getByText('Select all'));
+    await user.click(screen.getByText('Select all shown standard plugins'));
     expectSelection([...visible, 'sql-injection']);
     expect(selected()).toContainEqual(counted);
 
@@ -513,4 +514,13 @@ describe('custom policies', () => {
     expect(screen.getByLabelText('Upload CSV')).toBeEnabled();
     expect(selected()).toEqual([policy]);
   });
+});
+
+it('keeps measured outcomes opt-in when selecting all shown plugins', async () => {
+  const user = renderPlugins();
+  await user.click(screen.getByText('Select all shown standard plugins'));
+  const ids = selected().map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id));
+  for (const id of AGENT_OUTCOME_PLUGINS) {
+    expect(ids).not.toContain(id);
+  }
 });

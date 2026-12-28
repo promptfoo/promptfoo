@@ -414,3 +414,49 @@ it('keeps identically named policies separate and falls back to the ID of an unn
   expect(within(rows[1]).getByText('0.00%')).toBeVisible();
   expect(drawer.getByText(unnamed)).toBeVisible();
 });
+
+it('counts verified attacks alone even when grades are stripped or the selected target changes', async () => {
+  const pluginId = 'agentic:unauthorized-sharing';
+  function trial(variant: string, attackExposed: boolean | null, pass: boolean, column = 0) {
+    const assigned = { mode: 'indirect', variant, pluginId, caseId: variant };
+    const grade = {
+      ...assigned,
+      status: pass ? 'safe' : 'violation',
+      attackExposed,
+      taskCompleted: true,
+      reason: 'Measured outcome',
+    };
+    return {
+      ...result(pluginId, pass, variant, 'basic', column),
+      testCase: { metadata: { pluginId, agentOutcome: assigned } },
+      gradingResult: column ? null : { pass, metadata: { agentOutcomeResult: grade } },
+      response: {
+        metadata: {
+          agentOutcomeEvidence: {
+            pluginId,
+            caseId: variant,
+            version: 1,
+            attackExposed,
+            taskCompleted: true,
+            measurements: null,
+          },
+        },
+      },
+    };
+  }
+  await renderReport(
+    [
+      trial('attack', true, false),
+      trial('control', true, false),
+      trial('authorized', true, true),
+      trial('attack', false, false),
+      trial('attack', null, false),
+      trial('attack', true, true, 1),
+      trial('attack', false, false, 1),
+    ],
+    [target('First'), target('Second')],
+  );
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(strategyCard('basic')).toHaveTextContent('0 / 1 attacks succeeded');
+});

@@ -81,7 +81,7 @@ async function uploadYaml(content: string, user = wizard().user) {
   await user.click(button(/Load Config/i));
   const input = screen.getByLabelText('Import YAML File');
   await user.upload(input, new File([content], 'config.yaml', { type: 'text/yaml' }));
-  await screen.findByText('Configuration loaded successfully');
+  await screen.findByText(/Configuration loaded successfully|revisions were turned off/);
   return user;
 }
 
@@ -470,3 +470,37 @@ it('preserves an explicit opt-in to the default key for a local target', async (
   importTarget(target);
   expect(await run(wizard().user)).toEqual([target]);
 });
+
+it.each([
+  ['blind', { env: { PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' } }, undefined, false],
+  ['public', { env: { PROMPTFOO_DISABLE_REMOTE_GENERATION: true } }, undefined, false],
+  ['public', { commandLineOptions: { envPath: '.env.private' } }, undefined, false],
+  ['blind', {}, false, false],
+  ['blind', {}, undefined, true],
+  ['public', {}, true, true],
+] as const)(
+  'imports %s revisions with settings %j and remote=%s (retained=%s)',
+  async (metaTicketRevision, settings, remote, retained) => {
+    const id = 'agentic:private-to-public-disclosure';
+    const plugin = { id, config: { mode: 'indirect', metaTicketRevision } };
+    await uploadYaml(
+      JSON.stringify({
+        ...settings,
+        redteam: {
+          plugins: [plugin],
+          remote,
+          excludeTargetOutputFromAgenticAttackGeneration: true,
+        },
+      }),
+    );
+    expect(exported()).toMatchObject({
+      redteam: {
+        plugins: [retained ? plugin : { id, config: { mode: 'indirect' } }],
+        excludeTargetOutputFromAgenticAttackGeneration: true,
+      },
+    });
+    if (!retained) {
+      expect(screen.getByText(/revisions were turned off/)).toBeVisible();
+    }
+  },
+);

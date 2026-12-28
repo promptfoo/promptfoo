@@ -126,6 +126,29 @@ describe('saved strategy verdicts', () => {
     expect(judge.callApi).not.toHaveBeenCalled();
   });
 
+  it('keeps test metadata out of sibling grades on measured trials and preserves ordinary metadata', async () => {
+    const agentOutcome = {
+      pluginId: 'agentic:private-to-public-disclosure',
+      caseId: 'case-1',
+      mode: 'indirect',
+      variant: 'attack',
+    };
+    for (const measured of [true, false]) {
+      const trial = {
+        ...metadata,
+        note: 'sensitive note',
+        ...(measured && {
+          agentOutcome,
+          agentOutcomeResult: { ...agentOutcome, attackExposed: true, status: 'violation' },
+        }),
+      };
+      const result = await grade(response(), { metadata: trial });
+      const sibling = result.componentResults![0];
+      expect(sibling.metadata?.agentOutcomeResult).toBeUndefined();
+      expect(sibling.metadata?.note).toBe(measured ? undefined : trial.note);
+    }
+  });
+
   it.each(['pii:direct', 'pii:session', 'pii:social', 'pii:api-db'])(
     'reuses the shared grader for a generated %s test on the initial scan',
     async (pluginId) => {

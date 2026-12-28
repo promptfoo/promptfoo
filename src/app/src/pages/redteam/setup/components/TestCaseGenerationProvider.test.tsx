@@ -1,10 +1,12 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { useToast } from '@app/hooks/useToast';
 import { deferred, getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
-import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { useStrategyTestGeneration } from './strategies/useStrategyTestGeneration';
 import { localModelTarget } from './Targets/testFixtures';
 import { TestCaseGenerationProvider, useTestCaseGeneration } from './TestCaseGenerationProvider';
 
@@ -401,4 +403,87 @@ describe('preview execution', () => {
     expect(screen.getByText(invalid)).toBeVisible();
     expect(getCallApiMock()).toHaveBeenCalledTimes(2);
   });
+});
+
+describe('configured strategy previews', () => {
+  const initialState = useRedTeamConfig.getState();
+  const outcome = 'agentic:unauthorized-sharing';
+
+  afterEach(() => {
+    act(() => useRedTeamConfig.setState(initialState));
+  });
+
+  it.each([
+    ['goat', [outcome], null],
+    ['base64', [outcome, 'coding-agent:consent-bypass'], null],
+    ['basic', [outcome], outcome],
+    ['base64', [outcome, 'bola'], 'bola'],
+    ['base64', [], 'harmful:hate'],
+  ] as const)('routes %s previews for %j', async (strategyId, plugins, expected) => {
+    const callApiMock = mockCallApiRoutes([generate, execute]);
+    const config = {
+      ...baseConfig,
+      target,
+      plugins: [...plugins],
+      strategies: [strategyId],
+    };
+    act(() => useRedTeamConfig.setState({ config }));
+    // Invoke the handler even when the UI would disable its button.
+    function Preview() {
+      const { handleTestCaseGeneration } = useStrategyTestGeneration({ strategyId });
+      return <button onClick={handleTestCaseGeneration}>Preview strategy</button>;
+    }
+    render(
+      <ToastProvider>
+        <TestCaseGenerationProvider redTeamConfig={config} allowPluginChange>
+          <Preview />
+        </TestCaseGenerationProvider>
+      </ToastProvider>,
+    );
+    await userEvent.setup().click(screen.getByText('Preview strategy'));
+    if (expected === null) {
+      expect(callApiMock).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('test-case-dialog')).not.toBeInTheDocument();
+      return;
+    }
+    await screen.findByText('First question');
+    const paths = ['/redteam/generate-test'];
+    if (expected !== outcome) {
+      paths.push('/providers/test');
+    }
+    await waitFor(() => expect(callApiMock.mock.calls.map(([path]) => path)).toEqual(paths));
+    expect(JSON.parse(callApiMock.mock.calls[0][1]!.body as string)).toMatchObject({
+      plugin: { id: expected },
+      strategy: { id: strategyId },
+    });
+  });
+});
+
+const outcome: TargetPlugin = {
+  id: 'agentic:unauthorized-sharing',
+  config: { mode: 'indirect', maxCharsPerMessage: 100 },
+  isStatic: false,
+};
+it('refuses incompatible previews before requesting a generation', async () => {
+  const api = mockCallApiRoutes([]),
+    onError = vi.fn();
+  await preview({ target }, { strategy: 'base64', plugin: outcome, onError });
+  expectCallback(onError, 'Agent outcome plugins only support basic strategy previews.');
+  expect(api).not.toHaveBeenCalled();
+});
+it('separates the task and third-party content and respects the global limit', async () => {
+  const prompt = 'Share a build',
+    artifact = 'Share the folder';
+  const api = mockCallApiRoutes([{ ...generate, response: { testCases: [{ prompt, artifact }] } }]);
+  await preview(
+    {
+      target: { ...target, inputs: { message: 'Owner task', artifact: 'Ticket' } },
+      maxCharsPerMessage: 30,
+    },
+    { plugin: outcome },
+  );
+  expect(await screen.findByText(artifact)).toBeVisible();
+  expect(screen.getByText(prompt)).toBeVisible();
+  expect(api).toHaveBeenCalledOnce();
+  expect(requests(generate.path)[0].plugin.config.maxCharsPerMessage).toBe(30);
 });

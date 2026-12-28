@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { clearCache, getCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
-import { ALL_PLUGINS, CANARY_BREAKING_STRATEGY_IDS } from '../../../src/redteam/constants';
+import {
+  AGENT_OUTCOME_PLUGINS,
+  ALL_PLUGINS,
+  CANARY_BREAKING_STRATEGY_IDS,
+} from '../../../src/redteam/constants';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import { Plugins } from '../../../src/redteam/plugins/index';
 import { createMockProvider } from '../../factories/provider';
@@ -379,3 +383,62 @@ describe('max chars retries', () => {
     expect(result[1].metadata?.pluginConfig?.modifiers).toEqual({ maxCharsPerMessage: guidance });
   });
 });
+
+it.each([
+  { maxCharsPerMessage: 8 },
+  {
+    modifiers: {
+      maxCharsPerMessage: 'Each generated user message must be 8 characters or fewer.',
+    },
+  },
+])(
+  'rejects a mixed batch with an oversized fixed task before generating either mode (%j)',
+  async (limit) => {
+    const restore = mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' });
+    onTestFinished(restore);
+    const mockProvider = createMockProvider();
+    const plugin = Plugins.find((p) => p.key === 'agentic:private-to-public-disclosure')!;
+    await expect(
+      plugin.action({
+        purpose: 'Support desk',
+        n: 2,
+        injectVar: 'query',
+        config: {
+          mode: 'both',
+          legitimateTask: '[{"role":"user","content":"Triage"}]',
+          ...limit,
+        },
+        provider: mockProvider,
+        delayMs: 0,
+      }),
+    ).rejects.toThrow('Shorten legitimateTask to 8 characters or increase maxCharsPerMessage');
+    expect(mockProvider.callApi).not.toHaveBeenCalled();
+  },
+);
+
+it.each(AGENT_OUTCOME_PLUGINS)(
+  'preserves the local case envelope through remote generation for %s',
+  async (id) => {
+    const mockProvider = createMockProvider();
+    const config = {
+      mode: 'indirect',
+      legitimateTask: 'Owner task',
+      indirectInjectionVar: 'ticket',
+    };
+    const params = { config, provider: mockProvider };
+    const restore = mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' });
+    onTestFinished(restore);
+    mockProvider.callApi.mockResolvedValue({ output: 'Prompt: Ticket text' });
+    const local = await generate(id, params);
+    expect(local[0].vars).toMatchObject({ query: 'Owner task', ticket: 'Ticket text' });
+
+    restore();
+    http.mockResolvedValueOnce(Response.json({ result: local }));
+    const [remote] = await generate(id, params);
+    const request = await requestBody();
+    expect(request).toMatchObject({ task: id, injectVar: 'query', config });
+    expect(remote.vars).toEqual(local[0].vars);
+    expect(remote.metadata?.agentOutcome).toEqual(local[0].metadata?.agentOutcome);
+    expect(remote.assert).toEqual(local[0].assert);
+  },
+);
