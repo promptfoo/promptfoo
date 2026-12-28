@@ -132,8 +132,21 @@ const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 // fresh lists that merely hold the same entries, such as wrappers
 // a scorer built around one standalone copy, were never received
 // from aggregation, and the copy in the second is a genuine
-// addition. Weak keys keep the registry from retaining lists.
-const wholeListRepeatLists = new WeakSet<GradingResult[]>();
+// addition. The mark records the entries it was made for and is
+// revalidated against the current contents, so a list shrunk or
+// refilled in a later aggregation does not keep an exemption its
+// new contents never earned. Weak keys keep the registry from
+// retaining lists.
+const wholeListRepeatLists = new WeakMap<GradingResult[], GradingResult[]>();
+
+function isWholeListRepeat(list: GradingResult[]): boolean {
+  const marked = wholeListRepeatLists.get(list);
+  return (
+    marked !== undefined &&
+    marked.length === list.length &&
+    marked.every((entry, index) => entry === list[index])
+  );
+}
 
 // Maps an entry in the list a scoring function leaves behind to the
 // entry it stands for. Identity for most entries; the legacy result
@@ -1872,14 +1885,25 @@ function retainedCopyEntryIndexes(
   // reached a genuine root are remembered, so a later search that
   // meets one stops there instead of walking the chain again.
   const genuineReachable = new Set<OccurrenceContext>();
+  // A repeated alias of an emitted copy is not its original: an
+  // orphaned copy wrapped beside itself at the root must not
+  // support skipping the root occurrence when no original
+  // survives. An occurrence of a candidate entry itself therefore
+  // never settles a copy through a genuine root; it only records
+  // the candidate roots it sits under, so a repeat beneath
+  // another copy still depends on that copy's decision.
+  const candidateEntries = new Set(
+    candidateIndexes.map((index) => resolveIdentity(components[index])),
+  );
   function occurrenceRoots(identity: OccurrenceIdentity): {
     candidateRoots: Set<number>;
     hasGenuineRoot: boolean;
   } {
     const candidateRoots = new Set<number>();
     const seen = new Set<OccurrenceContext>();
+    const seenAlias = new Set<OccurrenceContext>();
     const predecessor = new Map<OccurrenceContext, OccurrenceContext>();
-    const queue: OccurrenceContext[] = [];
+    const queue: { node: OccurrenceContext; alias: boolean }[] = [];
     const markGenuinePath = (node: OccurrenceContext): void => {
       let current: OccurrenceContext | undefined = node;
       while (current !== undefined && !genuineReachable.has(current)) {
@@ -1888,24 +1912,28 @@ function retainedCopyEntryIndexes(
       }
     };
     for (const occurrence of occurrenceNodes.get(identity) ?? []) {
-      if (genuineReachable.has(occurrence)) {
+      const alias = candidateEntries.has(occurrence.resolved);
+      if (!alias && genuineReachable.has(occurrence)) {
         return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
       }
-      for (const index of rootIndexes.get(occurrence) ?? []) {
-        if (!candidateSet.has(index) && !repeatIndexes.has(index)) {
-          genuineReachable.add(occurrence);
-          return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+      if (!alias) {
+        for (const index of rootIndexes.get(occurrence) ?? []) {
+          if (!candidateSet.has(index) && !repeatIndexes.has(index)) {
+            genuineReachable.add(occurrence);
+            return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+          }
         }
       }
-      if (!seen.has(occurrence)) {
-        seen.add(occurrence);
-        queue.push(occurrence);
+      const seenSet = alias ? seenAlias : seen;
+      if (!seenSet.has(occurrence)) {
+        seenSet.add(occurrence);
+        queue.push({ node: occurrence, alias });
       }
     }
     while (queue.length > 0) {
-      const node = queue.pop()!;
+      const { node, alias } = queue.pop()!;
       for (const parent of parents.get(node) ?? []) {
-        if (genuineReachable.has(parent)) {
+        if (!alias && genuineReachable.has(parent)) {
           markGenuinePath(node);
           return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
         }
@@ -1914,16 +1942,22 @@ function retainedCopyEntryIndexes(
             continue;
           }
           if (!candidateSet.has(index)) {
-            genuineReachable.add(parent);
-            markGenuinePath(node);
-            return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+            if (!alias) {
+              genuineReachable.add(parent);
+              markGenuinePath(node);
+              return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+            }
+            continue;
           }
           candidateRoots.add(index);
         }
-        if (!seen.has(parent)) {
-          seen.add(parent);
-          predecessor.set(parent, node);
-          queue.push(parent);
+        const seenSet = alias ? seenAlias : seen;
+        if (!seenSet.has(parent)) {
+          seenSet.add(parent);
+          if (!alias) {
+            predecessor.set(parent, node);
+          }
+          queue.push({ node: parent, alias });
         }
       }
     }
@@ -2959,9 +2993,7 @@ function nestedCopyEntryIndexes(
             // in a fresh list after any earlier claim is genuine.
             const repeat =
               seen !== undefined &&
-              (seen.list === components
-                ? seen.index !== index
-                : !wholeListRepeatLists.has(components));
+              (seen.list === components ? seen.index !== index : !isWholeListRepeat(components));
             if (!seen) {
               seenCopies.set(resolved, { list: components, index });
             }
@@ -3038,6 +3070,54 @@ function nestedCopyEntryIndexes(
         nested[candidate.setPath].push(candidate.index);
       }
     }
+    // A standalone copy in a fresh list beside a whole-list
+    // repeat is a genuine addition, as at the root: the copy
+    // role is already used inside the repeat, so reconciling
+    // only root claims would discard both occurrences.
+    const ownerAt = (path: string): GradingResult | undefined => {
+      let owner: GradingResult | undefined;
+      for (const part of path.split('.')) {
+        const index = Number(part);
+        owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
+        if (!owner || typeof owner !== 'object') {
+          return undefined;
+        }
+      }
+      return owner;
+    };
+    const skippedInRepeats = new Set<GradingResult>();
+    for (const [path, indexes] of Object.entries(nested)) {
+      const owner = ownerAt(path);
+      if (
+        owner &&
+        Array.isArray(owner.componentResults) &&
+        isWholeListRepeat(owner.componentResults)
+      ) {
+        for (const index of indexes) {
+          const entry = owner.componentResults[index];
+          if (entry && typeof entry === 'object') {
+            skippedInRepeats.add(resolveIdentity(entry));
+          }
+        }
+      }
+    }
+    if (skippedInRepeats.size > 0) {
+      for (const [path, indexes] of Object.entries(nested)) {
+        const owner = ownerAt(path);
+        if (
+          owner &&
+          Array.isArray(owner.componentResults) &&
+          !isWholeListRepeat(owner.componentResults)
+        ) {
+          nested[path] = indexes.filter((index) => {
+            const entry = owner.componentResults![index];
+            return (
+              !entry || typeof entry !== 'object' || !skippedInRepeats.has(resolveIdentity(entry))
+            );
+          });
+        }
+      }
+    }
     for (const indexes of Object.values(nested)) {
       indexes.sort((a, b) => a - b);
     }
@@ -3094,7 +3174,7 @@ function resolveCopyRoles(
         owner &&
         typeof owner === 'object' &&
         Array.isArray(owner.componentResults) &&
-        wholeListRepeatLists.has(owner.componentResults)
+        isWholeListRepeat(owner.componentResults)
       ) {
         for (const index of indexes) {
           const entry = owner.componentResults[index];
@@ -3519,7 +3599,10 @@ function restoreProvenanceOriginalValue(node: GradingResult, original: Provenanc
   applyProvenanceValue(node, { value }, original);
 }
 
-function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
+function stampComponentProvenance(
+  roots: GradingResult[],
+  savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+): ComponentProvenance {
   const token =
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -3781,12 +3864,15 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       // the entries elsewhere have had their turn.
       const underCopy = new Set<GradingResult>();
       const isCopyNode = (node: GradingResult): boolean => {
-        if (flattenedCopyOriginals.has(node)) {
+        if (flattenedCopyOriginals.has(node) || isSavedCopyEntry(node, savedCopyOriginals)) {
           return true;
         }
         const id = provenanceId(node);
         const entry = id === undefined ? undefined : issued.get(id);
-        return entry !== undefined && flattenedCopyOriginals.has(entry);
+        return (
+          entry !== undefined &&
+          (flattenedCopyOriginals.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals))
+        );
       };
       const walk = [...returnedRoots].reverse().map((node) => ({ node, under: false }));
       while (walk.length > 0) {
@@ -3828,7 +3914,7 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
         }
         const signature = signatureOf(node.componentResults, (entry) => provenanceId(entry));
         if (signature !== undefined && receivedListSignatures.has(signature)) {
-          wholeListRepeatLists.add(node.componentResults);
+          wholeListRepeatLists.set(node.componentResults, [...node.componentResults]);
           for (const entry of node.componentResults) {
             wholeListRepeatEntries.add(entry);
           }
@@ -4326,7 +4412,7 @@ export class AssertionsResult {
       // Python assertScoringFunction returning the received list as
       // JSON) hands back clones that still resolve to the entries
       // they came from instead of reading as a raw list.
-      const provenance = stampComponentProvenance(flattenedComponentResults);
+      const provenance = stampComponentProvenance(flattenedComponentResults, savedCopyOriginals);
       // Whatever the scorer hands back is kept for cleanup, so a
       // throw while validating or reading the returned tree still
       // strips the stamps from its clones, not only from the
