@@ -67,21 +67,15 @@ function isCachedResult(result: RepeatStabilityResult): boolean {
   }
 
   // Mixed aggregates can retain cached components without being fully cached themselves.
-  const pending = [result.gradingResult];
-  const visited = new Set<RepeatStabilityGradingResult>();
-  for (let index = 0; index < pending.length; index++) {
-    const gradingResult = pending[index];
-    if (!gradingResult || typeof gradingResult !== 'object' || visited.has(gradingResult)) {
-      continue;
-    }
-    visited.add(gradingResult);
-    if (gradingResult.metadata?.cachedResponse === true) {
+  // Set iteration visits newly added children once, even in shared or cyclic graphs.
+  const grades = new Set([result.gradingResult]);
+  for (const grade of grades) {
+    if (grade?.metadata?.cachedResponse === true) {
       return true;
     }
-    const components = gradingResult.componentResults;
-    if (Array.isArray(components)) {
-      for (let childIndex = 0; childIndex < components.length; childIndex++) {
-        pending.push(components[childIndex]);
+    if (Array.isArray(grade?.componentResults)) {
+      for (const child of grade.componentResults) {
+        grades.add(child);
       }
     }
   }
