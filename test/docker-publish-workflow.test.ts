@@ -66,7 +66,8 @@ describe('Docker publication tags', () => {
     const result = runStep('test', 'image', {
       GITHUB_REF: `refs/${ref}`,
       GITHUB_REF_NAME: refName,
-      GITHUB_SHA: sha,
+      GITHUB_SHA: '0'.repeat(40),
+      SOURCE_SHA: sha,
       RELEASE_TAG: release,
       IS_RELEASE_FALLBACK: String(fallback),
     });
@@ -78,7 +79,9 @@ describe('Docker publication tags', () => {
         .split(' ')
         .sort(),
     ).toEqual([...tags].sort());
-    expect(output.match(/^version=(.*)$/m)?.[1]).toBe(refName.replace(/[^a-zA-Z0-9._-]+/g, '-'));
+    expect(output.match(/^version=(.*)$/m)?.[1]).toBe(
+      release || refName.replace(/[^a-zA-Z0-9._-]+/g, '-'),
+    );
   });
 });
 

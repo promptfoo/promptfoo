@@ -124,6 +124,7 @@ jobs:
         id: image
         if: github.event_name != 'pull_request'
         env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
           REPO_LICENSE: ${{ github.event.repository.license.spdx_id }}
         run: |
           node <<'NODE'
@@ -155,7 +156,7 @@ jobs:
                 }
               }
             }
-            tags.add(`sha-${process.env.GITHUB_SHA.slice(0, 7)}`);
+            tags.add(`sha-${process.env.SOURCE_SHA.slice(0, 7)}`);
           }
           if (release) {
             tags.add(release);
@@ -166,7 +167,7 @@ jobs:
           const license = process.env.REPO_LICENSE || require('./package.json').license;
           const outputs = {
             tags: [...tags].join(' '),
-            version,
+            version: release || version,
             created: new Date().toISOString(),
             license: typeof license === 'string' ? license.replace(/[\r\n]+/g, ' ') : '',
           };
