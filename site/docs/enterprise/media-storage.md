@@ -55,7 +55,14 @@ Enabling external storage affects new media. Existing inline media stays in the 
 
 Promptfoo uses the current organization settings for new requests to external media. Disabling storage blocks those requests. Previously issued signed URLs can still work until they expire (one hour by default) or storage permissions change.
 
-To migrate without breaking saved results, pause uploads and copy the objects. Preserve each key relative to the prefix, including the organization and team paths. Switch settings and verify both older media and a test upload before resuming. If either fails, restore the previous settings. Keep both copies during rollback.
+### Migrate media
+
+1. Pause uploads and record the current destination and prefix.
+2. Copy objects to the new destination. Keep their paths relative to the prefix, including organization and team directories.
+3. Save the new settings. Open an older item through Promptfoo and upload a test item before resuming uploads. A previously issued URL can still point to the old destination.
+4. If either check fails, restore the previous settings. Keep both copies so you can recover any new uploads.
+
+### Rotate credentials
 
 When rotating credentials, keep the destination and prefix and supply complete replacement credentials. For GCS credentials entered in the form, replace **Client Email** and **Private Key** together. For a GCS key file, mount the replacement at a new path and update **Service Account JSON Path** so the server creates a new storage client. Blank secret fields can preserve saved credentials. Verify a new upload and playback of older media before revoking the old credentials.
 
