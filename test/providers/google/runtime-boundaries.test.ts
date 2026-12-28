@@ -116,7 +116,7 @@ describe('Google public request boundaries', () => {
   );
 
   it.each<Transport>(['OAuth', 'Express'])(
-    'retains real cache reuse and isolation for tier-only headers over %s',
+    'isolates tiers and only caches identifiable credentials over %s',
     async (transport) => {
       await withCacheEnabled(true, async () => {
         const cache = await getCache();
@@ -134,12 +134,17 @@ describe('Google public request boundaries', () => {
         const priorityBody = (await expectVertexRequest(transport, 'priority')).body;
         expect(await flex.callApi('same prompt')).toMatchObject({ cached: false, output: 'flex' });
         expect((await expectVertexRequest(transport, 'flex')).body).toEqual(priorityBody);
-        expect(await flex.callApi('same prompt')).toMatchObject({ cached: true, output: 'flex' });
+        // Inline OAuth credentials must bypass the response cache.
+        const reusable = transport === 'Express';
+        expect(await flex.callApi('same prompt')).toMatchObject({
+          cached: reusable,
+          output: 'flex',
+        });
 
-        expect(http).toHaveBeenCalledTimes(2);
-        expect(cacheSet).toHaveBeenCalledTimes(2);
+        expect(http).toHaveBeenCalledTimes(reusable ? 2 : 3);
+        expect(cacheSet).toHaveBeenCalledTimes(reusable ? 2 : 0);
         const keys = cacheSet.mock.calls.map(([key]) => key);
-        expect(new Set(keys).size).toBe(2);
+        expect(new Set(keys).size).toBe(keys.length);
         for (const key of keys) {
           expect(key).not.toContain('reader@fixture.invalid');
           expect(key).not.toContain('test-api-key');

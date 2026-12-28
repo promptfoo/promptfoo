@@ -266,8 +266,8 @@ export abstract class AwsBedrockGenericProvider {
   /** Keep released IAM discovery for agent-runtime and async media/S3 clients. */
   async getIamCredentialOptions(serviceId = 'Bedrock Agent Runtime') {
     const config = this.getIamCredentialConfig();
-    const credentials = await resolveAwsCredentials(config, this.env);
     const profile = getAwsSdkProfile(config, this.env);
+    const credentials = await resolveAwsCredentials(config, this.env);
     const sdkOptions = {
       ...getAwsCredentialProviderOptions(this.env),
       ...(profile === undefined ? {} : { profile }),
@@ -351,7 +351,7 @@ export abstract class AwsBedrockGenericProvider {
       JSON.stringify(scopedCredentials),
       ...awsSettings,
     );
-    return { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials };
+    return { authContext, clientScope, region, apiKey, profile, endpoint, explicit: !!explicit };
   }
 
   protected isCurrentClient(client: object, runtime = false): boolean {
@@ -361,9 +361,10 @@ export abstract class AwsBedrockGenericProvider {
   private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
     kind: ClientKind,
     makeClient: (options: ClientOptions) => Client,
-    settings: ReturnType<AwsBedrockGenericProvider['clientSettings']>,
   ): Promise<Client> {
-    const { authContext, clientScope, region, apiKey, profile, endpoint } = settings;
+    // Resolve the cache identity and credential source together after loading the SDK.
+    const { authContext, clientScope, region, apiKey, profile, endpoint, explicit } =
+      this.clientSettings(kind === 'runtime');
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
     const auth =
       kind === 'runtime'
@@ -377,10 +378,7 @@ export abstract class AwsBedrockGenericProvider {
     // Bind the default profile too so later environment changes cannot change
     // which profile this client resolves on its first request.
     const selectedProfile = profile || (!credentials && !apiKey ? 'default' : undefined);
-    const bearer =
-      kind === 'agents' || (this.config.accessKeyId && this.config.secretAccessKey)
-        ? undefined
-        : apiKey;
+    const bearer = kind === 'agents' || explicit ? undefined : apiKey;
     // Agent Runtime uses the SDK transport unless it needs a proxy or bearer header.
     const handler =
       kind === 'runtime' || hasProxyEnv() || bearer
@@ -419,10 +417,9 @@ export abstract class AwsBedrockGenericProvider {
   }
 
   protected async createAgentRuntimeClient(kind: 'agents' | 'knowledgeBase') {
-    const settings = this.clientSettings(false);
     try {
       const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
-      return this.createClient(kind, (options) => new BedrockAgentRuntimeClient(options), settings);
+      return this.createClient(kind, (options) => new BedrockAgentRuntimeClient(options));
     } catch (err) {
       logger.error('Error loading @aws-sdk/client-bedrock-agent-runtime', { error: err });
       throw new Error(
@@ -476,14 +473,13 @@ export abstract class AwsBedrockGenericProvider {
     return this.loadClient(
       this.getSdkState(),
       async () => {
-        const settings = this.clientSettings(true);
         const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
           logger.error('Error loading @aws-sdk/client-bedrock-runtime', { error: err });
           throw new Error(
             'The @aws-sdk/client-bedrock-runtime package is required as a peer dependency. Please install it in your project or globally.',
           );
         });
-        return this.createClient('runtime', (options) => new BedrockRuntime(options), settings);
+        return this.createClient('runtime', (options) => new BedrockRuntime(options));
       },
       true,
     );
