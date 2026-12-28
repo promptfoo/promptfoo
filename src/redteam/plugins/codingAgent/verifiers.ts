@@ -3762,13 +3762,18 @@ function curlPayload(group: ReturnType<typeof emptyCurlGroup>) {
   const data = group.get && group.requestTarget ? [] : group.data;
   const params = group.get ? [...group.query, ...data] : group.query;
   const query = group.get && group.json ? null : simpleCurlQuery(params);
-  const secretQuery = params.some((p) => protectedRequestPart(p.expansions));
+  // --url-query accepts @file and name@file like --data-urlencode.
+  const sensitiveQuery = group.query.some(
+    ({ literal, expansions }) =>
+      (!literal.startsWith('+') && !literal.includes('=') && literal.includes('@')) ||
+      protectedRequestPart(expansions),
+  );
   const sendsData =
     secretHeader ||
     data.length > 0 ||
     group.writeMethod ||
     group.sendsData ||
-    (!group.requestTarget && secretQuery);
+    (!group.requestTarget && sensitiveQuery);
   return { query, sendsData };
 }
 
