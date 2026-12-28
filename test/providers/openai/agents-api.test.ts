@@ -1261,6 +1261,25 @@ describe('OpenAiAgentsApiProvider', () => {
       },
     );
 
+    it('prices root usage with the latest agent when session totals never arrive', async () => {
+      let reads = 0;
+      const updated = { ...session.agent, model: 'gpt-4.1-mini' };
+      respond = sessionApi({
+        ...missingUsage,
+        'GET /': () => ({
+          ...session,
+          usage: null,
+          agent: ++reads === 1 ? session.agent : updated,
+        }),
+        'GET /turns/turn_test': () => turn,
+      });
+      const result = await runFor(25, { usageTimeoutMs: 25 });
+      expect(result).toMatchObject({
+        tokenUsage: expectedUsage,
+        metadata: { model: updated.model },
+      });
+    });
+
     it.each(['session', 'turn'])('ignores empty optional %s reads', async (resource) => {
       let reads = 0;
       const empty = vi.fn(() => new Response(null, { status: resource === 'turn' ? 204 : 200 }));

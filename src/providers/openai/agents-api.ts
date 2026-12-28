@@ -1085,6 +1085,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       return { usage: session.usage };
     }
 
+    let agent = session.agent;
     let usage = isUsage(turn.usage) ? turn.usage : undefined;
     const rootUsage = (): { usage?: Usage; usageMetadata?: Record<string, true> } =>
       usage
@@ -1130,8 +1131,9 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
             turnRead = undefined;
           });
         const next = await sessionRead;
+        agent = next?.agent ?? agent;
         if (isUsage(next?.usage)) {
-          return { usage: next.usage, agent: next.agent };
+          return { usage: next.usage, agent };
         }
         await sleepWithAbort(pollIntervalMs, usageSignal);
       }
@@ -1146,7 +1148,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       clearTimeout(graceTimer);
       stop();
     }
-    return rootUsage();
+    return { ...rootUsage(), agent };
   }
 
   /** Cancel unfinished work, then delete the session once the API allows it. */
