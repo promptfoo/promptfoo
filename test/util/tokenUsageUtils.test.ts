@@ -407,14 +407,26 @@ it.each([
   expect(total.incurredTokenUsage?.assertions?.numRequests).toBe(requests);
 });
 
-it('counts fresh grading alongside avoided cached tokens', () => {
+it.each([{ total: 4 }, { total: 4, numRequests: 1 }])(
+  'counts fresh grading alongside avoided cached tokens',
+  (incurredTokenUsage) => {
+    const usage = createEmptyTokenUsage();
+    accumulateGradingTokenUsage(usage, {
+      total: 0,
+      cached: 10,
+      numRequests: 0,
+      incurredTokenUsage,
+    });
+    expect(usage.assertions?.numRequests).toBe(1);
+    expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(1);
+  },
+);
+
+it('recognizes replay when the incurred ledger contains normalized empty counters', () => {
   const usage = createEmptyTokenUsage();
-  accumulateGradingTokenUsage(usage, {
-    total: 0,
-    cached: 10,
-    numRequests: 0,
-    incurredTokenUsage: { total: 4, numRequests: 1 },
+  accumulateGradingResponseTokenUsage(usage, {
+    tokenUsage: { cached: 10, numRequests: 0, incurredTokenUsage: createEmptyAssertions() },
   });
-  expect(usage.assertions?.numRequests).toBe(1);
-  expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(1);
+  expect(usage.assertions?.total).toBe(10);
+  expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(0);
 });

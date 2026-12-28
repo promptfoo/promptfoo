@@ -297,7 +297,11 @@ export function getGradingCacheInfo(usage?: Partial<TokenUsage>, cached?: boolea
     (usage?.numRequests === 0 &&
       cachedTokens > 0 &&
       reportedTotal <= cachedTokens &&
-      !Object.values(usage.incurredTokenUsage ?? {}).some(Boolean));
+      // Normalized ledgers include nested zero-valued counters. Their presence
+      // alone is not evidence of a request.
+      !Object.values(usage.incurredTokenUsage ?? {}).some(
+        (value) => typeof value === 'number' && value > 0,
+      ));
   return { cachedResponse, reportedTotal, cachedTokens };
 }
 
@@ -348,6 +352,14 @@ export function accumulateGradingTokenUsage(
     options?.cached,
   );
 
+  const incurredAssertions = createEmptyAssertions();
+  if (!cachedResponse) {
+    accumulateGradingRequest(incurredAssertions, tokensUsed?.incurredTokenUsage ?? tokensUsed, {
+      cached: false,
+      fresh: options?.fresh,
+    });
+  }
+
   const logicalAssertions = createEmptyAssertions();
   const logicalTokensUsed =
     cachedResponse && reportedTotal === 0 && cachedTokens > 0
@@ -355,17 +367,8 @@ export function accumulateGradingTokenUsage(
       : tokensUsed;
   accumulateGradingRequest(logicalAssertions, logicalTokensUsed, {
     cached: false,
-    fresh: cachedResponse || options?.fresh,
+    fresh: cachedResponse || options?.fresh || Boolean(incurredAssertions.numRequests),
   });
-
-  const incurredAssertions = createEmptyAssertions();
-  if (!cachedResponse) {
-    accumulateGradingRequest(
-      incurredAssertions,
-      tokensUsed?.incurredTokenUsage ?? tokensUsed,
-      options,
-    );
-  }
 
   accumulateTokenUsage(target, {
     assertions: logicalAssertions,
@@ -427,21 +430,11 @@ export function accumulateGradingRequest(
   }
 
   const { reportedTotal, cachedResponse } = getGradingCacheInfo(tokensUsed, options?.cached);
-  const hasFreshUsage =
-    options?.fresh || reportedTotal > 0 || !!tokensUsed.incurredTokenUsage?.numRequests;
-
-  let numRequests: number;
-  if (cachedResponse) {
-    numRequests = 0;
-  } else if (tokensUsed.numRequests === 0) {
-    numRequests = hasFreshUsage ? 1 : 0;
-  } else {
-    numRequests = tokensUsed.numRequests ?? 1;
-  }
-
+  const minimum =
+    options?.fresh || reportedTotal > 0 || tokensUsed.incurredTokenUsage?.numRequests ? 1 : 0;
   accumulateAssertionTokenUsage(assertions, {
     ...tokensUsed,
-    numRequests,
+    numRequests: cachedResponse ? 0 : Math.max(tokensUsed.numRequests ?? 1, minimum),
   });
 }
 
