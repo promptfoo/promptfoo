@@ -81,13 +81,6 @@ function responseSignalsMissingEval(responseBody: string): boolean {
   return /eval(uation)? not found/i.test(responseBody);
 }
 
-/** Configuration for adaptive chunking */
-interface AdaptiveChunkConfig {
-  minResultsPerChunk: number;
-  maxResultsPerChunk: number;
-  continueAfterSplitFailure?: boolean;
-}
-
 const TARGET_SHARE_CHUNK_SIZE = 0.9 * 1024 * 1024;
 
 export function isSharingEnabled(evalRecord: Eval): boolean {
@@ -489,31 +482,17 @@ async function sendJsonChunk<T>(
 async function sendChunkWithRetry<T>(
   chunk: T[],
   sendChunk: (chunk: T[]) => Promise<ChunkSendResult>,
-  itemName: string,
-  config: AdaptiveChunkConfig,
+  itemName: 'trace' | 'result',
   onProgress: (sentChunk: T[]) => void,
-  depth: number = 0,
-  maxDepth?: number,
-): Promise<number> {
-  if (chunk.length === 0) {
-    return 0;
-  }
-
-  // Compute max depth based on chunk size if not provided (allows splitting until minResultsPerChunk)
-  const effectiveMaxDepth =
-    maxDepth ?? Math.ceil(Math.log2(chunk.length / config.minResultsPerChunk)) + 1;
-
-  if (depth > effectiveMaxDepth) {
-    throw new Error(
-      `Maximum retry depth exceeded. Cannot send chunk of ${chunk.length} ${itemName}s.`,
-    );
-  }
+  splitSingleton?: (item: T) => [T, T] | undefined,
+): Promise<void> {
+  if (!chunk.length) return;
 
   const result = await sendChunk(chunk);
 
   if (result.success) {
     onProgress(chunk);
-    return chunk.length;
+    return;
   }
 
   if (result.errorType === 'UNSUPPORTED_ENDPOINT') {
@@ -530,39 +509,31 @@ async function sendChunkWithRetry<T>(
     (result.errorType === 'NETWORK_TIMEOUT' && itemName !== 'trace') ||
     (itemName === 'trace' && result.errorType === 'INVALID_TRACE')
   ) {
-    // If we're already at minimum size, we cannot split further
-    if (chunk.length <= config.minResultsPerChunk) {
-      throw new Error(
-        `Failed to send even a single ${itemName}. Error: ${result.originalError?.message}. ` +
-          `This may indicate a ${itemName} that is too large to upload.`,
-      );
+    // Each retry halves the records, or the spans in a single oversized trace.
+    if (chunk.length === 1) {
+      const segments = result.errorType === 'PAYLOAD_TOO_LARGE' && splitSingleton?.(chunk[0]);
+      if (!segments) {
+        throw new Error(
+          `Failed to send even a single ${itemName}. Error: ${result.originalError?.message}. ` +
+            `This may indicate a ${itemName} that is too large to upload.`,
+        );
+      }
+      chunk = segments;
     }
-
     const midpoint = Math.ceil(chunk.length / 2);
     const firstHalf = chunk.slice(0, midpoint);
     const secondHalf = chunk.slice(midpoint);
-
     logger.info(
       `Chunk of ${chunk.length} ${itemName}s failed (${result.errorType}). ` +
         `Splitting into ${firstHalf.length} + ${secondHalf.length} and retrying...`,
     );
-
-    let sentCount = 0;
     let splitError: unknown;
     for (const half of [firstHalf, secondHalf]) {
       try {
-        sentCount += await sendChunkWithRetry(
-          half,
-          sendChunk,
-          itemName,
-          config,
-          onProgress,
-          depth + 1,
-          effectiveMaxDepth,
-        );
+        await sendChunkWithRetry(half, sendChunk, itemName, onProgress, splitSingleton);
       } catch (error) {
         if (
-          !config.continueAfterSplitFailure ||
+          itemName !== 'trace' ||
           error instanceof ShareEvalNotFoundError ||
           error instanceof UnsupportedShareEndpointError
         ) {
@@ -574,7 +545,7 @@ async function sendChunkWithRetry<T>(
     if (splitError) {
       throw splitError;
     }
-    return sentCount;
+    return;
   }
 
   // Bubble unknown errors so each caller can apply its own rollback or best-effort policy.
@@ -864,7 +835,7 @@ function segmentTraceForShare(trace: EvalTraces[number]): EvalTraces {
     ) {
       segments.push({ ...trace, spans: segmentSpans });
       segmentSpans = [];
-      segmentSize = emptyTraceSize;
+      segmentSize = getResultSize({ ...trace, metadata: undefined, spans: [] });
     }
 
     segmentSize += (segmentSpans.length > 0 ? 1 : 0) + spanSize;
@@ -890,11 +861,11 @@ async function sendTraceChunksForShare(
 
   const traceSegments = traces.flatMap(segmentTraceForShare);
   const tracesPerChunk = MAX_TRACES_PER_APPEND_REQUEST;
-  const chunkConfig: AdaptiveChunkConfig = {
-    minResultsPerChunk: 1,
-    maxResultsPerChunk: tracesPerChunk,
-    continueAfterSplitFailure: true,
-  };
+  // The receiver retains the header of the first successful append. Keep the original
+  // metadata locally for associating blobs, including after a rejected upload.
+  const sentHeaders = new Set<string>();
+  const toWire = (trace: EvalTraces[number]) =>
+    sentHeaders.has(trace.traceId) ? { ...trace, metadata: undefined } : trace;
   const targetUrl = `${url}/${evalId}/traces`;
   const acceptedTraces: EvalTraces = [];
 
@@ -908,12 +879,12 @@ async function sendTraceChunksForShare(
     while (offset < traceSegments.length && chunk.length < tracesPerChunk) {
       const nextTrace = traceSegments[offset];
       const separatorSize = chunk.length > 0 ? 1 : 0;
-      const nextTraceSize = getResultSize(nextTrace);
       // The receiver rejects duplicate trace IDs within one request. Consecutive segments from
       // one oversized trace therefore travel in separate, idempotent append requests.
       if (chunkTraceIds.has(nextTrace.traceId)) {
         break;
       }
+      const nextTraceSize = getResultSize(toWire(nextTrace));
       if (
         chunk.length > 0 &&
         (spanCount + nextTrace.spans.length > MAX_SPANS_PER_APPEND_REQUEST ||
@@ -930,10 +901,20 @@ async function sendTraceChunksForShare(
     try {
       await sendChunkWithRetry(
         chunk,
-        (chunk) => sendJsonChunk(chunk, targetUrl, evalId, headers, 'trace'),
+        (chunk) => sendJsonChunk(chunk.map(toWire), targetUrl, evalId, headers, 'trace'),
         'trace',
-        chunkConfig,
-        (sentChunk) => acceptedTraces.push(...sentChunk),
+        (sentChunk) => {
+          for (const trace of sentChunk) sentHeaders.add(trace.traceId);
+          acceptedTraces.push(...sentChunk);
+        },
+        (trace) => {
+          if (trace.spans.length < 2) return undefined;
+          const mid = Math.ceil(trace.spans.length / 2);
+          return [
+            { ...trace, spans: trace.spans.slice(0, mid) },
+            { ...trace, spans: trace.spans.slice(mid) },
+          ];
+        },
       );
     } catch (error) {
       // The remote eval being missing is fatal: let it roll back the whole share.
@@ -983,7 +964,6 @@ interface ResultChunkShareOptions {
   traceIds: TraceIdMap | null;
   stripFlags: ReturnType<typeof getStripFlags>;
   sendResultChunk: (chunk: EvalResult[]) => Promise<ChunkSendResult>;
-  chunkConfig: AdaptiveChunkConfig;
   onProgress: (sentCount: number) => void;
 }
 
@@ -999,7 +979,6 @@ async function sendResultChunksForShare(
     traceIds,
     stripFlags,
     sendResultChunk,
-    chunkConfig,
     onProgress,
   } = options;
   let currentChunk: EvalResult[] = [];
@@ -1023,7 +1002,7 @@ async function sendResultChunksForShare(
       traceIds,
       stripFlags,
     );
-    await sendChunkWithRetry(chunkToSend, sendResultChunk, 'result', chunkConfig, (sentChunk) =>
+    await sendChunkWithRetry(chunkToSend, sendResultChunk, 'result', (sentChunk) =>
       onProgress(sentChunk.length),
     );
     currentChunk = [];
@@ -1078,14 +1057,6 @@ async function sendChunkedResults(
   // Validate env chunk size - must be a positive integer, otherwise fall back to calculated
   const resultsPerChunk =
     typeof envChunkSize === 'number' && envChunkSize > 0 ? envChunkSize : calculatedChunkSize;
-
-  // Adaptive chunk configuration for retry logic
-  const chunkConfig: AdaptiveChunkConfig = {
-    minResultsPerChunk: 1,
-    maxResultsPerChunk: resultsPerChunk,
-  };
-
-  logger.debug(`Chunk config: ${JSON.stringify(chunkConfig)}`);
 
   // Prepare headers
   const headers: Record<string, string> = {
@@ -1158,7 +1129,6 @@ async function sendChunkedResults(
       traceIds,
       stripFlags,
       sendResultChunk,
-      chunkConfig,
       onProgress,
     });
 

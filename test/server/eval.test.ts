@@ -349,6 +349,9 @@ describe('eval routes', () => {
 
       // The colliding trace is owned by firstEval.
       await expect(firstEval.appendTraces([trace(collidingId)])).resolves.toBe(true);
+      await expect(
+        firstEval.appendTraces([{ ...trace(collidingId), testCaseId: 'wrong' }]),
+      ).resolves.toBe(false);
 
       // A batch mixing a brand-new trace with the colliding one must be rejected as a whole,
       // and must NOT partially persist the new trace into secondEval.

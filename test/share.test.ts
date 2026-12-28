@@ -1040,37 +1040,54 @@ describe('createShareableUrl', () => {
       expect(mockFetch.mock.calls.every(([, options]) => options.method !== 'DELETE')).toBe(true);
     });
 
-    it('adaptively splits trace chunks after a 413 response', async () => {
-      vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-      const padding = 'x'.repeat(300_000);
-      const traces = [0, 1].map((index) => ({
-        traceId: `split-trace-${index}`,
-        evaluationId: mockEval.id as string,
-        testCaseId: `split-test-${index}`,
-        metadata: { padding },
-        spans: [],
-      }));
-      mockEval.getTraces = vi.fn().mockResolvedValue(traces);
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 413,
-          statusText: 'Payload Too Large',
-          text: () => Promise.resolve('too large'),
-        })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+    it.each([false, true])(
+      'adaptively splits traces after HTTP 413 (single trace %s)',
+      async (single) => {
+        vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
+        const padding = 'x'.repeat(300_000);
+        const traces = [0, 1].map((index) => ({
+          traceId: `split-trace-${index}`,
+          evaluationId: mockEval.id as string,
+          testCaseId: `split-test-${index}`,
+          metadata: { padding },
+          spans: [],
+        }));
+        mockEval.getTraces = vi
+          .fn()
+          .mockResolvedValue(
+            single
+              ? [
+                  {
+                    ...traces[0],
+                    spans: [0, 1].map((i) => ({ spanId: String(i), name: 'span', startTime: i })),
+                  },
+                ]
+              : traces,
+          );
+        mockFetch
+          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
+          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 413,
+            statusText: 'Payload Too Large',
+            text: () => Promise.resolve('too large'),
+          })
+          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
 
-      const result = await createShareableUrl(mockEval as Eval, { silent: true });
+        const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
-      expect(result).toBe(`https://promptfoo.app/eval/${mockEval.id}`);
-      const traceBodies = mockFetch.mock.calls
-        .filter(([url]) => /\/traces$/.test(url as string))
-        .map(([, options]) => JSON.parse(options.body));
-      expect(traceBodies.map((body) => body.length)).toEqual([2, 1, 1]);
-    });
+        expect(result).toBe(`https://promptfoo.app/eval/${mockEval.id}`);
+        const traceBodies = mockFetch.mock.calls
+          .filter(([url]) => /\/traces$/.test(url as string))
+          .map(([, options]) => JSON.parse(options.body));
+        expect(traceBodies.map((body) => (single ? body[0].spans.length : body.length))).toEqual([
+          2, 1, 1,
+        ]);
+        if (single) expect(traceBodies[2][0].metadata).toBeUndefined();
+      },
+    );
 
     it('does not split trace chunks after a network failure', async () => {
       vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);

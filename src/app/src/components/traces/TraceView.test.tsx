@@ -398,7 +398,18 @@ describe('TraceView', () => {
 
   it('prefers direct testCaseId match over index fallback', () => {
     const mockTraces = [
-      { traceId: 't-direct', testCaseId: 'uuid-123', spans: [{ spanId: 's1' }] },
+      {
+        traceId: 't-direct',
+        testCaseId: 'uuid-123',
+        metadata: { promptIdx: 1 },
+        spans: [{ spanId: 's1' }],
+      },
+      {
+        traceId: 'other',
+        testCaseId: 'uuid-123',
+        metadata: { promptIdx: 0 },
+        spans: [{ spanId: 's3' }],
+      },
       { traceId: 't-fallback', testCaseId: '3-1', spans: [{ spanId: 's2' }] },
     ];
 

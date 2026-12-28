@@ -182,11 +182,11 @@ export class TraceStore {
             .onConflictDoNothing({ target: tracesTable.traceId })
             .run();
           const stored = await tx
-            .select({ evaluationId: tracesTable.evaluationId })
+            .select({ evaluationId: tracesTable.evaluationId, testCaseId: tracesTable.testCaseId })
             .from(tracesTable)
             .where(eq(tracesTable.traceId, trace.traceId))
             .get();
-          if (stored?.evaluationId !== evaluationId) {
+          if (stored?.evaluationId !== evaluationId || stored.testCaseId !== trace.testCaseId) {
             throw ownershipConflict;
           }
 
