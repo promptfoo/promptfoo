@@ -735,16 +735,16 @@ export function getBedrockGptInferenceProfile(modelId: string, region?: string) 
     return null;
   }
   const [, partition, arnRegion, scope, model] = match;
-  if (arnRegion) {
-    const gov = scope === 'us-gov';
-    if (region && arnRegion !== region) {
-      return null;
-    }
-    if ((partition === 'aws-us-gov') !== gov || arnRegion.startsWith('us-gov-') !== gov) {
-      return null;
-    }
+  const billingRegion = region || arnRegion;
+  const gov = scope === 'us-gov';
+  if (
+    (arnRegion && arnRegion !== billingRegion) ||
+    (partition && (partition === 'aws-us-gov') !== gov) ||
+    (billingRegion && billingRegion.startsWith('us-gov-') !== gov)
+  ) {
+    return null;
   }
-  return { scope, model, region: region ?? arnRegion };
+  return { scope, model, region: billingRegion };
 }
 
 function applyOpenAIProcessingRates(
