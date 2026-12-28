@@ -77,6 +77,15 @@ describe('prompt files', () => {
     expect(matches.map((p) => p.raw).sort()).toEqual(['draft-1', literal]);
   });
 
+  it('treats unmatched brackets in separate glob alternatives as literals', async () => {
+    write('invoice[2026].txt', 'Invoice');
+    write('quarter [Q1].txt', 'Quarter');
+    write('invoices.txt', 'Other');
+
+    const matches = await load('file://{invoice[*,quarter*]}.txt');
+    expect(matches.map((prompt) => prompt.raw).sort()).toEqual(['Invoice', 'Quarter']);
+  });
+
   it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
     write('one.md', 'First');
     write('two.md', 'Second');

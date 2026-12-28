@@ -509,6 +509,64 @@ describe.each([
     }
   });
 
+  it('keeps credential examples out of colliding path variables', () => {
+    const parameters = [
+      { in: 'path', name: 'api_key', required: true, example: 'safe-path', schema: text },
+      { in: 'path', name: 'accessToken', required: true, schema: text },
+      { in: 'path', name: 'sessionId', required: true, schema: text },
+      { in: 'query', name: 'api_key', example: 'query-fixture', schema: text },
+      { in: 'header', name: 'access-token', example: 'header-fixture', schema: text },
+      { in: 'cookie', name: 'session_id', example: 'cookie-fixture', schema: text },
+    ];
+    const operation = { operationId: 'chat', parameters, responses: success({}) };
+    const { vars, file } = draft({
+      openapi: '3.1.0',
+      paths: { '/{api_key}/{accessToken}/{sessionId}': { get: operation } },
+    });
+    expect(vars).toMatchObject({
+      api_key: 'safe-path',
+      access_token: 'sample-accessToken',
+      session_id: 'sample-sessionId',
+    });
+    expect(readText(file)).not.toMatch(/(query|header|cookie)-fixture/);
+  });
+
+  it('binds each selected API key once and keeps it out of controllable inputs', () => {
+    const header = 'X-Subscription';
+    const cookie = 'subscription';
+    const parameters = [
+      { in: 'header', name: header.toLowerCase(), example: 'header-fixture', schema: text },
+      { in: 'cookie', name: cookie, example: 'cookie-fixture', schema: text },
+      { in: 'cookie', name: 'theme', example: 'dark', schema: text },
+      { in: 'query', name: 'q', example: 'search-term', schema: text },
+    ];
+    const securitySchemes = {
+      Key: { type: 'apiKey', in: 'header', name: header },
+      Session: { type: 'apiKey', in: 'cookie', name: cookie },
+    };
+    const { config, vars, inputs, file } = draft(
+      {
+        openapi: '3.1.0',
+        components: { securitySchemes },
+        security: [{ Key: [], Session: [] }],
+        paths: { '/search': { get: { operationId: 'chat', parameters, responses: success({}) } } },
+      },
+      'chat',
+      tokenArgs,
+    );
+    expect(config.headers).toEqual({
+      [header]: token,
+      Cookie: `theme={{theme}}; subscription=${token}`,
+    });
+    expect(readText(file)).not.toMatch(/(header|cookie)-fixture/);
+    expect(vars.theme).toBe('dark');
+    expect(vars).not.toHaveProperty('x_subscription');
+    expect(vars).not.toHaveProperty('subscription');
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({ q: messageDescription, theme: ordinaryDescription });
+    }
+  });
+
   it('applies every required scheme, with a custom prefix only on bearer auth', () => {
     const security = [{ ...supported, Session: [], CSRF: [] }];
     const { config, vars, inputs } = draft(secureOperation(security), 'chat', [

@@ -21,6 +21,7 @@ import { doEval } from '../src/node/doEval';
 import { reportProviderAPIKeyWarnings } from '../src/onboarding';
 import { validatePythonPath } from '../src/python/pythonUtils';
 import { renderRedteamConfig } from '../src/redteam/commands/init';
+import { DEFAULT_STRATEGIES } from '../src/redteam/constants';
 import { startServer } from '../src/server/server';
 import telemetry from '../src/telemetry';
 import { TestSuiteConfigSchema } from '../src/types/index';
@@ -517,6 +518,21 @@ describe('red team onboarding', () => {
     );
     await wizard();
     expect(config()).toMatchObject({ targets: [{ id, label, config: { region: 'global' } }] });
+  });
+
+  it('offers each default strategy once in the manual checklist', async () => {
+    chooseModel(opus);
+    vi.mocked(select).mockResolvedValueOnce('default').mockResolvedValueOnce('manual');
+    vi.mocked(checkbox).mockResolvedValueOnce(['basic']);
+    await wizard();
+
+    const { choices } = vi.mocked(checkbox<string>).mock.calls[0][0];
+    for (const strategy of DEFAULT_STRATEGIES) {
+      const matches = choices.filter(
+        (choice) => typeof choice !== 'string' && 'value' in choice && choice.value === strategy,
+      );
+      expect(matches).toMatchObject([{ checked: true }]);
+    }
   });
 
   it('generates a test with the selected intent, saved Opus target and env-file credentials', async () => {

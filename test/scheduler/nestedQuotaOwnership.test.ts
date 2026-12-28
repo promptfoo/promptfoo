@@ -151,9 +151,120 @@ describe('nested quota ownership', () => {
     expect(vi.getTimerCount()).toBe(0);
   }
 
-  it.each(['response', 'exception'])(
-    'does not replay the parent after its target exhausts retries (%s)',
-    async (kind) => {
+  function runNestedEval(provider: ApiProvider, prompt: string, scheduler = registry) {
+    return track(
+      runEval({
+        provider,
+        prompt: { raw: prompt, label: prompt },
+        test: {},
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: false,
+        conversations: {},
+        registers: {},
+        abortSignal: caller().signal,
+        rateLimitRegistry: scheduler,
+      }),
+    );
+  }
+
+  it('does not replay an outer provider when a recursive eval exhausts its own retry budget', async () => {
+    const innerRegistry = createRegistry();
+    const sharedId = () => 'recursive-eval-provider';
+    const child: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 1 },
+      callApi: vi.fn(async () => ({
+        metadata: {
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': '0', 'ratelimit-limit': '10' },
+          },
+        },
+      })),
+    };
+    const outer: ApiProvider = {
+      id: sharedId,
+      config: { maxRetries: 2 },
+      callApi: vi.fn(async () => {
+        const [row] = await runNestedEval(child, 'inner', innerRegistry);
+        return { ...row.response, error: row.error ?? undefined };
+      }),
+    };
+
+    const done = runNestedEval(outer, 'outer');
+    await advance(10_000);
+    const [row] = await done;
+
+    expect(row).toMatchObject({
+      success: false,
+      score: 0,
+      error: expect.stringMatching(/rate limit/i),
+    });
+    expect(outer.callApi).toHaveBeenCalledOnce();
+    expect(child.callApi).toHaveBeenCalledTimes(2);
+    expect(metrics(outer)).toMatchObject({
+      retriedRequests: 0,
+      rateLimitHits: 0,
+      failedRequests: 1,
+    });
+    expect(innerRegistry.getMetrics()[sharedId()]).toMatchObject({
+      retriedRequests: 1,
+      rateLimitHits: 2,
+    });
+  });
+
+  it('fails a status-only parent 429 after successful child work without retrying', async () => {
+    const target: ApiProvider = {
+      id: () => 'successful-child',
+      callApi: vi.fn(async () => ({ output: 'ok' })),
+    };
+    const strategy: ApiProvider = {
+      id: () => 'limited-parent',
+      config: { maxRetries: 2 },
+      callApi: vi.fn(async () => {
+        await callTargetProvider(target, 'fixture');
+        return {
+          output: 'Too many requests',
+          metadata: {
+            http: {
+              status: 429,
+              statusText: 'Too Many Requests',
+              headers: { 'ratelimit-limit': '10', 'ratelimit-remaining': '0' },
+            },
+          },
+        };
+      }),
+    };
+    const [row] = await runNestedEval(strategy, 'fixture');
+    expect(row).toMatchObject({
+      success: false,
+      score: 0,
+      error: expect.stringMatching(/rate limit/i),
+      response: { output: 'Too many requests' },
+    });
+    expect(strategy.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(learned).toEqual([]);
+    expect(metrics(strategy)).toMatchObject({
+      retriedRequests: 0,
+      rateLimitHits: 0,
+      failedRequests: 1,
+    });
+  });
+
+  it.each(
+    (['wrapped', 'evaluator'] as const).flatMap((entry) =>
+      (['response', 'exception'] as const).flatMap((kind) =>
+        [0, 1].map((maxRetries) => ({ entry, kind, maxRetries })),
+      ),
+    ),
+  )(
+    'does not replay the $entry parent after $kind retries with maxRetries=$maxRetries',
+    async ({ entry, kind, maxRetries }) => {
       const exception = new Error('429 rate limit; retry after 0');
       const failure = {
         error: '429 rate limit',
@@ -167,7 +278,7 @@ describe('nested quota ownership', () => {
       };
       const target: ApiProvider = {
         id: () => 'child',
-        config: { maxRetries: 1 },
+        config: { maxRetries },
         callApi: vi.fn(async () => {
           if (kind === 'exception') {
             throw exception;
@@ -182,19 +293,81 @@ describe('nested quota ownership', () => {
           callTargetProvider(target, text, context, options),
         ),
       };
-      const result = withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
-        call(wrap(parent)),
-      );
+      const result =
+        entry === 'evaluator'
+          ? runNestedEval(parent, 'hello')
+          : withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
+              call(wrap(parent)),
+            );
       await advance(10_000);
       expect(parent.callApi).toHaveBeenCalledOnce();
-      expect(target.callApi).toHaveBeenCalledTimes(2);
-      if (kind === 'exception') {
+      expect(target.callApi).toHaveBeenCalledTimes(maxRetries + 1);
+      if (entry === 'evaluator') {
+        await expect(result).resolves.toEqual([
+          expect.objectContaining({ error: expect.stringContaining('429') }),
+        ]);
+      } else if (kind === 'exception') {
         await expect(result).rejects.toBe(exception);
       } else {
         await expect(result).resolves.toMatchObject(failure);
       }
       expect(metrics(parent)).toMatchObject({ retriedRequests: 0, rateLimitHits: 0 });
-      expect(metrics(target)).toMatchObject({ retriedRequests: 1, rateLimitHits: 2 });
+      expect(metrics(target)).toMatchObject({
+        retriedRequests: maxRetries,
+        rateLimitHits: maxRetries + 1,
+      });
+    },
+  );
+
+  it.each([0, 2])(
+    'preserves an overlapping native parent-only retry budget of %s after a sibling delegates',
+    async (maxRetries) => {
+      const failure = {
+        error: '429 rate limit',
+        metadata: {
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': '0' },
+          },
+        },
+      };
+      const target: ApiProvider = {
+        id: () => 'nested-sibling-target',
+        config: { maxRetries: 1 },
+        callApi: vi.fn(async () => failure),
+      };
+      const strategy: ApiProvider = {
+        id: () => 'shared-sibling-strategy',
+        config: { maxRetries },
+        callApi: vi.fn(async (prompt) =>
+          prompt === 'nested' ? callTargetProvider(target, prompt) : failure,
+        ),
+      };
+      const done = Promise.all([
+        runNestedEval(strategy, 'nested'),
+        runNestedEval(strategy, 'parent-only'),
+      ]);
+      await advance(10_000);
+      const rows = await done;
+
+      expect(rows).toEqual([
+        [expect.objectContaining({ error: expect.stringContaining('429') })],
+        [expect.objectContaining({ error: expect.stringContaining('429') })],
+      ]);
+      expect(vi.mocked(strategy.callApi).mock.calls.map(([prompt]) => prompt)).toEqual([
+        'nested',
+        ...Array<string>(maxRetries + 1).fill('parent-only'),
+      ]);
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(metrics(strategy)).toMatchObject({
+        totalRequests: 2,
+        retriedRequests: maxRetries,
+        rateLimitHits: maxRetries + 1,
+        activeRequests: 0,
+        queueDepth: 0,
+      });
+      expect(getProviderCallExecutionContext()).toBeUndefined();
     },
   );
 

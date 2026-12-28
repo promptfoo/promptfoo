@@ -448,9 +448,16 @@ export class GoogleAuthManager {
     const resolvedScopes =
       scopes ?? googleAuthOptions?.scopes ?? 'https://www.googleapis.com/auth/cloud-platform';
 
-    // Build merged auth options
+    // GoogleAuth writes the domain and scopes into the options used to construct clients.
+    const { universeDomain } = googleAuthOptions ?? {};
+    const clientOptions = {
+      ...googleAuthOptions?.clientOptions,
+      // The SDK reads the snake_case alias first. Set both when the user supplied a domain.
+      ...(universeDomain && { universe_domain: universeDomain, universeDomain }),
+    };
     const authOptions: Partial<GoogleAuthOptions> = {
       ...googleAuthOptions,
+      clientOptions,
       scopes: resolvedScopes,
     };
 
@@ -488,7 +495,14 @@ export class GoogleAuthManager {
       }
 
       try {
-        client = await auth.fromJSON(parsedCredentials);
+        // External account options can replace fields in the credential source.
+        // Only forward options to service accounts, including legacy keys without a type.
+        const serviceAccount =
+          parsedCredentials?.type === 'service_account' ||
+          (!parsedCredentials?.type &&
+            typeof parsedCredentials?.client_email === 'string' &&
+            typeof parsedCredentials?.private_key === 'string');
+        client = await auth.fromJSON(parsedCredentials, serviceAccount ? clientOptions : undefined);
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         logger.error(`[Google] Could not load credentials: ${errorMsg}`);
