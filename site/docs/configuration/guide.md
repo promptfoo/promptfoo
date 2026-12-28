@@ -246,13 +246,10 @@ The function receives `varName`, `prompt`, `otherVars`, and `provider` as argume
 module.exports = async function (varName, prompt, otherVars, provider) {
   const role = otherVars.role ?? 'assistant';
   return { output: `Your role is ${role}.` };
-
-  // Or return an error
-  // return { error: 'Something went wrong' };
 };
 ```
 
-See the [dynamic-var example](https://github.com/promptfoo/promptfoo/tree/main/examples/config-dynamic-var) for a complete working example.
+To report a failure, return an object with an `error` string. See the [dynamic-var example](https://github.com/promptfoo/promptfoo/tree/main/examples/config-dynamic-var) for a complete working example.
 
 ### Python variables
 
@@ -268,9 +265,6 @@ tests:
 def get_var(var_name, prompt, other_vars):
     role = other_vars.get("role", "assistant")
     return {"output": f"Your role is {role}."}
-
-    # Or return an error
-    # return {"error": "Something went wrong"}
 ```
 
 ## Avoiding repetition
