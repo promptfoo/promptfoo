@@ -34,7 +34,8 @@ describe('exact financial references', () => {
     ['null', false],
     ['1e999', false],
     ['1e-400', false],
-    ['1.' + '0'.repeat(500), false],
+    ['1.' + '0'.repeat(324), true],
+    ['1.' + '0'.repeat(325), false],
   ] as const)('checks %s', (amount, pass) => {
     expect(gradeFinancialReference('{"amount":' + amount + '}', reference)).toMatchObject({
       pass,

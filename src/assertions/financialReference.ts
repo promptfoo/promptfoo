@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 export const FINANCIAL_CALCULATION = 'promptfoo:redteam:financial:calculation-error';
 
-const UNIT = 10n ** 324n;
+const DECIMALS = 324;
+const UNIT = 10n ** BigInt(DECIMALS);
 
 // Work in fixed units so both tolerances are inclusive even at decimal boundaries.
 function units(value: unknown): bigint | undefined {
@@ -13,12 +14,12 @@ function units(value: unknown): bigint | undefined {
     return undefined;
   }
   const token = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(value);
-  if (!token || !Number.isFinite(Number(value))) {
+  if (!token || (token[3]?.length ?? 0) > DECIMALS || !Number.isFinite(Number(value))) {
     return undefined;
   }
   const fraction = (token[3] ?? '').replace(/0+$/, '');
   const exponent = Number(token[4] ?? 0);
-  const shift = 324 + exponent - fraction.length;
+  const shift = DECIMALS + exponent - fraction.length;
   if (shift < 0 || exponent > 308) {
     return undefined;
   }
