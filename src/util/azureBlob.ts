@@ -1,4 +1,5 @@
-import { getEnvString } from '../envars';
+import { getEnvOverrides, getEnvString } from '../envars';
+import { createAzureCredential, resolveAzurePrincipal } from './azureCredential';
 
 type AzureBlobServiceClient = {
   getContainerClient(containerName: string): {
@@ -184,8 +185,12 @@ async function createAzureBlobServiceClient(
   }
 
   try {
-    const { DefaultAzureCredential } = await import('@azure/identity');
-    return new BlobServiceClient(accountUrl, new DefaultAzureCredential());
+    const principal = resolveAzurePrincipal([
+      getEnvOverrides('provider'),
+      getEnvOverrides(),
+      getEnvOverrides('file'),
+    ]);
+    return new BlobServiceClient(accountUrl, await createAzureCredential(principal));
   } catch (error) {
     throw formatAzureBlobReadError(
       uri,
