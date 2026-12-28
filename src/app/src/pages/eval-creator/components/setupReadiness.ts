@@ -1,5 +1,5 @@
-import { isProviderOptionsMap } from '@app/pages/redteam/setup/components/Targets/helpers';
 import { isRecord } from '@app/utils/isRecord';
+import { isProviderOptionsMap } from '@app/utils/providerOptions';
 import type { ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 function hasText(value: unknown): value is string {
@@ -21,7 +21,7 @@ export function getProviderSetup(providers: UnifiedConfig['providers'] | undefin
     } else if (isProviderOptionsMap(provider) && Object.keys(provider).length === 1) {
       // The loader routes by map key, even when an ID gives the result a different name.
       const [[route, value]] = Object.entries(provider);
-      if (hasText(route) && isRecord(value)) {
+      if (hasText(route)) {
         const id = hasText(value.id) ? value.id : route;
         requiresYaml ||= id !== route;
         options.push({ ...value, id });
@@ -63,9 +63,5 @@ export function countTests(tests: UnifiedConfig['tests'] | undefined): number {
     return tests.length;
   }
 
-  if (typeof tests === 'string') {
-    return tests.trim() === '' ? 0 : 1;
-  }
-
-  return tests ? 1 : 0;
+  return Number(typeof tests === 'string' ? hasText(tests) : Boolean(tests));
 }

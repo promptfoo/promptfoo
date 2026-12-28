@@ -1,4 +1,5 @@
 import { isRecord } from '@app/utils/isRecord';
+import { isProviderOptionsMap } from '@app/utils/providerOptions';
 import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   GEMINI_ROBOTICS_STANDARD_MODEL,
@@ -8,7 +9,6 @@ import {
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
 } from '@promptfoo/providers/constants';
-import { ProviderOptionsSchema } from '@promptfoo/validators/providers';
 import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
@@ -513,13 +513,6 @@ export function withLocalProviderType(
       }
     : config;
 }
-
-const providerOptionKeys = new Set(Object.keys(ProviderOptionsSchema.shape));
-
-export const isProviderOptionsMap = (value: unknown): value is Record<string, unknown> =>
-  isRecord(value) &&
-  Object.keys(value).some((key) => !providerOptionKeys.has(key)) &&
-  Object.values(value).every(isRecord);
 
 // Preserve editable selector strings so persistence can redact their references.
 // Runtime requests accept only an explicit boolean opt-in to ambient credentials.

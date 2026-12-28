@@ -5,11 +5,9 @@ import {
   redactAzureBlobSasTokens,
   sanitizeUrlForLogging,
 } from '../../../util/sanitizer';
-import {
-  isProviderOptionsMap,
-  normalizeLocalProviders,
-} from '../pages/redteam/setup/components/Targets/helpers';
+import { normalizeLocalProviders } from '../pages/redteam/setup/components/Targets/helpers';
 import { isRecord } from '../utils/isRecord';
+import { isProviderOptionsMap } from '../utils/providerOptions';
 
 import type { EvaluateTestSuiteWithEvaluateOptions, UnifiedConfig } from '../../../types/index';
 
