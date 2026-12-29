@@ -207,7 +207,7 @@
     "@aws/bedrock-token-generator": "^1.1.0",
     "@biomejs/biome": "2.6.10",
     "@fal-ai/client": "~1.11.0",
-    "@ibm-cloud/watsonx-ai": "^1.7.17",
+    "@ibm-cloud/watsonx-ai": "^1.7.18",
     "@langfuse/client": "^6.1.0",
     "@openai/agents": "^0.23.2",
     "@openai/codex-sdk": "^0.178.0",
