@@ -8523,5 +8523,125 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(3 / 4);
       }
     });
+
+    it('5084096105 keeps origin support when the other emitted copy is filtered', async () => {
+      // Two distinct groups reuse the same correct classifier
+      // child beside an incorrect classifier: three observations
+      // at 2 / 3. A scorer returning only the first group's
+      // emitted copy, the second group, and the incorrect
+      // classifier drops the first group and the second emitted
+      // copy. The surviving copy is the first group's surviving
+      // occurrence, so the second group must not suppress it:
+      // three observations at 2 / 3 remain, before and after
+      // persistence.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const result = await aggregate(
+        [group(), group(), classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          // Received order: first group, its copy, second group,
+          // its copy, incorrect classifier.
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[1], received[2], received[4]],
+          };
+        },
+      );
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5084096117 accepts a genuine orphan occurrence as nested copy support', async () => {
+      // The inner scorer removes the group, so the retained
+      // flattened copy is the genuine occurrence inside the inner
+      // aggregate, beside an incorrect classifier. An outer
+      // scorer returning the inner aggregate beside a wrapper
+      // holding a fresh copy of that orphan adds no observation:
+      // two observations at 1 / 2, before and after persistence.
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[1], received[2]],
+          };
+        },
+      );
+      expect(inner.metadata?.componentResultsCopyEntries).toEqual([]);
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            received[0],
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [received[1]],
+            },
+          ],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    });
+
+    it('5084096124 does not rescan origin multiplicity per copy candidate', async () => {
+      // Many distinct groups reuse one child, so every emitted
+      // copy shares one occurrence identity with a distinct
+      // originating parent. Reading the identity's whole origin
+      // map for each candidate is quadratic: quadrupling the
+      // group count multiplies that work sixteenfold, while
+      // settling each identity once keeps growth near the
+      // fourfold width increase. The ratio bound sits between
+      // those growth rates rather than on a fixed millisecond
+      // budget.
+      const run = async (groups: number): Promise<number> => {
+        const shared = harmless();
+        const results = Array.from({ length: groups }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        }));
+        const started = performance.now();
+        await aggregate(results);
+        return performance.now() - started;
+      };
+      await run(250);
+      const small = await run(6000);
+      const large = await run(24000);
+      expect(large / Math.max(small, 1)).toBeLessThan(9);
+    }, 30000);
   });
 });

@@ -126,6 +126,76 @@ function cloneAssertionTokenUsage(
 // retaining results.
 const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 
+// Copies one aggregation emitted, by copy entry: the retained group
+// each copy was emitted beside and the child it stands for. The
+// emitted set, not only the copies a scorer retained, settles how
+// many originating occurrences an identity had.
+type EmittedCopyOrigins = Map<GradingResult, { parent: GradingResult; original: GradingResult }>;
+
+// Distinct originating occurrences emitted per canonical entry and
+// effective assertion, counted once per aggregation: nested lists
+// settle their copies through the same emitted set, and recounting
+// it for every list is quadratic when a scorer moves each of many
+// emitted copies into its own wrapper.
+const emittedOriginCountsCache = new WeakMap<
+  EmittedCopyOrigins,
+  Map<GradingResult, Map<string, number>>
+>();
+
+function emittedOriginCounts(
+  emittedCopyOrigins: EmittedCopyOrigins,
+): Map<GradingResult, Map<string, number>> {
+  let counts = emittedOriginCountsCache.get(emittedCopyOrigins);
+  if (counts) {
+    return counts;
+  }
+  const occurrences = new Map<GradingResult, Map<string, Map<GradingResult, Set<string>>>>();
+  for (const copy of emittedCopyOrigins.keys()) {
+    const origin = flattenedCopyOriginParents.get(copy);
+    if (!origin) {
+      continue;
+    }
+    let canonical = copy;
+    const seen = new Set<GradingResult>([canonical]);
+    let next = flattenedCopyOriginals.get(canonical);
+    while (next && next !== canonical && !seen.has(next)) {
+      canonical = next;
+      seen.add(canonical);
+      next = flattenedCopyOriginals.get(canonical);
+    }
+    const assertionKey = occurrenceAssertionKey(copy, undefined);
+    let byAssertion = occurrences.get(canonical);
+    if (!byAssertion) {
+      byAssertion = new Map();
+      occurrences.set(canonical, byAssertion);
+    }
+    let byParent = byAssertion.get(assertionKey);
+    if (!byParent) {
+      byParent = new Map();
+      byAssertion.set(assertionKey, byParent);
+    }
+    let slots = byParent.get(origin.parent);
+    if (!slots) {
+      slots = new Set();
+      byParent.set(origin.parent, slots);
+    }
+    slots.add(`${origin.parentRank}:${origin.childIndex}`);
+  }
+  counts = new Map(
+    [...occurrences].map(([canonical, byAssertion]) => [
+      canonical,
+      new Map(
+        [...byAssertion].map(([assertionKey, byParent]) => [
+          assertionKey,
+          [...byParent.values()].reduce((total, slots) => total + slots.size, 0),
+        ]),
+      ),
+    ]),
+  );
+  emittedOriginCountsCache.set(emittedCopyOrigins, counts);
+  return counts;
+}
+
 // The retained group each flattened copy was emitted beside. Two
 // groups reusing one child emit two distinct copies of that child,
 // and support from the surviving group occurrence settles only
@@ -3101,6 +3171,7 @@ function retainedCopyEntryIndexes(
   resolveIdentity: ResolveIdentity = identityResolve,
   excludedEntries: Set<GradingResult> = new Set(),
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+  emittedCopyOrigins?: EmittedCopyOrigins,
 ): number[] {
   const canonicalOf = (entry: GradingResult): GradingResult =>
     canonicalWithSaved(entry, resolveIdentity, savedCopyOriginals);
@@ -3481,7 +3552,6 @@ function retainedCopyEntryIndexes(
     originRank: number;
     originChildIndex: number;
   }
-  const identityOriginOccurrences = new Map<OccurrenceIdentity, Map<GradingResult, Set<number>>>();
   const candidatesByIdentity = new Map<OccurrenceIdentity, CandidateOrigin[]>();
   for (const index of candidateIndexes) {
     const identity = identityFor(
@@ -3489,19 +3559,6 @@ function retainedCopyEntryIndexes(
       occurrenceAssertionKey(components[index], undefined),
     );
     const origin = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
-    if (origin !== undefined) {
-      let byParent = identityOriginOccurrences.get(identity);
-      if (!byParent) {
-        byParent = new Map();
-        identityOriginOccurrences.set(identity, byParent);
-      }
-      let ranks = byParent.get(origin.parent);
-      if (!ranks) {
-        ranks = new Set();
-        byParent.set(origin.parent, ranks);
-      }
-      ranks.add(origin.parentRank);
-    }
     if (isLegacyCanonical(components[index], resolveIdentity, savedCopyOriginals)) {
       continue;
     }
@@ -3725,6 +3782,16 @@ function retainedCopyEntryIndexes(
       allocatedSkipped.add(unknownOrigin[rank].index);
     }
   }
+  // Distinct originating occurrences emitted for this identity in
+  // this aggregation: a filtered copy still names an originating
+  // occurrence, so one surviving candidate can carry
+  // origin-specific support.
+  const emittedOriginCount = (identity: OccurrenceIdentity): number =>
+    emittedCopyOrigins
+      ? (emittedOriginCounts(emittedCopyOrigins)
+          .get(identity.canonical)
+          ?.get(identity.assertionKey) ?? 0)
+      : 0;
   const undecidedRoots = new Map<number, Set<number>>();
   const dependents = new Map<number, number[]>();
   const decisionQueue: { index: number; skipped: boolean }[] = [];
@@ -3747,17 +3814,26 @@ function retainedCopyEntryIndexes(
       occurrenceAssertionKey(components[index], undefined),
     );
     const originParent = flattenedCopyOriginParents.get(resolveIdentity(components[index]))?.parent;
-    const originOccurrenceCount = [
-      ...(identityOriginOccurrences.get(identity)?.values() ?? []),
-    ].reduce((total, ranks) => total + ranks.size, 0);
-    const sharedIdentity = originParent !== undefined && originOccurrenceCount > 1;
+    // A copy whose identity was emitted from several originating
+    // occurrences is settled by support from its own originating
+    // parent alone, however many emitted copies survived
+    // filtering: two groups reusing one child emit two copies,
+    // and a scorer dropping the first group and the second copy
+    // leaves the first copy as that group's surviving
+    // occurrence, which the second group must not suppress
+    // through identity-wide support. Emitted multiplicity is
+    // counted once per identity below and never read in the
+    // multi-candidate branch, where allocated support already
+    // settles each copy: reading the identity's whole origin
+    // map per candidate was quadratic when many distinct groups
+    // reused one child and every copy shared one identity.
     const cached =
       (candidatesByIdentity.get(identity)?.length ?? 0) > 1
         ? {
             candidateRoots: genuineAncestorsFor(identity).candidateRoots,
             hasGenuineRoot: allocatedSkipped.has(index),
           }
-        : sharedIdentity
+        : originParent !== undefined && emittedOriginCount(identity) > 1
           ? (() => {
               const support = genuineAncestorsFor(identity);
               return {
@@ -3987,6 +4063,14 @@ function candidateOccurrenceAncestors(
     path: string;
     ancestors: number[];
     inheritedContext?: InheritedAssertionContext;
+    // The entry holds a recorded genuine role in the list that
+    // holds it: the recorded copy entries for that list do not
+    // name it. A surviving orphan copy recorded genuine inside
+    // an inner aggregate is a genuine occurrence there even
+    // though this process emitted it, so it supports a nested
+    // copy of the same evaluation in a later aggregation,
+    // matching the reading after a JSON reload.
+    recordedGenuine: boolean;
   }[] = [];
   for (let index = scoringComponents.length - 1; index >= 0; index--) {
     if (!rootCopies?.has(index)) {
@@ -3995,19 +4079,21 @@ function candidateOccurrenceAncestors(
         path: `${index}`,
         ancestors: [],
         inheritedContext: undefined,
+        recordedGenuine: rootCopies !== undefined,
       });
     }
   }
   while (stack.length > 0) {
-    const { node, path, ancestors, inheritedContext } = stack.pop()!;
+    const { node, path, ancestors, inheritedContext, recordedGenuine } = stack.pop()!;
     if (!node || typeof node !== 'object') {
       continue;
     }
     const resolvedNode = resolveIdentity(node);
     const context = assertionContext(node, inheritedContext);
     if (
-      !flattenedCopyOriginals.has(resolvedNode) &&
-      !isSavedCopyEntry(resolvedNode, savedCopyOriginals)
+      recordedGenuine ||
+      (!flattenedCopyOriginals.has(resolvedNode) &&
+        !isSavedCopyEntry(resolvedNode, savedCopyOriginals))
     ) {
       const canonical = canonicalWithSaved(node, resolveIdentity, savedCopyOriginals);
       const assertionKey = occurrenceAssertionKey(node, inheritedContext);
@@ -4054,6 +4140,7 @@ function candidateOccurrenceAncestors(
     ]);
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = nestedCopies.get(path);
+      const recordedEntries = node.metadata?.componentResultsCopyEntries;
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         if (!skippedIndexes?.has(index)) {
           const childPath = `${path}.${index}`;
@@ -4066,6 +4153,7 @@ function candidateOccurrenceAncestors(
                 ? ancestors
                 : [...ancestors, childCandidate],
             inheritedContext: context,
+            recordedGenuine: Array.isArray(recordedEntries) && !recordedEntries.includes(index),
           });
         }
       }
@@ -4473,6 +4561,7 @@ function recordableSubtrees(
   changedListOwners: Set<GradingResult> = new Set(),
   receivedOwners: Set<GradingResult> = new Set(),
   receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
+  emittedCopyOrigins?: EmittedCopyOrigins,
 ): {
   recordable: Set<GradingResult>;
   hasRecordable: Set<GradingResult>;
@@ -4493,6 +4582,7 @@ function recordableSubtrees(
         resolveIdentity,
         new Set(),
         savedCopyOriginals,
+        emittedCopyOrigins,
       );
       const preservedGenuine = preservedRecordedGenuineIndexes(
         node,
@@ -4751,6 +4841,7 @@ function nestedCopyEntryIndexes(
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   receivedOwners: Set<GradingResult> = new Set(),
   receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
+  emittedCopyOrigins?: EmittedCopyOrigins,
 ): Record<string, number[]> {
   const subtreeChanged = changedSubtreeOwners(
     scoringComponents,
@@ -4839,6 +4930,7 @@ function nestedCopyEntryIndexes(
     changedListOwners,
     receivedOwners,
     receivedLists,
+    emittedCopyOrigins,
   );
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
@@ -5143,6 +5235,7 @@ function resolveCopyRoles(
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   receivedOwners: Set<GradingResult> = new Set(),
   receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
+  emittedCopyOrigins?: EmittedCopyOrigins,
 ): { copyEntryIndexes: number[]; nestedCopyEntries: Record<string, number[]> } {
   // A copy already skipped inside a marked whole-list repeat has
   // used its copy role in that list, so the same copy standing
@@ -5192,6 +5285,7 @@ function resolveCopyRoles(
     resolveIdentity,
     new Set(),
     savedCopyOriginals,
+    emittedCopyOrigins,
   );
   let nestedCopyEntries = nestedCopyEntryIndexes(
     scoringComponents,
@@ -5201,6 +5295,7 @@ function resolveCopyRoles(
     savedCopyOriginals,
     receivedOwners,
     receivedLists,
+    emittedCopyOrigins,
   );
   const reconciled = reconcileRootClaims(copyEntryIndexes, nestedCopyEntries);
   if (reconciled.length !== copyEntryIndexes.length) {
@@ -5213,6 +5308,7 @@ function resolveCopyRoles(
       savedCopyOriginals,
       receivedOwners,
       receivedLists,
+      emittedCopyOrigins,
     );
   }
   const seenRootStates: number[][] = [copyEntryIndexes];
@@ -5279,6 +5375,7 @@ function resolveCopyRoles(
         resolveIdentity,
         excludedEntries,
         savedCopyOriginals,
+        emittedCopyOrigins,
       ),
       nestedCopyEntries,
     );
@@ -5313,6 +5410,7 @@ function resolveCopyRoles(
         savedCopyOriginals,
         receivedOwners,
         receivedLists,
+        emittedCopyOrigins,
       );
       break;
     }
@@ -5326,6 +5424,7 @@ function resolveCopyRoles(
       savedCopyOriginals,
       receivedOwners,
       receivedLists,
+      emittedCopyOrigins,
     );
   }
   return { copyEntryIndexes, nestedCopyEntries };
@@ -6252,6 +6351,7 @@ function scoringComponentProvenance(
       savedCopyOriginals,
       new Set(nestedSnapshot.keys()),
       nestedSnapshot,
+      flattenedCopyOrigins,
     );
     return { rawComponentList, rawEntryIndexes, copyEntryIndexes: undefined, nestedCopyEntries };
   }
@@ -6266,6 +6366,7 @@ function scoringComponentProvenance(
     savedCopyOriginals,
     new Set(nestedSnapshot.keys()),
     nestedSnapshot,
+    flattenedCopyOrigins,
   );
   return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
@@ -7064,6 +7165,7 @@ export class AssertionsResult {
         savedCopyOriginals,
         new Set(receivedSnapshot.keys()),
         receivedSnapshot,
+        flattenedCopyOrigins,
       );
       if (copyEntryIndexes.length > 0 || Object.keys(nestedCopyEntries).length > 0) {
         const copyProvenance = recordedCopyProvenance(
