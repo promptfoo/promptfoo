@@ -906,8 +906,8 @@ html {
   text-wrap: balance;
 }
 
-/* Below 1060px a column is too narrow to show the longest commands on one line. */
-@media (max-width: 1059px) {
+/* Up to 1100px a column is too narrow for the longest commands and the results table's headers. */
+@media (max-width: 1100px) {
   .startPanel {
     grid-template-columns: minmax(0, 1fr);
     max-width: 580px;
