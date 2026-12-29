@@ -186,6 +186,16 @@ export function normalizeScriptAssertionResult(
   };
 }
 
+export function formatScriptThresholdReason(
+  language: string,
+  score: number,
+  threshold: number,
+  reason: string,
+): string {
+  const scoreMessage = `${language} score ${score} is less than threshold ${threshold}`;
+  return reason ? `${scoreMessage}: ${reason}` : scoreMessage;
+}
+
 /**
  * Normalize an object result from a script assertion (Python/Ruby) that may
  * use snake_case keys, applying threshold and inverse logic.
@@ -209,10 +219,12 @@ export function normalizeScriptObjectResult(
 
   if (assertion.threshold !== undefined && gradingResult.score < assertion.threshold) {
     gradingResult.pass = false;
-    const scoreMessage = `${labels.language} score ${gradingResult.score} is less than threshold ${assertion.threshold}`;
-    gradingResult.reason = gradingResult.reason
-      ? `${scoreMessage}: ${gradingResult.reason}`
-      : scoreMessage;
+    gradingResult.reason = formatScriptThresholdReason(
+      labels.language,
+      gradingResult.score,
+      assertion.threshold,
+      gradingResult.reason,
+    );
   }
 
   return normalizeScriptAssertionResult(

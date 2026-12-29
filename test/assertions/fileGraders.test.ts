@@ -39,6 +39,38 @@ module.exports['grade/safety'] = () => 0.5;`,
   },
 );
 
+it('enforces threshold on a GradingResult returned by a file grader', async () => {
+  const directory = createTempDir();
+  onTestFinished(() => removeTempDir(directory));
+  const filename = path.join(directory, 'grade.cjs');
+  writeFileSync(
+    filename,
+    `module.exports = () => ({ pass: true, score: 0.4, reason: 'partial match' });`,
+  );
+
+  const failed = await runAssertion({
+    assertion: { type: 'javascript', value: `file://${filename}`, threshold: 0.8 },
+    providerResponse: { output: 'hello' },
+    test: {},
+  });
+  expect(failed).toMatchObject({
+    pass: false,
+    score: 0.4,
+    reason: 'JavaScript score 0.4 is less than threshold 0.8: partial match',
+  });
+
+  const passed = await runAssertion({
+    assertion: { type: 'javascript', value: `file://${filename}`, threshold: 0.4 },
+    providerResponse: { output: 'hello' },
+    test: {},
+  });
+  expect(passed).toMatchObject({
+    pass: true,
+    score: 0.4,
+    reason: 'partial match',
+  });
+});
+
 it('reads a canonical data file URL with colons in its path', async () => {
   // On Windows the colon occurs in the drive prefix. POSIX also permits colons in filenames.
   const isWindows = process.platform === 'win32';
