@@ -67,24 +67,43 @@ Export complete evaluation data:
 promptfoo eval --output results.json
 ```
 
-**Selected fields from an export:**
+**Structure (abbreviated):**
 
 ```json
 {
+  "evalId": "eval-example",
   "results": {
     "version": 3,
     "timestamp": "2024-01-15T10:30:00Z",
     "results": [
       {
         "provider": { "id": "echo" },
-        "response": { "output": "Hello" },
-        "success": true
+        "success": true,
+        "score": 1,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": { "type": "contains", "value": "hello" }
+            }
+          ]
+        }
       }
-    ],
-    "stats": { "successes": 1, "failures": 0, "errors": 0 }
+    ]
   }
 }
 ```
+
+Read CLI JSON rows from `results.results`. JSONL stores one row per line. For per-assertion details, read `gradingResult?.componentResults`. Components can nest for assertion sets. Preserve the hierarchy and treat missing grades as ungraded.
+
+`score` and the values in `namedScores` are JavaScript numbers. The `namedScores` map can be absent or `null`. Grading results omit the original decimal text and may lose precision. For exact decimal comparisons, save the source string separately before converting it to a number.
+
+If your integration depends on these fields, pin the Promptfoo package version and validate representative exports before upgrading.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
@@ -96,11 +115,13 @@ Create spreadsheet-compatible data:
 promptfoo eval --output results.csv
 ```
 
+Each test case gets one row, with its prompt and provider results in separate columns. This layout also applies when you export with `--no-write`.
+
 **Columns include:**
 
 - Test variables
 - Prompt used
-- Model outputs
+- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`
 - Pass/fail status
 - Latency
 - Token usage
@@ -301,11 +322,11 @@ When available, outputs include:
 const fs = require('fs');
 
 // Load results
-const results = JSON.parse(fs.readFileSync('results.json', 'utf8'));
+const exportData = JSON.parse(fs.readFileSync('results.json', 'utf8'));
 
 // Count passing and non-passing rows by provider
 const providerStats = new Map();
-for (const row of results.results.results) {
+for (const row of exportData.results.results) {
   const provider = row.provider.label || row.provider.id;
   const counts = providerStats.get(provider) ?? { pass: 0, fail: 0 };
   if (row.success) {
@@ -422,14 +443,10 @@ Creates a shareable link with:
 
 ### Large Output Files
 
-For extensive evaluations:
+For large evals, use JSONL to process results one row at a time. If you only need scores and assertion verdicts in a JSON export, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` when running the eval:
 
-```yaml
-# Limit output size
-outputPath: results.json
-sharing:
-  # Exclude raw outputs from file
-  includeRawOutputs: false
+```bash
+PROMPTFOO_STRIP_RESPONSE_OUTPUT=true promptfoo eval --output results.json
 ```
 
 ### Encoding Issues

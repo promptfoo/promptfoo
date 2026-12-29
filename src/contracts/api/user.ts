@@ -18,6 +18,7 @@ export type EmailStatus = z.infer<typeof EmailStatusEnum>;
 
 export const GetUserResponseSchema = z.object({
   email: EmailSchema.nullable(),
+  telemetryEnabled: z.boolean().optional(),
 });
 
 export type GetUserResponse = z.infer<typeof GetUserResponseSchema>;

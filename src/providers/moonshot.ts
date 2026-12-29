@@ -110,12 +110,6 @@ class MoonshotProvider extends OpenAiChatCompletionProvider {
     return this.config.apiBaseUrl ?? MOONSHOT_API_BASE_URL;
   }
 
-  // Moonshot has no concept of an OpenAI organization; suppress the header so a
-  // stray OPENAI_ORGANIZATION env var doesn't leak onto Moonshot requests.
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   protected override getMissingApiKeyErrorMessage(): string {
     return (
       `Moonshot API key is not set. Set the ${this.config.apiKeyEnvar ?? MOONSHOT_API_KEY_ENVAR} ` +

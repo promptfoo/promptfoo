@@ -268,6 +268,8 @@ If the target refuses to answer:
 2. The AI tries a different approach based on your instructions
 3. This continues up to `maxBacktracks` times
 
+The refusal feedback applies only to the retry. Once the target answers, the next turn is planned from that response and its evaluator score and rationale (the response itself is left out when `excludeTargetOutputFromAgenticAttackGeneration` is set).
+
 This helps find alternative paths to the objective.
 
 ## Best Practices

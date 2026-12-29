@@ -1,279 +1,157 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
-import ModelAuditResult from './ModelAuditResult';
+import { resolveObjectURL } from 'node:buffer';
 
-vi.mock('../model-audit/stores');
+import { deferred, mockCallApiRoutes } from '@app/tests/apiMocks';
+import { captureDownloads } from '@app/tests/downloads';
+import {
+  expectEmptySetup,
+  installation,
+  openViewer,
+  resetViewer,
+  savedScan,
+  setDraft,
+} from '@app/tests/modelAudit';
+import { act, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 
-// Mock the child components
-vi.mock('../model-audit/components/ResultsTab', () => ({
-  default: ({ scanResults }: { scanResults: unknown }) => (
-    <div data-testid="results-tab">
-      <span>Results: {scanResults ? 'present' : 'none'}</span>
-    </div>
-  ),
-}));
+vi.mock('@app/utils/api');
+afterEach(resetViewer);
+const detail = '/model-audit/scan-12';
+const path = '/model-audit/scans/scan-12';
+const sample = savedScan();
+const button = (name: string) => screen.getByRole('button', { name });
 
-vi.mock('../model-audit/components/ScannedFilesDialog', () => ({
-  default: () => <div data-testid="files-dialog" />,
-}));
-
-vi.mock('../model-audit/components/ModelAuditSkeleton', () => ({
-  ResultPageSkeleton: () => <div data-testid="loading-skeleton" />,
-}));
-
-const mockNavigate = vi.fn();
-vi.mock('react-router', async () => {
-  const actual = await vi.importActual('react-router');
-  return {
-    ...actual,
-    useNavigate: () => mockNavigate,
-  };
+it('ignores a slow result after navigating to a different scan', async () => {
+  const { promise: old, resolve: finish } = deferred<Response>();
+  const api = mockCallApiRoutes([
+    {
+      path: '/model-audit/scans/other',
+      response: savedScan({ id: 'other', name: 'Embeddings', hasErrors: true }),
+    },
+  ]);
+  api.mockReturnValueOnce(old);
+  const { router } = openViewer(detail);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  const [url, options] = api.mock.calls[0];
+  expect(url).toBe(path);
+  await act(async () => {
+    await router.navigate('/model-audit/other');
+  });
+  expect(await screen.findByRole('heading', { name: 'Embeddings' })).toBeVisible();
+  expect(options?.signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(sample)));
+  expect(screen.getByRole('heading', { name: 'Embeddings' })).toBeVisible();
+  expect(document.querySelector('.lucide-triangle-alert')).toBeInTheDocument();
+  expect(screen.queryByText('Weights')).not.toBeInTheDocument();
 });
 
-const createMockScan = (id: string, name: string) => ({
-  id,
-  createdAt: Date.now(),
-  updatedAt: Date.now(),
-  name,
-  modelPath: '/test/model.bin',
-  hasErrors: false,
-  results: {
-    path: '/test',
-    success: true,
-    issues: [],
-  },
-  totalChecks: 5,
-  passedChecks: 5,
-  failedChecks: 0,
-  metadata: {
-    originalPaths: ['/test/model.bin'],
-  },
+it.each([
+  [404, 'Scan not found'],
+  [503, 'Failed to fetch scan'],
+] as const)('offers a fresh scan after HTTP %s', async (status, message) => {
+  mockCallApiRoutes([{ path, status }, installation]);
+  setDraft();
+  const { user, router } = openViewer(detail);
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  expect(screen.getByRole('link', { name: 'Back to History' })).toHaveAttribute(
+    'href',
+    '/model-audits',
+  );
+  await user.click(screen.getByRole('link', { name: 'New Scan' }));
+  await expectEmptySetup();
+  expect(router.state.location.pathname).toBe('/model-audit/setup');
 });
 
-describe('ModelAuditResult', () => {
-  const mockUseHistoryStore = vi.mocked(useModelAuditHistoryStore);
-  const mockUseConfigStore = vi.mocked(useModelAuditConfigStore);
-  const mockFetchScanById = vi.fn();
-  const mockDeleteHistoricalScan = vi.fn();
-  const mockStartNewScan = vi.fn();
-
-  const getDefaultHistoryState = () => ({
-    historicalScans: [],
-    isLoadingHistory: false,
-    historyError: null,
-    totalCount: 0,
-    pageSize: 25,
-    sortModel: [{ field: 'createdAt', sort: 'desc' as const }],
-    fetchHistoricalScans: vi.fn(),
-    fetchScanById: mockFetchScanById,
-    deleteHistoricalScan: mockDeleteHistoricalScan,
-    setSortModel: vi.fn(),
+it('renders saved counts and attributes the findings to the scanned file', async () => {
+  const file = '/models/head.pkl';
+  const scan = savedScan({
+    name: null,
+    author: 'Kai',
+    totalChecks: 8,
+    passedChecks: 6,
+    failedChecks: 2,
+    results: {
+      ...sample.results,
+      total_checks: 3,
+      passed_checks: 1,
+      failed_checks: 1,
+      scannedFilesList: [file, '/models/config.yaml'],
+      issues: [
+        { severity: 'error', message: 'Unsafe deserialization', location: file + ' (pos 0)' },
+        { severity: 'critical', message: 'Code execution', details: { files: [file] } },
+        { severity: 'warning', message: 'No signature', details: { path: file } },
+      ],
+    },
+    metadata: { originalPaths: ['/models/'] },
   });
+  mockCallApiRoutes([{ path, response: scan }]);
+  const { user } = openViewer(detail);
+  expect(await screen.findByRole('heading', { name: 'Model Security Scan' })).toBeVisible();
+  for (const text of [
+    'Kai',
+    '/models/weights.npz',
+    'Total: 8',
+    'Passed: 6',
+    'Failed: 2',
+    'Code execution',
+  ]) {
+    expect(screen.getByText(text)).toBeVisible();
+  }
+  expect(screen.getByText('Critical').parentElement).toHaveTextContent(/^2\s*Critical$/);
+  expect(screen.getByText('Warning').parentElement).toHaveTextContent(/^1\s*Warning$/);
+  expect(screen.getByRole('link', { name: 'Back to History' })).toHaveAttribute(
+    'href',
+    '/model-audits',
+  );
+  await user.click(button('Files'));
+  const dialog = within(screen.getByRole('dialog', { name: 'Scanned Files' }));
+  expect(dialog.getByText(file).parentElement).toHaveTextContent(/2 critical, 1 warning/);
+  expect(dialog.getByText('/models/config.yaml').parentElement).not.toHaveTextContent('critical');
+  expect(dialog.queryByText('/models/')).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockUseHistoryStore.mockReturnValue(getDefaultHistoryState() as any);
-    mockUseConfigStore.mockImplementation((selector: any) =>
-      selector({ startNewScan: mockStartNewScan }),
-    );
+it('downloads the full results of the opened scan as JSON', async () => {
+  const scan = savedScan({
+    totalChecks: 1,
+    passedChecks: 1,
+    results: {
+      ...sample.results,
+      issues: [
+        { severity: 'info', message: 'Report' },
+        { severity: 'debug', message: 'Trace' },
+      ],
+    },
   });
+  mockCallApiRoutes([{ path, response: scan }]);
+  const files = captureDownloads();
+  const { user } = openViewer(detail);
+  await user.click(await screen.findByRole('button', { name: 'Actions' }));
+  expect(document.querySelector('.lucide-circle-check-big')).toBeInTheDocument();
+  await user.click(screen.getByRole('menuitem', { name: 'Download JSON' }));
+  expect(files).toMatchObject([{ name: 'model-audit-scan-12.json' }]);
+  const { blob, url } = files[0];
+  expect(blob?.type).toBe('application/json');
+  expect(JSON.parse(await blob!.text())).toEqual(scan.results);
+  expect(resolveObjectURL(url)).toBeUndefined();
+});
 
-  const renderComponent = (scanId: string = 'test-scan-id') => {
-    return render(
-      <TooltipProvider delayDuration={0}>
-        <MemoryRouter initialEntries={[`/model-audit/${scanId}`]}>
-          <Routes>
-            <Route path="/model-audit/:id" element={<ModelAuditResult />} />
-          </Routes>
-        </MemoryRouter>
-      </TooltipProvider>,
-    );
-  };
-
-  it('should show loading state initially', () => {
-    mockFetchScanById.mockImplementation(() => new Promise(() => {})); // Never resolves
-
-    renderComponent();
-
-    expect(screen.getByTestId('loading-skeleton')).toBeInTheDocument();
-  });
-
-  it('should fetch scan by ID on mount', async () => {
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    await waitFor(() => {
-      expect(mockFetchScanById).toHaveBeenCalledWith('test-scan-id', expect.any(AbortSignal));
-    });
-  });
-
-  it('should display scan details when loaded', async () => {
-    const mockScan = createMockScan('test-scan-id', 'My Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    // Wait for loading to complete
-    await waitFor(() => {
-      expect(screen.queryByTestId('loading-skeleton')).not.toBeInTheDocument();
-    });
-
-    // Now check for the scan name (use heading role since it's an h4)
-    expect(screen.getByRole('heading', { name: 'My Test Scan' })).toBeInTheDocument();
-    expect(screen.getByTestId('results-tab')).toBeInTheDocument();
-  });
-
-  it('should display error when scan not found', async () => {
-    mockFetchScanById.mockResolvedValue(null);
-
-    renderComponent('nonexistent');
-
-    await waitFor(() => {
-      expect(screen.getByText('Scan not found')).toBeInTheDocument();
-    });
-  });
-
-  it('should reset the draft before starting a new scan from the error state', async () => {
-    const user = userEvent.setup();
-    mockFetchScanById.mockResolvedValue(null);
-
-    renderComponent('missing-scan');
-
-    await waitFor(() => {
-      expect(screen.getByText('Scan not found')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByText('New Scan'));
-
-    expect(mockStartNewScan).toHaveBeenCalledTimes(1);
-  });
-
-  it('should display model path in scan details', async () => {
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    await waitFor(() => {
-      expect(screen.getByText('/test/model.bin')).toBeInTheDocument();
-    });
-  });
-
-  it('should show clean status when no errors', async () => {
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockScan.hasErrors = false;
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Test Scan' })).toBeInTheDocument();
-    });
-    expect(document.querySelector('.lucide-circle-check-big')).toBeInTheDocument();
-  });
-
-  it('should show issues found status when has errors', async () => {
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockScan.hasErrors = true;
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Test Scan' })).toBeInTheDocument();
-    });
-    expect(document.querySelector('.lucide-triangle-alert')).toBeInTheDocument();
-  });
-
-  it('should open delete confirmation dialog when delete is clicked', async () => {
-    const user = userEvent.setup();
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    // Wait for loading to complete
-    await waitFor(() => {
-      expect(screen.queryByTestId('loading-skeleton')).not.toBeInTheDocument();
-    });
-
-    // Open the Actions dropdown menu
-    const actionsButton = screen.getByRole('button', { name: /Actions/i });
-    await user.click(actionsButton);
-
-    // Click Delete Scan from the dropdown
-    const deleteMenuItem = screen.getByText('Delete Scan');
-    await user.click(deleteMenuItem);
-
-    // Verify dialog appears
-    expect(screen.getByText('Delete Scan?')).toBeInTheDocument();
-    expect(
-      screen.getByText('Are you sure you want to delete this scan? This action cannot be undone.'),
-    ).toBeInTheDocument();
-  });
-
-  it('should delete scan and navigate to history when confirmed', async () => {
-    const user = userEvent.setup();
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-    mockDeleteHistoricalScan.mockResolvedValue(undefined);
-
-    renderComponent('test-scan-id');
-
-    // Wait for loading to complete
-    await waitFor(() => {
-      expect(screen.queryByTestId('loading-skeleton')).not.toBeInTheDocument();
-    });
-
-    // Open the Actions dropdown menu
-    const actionsButton = screen.getByRole('button', { name: /Actions/i });
-    await user.click(actionsButton);
-
-    // Click Delete Scan from the dropdown
-    const deleteMenuItem = screen.getByText('Delete Scan');
-    await user.click(deleteMenuItem);
-
-    // Wait for dialog to appear
-    await waitFor(() => {
-      expect(screen.getByText('Delete Scan?')).toBeInTheDocument();
-    });
-
-    // Click the destructive Delete button in the dialog footer
-    const deleteButtons = screen.getAllByRole('button');
-    // The destructive button should be the last one (after Cancel)
-    const confirmButton =
-      deleteButtons.find(
-        (btn) => btn.textContent === 'Delete' && btn.getAttribute('type') !== 'button',
-      ) || deleteButtons[deleteButtons.length - 1];
-
-    await user.click(confirmButton);
-
-    await waitFor(() => {
-      expect(mockDeleteHistoricalScan).toHaveBeenCalledWith('test-scan-id');
-      expect(mockNavigate).toHaveBeenCalledWith('/model-audits');
-    });
-  });
-
-  it('should have back to history navigation', async () => {
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
-
-    renderComponent('test-scan-id');
-
-    // Wait for loading to complete
-    await waitFor(() => {
-      expect(screen.queryByTestId('loading-skeleton')).not.toBeInTheDocument();
-    });
-
-    // Check for "Back to History" link
-    const backLink = screen.getByRole('link', { name: /Back to History/i });
-    expect(backLink).toBeInTheDocument();
-    expect(backLink).toHaveAttribute('href', '/model-audits');
-  });
+it('waits for a successful deletion before returning to history', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const api = mockCallApiRoutes([
+    { path, response: sample },
+    { path, method: 'DELETE', status: 503 },
+    { path, method: 'DELETE', response: {} },
+    { path: /^\/model-audit\/scans\?/, response: { total: 0, scans: [] } },
+  ]);
+  const { user, router } = openViewer(detail);
+  await user.click(await screen.findByRole('button', { name: 'Actions' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Delete Scan' }));
+  expect(screen.getByRole('dialog', { name: 'Delete Scan?' })).toBeVisible();
+  expect(api.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+  await act(() => user.click(button('Delete')));
+  expect(router.state.location.pathname).toBe(detail);
+  await act(() => user.click(button('Delete')));
+  expect(router.state.location.pathname).toBe('/model-audits');
+  expect(screen.getByText('No scan history found')).toBeVisible();
 });
