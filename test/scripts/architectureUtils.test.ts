@@ -15,6 +15,7 @@ import {
   type LayerConfig,
   readEdgeBaseline,
   readLayerConfig,
+  resolveInternalModule,
   scanArchitectureSources,
 } from '../../scripts/architectureUtils';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -87,10 +88,18 @@ function write(file: string, text = '') {
 
 it('resolves imports to implementation files ahead of declarations and directory indexes', () => {
   const cases: [string, string | undefined, ...string[]][] = [
-    ['../feature.js', 'src/feature.ts'],
+    ['../feature.js', 'src/feature.ts', 'src/feature.js'],
+    ['../view.jsx', 'src/view.tsx', 'src/view.ts', 'src/view.jsx'],
+    ['../viewTs.jsx', 'src/viewTs.ts', 'src/viewTs.jsx'],
+    ['../viewOnly.jsx', 'src/viewOnly.ts'],
+    ['@pkg/declaration', 'src/declaration.d.mts'],
+    ['@pkg/mts', 'src/mts/index.d.mts'],
+    ['../jsx.jsx', 'src/jsx.d.ts'],
+    ['../mjs.mjs', 'src/mjs.d.mts'],
+    ['../cjs.cjs', 'src/cjs.d.cts'],
     ['../component.js', 'src/component.tsx'],
-    ['../esm.mjs', 'src/esm.mts'],
-    ['../legacy.cjs', 'src/legacy.cts'],
+    ['../esm.mjs', 'src/esm.mts', 'src/esm.mjs'],
+    ['../legacy.cjs', 'src/legacy.cts', 'src/legacy.cjs'],
     ['../types.js', 'src/types.d.ts'],
     ['../declaration', 'src/declaration.d.mts'],
     ['../ui', 'src/ui/index.tsx'],
@@ -127,6 +136,25 @@ it('resolves imports to implementation files ahead of declarations and directory
   expect(
     scan.references.map(({ specifier, resolvedImport }) => [specifier, resolvedImport]),
   ).toEqual(cases.map(([specifier, file]) => [specifier, file]));
+});
+
+it('resolves repository-root aliases while keeping builtins external', () => {
+  write('lib/types.d.ts');
+  write('fs.ts');
+  expect(resolveInternalModule(root, index, '@lib/types', { '@lib': 'lib' }, ['.'])).toBe(
+    'lib/types.d.ts',
+  );
+  expect(resolveInternalModule(root, index, 'fs', {}, ['.'])).toBeUndefined();
+});
+
+it('rejects a symlink in a source-root ancestor', () => {
+  write('actual/child/entry.ts');
+  fs.symlinkSync(path.join(root, 'actual'), path.join(root, 'alias'), 'junction');
+  write(
+    layersFile,
+    JSON.stringify({ ...base, layers: [facade, { ...core, roots: ['alias/child'] }] }),
+  );
+  expect(() => readLayerConfig(root)).toThrow('symbolic link');
 });
 
 it('rejects a partial graph after a syntax error, an incomplete facade scan or a missing entrypoint', () => {
