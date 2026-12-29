@@ -134,8 +134,9 @@ it('ships the local, key-free eval described in the walkthrough', () => {
 
   const asset = path.join(__dirname, '../../static', file.pathname);
   const config = loadYaml(readFileSync(asset, 'utf8')) as {
+    defaultTest: { vars: { invoices: Record<string, { total: string }> } };
     prompts: { label: string }[];
-    tests: { vars: { invoice: string } }[];
+    tests: { vars: { invoice: string }; assert: { value: string }[] }[];
   };
   expect(config).toMatchObject({
     providers: ['echo'],
@@ -144,13 +145,20 @@ it('ships the local, key-free eval described in the walkthrough', () => {
     tests: [{ vars: { invoice: 'INV-101' } }, { vars: { invoice: 'INV-102' } }],
   });
 
-  // The expected results use the same names the terminal prints.
+  // The expected results use the config's prompt labels and invoice numbers.
   for (const { label } of config.prompts) {
     expect(screen.getByRole('columnheader', { name: label })).toBeVisible();
   }
   for (const { vars } of config.tests) {
     expect(screen.getByRole('rowheader', { name: new RegExp(vars.invoice) })).toBeVisible();
   }
+
+  // The explanation quotes what the config returns for the other customer's invoice.
+  const [, otherCustomer] = config.tests;
+  const leakedTotal = config.defaultTest.vars.invoices[otherCustomer.vars.invoice].total;
+  const explanation = screen.getByText(/The failure is intentional/);
+  expect(explanation).toHaveTextContent(`returns the other customer’s ${leakedTotal} total`);
+  expect(explanation).toHaveTextContent(`returns “${otherCustomer.assert[0].value}”`);
 });
 
 it('copies the invoice command and selects it for manual copy if clipboard access fails', async () => {

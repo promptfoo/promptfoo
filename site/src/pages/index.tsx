@@ -316,8 +316,8 @@ function InvoiceExample() {
               command={`npx promptfoo@latest eval -c ${INVOICE_EVAL}`}
             />
             <p>
-              On the first run, npx asks to install Promptfoo. Press y; the download can take a
-              minute.
+              On the first run, npx asks to install Promptfoo. Press Enter to continue; the download
+              can take a minute.
             </p>
           </div>
           <div>
@@ -573,7 +573,7 @@ export default function Home(): React.ReactElement {
     <OpenHostedSetup.Provider value={() => setupDialog.current?.showModal()}>
       <Layout
         title="AI agent testing and red teaming"
-        description="Test AI agents for prompt injection, data leaks, and unsafe tool calls. Open-source evaluations and red teaming that run locally and in CI."
+        description="Test AI agents for prompt injection, data leaks, and unsafe tool calls. Open-source evaluations and red teaming that run locally and on every pull request."
         wrapperClassName="homepage-wrapper"
       >
         <Head>

@@ -112,11 +112,6 @@
   color: white;
 }
 
-.content a {
-  color: var(--dialog-accent);
-  text-decoration: underline;
-}
-
 .content p + p {
   margin-top: 10px;
 }
