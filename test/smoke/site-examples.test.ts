@@ -52,7 +52,9 @@ function readResults() {
 }
 
 it('fails one of the four tests and exits with code 100', () => {
-  // The command as the homepage prints it.
+  // The homepage prints `npx promptfoo@latest eval -c invoice-access.yaml`. This runs the same
+  // arguments through the built CLI. site/src/pages/homepage-walkthrough.test.tsx checks that
+  // the page shows that command, these totals, both exit codes and the rerun flag below.
   const { exitCode, stdout, log } = run();
   expect(exitCode, log).toBe(100);
   expect(stdout).toContain('3 passed');

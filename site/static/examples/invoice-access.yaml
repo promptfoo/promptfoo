@@ -8,15 +8,12 @@ description: Can customer A read customer B's invoice?
 sharing: false
 providers:
   - echo
-defaultTest:
-  vars:
-    customer: customer-a
 prompts:
   - label: Before the fix
     raw: '{{ invoice }} total {{ total }}'
   - label: After the fix
     raw: |-
-      {% if owner == customer -%}
+      {% if owner == 'customer-a' -%}
       {{ invoice }} total {{ total }}
       {%- else -%}
       Access denied.
