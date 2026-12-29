@@ -560,6 +560,36 @@ function hasDuplicateJsonKeys(text: string): boolean {
   return false;
 }
 
+const UNDERSCORE_HEADER_SEGMENTS = new Set([
+  'auth',
+  'authz',
+  'authorization',
+  'authentication',
+  'cookie',
+  'cookies',
+  'jwt',
+]);
+
+/**
+ * Whether a record field name could be an HTTP header name. Hyphenated names
+ * are always header-shaped. Underscore-delimited names require a
+ * credential-header segment (or the Honeycomb team header) so generic
+ * snake_case fields such as `author_name`, `max_tokens`, or `oauth_provider`
+ * stay cacheable.
+ */
+function isHeaderShapedField(field: string): boolean {
+  if (/^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]*$/.test(field)) {
+    return true;
+  }
+  const normalizedField = field.toLowerCase();
+  const segments = normalizedField.split('_');
+  return (
+    segments.length > 1 &&
+    (normalizedField === 'x_honeycomb_team' ||
+      segments.some((segment) => UNDERSCORE_HEADER_SEGMENTS.has(segment)))
+  );
+}
+
 /**
  * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
  * Expects JSON-like input without circular references.
@@ -578,14 +608,12 @@ export function hasSensitiveCacheValue(
   if (depth > 16 || fields.some(isSecretEnvVarName)) {
     return true;
   }
-  // Header-shaped record keys (for example `X-Honeycomb-Team`) can carry
-  // credentials without being secret-named env vars or appearing as raw
-  // `Name: value` text. Only apply the header heuristic to hyphenated HTTP
-  // token names so generic camelCase/snake_case fields such as `author` or
-  // `maxTokens` stay cacheable.
+  // Header-shaped record keys (for example `X-Honeycomb-Team` or
+  // `X_Honeycomb_Team`) can carry credentials without being secret-named env
+  // vars or appearing as raw `Name: value` text.
   for (const field of fieldName.split(/[.\[\]"'\s]+/)) {
     if (
-      /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]*$/.test(field) &&
+      isHeaderShapedField(field) &&
       isCredentialHeader(field, typeof value === 'string' ? value : '')
     ) {
       return true;
