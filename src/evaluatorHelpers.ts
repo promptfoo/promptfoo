@@ -308,6 +308,20 @@ function renderTemplateString(
 // The wrappers therefore report into whichever render is active. Rendering is synchronous, so one slot is enough.
 let activeFilterState = { inCustomFilter: false };
 
+// Defined outside renderPrompt so that cached templates don't keep a row's vars alive.
+function trackFilterErrors(filter: NunjucksFilterMap[string]) {
+  return function (this: unknown, ...args: unknown[]) {
+    // Nunjucks drops the error cause. Restore the caller's state only on success,
+    // so an outer filter can still handle a nested filter's error.
+    const state = activeFilterState;
+    const wasInFilter = state.inCustomFilter;
+    state.inCustomFilter = true;
+    const result = Reflect.apply(filter, this, args);
+    state.inCustomFilter = wasInFilter;
+    return result;
+  };
+}
+
 export async function renderPrompt(
   prompt: Prompt,
   vars: Record<string, VarValue>,
@@ -321,16 +335,7 @@ export async function renderPrompt(
     if (!nunjucksInstance) {
       nunjucksInstance = getNunjucksEngine();
       for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
-        nunjucksInstance.addFilter(name, function (this: unknown, ...args: unknown[]) {
-          // Nunjucks drops the error cause. Restore the caller's state only on success,
-          // so an outer filter can still handle a nested filter's error.
-          const state = activeFilterState;
-          const wasInFilter = state.inCustomFilter;
-          state.inCustomFilter = true;
-          const result = Reflect.apply(filter, this, args);
-          state.inCustomFilter = wasInFilter;
-          return result;
-        });
+        nunjucksInstance.addFilter(name, trackFilterErrors(filter));
       }
     }
     return nunjucksInstance;
@@ -592,6 +597,12 @@ export async function renderPrompt(
     );
     return heliconeResult;
   }
+  // A prompt function can return a different template for every row, so only cache fixed prompts.
+  const renderBasePrompt = (context: Record<string, unknown>) =>
+    prompt.function
+      ? getNunjucks().renderString(basePrompt, context)
+      : renderTemplateString(basePrompt, context, getNunjucks, nunjucksFilters);
+
   // Render prompt
   const previousFilterState = activeFilterState;
   activeFilterState = filterState;
@@ -599,7 +610,7 @@ export async function renderPrompt(
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
       // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
       basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);
-      return renderTemplateString(basePrompt, vars, getNunjucks, nunjucksFilters);
+      return renderBasePrompt(vars);
     }
 
     const parsed = JSON.parse(basePrompt);
@@ -639,7 +650,7 @@ export async function renderPrompt(
     // Note: Explicitly not using `renderVarsInObject` as it will re-call `renderString`; each call will
     // strip Nunjucks Tags, which breaks using raw (https://mozilla.github.io/nunjucks/templating.html#raw) e.g.
     // {% raw %}{{some_string}}{% endraw %} -> {{some_string}} -> ''
-    return renderTemplateString(basePrompt, renderedVars, getNunjucks, nunjucksFilters);
+    return renderBasePrompt(renderedVars);
   } finally {
     activeFilterState = previousFilterState;
   }

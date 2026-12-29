@@ -704,7 +704,7 @@ it('should not share a cache key between filtered and filterless templates', asy
 
 it('should pass env in this.ctx to custom filters on the cached path', async () => {
   clearPromptTemplateCache();
-  vi.stubEnv('PF_CTX_ENV_TEST', 'from-env');
+  const restoreEnv = mockProcessEnv({ PF_CTX_ENV_TEST: 'from-env' });
   try {
     const filters = {
       fromEnv: function (this: { ctx: { env: Record<string, string | undefined> } }, _s: string) {
@@ -714,7 +714,7 @@ it('should pass env in this.ctx to custom filters on the cached path', async () 
     const rendered = await renderPrompt(toPrompt('{{ text | fromEnv }}'), { text: 'x' }, filters);
     expect(rendered).toBe('from-env');
   } finally {
-    vi.unstubAllEnvs();
+    restoreEnv();
     clearPromptTemplateCache();
   }
 });
@@ -729,6 +729,20 @@ it('should not cache row variable values', async () => {
     expect(await renderPrompt(prompt, row)).toBe('Data: {"k": 1}');
     // Prompt compiled once (cached); the row value is compiled on each render (uncached).
     expect(compileSpy).toHaveBeenCalledTimes(3);
+  } finally {
+    compileSpy.mockRestore();
+    clearPromptTemplateCache();
+  }
+});
+
+it('should not cache templates returned by a prompt function', async () => {
+  clearPromptTemplateCache();
+  const compileSpy = spyOnCompile();
+  try {
+    const prompt = { ...toPrompt('fn'), function: async () => 'Summarize: {{ doc }}' };
+    expect(await renderPrompt(prompt, { doc: 'a' })).toBe('Summarize: a');
+    expect(await renderPrompt(prompt, { doc: 'b' })).toBe('Summarize: b');
+    expect(compileSpy).toHaveBeenCalledTimes(2);
   } finally {
     compileSpy.mockRestore();
     clearPromptTemplateCache();
