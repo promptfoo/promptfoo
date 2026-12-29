@@ -1,6 +1,8 @@
 import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import nunjucks from 'nunjucks';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -745,6 +747,32 @@ it('should not cache templates returned by a prompt function', async () => {
     expect(compileSpy).toHaveBeenCalledTimes(2);
   } finally {
     compileSpy.mockRestore();
+    clearPromptTemplateCache();
+  }
+});
+
+it('should not keep rows alive through cached templates with custom filters', async () => {
+  clearPromptTemplateCache();
+  setFlagsFromString('--expose-gc');
+  const gc: () => void = runInNewContext('gc');
+  const prompt = toPrompt('{{ doc.text | upper }}');
+  const renderRow = async (i: number) => {
+    const doc = { text: `row ${i}` };
+    // A new filter map per row gives each row its own cache entry.
+    await renderPrompt(prompt, { doc }, { upper: (s: string) => s.toUpperCase() });
+    return new WeakRef(doc);
+  };
+  try {
+    const rows: WeakRef<object>[] = [];
+    for (let i = 0; i < 32; i++) {
+      rows.push(await renderRow(i));
+    }
+    // WeakRef targets stay alive until the current job ends.
+    await new Promise((resolve) => setImmediate(resolve));
+    gc();
+    // The last row can still be on the stack. Without the fix, all 32 stay alive.
+    expect(rows.filter((row) => row.deref()).length).toBeLessThanOrEqual(1);
+  } finally {
     clearPromptTemplateCache();
   }
 });
