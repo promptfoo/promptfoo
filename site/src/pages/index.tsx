@@ -290,9 +290,10 @@ function AgentStart() {
               label="Copy Codex marketplace command"
               command="codex plugin marketplace add promptfoo/promptfoo"
             />
-            <p>
-              Then install Promptfoo from <strong>Plugins</strong> in the Codex app.
-            </p>
+            <CopyCodeBox
+              label="Copy Codex install command"
+              command="codex plugin add promptfoo@promptfoo"
+            />
           </div>
           <div>
             <h3>2. Ask for an eval</h3>

@@ -52,13 +52,14 @@ future updates.
 
 ### Via Codex plugin bundle
 
-Add Promptfoo's Git marketplace with the Codex CLI:
+Add Promptfoo's Git marketplace with the Codex CLI, then install the plugin:
 
 ```bash
 codex plugin marketplace add promptfoo/promptfoo
+codex plugin add promptfoo@promptfoo
 ```
 
-Then open **Plugins** in the Codex app, find **Promptfoo** from the Promptfoo
+Or open **Plugins** in the Codex app, find **Promptfoo** from the Promptfoo
 marketplace, and install it. Codex fetches the repository; no manual clone is
 required. The catalog at `.agents/plugins/marketplace.json` points to the shared
 `plugins/promptfoo` bundle. Workspace policy may restrict available marketplaces.

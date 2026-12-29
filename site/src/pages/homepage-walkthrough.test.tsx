@@ -135,6 +135,8 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     .getAllByRole('button', { name: /command$/ })
     .map((button) => button.previousElementSibling!.textContent);
 
+  expect(commands).toHaveLength(4);
+
   const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
   for (const command of commands) {
     expect(guide.split('\n')).toContain(command);
@@ -144,11 +146,16 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     '/docs/integrations/agent-skill/',
   );
 
-  // The install command names the plugin and marketplace this repository publishes.
-  const marketplace = JSON.parse(
-    readFileSync(path.join(repoRoot, '.claude-plugin/marketplace.json'), 'utf8'),
-  ) as { name: string; plugins: { name: string }[] };
-  expect(commands).toContain(`/plugin install ${marketplace.plugins[0].name}@${marketplace.name}`);
+  // Each install command names the plugin and marketplace this repository publishes for that agent.
+  const published = (manifest: string) => {
+    const { name, plugins } = JSON.parse(readFileSync(path.join(repoRoot, manifest), 'utf8')) as {
+      name: string;
+      plugins: { name: string }[];
+    };
+    return `${plugins[0].name}@${name}`;
+  };
+  expect(commands).toContain(`/plugin install ${published('.claude-plugin/marketplace.json')}`);
+  expect(commands).toContain(`codex plugin add ${published('.agents/plugins/marketplace.json')}`);
 });
 
 it('copies exactly what each box shows', async () => {
