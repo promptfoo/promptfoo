@@ -789,6 +789,11 @@ html {
   .walkthroughSection :global(.container) {
     padding: 0;
   }
+
+  /* The container has no padding here, so keep the heading off the screen edges. */
+  .walkthroughSection .sectionTitle {
+    padding-inline: 1rem;
+  }
 }
 
 .startSection {
@@ -802,6 +807,11 @@ html {
 
 .startSection h2 {
   scroll-margin-top: calc(var(--ifm-navbar-height) + 1.75rem);
+}
+
+/* The start buttons move focus to these headings. They are not controls, so they show no ring. */
+.startSection h2:focus {
+  outline: none;
 }
 
 .fallbackTitle {
@@ -896,7 +906,8 @@ html {
   text-wrap: balance;
 }
 
-@media (max-width: 900px) {
+/* Below 1060px a column is too narrow to show the longest commands on one line. */
+@media (max-width: 1059px) {
   .startPanel {
     grid-template-columns: minmax(0, 1fr);
     max-width: 580px;
@@ -1022,6 +1033,7 @@ html {
 }
 
 .finalCTATitle {
+  text-wrap: balance;
   font-size: 3rem;
   font-weight: 900;
   margin-bottom: 1rem;

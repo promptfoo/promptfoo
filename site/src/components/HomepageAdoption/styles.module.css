@@ -11,7 +11,7 @@
   line-height: 1.5;
 }
 
-/* Use part of the desktop hero's bottom padding to keep the product tabs in view. */
+/* Use part of the desktop hero's bottom padding so the numbers sit close under the hero. */
 @media (min-width: 997px) {
   .adoption {
     position: relative;
