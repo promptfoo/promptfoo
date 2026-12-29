@@ -766,6 +766,50 @@ describe('sanitizeSchemaForGemini local $ref handling', () => {
     });
   });
 
+  it('merges two different references on the same nested property', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          record: {
+            $ref: '#/$defs/Outer',
+            properties: { address: { $ref: '#/$defs/Local' } },
+          },
+        },
+        $defs: {
+          Outer: {
+            type: 'object',
+            properties: { address: { $ref: '#/$defs/Base' } },
+          },
+          Base: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+          },
+          Local: {
+            type: 'object',
+            properties: { zip: { type: 'string' } },
+            required: ['zip'],
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        record: {
+          type: 'OBJECT',
+          properties: {
+            address: {
+              type: 'OBJECT',
+              properties: { city: { type: 'STRING' }, zip: { type: 'STRING' } },
+              required: ['city', 'zip'],
+            },
+          },
+        },
+      },
+    });
+  });
+
   it('keeps sibling annotations on a recursive reference that cannot be inlined', () => {
     expect(
       sanitizeSchemaForGemini({

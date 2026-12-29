@@ -2538,19 +2538,27 @@ function isSchemaRecord(value: any): value is Record<string, any> {
 function mergeSchemaProperties(
   resolved: Record<string, any>,
   siblings: Record<string, any>,
+  root: Record<string, any>,
+  activeRefs: ReadonlySet<string>,
 ): Record<string, any> {
   const properties: Record<string, any> = { ...resolved };
   for (const [propName, propSchema] of Object.entries(siblings)) {
     const existing = properties[propName];
     properties[propName] =
       isSchemaRecord(existing) && isSchemaRecord(propSchema)
-        ? mergeReferencedSchema(existing, propSchema)
+        ? mergeReferencedSchema(existing, propSchema, root, activeRefs)
         : propSchema;
   }
   return properties;
 }
 
-function mergeSchemaKeyword(key: string, resolvedValue: any, siblingValue: any): any {
+function mergeSchemaKeyword(
+  key: string,
+  resolvedValue: any,
+  siblingValue: any,
+  root: Record<string, any>,
+  activeRefs: ReadonlySet<string>,
+): any {
   switch (key) {
     case 'required':
     case 'propertyOrdering':
@@ -2571,11 +2579,11 @@ function mergeSchemaKeyword(key: string, resolvedValue: any, siblingValue: any):
         : siblingValue;
     case 'properties':
       return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
-        ? mergeSchemaProperties(resolvedValue, siblingValue)
+        ? mergeSchemaProperties(resolvedValue, siblingValue, root, activeRefs)
         : siblingValue;
     case 'items':
       return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
-        ? mergeReferencedSchema(resolvedValue, siblingValue)
+        ? mergeReferencedSchema(resolvedValue, siblingValue, root, activeRefs)
         : siblingValue;
     case 'nullable':
       return Boolean(resolvedValue) && Boolean(siblingValue);
@@ -2584,16 +2592,42 @@ function mergeSchemaKeyword(key: string, resolvedValue: any, siblingValue: any):
   }
 }
 
+/**
+ * Expands a local `$ref` on one side of a merge so its constraints take
+ * part in the merge instead of being overwritten by the other side's
+ * `$ref` (e.g. a nested property referenced from both the referenced
+ * schema and its sibling `properties`). Recursive or unresolvable
+ * references are left as-is for the sanitizer to drop.
+ */
+function expandSchemaRef(
+  schema: Record<string, any>,
+  root: Record<string, any>,
+  activeRefs: ReadonlySet<string>,
+): Record<string, any> {
+  if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
+    const resolved = resolveLocalSchemaRef(schema.$ref, root);
+    if (resolved) {
+      const { $ref: _ref, ...siblings } = schema;
+      return mergeReferencedSchema(resolved, siblings, root, new Set([...activeRefs, schema.$ref]));
+    }
+  }
+  return schema;
+}
+
 function mergeReferencedSchema(
   resolved: Record<string, any>,
   siblings: Record<string, any>,
+  root: Record<string, any>,
+  activeRefs: ReadonlySet<string>,
 ): Record<string, any> {
-  const merged: Record<string, any> = { ...resolved };
-  for (const [key, siblingValue] of Object.entries(siblings)) {
+  const left = expandSchemaRef(resolved, root, activeRefs);
+  const right = expandSchemaRef(siblings, root, activeRefs);
+  const merged: Record<string, any> = { ...left };
+  for (const [key, siblingValue] of Object.entries(right)) {
     merged[key] =
-      resolved[key] === undefined
+      left[key] === undefined
         ? siblingValue
-        : mergeSchemaKeyword(key, resolved[key], siblingValue);
+        : mergeSchemaKeyword(key, left[key], siblingValue, root, activeRefs);
   }
   return merged;
 }
@@ -2618,10 +2652,11 @@ function sanitizeSchemaForGeminiInternal(
     const resolved = resolveLocalSchemaRef(schema.$ref, root);
     if (resolved) {
       const { $ref: _ref, ...siblings } = schema;
+      const expandedRefs = new Set([...activeRefs, schema.$ref]);
       return sanitizeSchemaForGeminiInternal(
-        mergeReferencedSchema(resolved, siblings),
+        mergeReferencedSchema(resolved, siblings, root, expandedRefs),
         root,
-        new Set([...activeRefs, schema.$ref]),
+        expandedRefs,
       );
     }
     // External or unresolvable reference: fall through and keep any
