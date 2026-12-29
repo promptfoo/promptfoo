@@ -20,10 +20,16 @@ function HomepageActions({ onHostedAccess }: HostedAccess) {
   return (
     <>
       <div className={styles.startPath}>
-        <a className="button button--primary button--lg" href="#invoice-example">
-          Run your first eval
+        <a className="button button--primary button--lg" href="#start">
+          Get started
         </a>
-        <span>Open-source CLI · No API key needed</span>
+        <span>In Claude Code or Codex</span>
+      </div>
+      <div className={styles.startPath}>
+        <a className="button button--secondary button--lg" href="#invoice-example">
+          Run the example
+        </a>
+        <span>No coding agent or API key needed</span>
       </div>
       <div className={styles.hostedAccess}>
         OpenAI enterprise API customer?{' '}
@@ -54,7 +60,7 @@ function HomepageHeader({ onHostedAccess }: HostedAccess) {
   );
 }
 
-function CopyCodeBox({ command, label = 'Copy command' }: { command: string; label?: string }) {
+function CopyCodeBox({ command, label }: { command: string; label: string }) {
   const code = React.useRef<HTMLElement>(null);
   const [status, setStatus] = React.useState('');
 
@@ -106,14 +112,21 @@ function WalkthroughLink({ to, children }: { to: string; children: string }) {
 
 function HomepageWalkthrough() {
   const isDarkTheme = useColorMode().colorMode === 'dark';
+  const tour = React.useRef<HTMLElement>(null);
   // Apply deep links after hydration. The server always renders the first step.
   const [selectedStep, setSelectedStep] = React.useState('');
 
   React.useEffect(() => {
     const applyHash = () => {
       const { hash } = window.location;
-      if (hash !== '#invoice-example') {
-        setSelectedStep(hash);
+      // A hash that names an element, such as #start, is a section link and leaves the tour alone.
+      if (hash && document.getElementById(hash.slice(1))) {
+        return;
+      }
+      setSelectedStep(hash);
+      if (hash) {
+        // The tour sits below the start section, so bring a linked step into view.
+        tour.current?.scrollIntoView();
       }
     };
     applyHash();
@@ -134,7 +147,6 @@ function HomepageWalkthrough() {
             Describe what your agent can do. Promptfoo generates attacks for your app and shows you
             the inputs and responses behind each finding.
           </p>
-          <CopyCodeBox command="npx promptfoo@latest redteam setup" />
           <ul>
             <li>Can a retrieved document override your instructions?</li>
             <li>Can a user get another customer’s records?</li>
@@ -161,7 +173,6 @@ function HomepageWalkthrough() {
             Run two prompts or models on the same inputs. Compare answers side by side and see which
             checks fail.
           </p>
-          <CopyCodeBox command="npx promptfoo@latest init" />
           <p>Start with a local config, add your own test cases, then run the suite in CI.</p>
           <WalkthroughLink to="/docs/intro/">Get started with Evaluations</WalkthroughLink>
         </>
@@ -207,8 +218,9 @@ function HomepageWalkthrough() {
   const image2x = isDarkTheme && selected.image2xDark ? selected.image2xDark : selected.image2x;
 
   return (
-    <section className={styles.walkthroughSection}>
+    <section id="solution" ref={tour} className={styles.walkthroughSection}>
       <div className="container">
+        <h2 className={styles.sectionTitle}>What you can test</h2>
         <div className={styles.walkthroughContainer}>
           <div className={styles.walkthroughTabs}>
             {steps.map((step) => (
@@ -246,20 +258,74 @@ function HomepageWalkthrough() {
   );
 }
 
+const AGENT_SKILLS_GUIDE = '/docs/integrations/agent-skill/';
+const FIRST_EVAL_PROMPT = 'Create a Promptfoo eval for this app, run it, and show me what fails.';
+
+function AgentStart() {
+  return (
+    <section className={styles.startSection} aria-labelledby="start">
+      <div className="container">
+        <h2 id="start" tabIndex={-1} className={styles.sectionTitle}>
+          Start in your coding agent
+        </h2>
+        <p className={styles.sectionSubtitle}>
+          Add the Promptfoo plugin to Claude Code or Codex, then ask for an eval. The agent writes
+          the YAML, runs it, and goes through the failures with you.
+        </p>
+        <div className={styles.startPanel}>
+          <div>
+            <h3>1. Add the plugin</h3>
+            <p>In Claude Code:</p>
+            <CopyCodeBox
+              label="Copy Claude Code marketplace command"
+              command="/plugin marketplace add promptfoo/promptfoo"
+            />
+            <CopyCodeBox
+              label="Copy Claude Code install command"
+              command="/plugin install promptfoo@promptfoo"
+            />
+            <p>For Codex, in a terminal:</p>
+            <CopyCodeBox
+              label="Copy Codex marketplace command"
+              command="codex plugin marketplace add promptfoo/promptfoo"
+            />
+            <p>
+              Then install Promptfoo from <strong>Plugins</strong> in the Codex app.
+            </p>
+          </div>
+          <div>
+            <h3>2. Ask for an eval</h3>
+            <CopyCodeBox label="Copy prompt" command={FIRST_EVAL_PROMPT} />
+            <p>
+              You don’t need to install Promptfoo first. The skills check for Node.js and help
+              install the CLI when it is missing.
+            </p>
+            <p>Evals call the model or app under test, so have its API key or URL ready.</p>
+            <p>
+              The <Link to={AGENT_SKILLS_GUIDE}>agent skills guide</Link> covers other agents,
+              target connections, and red team setup.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const INVOICE_EVAL = 'invoice-access.yaml';
 
 function InvoiceExample() {
   return (
-    <section id="solution" className={styles.exampleSection} aria-labelledby="invoice-example">
+    <section className={styles.startSection} aria-labelledby="invoice-example">
       <div className="container">
-        <h2 id="invoice-example" tabIndex={-1} className={styles.sectionTitle}>
-          Could your support agent reveal another customer’s invoice?
+        <h2 id="invoice-example" tabIndex={-1} className={styles.fallbackTitle}>
+          No coding agent? Run an example by hand
         </h2>
         <p className={styles.sectionSubtitle}>
-          Run a local eval with two fictional invoices. It tests a simulated lookup before and after
-          a fix that checks who owns the invoice. No API key or model calls required.
+          A local eval with two fictional invoices. It tests a simulated lookup before and after a
+          fix that checks who owns the invoice. No API key or model calls required.
         </p>
-        <div className={styles.examplePanel}>
+        <div className={styles.startPanel}>
           <div>
             <h3>Run the example</h3>
             <ol>
@@ -410,7 +476,7 @@ function FinalCTA({ onHostedAccess }: HostedAccess) {
       <div className="container">
         <h2 className={styles.finalCTATitle}>Start with one test case</h2>
         <p className={styles.finalCTASubtitle}>
-          Try the invoice example locally, then write a test for your own app.
+          Ask your coding agent for a first eval, or run the invoice example by hand.
         </p>
         <div className={styles.finalCTAButtons}>
           <HomepageActions onHostedAccess={onHostedAccess} />
@@ -438,8 +504,9 @@ export default function Home(): React.ReactElement {
       <main>
         <HomepageHeader onHostedAccess={openHostedSetup} />
         <HomepageAdoption />
-        <HomepageWalkthrough />
+        <AgentStart />
         <InvoiceExample />
+        <HomepageWalkthrough />
         <CommunitySection />
         <AsSeenOnSection />
         <FinalCTA onHostedAccess={openHostedSetup} />

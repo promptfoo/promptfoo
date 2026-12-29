@@ -167,7 +167,7 @@ html {
   backdrop-filter: blur(10px);
   position: relative;
   overflow: hidden;
-  animation: fadeInUpScroll 0.8s var(--animation-ease-smooth) 1.4s backwards;
+  animation: fadeInUpScroll 0.8s var(--animation-ease-smooth) backwards;
 }
 
 @media screen and (max-width: 768px) {
@@ -353,10 +353,15 @@ html {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 0.5rem;
-  margin: 1.25rem 0;
+  margin: 0.6rem 0 0.9rem;
   padding: 0.55rem 0.65rem 0.55rem 1rem;
   background: var(--ifm-color-emphasis-100);
   border-radius: 9px;
+}
+
+/* Two commands that belong together sit closer than separate steps. */
+.codeBox + .codeBox {
+  margin-top: -0.4rem;
 }
 
 .codeBox code {
@@ -465,6 +470,13 @@ html {
 @media screen and (max-width: 600px) {
   .walkthroughTabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Just above the tablet layout the four tabs need less padding to share one row. */
+@media screen and (min-width: 769px) and (max-width: 820px) {
+  .walkthroughTab {
+    padding-inline: 1.1rem;
   }
 }
 
@@ -750,10 +762,10 @@ html {
 
 /* Walkthrough Section */
 .walkthroughSection {
-  padding: 2rem 0 4rem;
-  padding-top: 0;
+  padding: 0 0 4rem;
   background: transparent;
   position: relative;
+  scroll-margin-top: calc(var(--ifm-navbar-height) + 1.75rem);
 }
 
 /* Add subtle fade-in from bridge section */
@@ -779,20 +791,35 @@ html {
   }
 }
 
-.exampleSection {
+.startSection {
   padding: 3.5rem 0;
 }
 
-.exampleSection h2 {
+/* The example is the fallback for the agent path above it, so the two read as one block. */
+.startSection + .startSection {
+  padding-top: 0;
+}
+
+.startSection h2 {
   scroll-margin-top: calc(var(--ifm-navbar-height) + 1.75rem);
 }
 
-.exampleSection .sectionSubtitle {
+.fallbackTitle {
+  text-wrap: balance;
+  margin-bottom: 0.75rem;
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  text-align: center;
+}
+
+.startSection .sectionSubtitle {
   text-wrap: balance;
   margin-bottom: 2rem;
 }
 
-.examplePanel {
+.startPanel {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   max-width: 1080px;
@@ -802,64 +829,64 @@ html {
   border-radius: 16px;
 }
 
-.examplePanel > div {
+.startPanel > div {
   padding: clamp(18px, 2.85vw, 36px);
 }
 
-.examplePanel > div + div {
+.startPanel > div + div {
   border-left: 1px solid var(--ifm-color-emphasis-200);
 }
 
-.examplePanel ol {
+.startPanel ol {
   padding-left: 1.5rem;
 }
 
-.examplePanel li + li {
+.startPanel li + li {
   margin-top: 0.5rem;
 }
 
-.examplePanel p {
+.startPanel p {
   font-size: 0.92rem;
   margin: 0;
   color: var(--ifm-color-emphasis-800);
 }
 
-.examplePanel p + p {
+.startPanel p + p {
   margin-top: 0.8rem;
 }
 
 /* Keep a command-line flag on one line so it can be copied whole. */
-.examplePanel p code {
+.startPanel p code {
   white-space: nowrap;
 }
 
-.examplePanel table {
+.startPanel table {
   display: table;
   width: 100%;
   font-size: clamp(13px, 4vw, 15px);
   text-align: left;
 }
 
-.examplePanel table :is(th, td) {
+.startPanel table :is(th, td) {
   padding: 0.55rem 0.4rem;
   border: none;
 }
 
-.examplePanel table tr {
+.startPanel table tr {
   border-color: var(--ifm-color-emphasis-200);
   background: transparent;
 }
 
-.examplePanel tbody th {
+.startPanel tbody th {
   font-weight: 500;
 }
 
-.examplePanel td {
+.startPanel td {
   color: #146740;
   font-weight: 700;
 }
 
-.examplePanel .failed {
+.startPanel .failed {
   color: var(--pf-red-darker);
 }
 
@@ -870,12 +897,12 @@ html {
 }
 
 @media (max-width: 900px) {
-  .examplePanel {
+  .startPanel {
     grid-template-columns: minmax(0, 1fr);
     max-width: 580px;
   }
 
-  .examplePanel > div + div {
+  .startPanel > div + div {
     border-left: none;
     border-top: 1px solid var(--ifm-color-emphasis-200);
   }
@@ -1085,7 +1112,7 @@ html {
   }
 }
 
-.exampleSection a,
+.startSection a,
 .communitySection a {
   color: var(--pf-red-darker);
   text-decoration: underline;
