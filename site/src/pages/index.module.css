@@ -1052,7 +1052,7 @@ html {
   }
 }
 
-/* Keep both setup paths usable on narrow phones and compact desktop navbars. */
+/* Keep the start button inside narrow phones. */
 @media (max-width: 360px) {
   .heroButtons :global(.button),
   .finalCTAButtons :global(.button) {
@@ -1060,40 +1060,23 @@ html {
   }
 }
 
-:global(.header-setup-link) {
-  border: 0;
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-  cursor: pointer;
-  margin-bottom: 0;
-}
-
-:global(.navbar-sidebar .header-setup-link) {
+/* Hosted access is a footnote to the start buttons, so it reads as a link. */
+.hostedAccess {
   width: 100%;
+  font-size: 0.9rem;
+  color: var(--ifm-color-emphasis-800);
+  text-wrap: balance;
 }
 
-/* Below 1160px the full-size navbar leaves no gap between Pricing and the hosted button. */
-@media (min-width: 997px) and (max-width: 1159px) {
-  :global(.navbar:has(.header-setup-link)) {
-    --ifm-navbar-item-padding-horizontal: 0.37rem;
-  }
-
-  :global(.navbar__items--right .header-setup-link) {
-    padding-inline: 0.66rem;
-  }
-
-  :global(.navbar:has(.header-setup-link) .navbar__items:not(.navbar__items--right) .navbar__link) {
-    font-size: 15px;
-  }
-}
-
-:global(.navbar .header-setup-link) {
-  background-color: var(--pf-red-dark);
-}
-
-:global(.navbar .header-setup-link:hover) {
-  background-color: var(--pf-red-darker);
+.hostedAccess button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--pf-red-darker);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 @media (min-width: 810px) {

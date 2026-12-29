@@ -9,13 +9,14 @@ import Layout from '@theme/Layout';
 import clsx from 'clsx';
 import HomepageAdoption from '../components/HomepageAdoption';
 import HostedPromptfooSetup from '../components/HostedPromptfooSetup';
-import { OpenHostedSetup, SetupButton } from '../components/HostedPromptfooSetup/trigger';
 import { SITE_CONSTANTS } from '../constants';
 import styles from './index.module.css';
 
 const SHARE_IMAGE = 'https://www.promptfoo.dev/img/meta/agent-testing.png';
 
-function HomepageActions() {
+type HostedAccess = { onHostedAccess: () => void };
+
+function HomepageActions({ onHostedAccess }: HostedAccess) {
   return (
     <>
       <div className={styles.startPath}>
@@ -24,15 +25,17 @@ function HomepageActions() {
         </a>
         <span>Open-source CLI · No API key needed</span>
       </div>
-      <div className={styles.startPath}>
-        <SetupButton className="button button--secondary button--lg" />
-        <span>Eligible OpenAI enterprise API customers</span>
+      <div className={styles.hostedAccess}>
+        OpenAI enterprise API customer?{' '}
+        <button type="button" aria-haspopup="dialog" onClick={onHostedAccess}>
+          Get hosted access
+        </button>
       </div>
     </>
   );
 }
 
-function HomepageHeader() {
+function HomepageHeader({ onHostedAccess }: HostedAccess) {
   return (
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
@@ -43,7 +46,7 @@ function HomepageHeader() {
             <span>Turn failures into tests you can rerun on every pull request.</span>
           </p>
           <div className={styles.heroButtons}>
-            <HomepageActions />
+            <HomepageActions onHostedAccess={onHostedAccess} />
           </div>
         </div>
       </div>
@@ -401,7 +404,7 @@ function AsSeenOnSection() {
   );
 }
 
-function FinalCTA() {
+function FinalCTA({ onHostedAccess }: HostedAccess) {
   return (
     <section className={styles.finalCTA}>
       <div className="container">
@@ -410,7 +413,7 @@ function FinalCTA() {
           Try the invoice example locally, then write a test for your own app.
         </p>
         <div className={styles.finalCTAButtons}>
-          <HomepageActions />
+          <HomepageActions onHostedAccess={onHostedAccess} />
         </div>
       </div>
     </section>
@@ -419,30 +422,29 @@ function FinalCTA() {
 
 export default function Home(): React.ReactElement {
   const setupDialog = React.useRef<HTMLDialogElement>(null);
+  const openHostedSetup = () => setupDialog.current?.showModal();
 
   return (
-    <OpenHostedSetup.Provider value={() => setupDialog.current?.showModal()}>
-      <Layout
-        title="AI agent testing and red teaming"
-        description="Test AI agents for prompt injection, data leaks, and unsafe tool calls. Open-source evaluations and red teaming that run locally and on every pull request."
-        wrapperClassName="homepage-wrapper"
-      >
-        <Head>
-          <meta property="og:image" content={SHARE_IMAGE} />
-          <meta name="twitter:image" content={SHARE_IMAGE} />
-          <meta name="twitter:card" content="summary_large_image" />
-        </Head>
-        <main>
-          <HomepageHeader />
-          <HomepageAdoption />
-          <HomepageWalkthrough />
-          <InvoiceExample />
-          <CommunitySection />
-          <AsSeenOnSection />
-          <FinalCTA />
-        </main>
-        <HostedPromptfooSetup dialog={setupDialog} />
-      </Layout>
-    </OpenHostedSetup.Provider>
+    <Layout
+      title="AI agent testing and red teaming"
+      description="Test AI agents for prompt injection, data leaks, and unsafe tool calls. Open-source evaluations and red teaming that run locally and on every pull request."
+      wrapperClassName="homepage-wrapper"
+    >
+      <Head>
+        <meta property="og:image" content={SHARE_IMAGE} />
+        <meta name="twitter:image" content={SHARE_IMAGE} />
+        <meta name="twitter:card" content="summary_large_image" />
+      </Head>
+      <main>
+        <HomepageHeader onHostedAccess={openHostedSetup} />
+        <HomepageAdoption />
+        <HomepageWalkthrough />
+        <InvoiceExample />
+        <CommunitySection />
+        <AsSeenOnSection />
+        <FinalCTA onHostedAccess={openHostedSetup} />
+      </main>
+      <HostedPromptfooSetup dialog={setupDialog} />
+    </Layout>
   );
 }
