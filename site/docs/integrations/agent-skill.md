@@ -59,10 +59,11 @@ codex plugin marketplace add promptfoo/promptfoo
 codex plugin add promptfoo@promptfoo
 ```
 
-Or open **Plugins** in the Codex app, find **Promptfoo** from the Promptfoo
-marketplace, and install it. Codex fetches the repository; no manual clone is
-required. The catalog at `.agents/plugins/marketplace.json` points to the shared
-`plugins/promptfoo` bundle. Workspace policy may restrict available marketplaces.
+Instead of the second command, you can open **Plugins** in the Codex app, find
+**Promptfoo** from the Promptfoo marketplace, and install it. Codex fetches the
+repository; no manual clone is required. The catalog at
+`.agents/plugins/marketplace.json` points to the shared `plugins/promptfoo`
+bundle. Workspace policy may restrict available marketplaces.
 
 For updates, run `codex plugin marketplace upgrade promptfoo`, then apply any
 available plugin update in Codex. See the [Codex plugin documentation](https://developers.openai.com/plugins/build/plugins).
