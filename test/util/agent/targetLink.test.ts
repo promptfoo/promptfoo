@@ -1,228 +1,127 @@
-import { EventEmitter } from 'events';
+import { EventEmitter, once } from 'node:events';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TargetLinkEvents } from '../../../src/types/targetLink';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { attachTargetLink } from '../../../src/util/agent/targetLink';
+import * as transport from '../../../src/util/fetch/index';
 
-vi.mock('../../../src/logger', () => ({
-  default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+import type { ApiProvider } from '../../../src/types/providers';
+import type { AgentClient } from '../../../src/util/agent/agentClient';
 
-// ── Fake client factory ───────────────────────────────────────────────────────
+function probeOnReady(callApi: ApiProvider['callApi']) {
+  const client = new EventEmitter();
+  const reply = vi.fn();
+  client.on('link:ready', () => {
+    client.emit('link:probe', { requestId: 'req-1', prompt: 'Hello' });
+  });
+  client.on('link:probe_result', reply);
 
-function createFakeClient() {
-  const emitter = new EventEmitter();
-  const emittedToServer: Array<{ event: string; args: unknown[] }> = [];
-
-  return {
-    on(event: string, handler: (...args: unknown[]) => void) {
-      emitter.on(event, handler);
-    },
-    emit(event: string, ...args: unknown[]) {
-      emittedToServer.push({ event, args });
-    },
-    // Test helpers
-    _emittedToServer: emittedToServer,
-    _simulateEvent(event: string, ...args: unknown[]) {
-      emitter.emit(event, ...args);
-    },
-  };
+  attachTargetLink(client as unknown as AgentClient, { id: () => 'test', callApi });
+  return reply;
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 describe('attachTargetLink', () => {
-  let fakeClient: ReturnType<typeof createFakeClient>;
-
-  beforeEach(() => {
-    fakeClient = createFakeClient();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('emits link:ready on attach', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const provider = { id: () => 'test', callApi: vi.fn() };
-    attachTargetLink(fakeClient as any, provider);
-
-    const readyEvents = fakeClient._emittedToServer.filter(
-      (e) => e.event === TargetLinkEvents.READY,
-    );
-    expect(readyEvents).toHaveLength(1);
-  });
-
-  it('sets up handler before emitting ready', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const callOrder: string[] = [];
-
-    const originalOn = fakeClient.on.bind(fakeClient);
-    fakeClient.on = (event: string, handler: (...args: unknown[]) => void) => {
-      if (event === TargetLinkEvents.PROBE) {
-        callOrder.push('handler_registered');
-      }
-      return originalOn(event, handler);
-    };
-
-    const originalEmit = fakeClient.emit.bind(fakeClient);
-    fakeClient.emit = (event: string, ...args: unknown[]) => {
-      if (event === TargetLinkEvents.READY) {
-        callOrder.push('ready_emitted');
-      }
-      return originalEmit(event, ...args);
-    };
-
-    const provider = { id: () => 'test', callApi: vi.fn() };
-    attachTargetLink(fakeClient as any, provider);
-
-    expect(callOrder).toEqual(['handler_registered', 'ready_emitted']);
-  });
-
-  it('calls provider.callApi on probe and emits result with output', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const provider = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Hello world',
-        tokenUsage: { prompt: 10, completion: 20, total: 30 },
-      }),
-    };
-
-    attachTargetLink(fakeClient as any, provider);
-
-    fakeClient._simulateEvent(TargetLinkEvents.PROBE, {
-      requestId: 'req-1',
-      prompt: 'What is your purpose?',
+  it('answers a probe sent immediately on ready with the provider output and usage', async () => {
+    const callApi = vi.fn().mockResolvedValue({
+      output: 'Hello world',
+      tokenUsage: { prompt: 4, completion: 7, total: 12 },
     });
+    const reply = probeOnReady(callApi);
 
-    // Wait for async handler
     await vi.waitFor(() => {
-      expect(provider.callApi).toHaveBeenCalledWith('What is your purpose?', {
-        vars: {},
-        prompt: { raw: 'What is your purpose?', label: 'target-link-probe' },
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'req-1',
+        output: 'Hello world',
+        tokenUsage: { input: 4, output: 7, total: 12 },
       });
     });
-
-    const results = fakeClient._emittedToServer.filter(
-      (e) => e.event === TargetLinkEvents.PROBE_RESULT,
-    );
-    expect(results).toHaveLength(1);
-    expect(results[0].args[0]).toEqual({
-      requestId: 'req-1',
-      output: 'Hello world',
-      tokenUsage: { input: 10, output: 20, total: 30 },
+    expect(callApi).toHaveBeenCalledWith('Hello', {
+      vars: {},
+      prompt: { raw: 'Hello', label: 'target-link-probe' },
     });
   });
 
-  it('maps tokenUsage prompt/completion to input/output', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const provider = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({
-        output: 'ok',
-        tokenUsage: { prompt: 5, completion: 15, total: 20 },
-      }),
-    };
-
-    attachTargetLink(fakeClient as any, provider);
-
-    fakeClient._simulateEvent(TargetLinkEvents.PROBE, {
-      requestId: 'req-map',
-      prompt: 'test',
-    });
-
+  it('serializes structured output without adding token counts', async () => {
+    const reply = probeOnReady(async () => ({ output: { key: 'value' } }));
     await vi.waitFor(() => {
-      expect(provider.callApi).toHaveBeenCalled();
-    });
-
-    const results = fakeClient._emittedToServer.filter(
-      (e) => e.event === TargetLinkEvents.PROBE_RESULT,
-    );
-    expect(results[0].args[0]).toMatchObject({
-      tokenUsage: { input: 5, output: 15, total: 20 },
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'req-1',
+        output: '{"key":"value"}',
+      });
     });
   });
 
-  it('handles provider error — emits result with error string', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const provider = {
-      id: () => 'test',
-      callApi: vi.fn().mockRejectedValue(new Error('Provider failed')),
-    };
-
-    attachTargetLink(fakeClient as any, provider);
-
-    fakeClient._simulateEvent(TargetLinkEvents.PROBE, {
-      requestId: 'req-err',
-      prompt: 'test',
-    });
-
+  it('returns the provider rejection to the requesting probe', async () => {
+    const reply = probeOnReady(vi.fn().mockRejectedValue(new Error('Provider failed')));
     await vi.waitFor(() => {
-      const results = fakeClient._emittedToServer.filter(
-        (e) => e.event === TargetLinkEvents.PROBE_RESULT,
-      );
-      expect(results).toHaveLength(1);
-      expect(results[0].args[0]).toEqual({
-        requestId: 'req-err',
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        requestId: 'req-1',
         error: 'Provider failed',
       });
     });
   });
+});
 
-  it('handles object output — JSON.stringifies it', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
+describe('HTTP probe redirects', () => {
+  const source = 'http://localhost:8000/start';
+  const request = {
+    requestId: 'http-redirect',
+    url: source,
+    method: 'POST',
+    headers: { Authorization: 'Bearer dummy', 'X-Custom-Token': 'dummy' },
+    body: 'dummy-body',
+  };
 
-    const provider = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({
-        output: { key: 'value' },
-      }),
-    };
-
-    attachTargetLink(fakeClient as any, provider);
-
-    fakeClient._simulateEvent(TargetLinkEvents.PROBE, {
-      requestId: 'req-obj',
-      prompt: 'test',
-    });
-
-    await vi.waitFor(() => {
-      const results = fakeClient._emittedToServer.filter(
-        (e) => e.event === TargetLinkEvents.PROBE_RESULT,
-      );
-      expect(results).toHaveLength(1);
-      expect((results[0].args[0] as any).output).toBe('{"key":"value"}');
-    });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it('handles missing tokenUsage — omits field', async () => {
-    const { attachTargetLink } = await import('../../../src/util/agent/targetLink');
-
-    const provider = {
+  async function probe() {
+    const client = new EventEmitter();
+    const result = once(client, 'link:probe_http_result');
+    client.once('link:ready', (ready) => {
+      expect(ready.capabilities).toContain('http-probe-same-origin-redirects');
+      client.emit('link:probe_http', request);
+    });
+    attachTargetLink(client as unknown as AgentClient, {
       id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({
-        output: 'no tokens',
+      callApi: async () => ({}),
+    });
+    return (await result)[0];
+  }
+
+  it.each([301, 302, 303, 307, 308])(
+    'rejects a cross-origin %i before forwarding credentials',
+    async (status) => {
+      const fetchWithProxy = vi
+        .spyOn(transport, 'fetchWithProxy')
+        .mockResolvedValueOnce(
+          new Response(null, { status, headers: { location: 'http://localhost:8001/collect' } }),
+        )
+        .mockResolvedValueOnce(new Response('OK'));
+      const result = await probe();
+      expect(fetchWithProxy).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Cross-origin'),
+      });
+    },
+  );
+
+  it('follows a same-origin relative redirect and preserves the 307 body', async () => {
+    const fetchWithProxy = vi
+      .spyOn(transport, 'fetchWithProxy')
+      .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
+      .mockResolvedValueOnce(new Response('OK'));
+    const result = await probe();
+    expect(result).toMatchObject({ success: true, finalUrl: 'http://localhost:8000/next' });
+    expect(fetchWithProxy).toHaveBeenLastCalledWith(
+      'http://localhost:8000/next',
+      expect.objectContaining({
+        redirect: 'manual',
+        method: 'POST',
+        headers: request.headers,
+        body: request.body,
       }),
-    };
-
-    attachTargetLink(fakeClient as any, provider);
-
-    fakeClient._simulateEvent(TargetLinkEvents.PROBE, {
-      requestId: 'req-no-tokens',
-      prompt: 'test',
-    });
-
-    await vi.waitFor(() => {
-      const results = fakeClient._emittedToServer.filter(
-        (e) => e.event === TargetLinkEvents.PROBE_RESULT,
-      );
-      expect(results).toHaveLength(1);
-      expect((results[0].args[0] as any).tokenUsage).toBeUndefined();
-    });
+    );
   });
 });
