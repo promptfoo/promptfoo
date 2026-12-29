@@ -735,6 +735,67 @@ describe('sanitizeSchemaForGemini local $ref handling', () => {
     });
   });
 
+  it('merges sibling constraints with the referenced schema instead of replacing them', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          record: {
+            $ref: '#/$defs/Record',
+            required: ['name'],
+            properties: { name: { type: 'string' } },
+          },
+        },
+        $defs: {
+          Record: {
+            type: 'object',
+            properties: { id: { type: 'string' } },
+            required: ['id'],
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        record: {
+          type: 'OBJECT',
+          properties: { id: { type: 'STRING' }, name: { type: 'STRING' } },
+          required: ['id', 'name'],
+        },
+      },
+    });
+  });
+
+  it('keeps sibling annotations on a recursive reference that cannot be inlined', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { root: { $ref: '#/$defs/Node' } },
+        $defs: {
+          Node: {
+            type: 'object',
+            properties: {
+              children: {
+                type: 'array',
+                items: { $ref: '#/$defs/Node', description: 'child nodes' },
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        root: {
+          type: 'OBJECT',
+          properties: {
+            children: { type: 'ARRAY', items: { description: 'child nodes' } },
+          },
+        },
+      },
+    });
+  });
+
   it('expands the same reference in sibling properties and collapses recursive references', () => {
     expect(
       sanitizeSchemaForGemini({

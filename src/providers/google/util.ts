@@ -2523,6 +2523,81 @@ function resolveLocalSchemaRef(
   return current && typeof current === 'object' && !Array.isArray(current) ? current : undefined;
 }
 
+/**
+ * Merges a referenced schema with the sibling keywords next to its `$ref`.
+ * Under JSON Schema semantics both sides apply, so constraint keywords are
+ * combined instead of letting the sibling replace the referenced constraint:
+ * `required`/`propertyOrdering` union, `properties`/`items` merge
+ * recursively, `enum` intersects, and item-count bounds keep the stricter
+ * value. Annotation keywords such as `description` let the sibling win.
+ */
+function isSchemaRecord(value: any): value is Record<string, any> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeSchemaProperties(
+  resolved: Record<string, any>,
+  siblings: Record<string, any>,
+): Record<string, any> {
+  const properties: Record<string, any> = { ...resolved };
+  for (const [propName, propSchema] of Object.entries(siblings)) {
+    const existing = properties[propName];
+    properties[propName] =
+      isSchemaRecord(existing) && isSchemaRecord(propSchema)
+        ? mergeReferencedSchema(existing, propSchema)
+        : propSchema;
+  }
+  return properties;
+}
+
+function mergeSchemaKeyword(key: string, resolvedValue: any, siblingValue: any): any {
+  switch (key) {
+    case 'required':
+    case 'propertyOrdering':
+      return Array.isArray(resolvedValue) && Array.isArray(siblingValue)
+        ? [...new Set([...resolvedValue, ...siblingValue])]
+        : siblingValue;
+    case 'enum':
+      return Array.isArray(resolvedValue) && Array.isArray(siblingValue)
+        ? resolvedValue.filter((value) => siblingValue.includes(value))
+        : siblingValue;
+    case 'minItems':
+      return typeof resolvedValue === 'number'
+        ? Math.max(resolvedValue, siblingValue)
+        : siblingValue;
+    case 'maxItems':
+      return typeof resolvedValue === 'number'
+        ? Math.min(resolvedValue, siblingValue)
+        : siblingValue;
+    case 'properties':
+      return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
+        ? mergeSchemaProperties(resolvedValue, siblingValue)
+        : siblingValue;
+    case 'items':
+      return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
+        ? mergeReferencedSchema(resolvedValue, siblingValue)
+        : siblingValue;
+    case 'nullable':
+      return Boolean(resolvedValue) && Boolean(siblingValue);
+    default:
+      return siblingValue;
+  }
+}
+
+function mergeReferencedSchema(
+  resolved: Record<string, any>,
+  siblings: Record<string, any>,
+): Record<string, any> {
+  const merged: Record<string, any> = { ...resolved };
+  for (const [key, siblingValue] of Object.entries(siblings)) {
+    merged[key] =
+      resolved[key] === undefined
+        ? siblingValue
+        : mergeSchemaKeyword(key, resolved[key], siblingValue);
+  }
+  return merged;
+}
+
 function sanitizeSchemaForGeminiInternal(
   schema: Record<string, any>,
   root: Record<string, any>,
@@ -2534,18 +2609,17 @@ function sanitizeSchemaForGeminiInternal(
 
   // Gemini's Schema subset cannot express $ref/$defs, so inline local
   // references instead of dropping them (which would empty the property).
-  // Sibling keywords override the referenced schema. A reference already
-  // being expanded on this branch is recursive and cannot be inlined
-  // finitely, so it collapses to an unconstrained schema.
-  if (typeof schema.$ref === 'string') {
-    if (activeRefs.has(schema.$ref)) {
-      return {};
-    }
+  // Sibling keywords merge with the referenced schema (see
+  // mergeReferencedSchema). A reference already being expanded on this
+  // branch is recursive and cannot be inlined finitely, so it falls
+  // through like an unresolvable reference: the $ref is dropped but any
+  // supported sibling keywords (e.g. description) are kept.
+  if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
     const resolved = resolveLocalSchemaRef(schema.$ref, root);
     if (resolved) {
       const { $ref: _ref, ...siblings } = schema;
       return sanitizeSchemaForGeminiInternal(
-        { ...resolved, ...siblings },
+        mergeReferencedSchema(resolved, siblings),
         root,
         new Set([...activeRefs, schema.$ref]),
       );
