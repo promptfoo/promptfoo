@@ -74,17 +74,33 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
 });
 
+it('links the founders’ announcement and identifies both learning resources with their logos', () => {
+  render(<Home />);
+  expect(screen.getByRole('link', { name: 'Promptfoo is part of OpenAI' })).toHaveAttribute(
+    'href',
+    '/blog/promptfoo-joining-openai/',
+  );
+  const openai = screen.getByRole('img', { name: 'OpenAI' });
+  expect(openai).toHaveAttribute('src', '/img/brands/openai-logo.svg');
+  expect(openai.closest('a')).toHaveAttribute('href', 'https://vimeo.com/1023317525/be082a1029');
+  const anthropic = screen.getByRole('img', { name: 'Anthropic' });
+  expect(anthropic).toHaveAttribute('src', '/img/brands/anthropic-logo.svg');
+  expect(anthropic.closest('a')).toHaveAttribute(
+    'href',
+    'https://github.com/anthropics/courses/tree/master/prompt_evaluations',
+  );
+});
+
 it('offers the open-source quickstart and a shared setup dialog without changing the walkthrough', () => {
   navigate('#evals');
-  const { container } = render(<Home />);
+  render(<Home />);
   const main = within(screen.getByRole('main'));
   const links = main.getAllByRole('link', { name: 'Run your first eval' });
   expect(links).toHaveLength(2);
   for (const link of links) {
     expect(link).toHaveAttribute('href', '#invoice-example');
   }
-  expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
-  expect(container.querySelector('a[href="/contact/"]')).toBeNull();
+  expect(main.getByRole('link', { name: 'Book a demo' })).toHaveAttribute('href', '/contact/');
   expect(
     screen.getByRole('heading', { name: 'Activity linked to 48 of the Fortune 100' }),
   ).toBeVisible();
@@ -99,11 +115,11 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
   setup.showModal = vi.fn();
   const buttons = screen.getAllByRole('button', { name: 'Get hosted access' });
-  expect(buttons).toHaveLength(3);
+  expect(buttons).toHaveLength(2);
   for (const button of buttons) {
     fireEvent.click(button);
   }
-  expect(setup.showModal).toHaveBeenCalledTimes(3);
+  expect(setup.showModal).toHaveBeenCalledTimes(2);
   expectStep('Evaluations', '/docs/intro');
   fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
   expect(screen.getByRole('link', { name: 'Read the docs' })).toHaveAttribute(
@@ -124,11 +140,13 @@ it('separates legacy guardrails from the hosted offer and links the worked examp
   );
   fireEvent.click(screen.getByRole('button', { name: /For CISOs/ }));
   expect(screen.getByText(/Which failures would stop this release/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Book a demo' })).toHaveAttribute('href', '/contact/');
 });
 
 it('ships the local, key-free eval described in the walkthrough', () => {
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(file.closest('li')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
 

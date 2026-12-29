@@ -216,7 +216,7 @@ const config: Config = {
           className: 'header-book-demo-link',
         },
         {
-          type: 'dropdown',
+          type: 'custom-navMenuCard',
           position: 'right',
           label: 'Log in',
           items: loginLinks,

@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 
+import Link from '@docusaurus/Link';
 import HomepageDialog from '../HomepageDialog';
 import styles from './styles.module.css';
 
@@ -70,6 +71,9 @@ export default function HostedPromptfooSetup({
         Eligible enterprise API customers can request access through their OpenAI account team. A
         qualifying API commitment includes the Promptfoo license. A ChatGPT subscription alone
         doesn’t qualify.
+      </p>
+      <p>
+        No account team? <Link to="/contact/">Contact us about a demo</Link>.
       </p>
       <div className={styles.request}>
         <h3>1. Request access</h3>

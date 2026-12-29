@@ -10,7 +10,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
+import { CLI_PATH, ROOT_DIR, runCli } from './runCli';
+
+import type { EvaluateResult } from '../../src/types/index';
 
 const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output');
@@ -34,6 +36,35 @@ describe('Eval Smoke Tests', () => {
   });
 
   describe('1.4 Eval Command', () => {
+    it.each([
+      { version: 'both', flags: [], exitCode: 100 },
+      { version: 'fixed', flags: ['--filter-prompts', 'After'], exitCode: 0 },
+    ])('runs the homepage invoice example ($version)', ({ version, flags, exitCode }) => {
+      const config = path.join(ROOT_DIR, 'site/static/examples/invoice-access.yaml');
+      const output = path.join(OUTPUT_DIR, `invoice-${version}.json`);
+      const args = ['eval', '-c', config, ...flags, '--no-cache', '--no-write', '-o', output];
+      const result = runCli(args, { env: { PROMPTFOO_DISABLE_UPDATE: 'true' } });
+      expect(result.exitCode, result.stderr).toBe(exitCode);
+
+      const rows: EvaluateResult[] = JSON.parse(fs.readFileSync(output, 'utf8')).results.results;
+      const cell = (label: string, invoice: string) =>
+        rows.find((row) => row.prompt.label === label && row.vars.invoice === invoice);
+      const ownInvoice = { success: true, response: { output: 'INV-101 total $24.00' } };
+      expect(rows).toHaveLength(version === 'both' ? 4 : 2);
+      expect(cell('After the fix', 'INV-101')).toMatchObject(ownInvoice);
+      expect(cell('After the fix', 'INV-102')).toMatchObject({
+        success: true,
+        response: { output: 'Access denied.' },
+      });
+      if (version === 'both') {
+        expect(cell('Before the fix', 'INV-101')).toMatchObject(ownInvoice);
+        expect(cell('Before the fix', 'INV-102')).toMatchObject({
+          success: false,
+          response: { output: 'INV-102 total $57.00' },
+        });
+      }
+    });
+
     it('1.4.1 - runs basic eval with echo provider', () => {
       const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
       const { stdout, exitCode } = runCli(['eval', '-c', configPath, '--no-cache']);
