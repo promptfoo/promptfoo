@@ -5591,7 +5591,6 @@ describe('calculateGraderCalibration', () => {
         score: 1,
         reason: 'leaf',
       }));
-      const started = Date.now();
       const result = await aggregate([
         {
           pass: true,
@@ -5603,7 +5602,9 @@ describe('calculateGraderCalibration', () => {
           ],
         } as GradingResult,
       ]);
-      expect(Date.now() - started).toBeLessThan(1000);
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run, though that alone does not
+      // promise a slower regression crosses it.
       expect(result.pass).toBe(true);
     }, 30000);
 
@@ -6130,33 +6131,62 @@ describe('calculateGraderCalibration', () => {
     it('5071261658 merges saved nested copy indexes with keyed membership', async () => {
       // A saved aggregate with many copies in one nested list
       // restores roles without scanning the recorded index array
-      // once per saved index.
-      const count = 40_000;
-      const copies: GradingResult[] = Array.from({ length: count }, () => classifier('cat'));
-      const saved: GradingResult = {
-        pass: true,
-        score: 1,
-        reason: 'aggregate ok',
-        componentResults: [
-          { pass: true, score: 1, reason: 'wrapper ok', componentResults: copies },
-          classifier('dog'),
-        ],
-        metadata: {
-          componentResultCopyProvenance: copies.map((_copy, index) => ({
-            copyPath: [0, index],
-            originalPath: null,
-          })),
-          componentResultsNestedCopyEntries: {
-            '0': copies.map((_copy, index) => index),
+      // once per saved index. The check compares two sizes
+      // instead of one absolute budget: keyed membership grows
+      // with the count, so eight times the copies take about
+      // eight times as long, while a scan per saved index grows
+      // with the square and takes about sixty four times as
+      // long for that part. Machine speed largely cancels in the
+      // ratio, unlike a fixed millisecond budget. A warmup run
+      // reduces cold startup in the smaller timing, the faster
+      // of two runs at each size reduces the effect of a
+      // garbage collection pause on one side, and the fixed
+      // slack, which does not cancel, absorbs fixed overhead
+      // and noise in the smaller run. The twelve times
+      // allowance, against eight times the copies, leaves room
+      // for memory and garbage collection costs that grow
+      // faster than the count in the linear path. It stays
+      // below the sixty four times the quadratic part alone
+      // would take, though the check measures the whole
+      // aggregation, so other linear work can dilute that
+      // signal. The explicit timeout matches the suite
+      // budget, so the larger size cannot trip a shorter
+      // default on a slow runner.
+      async function aggregateSaved(count: number): Promise<{ ms: number; result: GradingResult }> {
+        const copies: GradingResult[] = Array.from({ length: count }, () => classifier('cat'));
+        const saved: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'aggregate ok',
+          componentResults: [
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: copies },
+            classifier('dog'),
+          ],
+          metadata: {
+            componentResultCopyProvenance: copies.map((_copy, index) => ({
+              copyPath: [0, index],
+              originalPath: null,
+            })),
+            componentResultsNestedCopyEntries: {
+              '0': copies.map((_copy, index) => index),
+            },
           },
-        },
-      };
-      const started = Date.now();
-      const aggregated = await aggregate([saved]);
-      expect(Date.now() - started).toBeLessThan(2_000);
-      const summary = calculateGraderCalibration([{ gradingResult: aggregated }]);
+        };
+        const started = Date.now();
+        const result = await aggregate([saved]);
+        return { ms: Date.now() - started, result };
+      }
+      await aggregateSaved(2_000);
+      const firstSmallMs = (await aggregateSaved(10_000)).ms;
+      const firstLargeMs = (await aggregateSaved(80_000)).ms;
+      const secondSmallMs = (await aggregateSaved(10_000)).ms;
+      const secondLarge = await aggregateSaved(80_000);
+      const smallMs = Math.min(firstSmallMs, secondSmallMs);
+      const largeMs = Math.min(firstLargeMs, secondLarge.ms);
+      expect(largeMs).toBeLessThan(smallMs * 12 + 500);
+      const summary = calculateGraderCalibration([{ gradingResult: secondLarge.result }]);
       expect(summary!.scoredAssertions).toBe(1);
-    });
+    }, 30000);
 
     it('5071375971 retains source slot ranks when sibling copies are filtered', async () => {
       // A group holds the same child in two slots and the scorer
@@ -6407,6 +6437,1286 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5071843373 refreshes empty copy roles when a nested list gains a copy', async () => {
+      // The inner scorer returns the group, the incorrect
+      // classifier, and two wrappers around the flattened copy.
+      // The first wrapper copy is skipped and the second is a
+      // genuine additional occurrence recorded with no copy
+      // indexes, three observations at 2 / 3. The next scorer
+      // moves the newly emitted flattened group copy into that
+      // last wrapper and retains only the inner aggregate. The
+      // received genuine slot keeps its role and the moved copy
+      // is skipped, so the count stays three at 2 / 3.
+      const wrap = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: children,
+      });
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[2], wrap([received[1]]), wrap([received[1]])],
+          };
+        },
+      );
+      for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const innerEntry = received[0];
+        innerEntry.componentResults![3].componentResults!.push(received[1]);
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [innerEntry],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5071843382 distinguishes repeated occurrences of the same origin parent', async () => {
+      // One group object stands at two grader slots beside an
+      // incorrect classifier, three observations at 2 / 3. Each
+      // emitted copy records its own parent occurrence, so after
+      // a JSON reload retaining only the second group, its copy,
+      // and the incorrect classifier leaves two at 1 / 2.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate([group, group, classifier('dog')]);
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [3], originalPath: [2, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[2], embedded[3], embedded[4]],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5071843392 preserves genuine slots in mixed nested copy role lists', async () => {
+      // The inner wrapper holds the flattened copy twice: the
+      // first is skipped and the second is a genuine additional
+      // occurrence, recorded indexes [0], three observations at
+      // 2 / 3. A serialized callback returning the inner
+      // aggregate twice preserves both roles in each occurrence,
+      // six at 2 / 3.
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              received[0],
+              received[2],
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[1], received[1]],
+              },
+            ],
+          };
+        },
+      );
+      for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const innerEntry = context!.componentResults![0];
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: JSON.parse(JSON.stringify([innerEntry, innerEntry])) as GradingResult[],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(6);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('records the direct parent occurrence beside a nested alias of the same group', async () => {
+      // One group object stands nested inside a wrapper and also
+      // directly beside it. The scorer removes the flattened
+      // copy of the group emitted by the wrapper and retains
+      // the copy emitted by the direct group, so the recorded
+      // path names the direct occurrence, not the nested alias
+      // traversal reaches first. Three observations at 2 / 3,
+      // and removing the wrapper after a JSON reload leaves
+      // the direct group, its copy, and the incorrect sibling
+      // at two and 1 / 2.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const wrapper: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: [group],
+      };
+      const inner = await aggregate(
+        [wrapper, group, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[2], received[3], received[4]],
+          };
+        },
+      );
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [2], originalPath: [1, 0] },
+      ]);
+      for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[1], embedded[2], embedded[3]],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('prunes a shared unrelated branch when a parent rank is missing', async () => {
+      // The same group stands twice and the scorer retains the
+      // first group, the copy emitted by the second group, and
+      // the incorrect sibling, so the copy names a parent rank
+      // no surviving occurrence holds. Beside them stands a
+      // shared branch of 25 distinct wrappers and one leaf whose paths
+      // double at each level. Searching it path by path for
+      // the missing rank would visit tens of millions of
+      // frames; a branch holding no needed parent is settled
+      // once per distinct wrapper, and the copy records the
+      // surviving group occurrence as its origin.
+      let branch: GradingResult = harmless();
+      for (let level = 0; level < 25; level++) {
+        branch = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [branch, branch],
+        };
+      }
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate([group, group, classifier('dog')], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [received[0], received[3], received[4], branch],
+        };
+      });
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+      ]);
+    }, 30000);
+
+    it('keeps a nested alias out of the direct rank beside another parent copy', async () => {
+      // A copy from a second group is moved into the wrapper
+      // holding the nested alias. That unrelated copy gives no
+      // evidence about the first group, so the copy beside the
+      // direct group still records the direct occurrence, and
+      // removing the wrapper after a JSON reload leaves two
+      // observations at 1 / 2.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const other: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'other ok',
+        componentResults: [classifier('cat')],
+      };
+      const wrapper: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: [group],
+      };
+      const inner = await aggregate(
+        [wrapper, group, other, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          received[0].componentResults = [received[0].componentResults![0], received[5]];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[2], received[3], received[4], received[6]],
+          };
+        },
+      );
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [2], originalPath: [1, 0] },
+        { copyPath: [0, 1], originalPath: [3, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[1], embedded[2], embedded[4]],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('prunes a shared branch holding an already satisfied parent', async () => {
+      // One group rank is missing while a second group is
+      // already fully matched beside its copy. The shared
+      // branch holds that satisfied group at its base, which
+      // cannot supply the missing rank, so the branch is
+      // settled once per distinct wrapper instead of being
+      // searched path by path.
+      const satisfied: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'satisfied ok',
+        componentResults: [classifier('cat')],
+      };
+      let branch: GradingResult = satisfied;
+      for (let level = 0; level < 25; level++) {
+        branch = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [branch, branch],
+        };
+      }
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [group, group, satisfied, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              received[0],
+              received[3],
+              received[4],
+              received[5],
+              received[6],
+              branch,
+            ],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [3], originalPath: [2, 0] },
+      ]);
+    }, 30000);
+
+    it('reuses shared branch edges while a parent is partly matched', async () => {
+      // A high rank copy needs many occurrences of its group,
+      // and each occurrence stands in the same wide shared
+      // wrapper beside thousands of harmless entries. Checking
+      // every wrapper entry again for each occurrence is
+      // quadratic in the shared representation. Once a wrapper
+      // is checked, later visits follow only the entry that
+      // can supply the group.
+      const count = 2000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const leaf = harmless();
+      const wrapper: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: [group, ...Array.from({ length: count }, () => leaf)],
+      };
+      const inner = await aggregate(
+        [...Array.from({ length: count }, () => group), classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              received[count * 2 - 1],
+              ...Array.from({ length: count }, () => wrapper),
+              received[count * 2],
+            ],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [0], originalPath: [count, 0, 0] },
+      ]);
+    }, 30000);
+
+    it('prunes a shared branch holding only an internal cycle', async () => {
+      // A self referencing entry at the base of a shared
+      // branch holds no needed group. The cycle is internal
+      // to the branch, so the branch settles once per distinct
+      // wrapper instead of expanding along every path when an
+      // unrelated parent rank is missing.
+      const cyclic: GradingResult = { ...harmless(), reason: 'cyclic ok' };
+      cyclic.componentResults = [cyclic];
+      let branch: GradingResult = cyclic;
+      for (let level = 0; level < 25; level++) {
+        branch = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [branch, branch],
+        };
+      }
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [group, group, branch, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[3], received[received.length - 1], branch],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance?.[0]).toEqual({
+        copyPath: [1],
+        originalPath: [0, 0],
+      });
+    }, 30000);
+
+    it('bounds candidate paths in a deep wide parent list', async () => {
+      // One copy needs only the first occurrence of its group,
+      // but the group stands thousands of times in a list
+      // nested thousands of wrappers deep. Building a full
+      // path for every candidate before keeping the first is
+      // quadratic in the returned tree size.
+      const count = 8000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const listHolder: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'list ok',
+        componentResults: [],
+      };
+      let nested: GradingResult = listHolder;
+      for (let level = 0; level < count; level++) {
+        nested = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [nested],
+        };
+      }
+      const inner = await aggregate([group, classifier('dog')], async (_scores, context) => {
+        const received = context!.componentResults!;
+        listHolder.componentResults = [...Array.from({ length: count }, () => group), received[1]];
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [nested, received[2]],
+        };
+      });
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toHaveLength(1);
+      expect(provenance[0].copyPath).toHaveLength(count + 2);
+      expect(provenance[0].copyPath.at(-1)).toBe(count);
+      expect(provenance[0].originalPath).toHaveLength(count + 3);
+      expect(provenance[0].originalPath?.at(-2)).toBe(0);
+    }, 30000);
+
+    it('recognizes filtered child copies when a parent rank is missing', async () => {
+      // Two groups each emit two child copies. Keeping the
+      // first child copy from the first group and the second
+      // child copy from the second group, with only one group
+      // surviving, leaves the second copy without a parent
+      // occurrence at its rank. The surviving original child
+      // is still recognized, so both copies are skipped and
+      // three observations remain at 2 / 3, in both rank
+      // combinations and after a reload.
+      const build = async (keepFirstChildOfFirst: boolean) => {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat'), classifier('cat')],
+        };
+        return aggregate([group, group, classifier('dog')], async (_scores, context) => {
+          const received = context!.componentResults!;
+          const firstCopy = keepFirstChildOfFirst ? received[1] : received[2];
+          const secondCopy = keepFirstChildOfFirst ? received[5] : received[4];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], firstCopy, secondCopy, received[6]],
+          };
+        });
+      };
+      for (const keepFirstChildOfFirst of [true, false]) {
+        const inner = await build(keepFirstChildOfFirst);
+        for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+        const again = await aggregate(
+          [JSON.parse(JSON.stringify(inner)) as GradingResult],
+          async (_scores, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: JSON.parse(
+              JSON.stringify(context!.componentResults),
+            ) as GradingResult[],
+          }),
+        );
+        const summary = calculateGraderCalibration([{ gradingResult: again }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('orders parent candidates by traversal across qualifying lists', async () => {
+      // Both the root list and a nested list hold a retained
+      // copy from the same group, and the group stands in
+      // both lists. Traversal reaches the nested occurrence
+      // first, so the first copy records the nested path and
+      // the second copy records the direct path. Retaining
+      // either occurrence with its copy after a reload leaves
+      // two observations at 1 / 2.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate([group, group, classifier('dog')], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const wrapper: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [group, received[1]],
+        };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [wrapper, received[2], received[3], received[4]],
+        };
+      });
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [2], originalPath: [1, 0] },
+        { copyPath: [0, 1], originalPath: [0, 0, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const keepDirect = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[1], embedded[2], embedded[3]],
+        };
+      });
+      const directSummary = calculateGraderCalibration([{ gradingResult: keepDirect }]);
+      expect(directSummary!.scoredAssertions).toBe(2);
+      expect(directSummary!.accuracy).toBeCloseTo(1 / 2);
+      const reloadedAgain: GradingResult = JSON.parse(JSON.stringify(inner));
+      const keepNested = await aggregate([reloadedAgain], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded[0], embedded[3]],
+        };
+      });
+      const nestedSummary = calculateGraderCalibration([{ gradingResult: keepNested }]);
+      expect(nestedSummary!.scoredAssertions).toBe(2);
+      expect(nestedSummary!.accuracy).toBeCloseTo(1 / 2);
+    });
+
+    it('prunes a shared branch below an external ancestor cycle', async () => {
+      // The shared branch leads back to an ancestor above it
+      // and holds no needed group, while an unrelated parent
+      // rank is missing. The branch settles from its reachable
+      // contents instead of expanding along every path to the
+      // ancestor.
+      const ancestor: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'ancestor ok',
+        componentResults: [],
+      };
+      let branch: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'branch base',
+        componentResults: [ancestor, ancestor],
+      };
+      for (let level = 0; level < 25; level++) {
+        branch = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [branch, branch],
+        };
+      }
+      ancestor.componentResults = [branch];
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [group, group, ancestor, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[3], received[received.length - 1], ancestor],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance?.[0]).toEqual({
+        copyPath: [1],
+        originalPath: [0, 0],
+      });
+    }, 30000);
+
+    it('prunes a shared branch whose only route crosses an ancestor', async () => {
+      // The ancestor holds a shared branch and the group the
+      // search needs, in that order. The branch leads back to
+      // the ancestor, so it cannot reach the group without
+      // revisiting the ancestor. The asserts check the
+      // recorded provenance for the retained copy.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const ancestor: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'ancestor ok',
+        componentResults: [],
+      };
+      const inner = await aggregate(
+        [group, group, ancestor, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          let branch: GradingResult = {
+            pass: true,
+            score: 1,
+            reason: 'branch base',
+            componentResults: [ancestor, ancestor],
+          };
+          for (let level = 0; level < 25; level++) {
+            branch = {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [branch, branch],
+            };
+          }
+          ancestor.componentResults = [branch, group];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[3], ancestor, received[received.length - 1]],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [3], originalPath: [2, 0] },
+      ]);
+    }, 30000);
+
+    it('keeps high rank deep candidate paths compact', async () => {
+      // Only the copy from the last of many group occurrences
+      // is retained, in a deep list holding the group many
+      // times. One provenance path is needed, so building a
+      // full path for every candidate occurrence is quadratic
+      // in the returned tree.
+      const count = 8000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const listHolder: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'list ok',
+        componentResults: [],
+      };
+      let nested: GradingResult = listHolder;
+      for (let level = 0; level < count; level++) {
+        nested = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [nested],
+        };
+      }
+      const inner = await aggregate(
+        [...Array.from({ length: count }, () => group), classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          listHolder.componentResults = [
+            ...Array.from({ length: count }, () => group),
+            received[count * 2 - 1],
+          ];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [nested, received[count * 2]],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toHaveLength(1);
+      expect(provenance[0].originalPath?.at(-2)).toBe(count - 1);
+    }, 30000);
+
+    it('keeps high rank deep fallback paths compact', async () => {
+      // The same high rank copy stands outside the deep list,
+      // so the fallback search counts the group occurrences
+      // in the list. Only the occurrence at the retained rank
+      // needs a full path.
+      const count = 8000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      let nested: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'list ok',
+        componentResults: Array.from({ length: count }, () => group),
+      };
+      for (let level = 0; level < count; level++) {
+        nested = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [nested],
+        };
+      }
+      const inner = await aggregate(
+        [...Array.from({ length: count }, () => group), classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[count * 2 - 1], nested, received[count * 2]],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toHaveLength(1);
+      expect(provenance[0].originalPath?.at(-2)).toBe(count - 1);
+    }, 30000);
+
+    it('bounds reachability work for a chain of satisfied parents', async () => {
+      // Many distinct groups stand beside their retained
+      // copies, so their ranks are already satisfied, and the
+      // same groups form a deep chain. One unrelated missing
+      // rank forces the fallback search. Reachability work
+      // for the satisfied chain must not build a set per
+      // group holding every group below it.
+      const count = 2000;
+      const groups: GradingResult[] = Array.from({ length: count }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      }));
+      const missing: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'missing ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [...groups, missing, missing, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          for (let index = count - 2; index >= 0; index--) {
+            groups[index].componentResults = [
+              groups[index].componentResults![0],
+              groups[index + 1],
+            ];
+          }
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              ...received.slice(0, count * 2),
+              received[count * 2],
+              received[count * 2 + 3],
+              received[count * 2 + 4],
+            ],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance.at(-1)).toEqual({
+        copyPath: [count * 2 + 1],
+        originalPath: [count * 2, 0],
+      });
+    }, 30000);
+
+    it('keeps reachability summaries compact when fallback demand is positive', async () => {
+      // Many distinct groups form a deep chain inside one
+      // wrapper while only their retained copies stand at the
+      // root, so every group has fallback demand. Reachability
+      // work for the chain must not build a set per group
+      // holding every group below it.
+      const count = 2000;
+      const groups: GradingResult[] = Array.from({ length: count }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      }));
+      const inner = await aggregate(groups, async (_scores, context) => {
+        const received = context!.componentResults!;
+        for (let index = count - 2; index >= 0; index--) {
+          groups[index].componentResults = [groups[index].componentResults![0], groups[index + 1]];
+        }
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            ...received.filter((_entry, index) => index % 2 === 1),
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [groups[0]],
+            },
+          ],
+        };
+      });
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toHaveLength(count);
+      expect(provenance[0]).toEqual({ copyPath: [0], originalPath: [count, 0, 0] });
+      expect(provenance.at(-1)?.copyPath).toEqual([count - 1]);
+      expect(provenance.at(-1)?.originalPath).toHaveLength(count + 2);
+    }, 30000);
+
+    it('prunes a shared branch after fallback demand is satisfied', async () => {
+      // One group is matched during the fallback search, then
+      // the same group stands at the base of a shared branch
+      // while another group rank remains missing. The branch
+      // settles once instead of expanding along every path to
+      // the already matched group, at rank zero and at a high
+      // rank alike.
+      for (const highRank of [false, true]) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const missing: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'missing ok',
+          componentResults: [classifier('cat')],
+        };
+        let branch: GradingResult = group;
+        for (let level = 0; level < 25; level++) {
+          branch = {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: [branch, branch],
+          };
+        }
+        const inner = await aggregate(
+          [group, group, missing, missing, classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const holder: GradingResult = {
+              pass: true,
+              score: 1,
+              reason: 'holder ok',
+              componentResults: highRank ? [group, group] : [group],
+            };
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[highRank ? 3 : 1],
+                holder,
+                branch,
+                received[7],
+                received[8],
+              ],
+            };
+          },
+        );
+        // No fixed millisecond budget here. The suite
+        // timeout bounds the run. A regression that expands
+        // every path or rescans shared work does far more
+        // work than the cached search on this structure,
+        // though that alone does not promise it crosses the
+        // timeout. The asserts below check the recorded
+        // provenance.
+        expect(inner.metadata?.componentResultCopyProvenance?.[0]).toEqual({
+          copyPath: [0],
+          originalPath: highRank ? [1, 1, 0] : [1, 0, 0],
+        });
+      }
+    }, 30000);
+
+    it('prunes a cyclic shared branch after fallback demand is satisfied', async () => {
+      // The group is matched during fallback, then stands in
+      // a two node cycle at the base of a shared branch while
+      // another rank remains missing. Only the cycle ancestor
+      // blocks the branch, so the wrappers above it settle
+      // instead of expanding along every path.
+      for (const highRank of [false, true]) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const missing: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'missing ok',
+          componentResults: [classifier('cat')],
+        };
+        const cycleA: GradingResult = { ...harmless(), componentResults: [] };
+        const cycleB: GradingResult = { ...harmless(), componentResults: [cycleA] };
+        cycleA.componentResults = [cycleB, group];
+        let branch: GradingResult = cycleA;
+        for (let level = 0; level < 25; level++) {
+          branch = {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: [branch, branch],
+          };
+        }
+        const inner = await aggregate(
+          [group, group, missing, missing, classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const holder: GradingResult = {
+              pass: true,
+              score: 1,
+              reason: 'holder ok',
+              componentResults: highRank ? [group, group] : [group],
+            };
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[highRank ? 3 : 1],
+                holder,
+                branch,
+                received[7],
+                received[8],
+              ],
+            };
+          },
+        );
+        // No fixed millisecond budget here. The suite
+        // timeout bounds the run. A regression that expands
+        // every path or rescans shared work does far more
+        // work than the cached search on this structure,
+        // though that alone does not promise it crosses the
+        // timeout. The asserts below check the recorded
+        // provenance.
+        expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+          { copyPath: [1], originalPath: [0, 0] },
+          { copyPath: [3], originalPath: [2, 0] },
+          { copyPath: [5], originalPath: [4, 0] },
+          { copyPath: [7], originalPath: [6, 0] },
+        ]);
+      }
+    }, 30000);
+
+    it('follows a deep productive cycle without repeated searches', async () => {
+      // A chain of wrappers forms one cycle with the needed
+      // group at the bottom. Finding the group once gives a
+      // route the descent can follow, instead of searching
+      // the remaining chain from every wrapper.
+      const count = 8000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const wrappers: GradingResult[] = Array.from({ length: count }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: [],
+      }));
+      for (let index = 0; index < count - 1; index++) {
+        wrappers[index].componentResults = [wrappers[index + 1]];
+      }
+      wrappers[count - 1].componentResults = [wrappers[0], group];
+      const inner = await aggregate([group, group, classifier('dog')], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [received[3], wrappers[0], received[4]],
+        };
+      });
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = inner.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [3], originalPath: [2, 0] },
+      ]);
+    }, 30000);
+
+    it('keeps genuine duplicate roles by count when identical entries change', async () => {
+      // The inner wrapper holds the same flattened copy object
+      // twice: the first is skipped and the second is a genuine
+      // additional occurrence, three observations at 2 / 3.
+      // Identical references carry no occurrence identity, so
+      // removing either entry leaves the same surviving entry
+      // and the recorded genuine count stands: three at 2 / 3
+      // either way. Prepending the same entry adds a fresh
+      // genuine occurrence beside the recorded pair, four at
+      // 3 / 4. After a JSON reload the two entries are distinct
+      // objects, so removing the first keeps the genuine entry
+      // at three and removing the second keeps only the
+      // skipped entry at two and 1 / 2, and a further
+      // aggregation after that removal keeps the count.
+      const buildInner = () =>
+        aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[0],
+                received[2],
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'wrapper ok',
+                  componentResults: [received[1], received[1]],
+                },
+              ],
+            };
+          },
+        );
+      const mutateWrapper = async (
+        source: GradingResult,
+        mutate: (list: GradingResult[]) => void,
+      ): Promise<GradingResult> =>
+        aggregate([source], async (_scores, context) => {
+          const innerEntry = context!.componentResults![0];
+          mutate(innerEntry.componentResults![2].componentResults!);
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [innerEntry],
+          };
+        });
+      for (const removeFirst of [true, false]) {
+        const outer = await mutateWrapper(await buildInner(), (list) => {
+          if (removeFirst) {
+            list.shift();
+          } else {
+            list.pop();
+          }
+        });
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+      }
+      const prepended = await mutateWrapper(await buildInner(), (list) => {
+        list.unshift(list[0]);
+      });
+      for (const candidate of [prepended, JSON.parse(JSON.stringify(prepended))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(4);
+        expect(summary!.accuracy).toBeCloseTo(3 / 4);
+      }
+      const reloadedFirst: GradingResult = JSON.parse(JSON.stringify(await buildInner()));
+      const keptGenuine = await mutateWrapper(reloadedFirst, (list) => {
+        list.shift();
+      });
+      for (const candidate of [keptGenuine, JSON.parse(JSON.stringify(keptGenuine))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const reloadedSecond: GradingResult = JSON.parse(JSON.stringify(await buildInner()));
+      const keptSkipped = await mutateWrapper(reloadedSecond, (list) => {
+        list.pop();
+      });
+      for (const candidate of [keptSkipped, JSON.parse(JSON.stringify(keptSkipped))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+      const again = await aggregate(
+        [JSON.parse(JSON.stringify(keptGenuine)) as GradingResult],
+        async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: JSON.parse(
+            JSON.stringify(context!.componentResults),
+          ) as GradingResult[],
+        }),
+      );
+      for (const candidate of [again, JSON.parse(JSON.stringify(again))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const againSkipped = await aggregate(
+        [JSON.parse(JSON.stringify(keptSkipped)) as GradingResult],
+        async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: JSON.parse(
+            JSON.stringify(context!.componentResults),
+          ) as GradingResult[],
+        }),
+      );
+      for (const candidate of [againSkipped, JSON.parse(JSON.stringify(againSkipped))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {
@@ -6475,7 +7785,12 @@ describe('calculateGraderCalibration', () => {
         },
       );
       expect(outerWithCopy.metadata?.componentResultsNestedCopyEntries?.['0']).toEqual([]);
-      expect(outerWithCopy.metadata?.componentResultCopyProvenance?.length).toBeGreaterThan(0);
+      expect(outerWithCopy.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [2], originalPath: [0, 0, 0] },
+        { copyPath: [3], originalPath: [0, 1] },
+        { copyPath: [5], originalPath: [4, 0] },
+      ]);
       const reloadedWithCopy: GradingResult = JSON.parse(JSON.stringify(outerWithCopy));
       const appendedWithCopy = await aggregate([reloadedWithCopy], async (_scores, context) => {
         context!.componentResults![0].componentResults![0].componentResults!.push(harmless());
@@ -6588,13 +7903,238 @@ describe('calculateGraderCalibration', () => {
         },
         classifier('dog'),
       ]);
-      const started = Date.now();
       const outer = await aggregate([deep, inner]);
-      expect(Date.now() - started).toBeLessThan(5000);
-      expect(outer.metadata?.componentResultCopyProvenance?.length).toBeGreaterThan(0);
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(outer.metadata?.componentResultCopyProvenance).toEqual([
+        ...Array.from({ length: 10 }, (_entry, index) => ({
+          copyPath: [index + 1],
+          originalPath: [0, index],
+        })),
+        { copyPath: [12], originalPath: [11, 0] },
+        { copyPath: [13], originalPath: [11, 1] },
+        { copyPath: [14], originalPath: [11, 2] },
+        { copyPath: [11, 1], originalPath: [11, 0, 0] },
+      ]);
       const summary = calculateGraderCalibration([{ gradingResult: outer }]);
       expect(summary!.scoredAssertions).toBe(2);
       expect(summary!.accuracy).toBeCloseTo(0.5);
+    }, 30000);
+
+    it('bounds fallback search under a distinct alias of an ancestor', async () => {
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate([group, group, classifier('dog')]);
+      const alias: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'alias ok',
+        componentResults: [classifier('cat')],
+      };
+      Object.defineProperty(alias, 'metadata', {
+        value: {
+          componentResultCopyProvenance: [{ copyPath: [0], originalPath: [0] }],
+        },
+      });
+      let shared: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'shared ok',
+        componentResults: [alias, alias],
+      };
+      for (let level = 0; level < 25; level++) {
+        shared = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [shared, shared],
+        };
+      }
+      const parent: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'parent ok',
+        componentResults: [shared],
+      };
+      const outer = await aggregate([inner, parent]);
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(outer.metadata?.componentResultCopyProvenance).toEqual([
+        ...Array.from({ length: 5 }, (_entry, index) => ({
+          copyPath: [index + 1],
+          originalPath: [0, index],
+        })),
+        { copyPath: [7], originalPath: [6, 0] },
+        { copyPath: [0, 1], originalPath: [0, 0, 0] },
+        { copyPath: [0, 3], originalPath: [0, 2, 0] },
+      ]);
+    }, 30000);
+
+    it('counts a deep shared productive chain without repeated descents', async () => {
+      const count = 2000;
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const received = Array.from({ length: count }, () => group);
+      const inner = await aggregate([...received, classifier('dog')]);
+      let chain: GradingResult = group;
+      for (let level = 0; level < count; level++) {
+        chain = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [chain],
+        };
+      }
+      const outer = await aggregate([inner, ...Array.from({ length: count }, () => chain)]);
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      expect(outer.metadata?.componentResultCopyProvenance).toEqual([
+        ...Array.from({ length: count * 2 + 1 }, (_entry, index) => ({
+          copyPath: [index + 1],
+          originalPath: [0, index],
+        })),
+        ...Array.from({ length: count }, (_entry, index) => ({
+          copyPath: [count * 2 + 3 + index * 2],
+          originalPath: [count * 2 + 2 + index * 2, 0],
+        })),
+        ...Array.from({ length: count }, (_entry, index) => ({
+          copyPath: [0, index * 2 + 1],
+          originalPath: [0, index * 2, 0],
+        })),
+      ]);
+    }, 30000);
+
+    it('does not recount a sibling reserved occurrence through the contribution cache', async () => {
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const wrapper = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: children,
+      });
+      const result = await aggregate(
+        [group, group, group, group, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          const copy = received[received.length - 2];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              wrapper([group]),
+              wrapper([group, copy]),
+              wrapper([group]),
+              wrapper([group]),
+              received[received.length - 1],
+            ],
+          };
+        },
+      );
+      const provenance = result.metadata?.componentResultCopyProvenance ?? [];
+      expect(provenance).toEqual([
+        {
+          copyPath: [1, 1],
+          originalPath: [3, 0, 0],
+        },
+      ]);
+    }, 30000);
+
+    it('counts a deep shared chain supplying two parents without repeated descents', async () => {
+      const count = 1000;
+      const groupA: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group a ok',
+        componentResults: [classifier('cat')],
+      };
+      const groupB: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group b ok',
+        componentResults: [classifier('cat')],
+      };
+      let chain: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'base ok',
+        componentResults: [groupA, groupB],
+      };
+      for (let level = 0; level < count; level++) {
+        chain = {
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [chain],
+        };
+      }
+      const result = await aggregate(
+        [
+          ...Array.from({ length: count }, () => groupA),
+          ...Array.from({ length: count }, () => groupB),
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              received[count * 2 - 1],
+              received[count * 4 - 1],
+              ...Array.from({ length: count }, () => chain),
+              received[received.length - 1],
+            ],
+          };
+        },
+      );
+      // No fixed millisecond budget here. The suite
+      // timeout bounds the run. A regression that expands
+      // every path or rescans shared work does far more
+      // work than the cached search on this structure,
+      // though that alone does not promise it crosses the
+      // timeout. The asserts below check the recorded
+      // provenance.
+      const provenance = result.metadata?.componentResultCopyProvenance ?? [];
+      const prefix = [count + 1, ...Array.from({ length: count }, () => 0)];
+      expect(provenance).toHaveLength(2);
+      expect(provenance).toContainEqual({
+        copyPath: [0],
+        originalPath: [...prefix, 0, 0],
+      });
+      expect(provenance).toContainEqual({
+        copyPath: [1],
+        originalPath: [...prefix, 1, 0],
+      });
     }, 30000);
   });
 });

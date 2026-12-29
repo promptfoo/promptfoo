@@ -133,7 +133,7 @@ const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 // the surviving occurrence of that alias.
 const flattenedCopyOriginParents = new WeakMap<
   GradingResult,
-  { parent: GradingResult; childIndex: number }
+  { parent: GradingResult; childIndex: number; parentRank: number }
 >();
 
 // Returned lists a scorer repeated as a whole received list, entry
@@ -935,6 +935,7 @@ function recordedCopyProvenance(
     originParent?: GradingResult;
     originOriginal?: GradingResult;
     originChildIndex?: number;
+    originParentRank?: number;
   }
   const records: CopyRecord[] = [];
   const needed = new Map<GradingResult, Map<string, number[] | undefined>>();
@@ -968,6 +969,7 @@ function recordedCopyProvenance(
       legacy,
       originParent: flattenedCopyOriginParents.get(resolvedCopy)?.parent,
       originChildIndex: flattenedCopyOriginParents.get(resolvedCopy)?.childIndex,
+      originParentRank: flattenedCopyOriginParents.get(resolvedCopy)?.parentRank,
       originOriginal: flattenedCopyOriginals.get(resolvedCopy),
     });
     if (!legacy) {
@@ -998,7 +1000,7 @@ function recordedCopyProvenance(
     for (const copyPath of copyPaths) {
       let trie = skippedRoot;
       for (const segment of copyPath) {
-        let next = trie.children.get(segment);
+        let next: CopyTrie | undefined = trie.children.get(segment);
         if (!next) {
           next = { terminal: false, children: new Map() };
           trie.children.set(segment, next);
@@ -1103,18 +1105,42 @@ function recordedCopyProvenance(
         terminal: boolean;
         children: Map<number, CopyTrie>;
       }
+      interface ContributionEntry {
+        parentKey: GradingResult;
+        id: number;
+        count: number;
+        priority: number;
+        left: ContributionEntry | undefined;
+        right: ContributionEntry | undefined;
+      }
       interface ParentFrame {
         node: GradingResult;
         index: number;
         parent: ParentFrame | undefined;
         trie: CopyTrie | undefined;
+        siblingTrie?: CopyTrie | undefined;
         exit?: boolean;
+        foundNeededParent?: boolean;
+        foundStaticNeededParent?: boolean;
+        searchTainted?: boolean;
+        taintAncestors?: Set<GradingResult>;
+        relevantChildren?: number[];
+        contribution?: ContributionEntry | undefined;
+        contributionSize?: number;
+        siblingRejected?: boolean;
+      }
+      interface ParentOccurrence {
+        node: GradingResult;
+        prefix?: number[];
+        index?: number;
+        frame?: ParentFrame;
+        positionsByIdentity?: Map<GradingResult, number[]>;
       }
       const copyTrieRoot: CopyTrie = { terminal: false, children: new Map() };
       for (const copyPath of copyPaths) {
         let trie = copyTrieRoot;
         for (const segment of copyPath) {
-          let next = trie.children.get(segment);
+          let next: CopyTrie | undefined = trie.children.get(segment);
           if (!next) {
             next = { terminal: false, children: new Map() };
             trie.children.set(segment, next);
@@ -1123,48 +1149,83 @@ function recordedCopyProvenance(
         }
         trie.terminal = true;
       }
-      const ancestors = new Set<GradingResult>();
-      const stack: ParentFrame[] = [];
-      for (let index = components.length - 1; index >= 0; index--) {
-        stack.push({
-          node: components[index],
-          index,
-          parent: undefined,
-          trie: copyTrieRoot.children.get(index),
-        });
+      // Genuine occurrences of each needed parent, up to the
+      // highest originating rank its copies name: one group
+      // object at two slots emits copies from two occurrences,
+      // and assigning both to the first match makes a reloaded
+      // aggregate retaining only the second group read its copy
+      // as a genuine addition. The rank was assigned among the
+      // occurrences in the list the copy was emitted into, so
+      // occurrences standing in a list that holds a retained
+      // copy of that same parent come first, in traversal
+      // order. A matching group nested inside another entry
+      // is a different occurrence from the direct one beside
+      // the copy, and counting it first would assign the
+      // direct occurrence rank to the nested alias. A list
+      // holding a retained copy of a different parent gives
+      // no evidence about this parent and does not promote
+      // its nested alias. Occurrences elsewhere follow in
+      // traversal order as surviving support when an
+      // originating occurrence is gone.
+      const neededOccurrences = new Map<GradingResult, number>();
+      for (const [parentKey, waiting] of neededParents) {
+        let maxRank = 0;
+        for (const record of waiting) {
+          maxRank = Math.max(maxRank, record.originParentRank ?? 0);
+        }
+        neededOccurrences.set(parentKey, maxRank + 1);
       }
-      while (stack.length > 0 && neededParents.size > 0) {
-        const frame = stack.pop()!;
-        const { node, exit } = frame;
-        if (!node || typeof node !== 'object') {
-          continue;
+      // Candidates stay lightweight until selection: building
+      // a child positions map for every candidate occurrence
+      // can cost more than the search itself when one wide
+      // parent stands in many lists and only one occurrence
+      // is needed. Positions are built once per selected
+      // parent object and shared across its occurrence paths.
+      // Occurrences stay compact until a retained rank is
+      // assigned to one: a high retained rank can require
+      // counting thousands of occurrences in a deep list
+      // while only one final path is needed, so building a
+      // full path for every counted occurrence is quadratic.
+      // Only occurrence indexes a retained rank can name are
+      // kept in the occurrence maps. The sibling trie also
+      // marks selected occurrences so fallback traversal does
+      // not count them again.
+      const wantedOccurrenceIndexes = new Map<GradingResult, Set<number>>();
+      for (const [parentKey, waiting] of neededParents) {
+        const ranks = [...new Set(waiting.map((record) => record.originParentRank ?? 0))];
+        const wanted = new Set<number>(ranks);
+        for (let rankOrder = 0; rankOrder < ranks.length; rankOrder++) {
+          wanted.add(rankOrder);
         }
-        if (exit) {
-          ancestors.delete(node);
-          continue;
+        wantedOccurrenceIndexes.set(parentKey, wanted);
+      }
+      const occurrencePath = (occurrence: ParentOccurrence): number[] => {
+        if (occurrence.prefix) {
+          return [...occurrence.prefix, occurrence.index ?? 0];
         }
-        if (ancestors.has(node) || frame.trie?.terminal) {
-          continue;
+        const path: number[] = [];
+        let current: ParentFrame | undefined = occurrence.frame;
+        while (current) {
+          path.push(current.index);
+          current = current.parent;
         }
-        const waiting = neededParents.get(resolveIdentity(node));
-        if (waiting) {
-          const parentPath: number[] = [];
-          let current: ParentFrame | undefined = frame;
-          while (current) {
-            parentPath.push(current.index);
-            current = current.parent;
-          }
-          parentPath.reverse();
-          // Locate each origin child in the returned parent list,
-          // not the pre-callback snapshot: a serialized scorer can
-          // reorder the children, and the recorded index must name
-          // the returned occurrence. Copies of a child shared
-          // across sibling slots take the returned occurrence
-          // positions in originating slot order, so each copy
-          // keeps its own sibling path.
-          const positionsByIdentity = new Map<GradingResult, number[]>();
-          const returnedChildren = Array.isArray(node.componentResults)
-            ? node.componentResults
+        path.reverse();
+        return path;
+      };
+      const positionsByParent = new Map<GradingResult, Map<GradingResult, number[]>>();
+      const occurrencePositions = (occurrence: ParentOccurrence): Map<GradingResult, number[]> => {
+        if (occurrence.positionsByIdentity) {
+          return occurrence.positionsByIdentity;
+        }
+        let positionsByIdentity = positionsByParent.get(occurrence.node);
+        if (!positionsByIdentity) {
+          // Locate each origin child in the returned parent
+          // list, not the pre-callback snapshot: a serialized
+          // scorer can reorder the children, and the recorded
+          // index must name the returned occurrence.
+          positionsByIdentity = new Map<GradingResult, number[]>();
+          const returnedChildren = Array.isArray(occurrence.node.componentResults)
+            ? occurrence.node.componentResults
             : [];
           for (let index = 0; index < returnedChildren.length; index++) {
             const child = returnedChildren[index];
@@ -1179,8 +1240,1066 @@ function recordedCopyProvenance(
             }
             positions.push(index);
           }
-          const waitingByIdentity = new Map<GradingResult, CopyRecord[]>();
+          positionsByParent.set(occurrence.node, positionsByIdentity);
+        }
+        occurrence.positionsByIdentity = positionsByIdentity;
+        return positionsByIdentity;
+      };
+      const underRecordedCopy = (path: number[]): boolean => {
+        let trie: CopyTrie | undefined = copyTrieRoot;
+        for (const segment of path) {
+          trie = trie?.children.get(segment);
+          if (!trie) {
+            return false;
+          }
+          if (trie.terminal) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const siblingOccurrences = new Map<GradingResult, Map<number, ParentOccurrence>>();
+      const siblingCounts = new Map<GradingResult, number>();
+      const siblingTrieRoot: CopyTrie = { terminal: false, children: new Map() };
+      {
+        // A list is scanned once, and only for the parents
+        // whose retained copies stand in it. Admitting every
+        // needed parent in every scanned list would let an
+        // unrelated copy promote a nested alias of another
+        // group ahead of the direct occurrence beside its own
+        // copy. Grouping by list keeps one scan per list even
+        // when many copies share it.
+        const parentsByList = new Map<string, { prefix: number[]; parents: Set<GradingResult> }>();
+        for (const [originParentKey, waiting] of neededParents) {
           for (const record of waiting) {
+            const prefix = record.copyPath.slice(0, -1);
+            const prefixKey = prefix.join('.');
+            let entry = parentsByList.get(prefixKey);
+            if (!entry) {
+              entry = { prefix, parents: new Set() };
+              parentsByList.set(prefixKey, entry);
+            }
+            entry.parents.add(originParentKey);
+          }
+        }
+        // Candidates carry the shared list prefix and their
+        // index in it, not a materialized path: building a
+        // full path and key for every candidate in a deep,
+        // wide list is quadratic in the returned tree, while
+        // only the first needed occurrences are kept. The
+        // retained set is pruned to the needed count as it
+        // grows, and paths are built only for the selected
+        // occurrences.
+        interface SiblingCandidate {
+          node: GradingResult;
+          prefix: number[];
+          index: number;
+        }
+        // Traversal order is the order of the complete paths,
+        // prefix plus index, compared without building them:
+        // when one prefix ends first, its candidate index is
+        // compared with the next segment of the longer prefix,
+        // so a nested occurrence reached before a direct one
+        // sorts first. Candidates from one list share the
+        // prefix array and compare by index alone.
+        const compareCandidates = (a: SiblingCandidate, b: SiblingCandidate): number => {
+          if (a.prefix === b.prefix) {
+            return a.index - b.index;
+          }
+          const length = Math.max(a.prefix.length, b.prefix.length) + 1;
+          for (let position = 0; position < length; position++) {
+            const aSegment =
+              position < a.prefix.length
+                ? a.prefix[position]
+                : position === a.prefix.length
+                  ? a.index
+                  : undefined;
+            const bSegment =
+              position < b.prefix.length
+                ? b.prefix[position]
+                : position === b.prefix.length
+                  ? b.index
+                  : undefined;
+            if (aSegment === undefined || bSegment === undefined) {
+              return (aSegment === undefined ? 0 : 1) - (bSegment === undefined ? 0 : 1);
+            }
+            if (aSegment !== bSegment) {
+              return aSegment - bSegment;
+            }
+          }
+          return 0;
+        };
+        const candidatesByParent = new Map<GradingResult, SiblingCandidate[]>();
+        for (const { prefix, parents } of parentsByList.values()) {
+          const owner = prefix.length === 0 ? undefined : resolveIndexPath(components, prefix);
+          const list =
+            prefix.length === 0
+              ? components
+              : Array.isArray(owner?.componentResults)
+                ? owner.componentResults
+                : undefined;
+          if (!list || underRecordedCopy(prefix)) {
+            continue;
+          }
+          let prefixTrie: CopyTrie | undefined = copyTrieRoot;
+          for (const segment of prefix) {
+            prefixTrie = prefixTrie?.children.get(segment);
+          }
+          const ancestorIdentities = new Set<GradingResult>();
+          let ancestorList: GradingResult[] | undefined = components;
+          for (const segment of prefix) {
+            const ancestor: GradingResult | undefined = ancestorList?.[segment];
+            if (!ancestor || typeof ancestor !== 'object') {
+              break;
+            }
+            ancestorIdentities.add(resolveIdentity(ancestor));
+            ancestorList = Array.isArray(ancestor.componentResults)
+              ? ancestor.componentResults
+              : undefined;
+          }
+          const admittedByParent = new Map<GradingResult, number>();
+          for (let index = 0; index < list.length; index++) {
+            const entry = list[index];
+            if (!entry || typeof entry !== 'object') {
+              continue;
+            }
+            const parentKey = resolveIdentity(entry);
+            if (!parents.has(parentKey) || ancestorIdentities.has(parentKey)) {
+              continue;
+            }
+            if (prefixTrie?.children.get(index)?.terminal) {
+              continue;
+            }
+            // Only the first needed occurrences from one list
+            // can be among the needed occurrences overall, so
+            // later entries in the list are not retained or
+            // compared at all.
+            const admitted = admittedByParent.get(parentKey) ?? 0;
+            if (admitted >= (neededOccurrences.get(parentKey) ?? 1)) {
+              continue;
+            }
+            admittedByParent.set(parentKey, admitted + 1);
+            let candidates = candidatesByParent.get(parentKey);
+            if (!candidates) {
+              candidates = [];
+              candidatesByParent.set(parentKey, candidates);
+            }
+            candidates.push({ node: entry, prefix, index });
+            const needed = neededOccurrences.get(parentKey) ?? 1;
+            if (candidates.length > needed * 2 + 16) {
+              candidates.sort(compareCandidates);
+              candidates.length = needed;
+            }
+          }
+        }
+        const siblingTrieByPrefix = new Map<string, CopyTrie>();
+        for (const [parentKey, candidates] of candidatesByParent) {
+          candidates.sort(compareCandidates);
+          const needed = neededOccurrences.get(parentKey) ?? 1;
+          const selected = candidates.slice(0, needed);
+          siblingCounts.set(parentKey, selected.length);
+          const retained = new Map<number, ParentOccurrence>();
+          const wanted = wantedOccurrenceIndexes.get(parentKey) ?? new Set<number>();
+          selected.forEach((candidate, occurrenceIndex) => {
+            if (wanted.has(occurrenceIndex)) {
+              retained.set(occurrenceIndex, {
+                node: candidate.node,
+                prefix: candidate.prefix,
+                index: candidate.index,
+              });
+            }
+            // Selected paths go into a trie grouped by their
+            // shared list prefix, walked once per list, so
+            // the fallback search can tell an occurrence it
+            // already counted from a new one without building
+            // a path or key per occurrence.
+            const prefixKey = candidate.prefix.join(',');
+            let trie = siblingTrieByPrefix.get(prefixKey);
+            if (!trie) {
+              trie = siblingTrieRoot;
+              for (const segment of candidate.prefix) {
+                let next: CopyTrie | undefined = trie.children.get(segment);
+                if (!next) {
+                  next = { terminal: false, children: new Map() };
+                  trie.children.set(segment, next);
+                }
+                trie = next;
+              }
+              siblingTrieByPrefix.set(prefixKey, trie);
+            }
+            let leaf = trie.children.get(candidate.index);
+            if (!leaf) {
+              leaf = { terminal: false, children: new Map() };
+              trie.children.set(candidate.index, leaf);
+            }
+            leaf.terminal = true;
+          });
+          siblingOccurrences.set(parentKey, retained);
+        }
+      }
+      const neededOtherOccurrences = new Map<GradingResult, number>();
+      for (const parentKey of neededParents.keys()) {
+        neededOtherOccurrences.set(
+          parentKey,
+          Math.max(
+            0,
+            (neededOccurrences.get(parentKey) ?? 1) - (siblingCounts.get(parentKey) ?? 0),
+          ),
+        );
+      }
+      const otherOccurrences = new Map<GradingResult, Map<number, ParentOccurrence>>();
+      const otherCounts = new Map<GradingResult, number>();
+      let unsatisfiedParents = [...neededOtherOccurrences.values()].filter(
+        (needed) => needed > 0,
+      ).length;
+      // Distinct subtrees a clean search settled as holding no
+      // parent with occurrences still outstanding. A shared
+      // branch beside a missing rank otherwise expands once
+      // per path through it, which doubles at each shared
+      // level. A subtree that does hold a needed parent
+      // remembers which child entries can supply one, so a
+      // later visit follows only those entries instead of
+      // rebuilding a frame for every entry in a wide shared
+      // wrapper while occurrences remain outstanding. A
+      // search that skipped a subtree through a recorded copy
+      // path settles nothing about that subtree at another
+      // position, so it taints every ancestor frame instead.
+      // An ancestor guard skip taints only until the skipped
+      // ancestor frame itself exits: a cycle internal to a
+      // shared branch is resolved there, while a skip of an
+      // ancestor above the branch stays path dependent.
+      const barrenSubtrees = new Set<GradingResult>();
+      const conditionalBarren = new Map<GradingResult, Set<GradingResult>[]>();
+      interface ContributionRecord {
+        activeRoot: ContributionEntry | undefined;
+        activeSize: number;
+      }
+      const contributionByNode = new Map<GradingResult, ContributionRecord>();
+      const contributionRecordByRoot = new Map<ContributionEntry, ContributionRecord>();
+      const relevantChildrenByNode = new Map<GradingResult, number[]>();
+      const neededAncestorObjects = new Set<GradingResult>();
+      const ancestorObjectsByIdentity = new Map<GradingResult, Set<GradingResult>>();
+      const sortedWantedByParent = new Map<GradingResult, number[]>();
+      const wantedInInterval = (parentKey: GradingResult, start: number, count: number) => {
+        let sorted = sortedWantedByParent.get(parentKey);
+        if (!sorted) {
+          sorted = [...(wantedOccurrenceIndexes.get(parentKey) ?? [])].sort((a, b) => a - b);
+          sortedWantedByParent.set(parentKey, sorted);
+        }
+        let low = 0;
+        let high = sorted.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if (sorted[middle] < start) {
+            low = middle + 1;
+          } else {
+            high = middle;
+          }
+        }
+        return low < sorted.length && sorted[low] < start + count;
+      };
+      // Contributions are persistent treaps keyed by parent
+      // identity, shared with child frames. Updating one
+      // parent copies only the path to it, so a chain of
+      // distinct productive parents stores a logarithmic
+      // number of entries per level instead of a copied map,
+      // and a repeated visit reads only distinct parents.
+      const contributionIds = new Map<GradingResult, number>();
+      const contributionIdOf = (parentKey: GradingResult): number => {
+        let id = contributionIds.get(parentKey);
+        if (id === undefined) {
+          id = contributionIds.size + 1;
+          contributionIds.set(parentKey, id);
+        }
+        return id;
+      };
+      // Splitmix style finalizer over the sequential id.
+      // Every step is one to one over 32 bit values, so
+      // distinct ids keep distinct priorities, and the
+      // mixed priorities do not follow the regular spacing
+      // a plain multiplier gives sequential ids.
+      const contributionPriority = (id: number): number => {
+        let mixed = (id + 0x9e3779b9) >>> 0;
+        mixed = Math.imul(mixed ^ (mixed >>> 16), 0x21f0aaad) >>> 0;
+        mixed = Math.imul(mixed ^ (mixed >>> 15), 0x735a2d97) >>> 0;
+        return (mixed ^ (mixed >>> 15)) >>> 0;
+      };
+      const updateContribution = (
+        root: ContributionEntry | undefined,
+        parentKey: GradingResult,
+        count: number,
+      ): { root: ContributionEntry; added: boolean } => {
+        const id = contributionIdOf(parentKey);
+        if (!root) {
+          return {
+            root: {
+              parentKey,
+              id,
+              count,
+              priority: contributionPriority(id),
+              left: undefined,
+              right: undefined,
+            },
+            added: true,
+          };
+        }
+        if (root.id === id) {
+          return { root: { ...root, count: root.count + count }, added: false };
+        }
+        const priority = contributionPriority(id);
+        if (priority > root.priority) {
+          const split = (
+            node: ContributionEntry | undefined,
+          ): [ContributionEntry | undefined, ContributionEntry | undefined] => {
+            if (!node) {
+              return [undefined, undefined];
+            }
+            if (node.id < id) {
+              const [left, right] = split(node.right);
+              return [{ ...node, right: left }, right];
+            }
+            const [left, right] = split(node.left);
+            return [left, { ...node, left: right }];
+          };
+          const [left, right] = split(root);
+          return {
+            root: { parentKey, id, count, priority, left, right },
+            added: true,
+          };
+        }
+        if (id < root.id) {
+          const updated = updateContribution(root.left, parentKey, count);
+          return { root: { ...root, left: updated.root }, added: updated.added };
+        }
+        const updated = updateContribution(root.right, parentKey, count);
+        return { root: { ...root, right: updated.root }, added: updated.added };
+      };
+      // Treap roots are immutable once built, so the entry
+      // list for a root is built once and reused on later
+      // visits instead of walking the whole active set each
+      // time. Callers only read the list.
+      const contributionEntriesByRoot = new Map<ContributionEntry, [GradingResult, number][]>();
+      const contributionEntries = (
+        root: ContributionEntry | undefined,
+      ): [GradingResult, number][] => {
+        if (root) {
+          const cachedEntries = contributionEntriesByRoot.get(root);
+          if (cachedEntries) {
+            return cachedEntries;
+          }
+        }
+        const entries: [GradingResult, number][] = [];
+        const pending: ContributionEntry[] = root ? [root] : [];
+        while (pending.length > 0) {
+          const entry = pending.pop()!;
+          entries.push([entry.parentKey, entry.count]);
+          if (entry.left) {
+            pending.push(entry.left);
+          }
+          if (entry.right) {
+            pending.push(entry.right);
+          }
+        }
+        if (root) {
+          contributionEntriesByRoot.set(root, entries);
+        }
+        return entries;
+      };
+      const prunedContributionByEntry = new Map<
+        ContributionEntry,
+        { version: number; root: ContributionEntry | undefined; size: number }
+      >();
+      const joinContribution = (
+        left: ContributionEntry | undefined,
+        right: ContributionEntry | undefined,
+      ): ContributionEntry | undefined => {
+        if (!left) {
+          return right;
+        }
+        if (!right) {
+          return left;
+        }
+        if (left.priority > right.priority) {
+          return { ...left, right: joinContribution(left.right, right) };
+        }
+        return { ...right, left: joinContribution(left, right.left) };
+      };
+      const pruneContribution = (
+        root: ContributionEntry | undefined,
+      ): { root: ContributionEntry | undefined; size: number } => {
+        if (!root) {
+          return { root: undefined, size: 0 };
+        }
+        // The version moves only when a parent becomes
+        // satisfied, which is exactly when an entry can stop
+        // being active, so a cached prune stays valid between
+        // those points.
+        const version = -unsatisfiedParents;
+        const cached = prunedContributionByEntry.get(root);
+        if (cached && (cached.size === 0 || cached.version === version)) {
+          return cached;
+        }
+        const left = pruneContribution(root.left);
+        const right = pruneContribution(root.right);
+        const active =
+          (otherCounts.get(root.parentKey) ?? 0) <
+          (neededOtherOccurrences.get(root.parentKey) ?? 0);
+        let pruned: { version: number; root: ContributionEntry | undefined; size: number };
+        if (!active) {
+          pruned = {
+            version,
+            root: joinContribution(left.root, right.root),
+            size: left.size + right.size,
+          };
+        } else if (left.root === root.left && right.root === root.right) {
+          pruned = { version, root, size: left.size + right.size + 1 };
+        } else {
+          pruned = {
+            version,
+            root: { ...root, left: left.root, right: right.root },
+            size: left.size + right.size + 1,
+          };
+        }
+        prunedContributionByEntry.set(root, pruned);
+        return pruned;
+      };
+      const addContribution = (frame: ParentFrame, parentKey: GradingResult, count: number) => {
+        const updated = updateContribution(frame.contribution, parentKey, count);
+        frame.contribution = updated.root;
+        if (updated.added) {
+          frame.contributionSize = (frame.contributionSize ?? 0) + 1;
+        }
+      };
+      const mergeContribution = (frame: ParentFrame, other: ParentFrame) => {
+        if (!other.contribution) {
+          return;
+        }
+        if (!frame.contribution) {
+          frame.contribution = other.contribution;
+          frame.contributionSize = other.contributionSize;
+          return;
+        }
+        const largerFirst = (frame.contributionSize ?? 0) >= (other.contributionSize ?? 0);
+        const larger = largerFirst ? frame : other;
+        const smaller = largerFirst ? other : frame;
+        const smallerRoot = smaller.contribution;
+        frame.contribution = larger.contribution;
+        frame.contributionSize = larger.contributionSize;
+        for (const [parentKey, count] of contributionEntries(smallerRoot)) {
+          addContribution(frame, parentKey, count);
+        }
+      };
+      // Whether a parent with fallback demand is reachable
+      // from each distinct node, ignoring the current
+      // ancestor path and recorded copy paths. A shared
+      // branch that leads back to an ancestor above it
+      // otherwise expands along every path before the
+      // ancestor taint clears, even when the branch holds
+      // nothing the search still needs. The summary settles
+      // that from the graph itself, computed once per
+      // distinct node over its reachable graph, cycles
+      // included, by condensing strongly connected
+      // components.
+      const reachableNeededByNode = new Map<GradingResult, boolean>();
+      let nextComponentId = 0;
+      const componentByNode = new Map<GradingResult, number>();
+      const nontrivialComponent = new Set<number>();
+      const reachableNeeded = (root: GradingResult): boolean => {
+        const cached = reachableNeededByNode.get(root);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const childrenOf = (node: GradingResult): GradingResult[] => {
+          if (!Array.isArray(node.componentResults)) {
+            return [];
+          }
+          return node.componentResults.filter(
+            (child): child is GradingResult => !!child && typeof child === 'object',
+          );
+        };
+        // Iterative Tarjan over the uncached reachable graph.
+        const indexByNode = new Map<GradingResult, number>();
+        const lowByNode = new Map<GradingResult, number>();
+        const onStack = new Set<GradingResult>();
+        const tarjanStack: GradingResult[] = [];
+        const componentsInOrder: GradingResult[][] = [];
+        let nextIndex = 0;
+        interface TarjanFrame {
+          node: GradingResult;
+          children: GradingResult[];
+          position: number;
+        }
+        const frames: TarjanFrame[] = [];
+        const pushFrame = (node: GradingResult) => {
+          indexByNode.set(node, nextIndex);
+          lowByNode.set(node, nextIndex);
+          nextIndex++;
+          tarjanStack.push(node);
+          onStack.add(node);
+          frames.push({ node, children: childrenOf(node), position: 0 });
+        };
+        pushFrame(root);
+        while (frames.length > 0) {
+          const frame = frames[frames.length - 1];
+          if (frame.position < frame.children.length) {
+            const child = frame.children[frame.position++];
+            if (reachableNeededByNode.has(child)) {
+              continue;
+            }
+            if (!indexByNode.has(child)) {
+              pushFrame(child);
+            } else if (onStack.has(child)) {
+              lowByNode.set(
+                frame.node,
+                Math.min(lowByNode.get(frame.node)!, indexByNode.get(child)!),
+              );
+            }
+            continue;
+          }
+          frames.pop();
+          const parentFrame = frames[frames.length - 1];
+          if (parentFrame) {
+            lowByNode.set(
+              parentFrame.node,
+              Math.min(lowByNode.get(parentFrame.node)!, lowByNode.get(frame.node)!),
+            );
+          }
+          if (lowByNode.get(frame.node) === indexByNode.get(frame.node)) {
+            const component: GradingResult[] = [];
+            for (;;) {
+              const member = tarjanStack.pop()!;
+              onStack.delete(member);
+              component.push(member);
+              if (member === frame.node) {
+                break;
+              }
+            }
+            componentsInOrder.push(component);
+          }
+        }
+        // Tarjan emits components sink first, so successor
+        // summaries are ready when each component is
+        // processed. The summary is one boolean, whether a
+        // parent with fallback demand is reachable at all:
+        // storing the full reachable set per component is
+        // quadratic for a chain of distinct needed parents,
+        // while the ancestor route question is settled by
+        // the conditional check below.
+        for (const component of componentsInOrder) {
+          const memberSet = new Set(component);
+          let reachable = false;
+          for (const member of component) {
+            if ((neededOtherOccurrences.get(resolveIdentity(member)) ?? 0) > 0) {
+              reachable = true;
+            }
+            for (const child of childrenOf(member)) {
+              if (!memberSet.has(child) && reachableNeededByNode.get(child)) {
+                reachable = true;
+              }
+            }
+          }
+          const componentId = nextComponentId++;
+          if (component.length > 1 || childrenOf(component[0]).includes(component[0])) {
+            nontrivialComponent.add(componentId);
+          }
+          for (const member of component) {
+            reachableNeededByNode.set(member, reachable);
+            componentByNode.set(member, componentId);
+          }
+        }
+        return reachableNeededByNode.get(root)!;
+      };
+      // Unrestricted reachability can route through an
+      // ancestor the search may not revisit: a shared branch
+      // below an ancestor that also holds the needed group
+      // reaches that group only by going back through the
+      // ancestor. That route exists only when an ancestor
+      // stands in the same strongly connected component as
+      // the branch, so the conditional check runs only then,
+      // over distinct nodes avoiding the ancestors, and its
+      // result is remembered for the same relevant ancestors.
+      const supplyCache = new Map<GradingResult, Map<string, boolean>>();
+      const ancestorIds = new WeakMap<GradingResult, number>();
+      let nextAncestorId = 0;
+      const ancestorComponentMembers = new Map<number, Set<GradingResult>>();
+      const supplyWitness = new Map<
+        GradingResult,
+        { targetKey: GradingResult; next: GradingResult | undefined }
+      >();
+      const relevantAncestorsOf = (node: GradingResult): GradingResult[] => {
+        const relevant = new Set<GradingResult>();
+        const componentId = componentByNode.get(node);
+        if (componentId !== undefined && nontrivialComponent.has(componentId)) {
+          for (const member of ancestorComponentMembers.get(componentId) ?? []) {
+            relevant.add(member);
+          }
+        }
+        for (const ancestor of neededAncestorObjects) {
+          const identity = resolveIdentity(ancestor);
+          if ((otherCounts.get(identity) ?? 0) < (neededOtherOccurrences.get(identity) ?? 0)) {
+            relevant.add(ancestor);
+          }
+        }
+        return [...relevant];
+      };
+      const canSupplyAvoidingAncestors = (
+        node: GradingResult,
+        ancestors: Set<GradingResult>,
+      ): boolean => {
+        const witness = supplyWitness.get(node);
+        if (
+          witness &&
+          (otherCounts.get(witness.targetKey) ?? 0) <
+            (neededOtherOccurrences.get(witness.targetKey) ?? 0) &&
+          (!witness.next || !ancestors.has(witness.next))
+        ) {
+          return true;
+        }
+        const relevantAncestors = relevantAncestorsOf(node);
+        if (relevantAncestors.length === 0) {
+          return true;
+        }
+        const key =
+          relevantAncestors.length > 64
+            ? undefined
+            : relevantAncestors
+                .map((ancestor) => {
+                  let id = ancestorIds.get(ancestor);
+                  if (id === undefined) {
+                    id = nextAncestorId++;
+                    ancestorIds.set(ancestor, id);
+                  }
+                  return id;
+                })
+                .sort((a, b) => a - b)
+                .join('.');
+        const byKey = key === undefined ? undefined : supplyCache.get(node);
+        if (key !== undefined && byKey?.get(key) === false) {
+          return false;
+        }
+        let supplies = false;
+        let targetKey: GradingResult | undefined;
+        const visited = new Set<GradingResult>();
+        const parentByNode = new Map<GradingResult, GradingResult>();
+        const pending: GradingResult[] = [node];
+        while (pending.length > 0 && !supplies) {
+          const current = pending.pop()!;
+          if (visited.has(current) || ancestors.has(current)) {
+            continue;
+          }
+          visited.add(current);
+          const currentKey = resolveIdentity(current);
+          if (
+            (otherCounts.get(currentKey) ?? 0) < (neededOtherOccurrences.get(currentKey) ?? 0) &&
+            !ancestorIdentityCounts.has(currentKey)
+          ) {
+            supplies = true;
+            targetKey = currentKey;
+            // Remember the route found, for this node and
+            // every node along it, so a descent following the
+            // route does not search the remaining graph from
+            // each wrapper. The witness is checked against
+            // remaining demand before reuse.
+            let routeNode: GradingResult | undefined = current;
+            while (routeNode) {
+              const routeParent: GradingResult | undefined = parentByNode.get(routeNode);
+              if (routeParent) {
+                supplyWitness.set(routeParent, { targetKey, next: routeNode });
+              }
+              routeNode = routeParent;
+            }
+            break;
+          }
+          if (!Array.isArray(current.componentResults)) {
+            continue;
+          }
+          for (const child of current.componentResults) {
+            if (child && typeof child === 'object' && !visited.has(child)) {
+              if (!parentByNode.has(child)) {
+                parentByNode.set(child, current);
+              }
+              pending.push(child);
+            }
+          }
+        }
+        // Only a negative answer is remembered: it stays
+        // negative as demand is satisfied, while a positive
+        // answer can go stale when the group it found is
+        // matched elsewhere.
+        if (!supplies && key !== undefined) {
+          const cache = byKey ?? new Map<string, boolean>();
+          cache.set(key, false);
+          supplyCache.set(node, cache);
+        }
+        return supplies;
+      };
+      const ancestors = new Set<GradingResult>();
+      const ancestorIdentityCounts = new Map<GradingResult, number>();
+      const stack: ParentFrame[] = [];
+      for (let index = components.length - 1; index >= 0; index--) {
+        stack.push({
+          node: components[index],
+          index,
+          parent: undefined,
+          trie: copyTrieRoot.children.get(index),
+          siblingTrie: siblingTrieRoot.children.get(index),
+        });
+      }
+      while (stack.length > 0 && unsatisfiedParents > 0) {
+        const frame = stack.pop()!;
+        const { node, exit } = frame;
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        if (exit) {
+          ancestors.delete(node);
+          neededAncestorObjects.delete(node);
+          ancestorObjectsByIdentity.get(resolveIdentity(node))?.delete(node);
+          const exitComponent = componentByNode.get(node);
+          if (exitComponent !== undefined) {
+            ancestorComponentMembers.get(exitComponent)?.delete(node);
+          }
+          const exitIdentity = resolveIdentity(node);
+          const identityCount = (ancestorIdentityCounts.get(exitIdentity) ?? 1) - 1;
+          if (identityCount <= 0) {
+            ancestorIdentityCounts.delete(exitIdentity);
+          } else {
+            ancestorIdentityCounts.set(exitIdentity, identityCount);
+          }
+          frame.taintAncestors?.delete(node);
+          const clean = !frame.searchTainted && (frame.taintAncestors?.size ?? 0) === 0;
+          if (clean) {
+            relevantChildrenByNode.set(node, frame.relevantChildren ?? []);
+            if (!frame.foundNeededParent) {
+              barrenSubtrees.add(node);
+            }
+            if (!frame.siblingRejected && frame.contribution) {
+              let record = contributionRecordByRoot.get(frame.contribution);
+              if (!record) {
+                record = {
+                  activeRoot: frame.contribution,
+                  activeSize: frame.contributionSize ?? 0,
+                };
+                contributionRecordByRoot.set(frame.contribution, record);
+              }
+              contributionByNode.set(node, record);
+            }
+          } else if (
+            !frame.searchTainted &&
+            !frame.foundNeededParent &&
+            frame.taintAncestors &&
+            frame.taintAncestors.size > 0
+          ) {
+            // Keep only minimal blocker sets: a context
+            // whose blockers are a subset of another matches
+            // whenever the larger one would, so larger sets
+            // add checks on every visit without adding
+            // coverage.
+            const contexts = conditionalBarren.get(node) ?? [];
+            const blockers = new Set(frame.taintAncestors);
+            const dominated = contexts.some((context) =>
+              [...context].every((blocker) => blockers.has(blocker)),
+            );
+            if (!dominated) {
+              conditionalBarren.set(node, [
+                ...contexts.filter(
+                  (context) => ![...blockers].every((blocker) => context.has(blocker)),
+                ),
+                blockers,
+              ]);
+            }
+          }
+          if (frame.parent) {
+            frame.parent.foundNeededParent =
+              frame.parent.foundNeededParent || frame.foundNeededParent;
+            frame.parent.foundStaticNeededParent =
+              frame.parent.foundStaticNeededParent || frame.foundStaticNeededParent;
+            frame.parent.searchTainted = frame.parent.searchTainted || frame.searchTainted;
+            if (frame.taintAncestors && frame.taintAncestors.size > 0) {
+              frame.parent.taintAncestors ??= new Set();
+              for (const tainted of frame.taintAncestors) {
+                frame.parent.taintAncestors.add(tainted);
+              }
+            }
+            if (frame.foundStaticNeededParent) {
+              frame.parent.relevantChildren ??= [];
+              frame.parent.relevantChildren.push(frame.index);
+            }
+            frame.parent.siblingRejected = frame.parent.siblingRejected || frame.siblingRejected;
+            mergeContribution(frame.parent, frame);
+          }
+          continue;
+        }
+        if (barrenSubtrees.has(node)) {
+          continue;
+        }
+        if (ancestors.has(node)) {
+          if (frame.parent) {
+            frame.parent.taintAncestors ??= new Set();
+            frame.parent.taintAncestors.add(node);
+          }
+          continue;
+        }
+        if (frame.trie?.terminal) {
+          if (frame.parent) {
+            frame.parent.searchTainted = true;
+          }
+          continue;
+        }
+        const barrenContexts = conditionalBarren.get(node);
+        const matchedBarrenContext = barrenContexts?.find((blockers) =>
+          [...blockers].every((blocker) => ancestors.has(blocker)),
+        );
+        if (matchedBarrenContext) {
+          if (frame.parent) {
+            frame.parent.foundStaticNeededParent = true;
+            frame.parent.relevantChildren ??= [];
+            frame.parent.relevantChildren.push(frame.index);
+            frame.parent.taintAncestors ??= new Set();
+            for (const blocker of matchedBarrenContext) {
+              frame.parent.taintAncestors.add(blocker);
+            }
+          }
+          continue;
+        }
+        const contributionComponent = componentByNode.get(node);
+        const contributionRecord =
+          !frame.siblingTrie &&
+          !frame.trie &&
+          !(
+            contributionComponent !== undefined &&
+            nontrivialComponent.has(contributionComponent) &&
+            (ancestorComponentMembers.get(contributionComponent)?.size ?? 0) > 0
+          )
+            ? contributionByNode.get(node)
+            : undefined;
+        if (contributionRecord) {
+          const pruned = pruneContribution(contributionRecord.activeRoot);
+          contributionRecord.activeRoot = pruned.root;
+          contributionRecord.activeSize = pruned.size;
+        }
+        const cachedContribution = contributionEntries(contributionRecord?.activeRoot);
+        if (contributionRecord && cachedContribution.length === 0) {
+          barrenSubtrees.add(node);
+          continue;
+        }
+        if (
+          cachedContribution.length > 0 &&
+          !cachedContribution.some(([parentKey]) => ancestorIdentityCounts.has(parentKey))
+        ) {
+          let canShortcut = true;
+          for (const [parentKey, count] of cachedContribution) {
+            const remaining =
+              (neededOtherOccurrences.get(parentKey) ?? 0) - (otherCounts.get(parentKey) ?? 0);
+            if (remaining <= 0) {
+              continue;
+            }
+            if (count > remaining) {
+              canShortcut = false;
+              break;
+            }
+            const startIndex =
+              (siblingCounts.get(parentKey) ?? 0) + (otherCounts.get(parentKey) ?? 0);
+            if (wantedInInterval(parentKey, startIndex, count)) {
+              canShortcut = false;
+              break;
+            }
+          }
+          if (canShortcut) {
+            let supplied = false;
+            for (const [parentKey, count] of cachedContribution) {
+              const remaining =
+                (neededOtherOccurrences.get(parentKey) ?? 0) - (otherCounts.get(parentKey) ?? 0);
+              if (remaining <= 0) {
+                continue;
+              }
+              supplied = true;
+              otherCounts.set(parentKey, (otherCounts.get(parentKey) ?? 0) + count);
+              if (
+                (otherCounts.get(parentKey) ?? 0) >= (neededOtherOccurrences.get(parentKey) ?? 0)
+              ) {
+                unsatisfiedParents--;
+              }
+            }
+            if (frame.parent && supplied) {
+              frame.parent.foundNeededParent = true;
+              frame.parent.foundStaticNeededParent = true;
+              frame.parent.relevantChildren ??= [];
+              frame.parent.relevantChildren.push(frame.index);
+              for (const [parentKey, count] of cachedContribution) {
+                addContribution(frame.parent, parentKey, count);
+              }
+            }
+            if (unsatisfiedParents === 0) {
+              break;
+            }
+            continue;
+          }
+        }
+        if (!reachableNeeded(node)) {
+          barrenSubtrees.add(node);
+          continue;
+        }
+        if (!canSupplyAvoidingAncestors(node, ancestors)) {
+          if (frame.parent) {
+            frame.parent.foundStaticNeededParent = true;
+            frame.parent.relevantChildren ??= [];
+            frame.parent.relevantChildren.push(frame.index);
+            frame.parent.taintAncestors ??= new Set();
+            for (const ancestor of relevantAncestorsOf(node)) {
+              frame.parent.taintAncestors.add(ancestor);
+            }
+          }
+          continue;
+        }
+        const parentKey = resolveIdentity(node);
+        if (neededParents.has(parentKey)) {
+          if ((neededOtherOccurrences.get(parentKey) ?? 0) > 0) {
+            frame.foundStaticNeededParent = true;
+          }
+          // Only a parent with occurrences still outstanding
+          // keeps this subtree unsettled. A parent already
+          // fully matched cannot supply a missing rank, so a
+          // shared branch holding only that parent settles
+          // like a branch holding no needed parent. Needs
+          // only shrink, so a settled branch stays settled.
+          if ((otherCounts.get(parentKey) ?? 0) < (neededOtherOccurrences.get(parentKey) ?? 0)) {
+            if (ancestorIdentityCounts.has(parentKey)) {
+              frame.taintAncestors ??= new Set();
+              for (const ancestor of ancestorObjectsByIdentity.get(parentKey) ?? []) {
+                frame.taintAncestors.add(ancestor);
+              }
+            } else {
+              frame.foundNeededParent = true;
+            }
+            if (frame.siblingTrie?.terminal) {
+              frame.siblingRejected = true;
+            }
+          }
+          const otherCount = otherCounts.get(parentKey) ?? 0;
+          if (
+            otherCount < (neededOtherOccurrences.get(parentKey) ?? 0) &&
+            !frame.siblingTrie?.terminal &&
+            !ancestorIdentityCounts.has(parentKey)
+          ) {
+            const combinedIndex = (siblingCounts.get(parentKey) ?? 0) + otherCount;
+            if (wantedOccurrenceIndexes.get(parentKey)?.has(combinedIndex)) {
+              let occurrences = otherOccurrences.get(parentKey);
+              if (!occurrences) {
+                occurrences = new Map();
+                otherOccurrences.set(parentKey, occurrences);
+              }
+              occurrences.set(combinedIndex, { node, frame });
+            }
+            otherCounts.set(parentKey, otherCount + 1);
+            addContribution(frame, parentKey, 1);
+            if (otherCount + 1 >= (neededOtherOccurrences.get(parentKey) ?? 0)) {
+              unsatisfiedParents--;
+              if (unsatisfiedParents === 0) {
+                break;
+              }
+            }
+          }
+        }
+        ancestors.add(node);
+        const enteredComponent = componentByNode.get(node);
+        if (enteredComponent !== undefined) {
+          let members = ancestorComponentMembers.get(enteredComponent);
+          if (!members) {
+            members = new Set();
+            ancestorComponentMembers.set(enteredComponent, members);
+          }
+          members.add(node);
+        }
+        const enteredIdentity = resolveIdentity(node);
+        if ((neededOtherOccurrences.get(enteredIdentity) ?? 0) > 0) {
+          neededAncestorObjects.add(node);
+        }
+        let identityObjects = ancestorObjectsByIdentity.get(enteredIdentity);
+        if (!identityObjects) {
+          identityObjects = new Set();
+          ancestorObjectsByIdentity.set(enteredIdentity, identityObjects);
+        }
+        identityObjects.add(node);
+        ancestorIdentityCounts.set(
+          enteredIdentity,
+          (ancestorIdentityCounts.get(enteredIdentity) ?? 0) + 1,
+        );
+        frame.exit = true;
+        stack.push(frame);
+        if (Array.isArray(node.componentResults)) {
+          const relevant = relevantChildrenByNode.get(node);
+          if (relevant) {
+            for (let position = relevant.length - 1; position >= 0; position--) {
+              const index = relevant[position];
+              stack.push({
+                node: node.componentResults[index],
+                index,
+                parent: frame,
+                trie: frame.trie?.children.get(index),
+                siblingTrie: frame.siblingTrie?.children.get(index),
+              });
+            }
+          } else {
+            for (let index = node.componentResults.length - 1; index >= 0; index--) {
+              stack.push({
+                node: node.componentResults[index],
+                index,
+                parent: frame,
+                trie: frame.trie?.children.get(index),
+                siblingTrie: frame.siblingTrie?.children.get(index),
+              });
+            }
+          }
+        }
+      }
+      for (const [parentKey, waiting] of neededParents) {
+        const occurrenceCount =
+          (siblingCounts.get(parentKey) ?? 0) + (otherCounts.get(parentKey) ?? 0);
+        if (occurrenceCount === 0) {
+          continue;
+        }
+        const occurrenceAt = (occurrenceIndex: number): ParentOccurrence | undefined =>
+          siblingOccurrences.get(parentKey)?.get(occurrenceIndex) ??
+          otherOccurrences.get(parentKey)?.get(occurrenceIndex);
+        // When every retained originating rank fits in the
+        // returned population, each copy keeps its
+        // originating rank, including ranks whose emitted
+        // copy was filtered out. Otherwise retained ranks
+        // take surviving occurrences in ascending rank order,
+        // starting at the first surviving occurrence.
+        // Remaining copies have no parent path from this step
+        // and can still match a surviving original child.
+        // Occurrences of one parent object carry no
+        // identity of their own, so list membership and order
+        // are the only rank signals the returned tree holds:
+        // a scorer that reorders repeated occurrences, moves
+        // one into or out of a copy list, or adds a genuine
+        // repeat ahead of them shifts which occurrence each
+        // rank names, and the copies read against the
+        // occurrences in the order they now appear.
+        const byRank = new Map<number, CopyRecord[]>();
+        let maxRank = 0;
+        for (const record of waiting) {
+          const rank = record.originParentRank ?? 0;
+          maxRank = Math.max(maxRank, rank);
+          let group = byRank.get(rank);
+          if (!group) {
+            group = [];
+            byRank.set(rank, group);
+          }
+          group.push(record);
+        }
+        const ranks = [...byRank.keys()].sort((a, b) => a - b);
+        for (let rankOrder = 0; rankOrder < ranks.length; rankOrder++) {
+          const rank = ranks[rankOrder];
+          const occurrence =
+            occurrenceCount > maxRank ? occurrenceAt(rank) : occurrenceAt(rankOrder);
+          if (!occurrence) {
+            continue;
+          }
+          const waitingByIdentity = new Map<GradingResult, CopyRecord[]>();
+          for (const record of byRank.get(rank)!) {
             const identity = resolveIdentity(record.originOriginal!);
             let group = waitingByIdentity.get(identity);
             if (!group) {
@@ -1190,7 +2309,7 @@ function recordedCopyProvenance(
             group.push(record);
           }
           for (const [identity, group] of waitingByIdentity) {
-            const positions = positionsByIdentity.get(identity) ?? [];
+            const positions = occurrencePositions(occurrence).get(identity) ?? [];
             group.sort((a, b) => (a.originChildIndex ?? 0) - (b.originChildIndex ?? 0));
             // Retained copies keep their originating slot rank
             // when every source slot survives in the returned
@@ -1202,32 +2321,16 @@ function recordedCopyProvenance(
             for (const record of group) {
               maxOrigin = Math.max(maxOrigin, record.originChildIndex ?? 0);
             }
-            for (let rank = 0; rank < group.length; rank++) {
-              const record = group[rank];
+            for (let childRank = 0; childRank < group.length; childRank++) {
+              const record = group[childRank];
               const position =
                 positions.length > maxOrigin
-                  ? positions[record.originChildIndex ?? rank]
-                  : positions[rank];
+                  ? positions[record.originChildIndex ?? childRank]
+                  : positions[childRank];
               if (position !== undefined) {
-                originPaths.set(record, [...parentPath, position]);
+                originPaths.set(record, [...occurrencePath(occurrence), position]);
               }
             }
-          }
-          neededParents.delete(resolveIdentity(node));
-          if (neededParents.size === 0) {
-            break;
-          }
-        }
-        ancestors.add(node);
-        stack.push({ ...frame, exit: true });
-        if (Array.isArray(node.componentResults)) {
-          for (let index = node.componentResults.length - 1; index >= 0; index--) {
-            stack.push({
-              node: node.componentResults[index],
-              index,
-              parent: frame,
-              trie: frame.trie?.children.get(index),
-            });
           }
         }
       }
@@ -2833,6 +3936,183 @@ function resolveNestedCopyCandidates(
   });
 }
 
+// Current indexes of the received slots an ancestor record settled
+// as genuine in this list. A recorded list can hold a genuine
+// additional copy beside a skipped copy, or only genuine slots
+// under an empty index array. Recomputing such a list from identity
+// rewrites the genuine slot to skipped, so the genuine roles stand
+// wherever the received entries now sit. Distinct entry objects,
+// as after a JSON reload, match their own received slot exactly,
+// so removing the genuine clone leaves the skipped clone skipped.
+// Identical references carry no occurrence identity: when the full
+// received count for an identity is present its slots match in
+// received order, when duplicates were removed the recorded
+// genuine count stands among the survivors, and entries beyond
+// the received count are newly inserted and take fresh roles.
+// Removing the genuine identical entry is indistinguishable from
+// removing the skipped one, so both removals record the same
+// genuine count rather than guessing which occurrence survived.
+function preservedRecordedGenuineIndexes(
+  node: GradingResult,
+  components: GradingResult[],
+  recordedIndexes: number[] | undefined,
+  receivedLists: Map<GradingResult, GradingResult[] | undefined> | undefined,
+  resolveIdentity: ResolveIdentity,
+): Set<number> {
+  const preserved = new Set<number>();
+  if (!recordedIndexes || !receivedLists) {
+    return preserved;
+  }
+  const received = receivedLists.get(resolveIdentity(node));
+  if (!received) {
+    return preserved;
+  }
+  const recorded = new Set(recordedIndexes);
+  interface ReceivedSlot {
+    entry: GradingResult;
+    index: number;
+    genuine: boolean;
+  }
+  interface ReturnedEntry {
+    component: GradingResult;
+    index: number;
+  }
+  const slotsByIdentity = new Map<GradingResult, ReceivedSlot[]>();
+  received.forEach((entry, index) => {
+    if (!entry || typeof entry !== 'object') {
+      return;
+    }
+    // Resolve the received side too: a received entry that is
+    // itself a stamped copy resolves to its issued entry, and
+    // keying by the raw entry would never match the resolved
+    // current components below.
+    const resolved = resolveIdentity(entry);
+    let slots = slotsByIdentity.get(resolved);
+    if (!slots) {
+      slots = [];
+      slotsByIdentity.set(resolved, slots);
+    }
+    slots.push({ entry, index, genuine: !recorded.has(index) });
+  });
+  const returnedByIdentity = new Map<GradingResult, ReturnedEntry[]>();
+  components.forEach((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return;
+    }
+    const resolved = resolveIdentity(component);
+    if (!slotsByIdentity.has(resolved)) {
+      return;
+    }
+    let returned = returnedByIdentity.get(resolved);
+    if (!returned) {
+      returned = [];
+      returnedByIdentity.set(resolved, returned);
+    }
+    returned.push({ component, index });
+  });
+  // Exact entry objects first, where the match settles the
+  // role: a distinct clone keeps its own slot, and a group
+  // of identical references holding one role settles that
+  // role by count. A mixed identical group with entries
+  // removed settles nothing by itself and falls through to
+  // the identity count below.
+  const matchExactEntries = (
+    slots: ReceivedSlot[],
+    returned: ReturnedEntry[],
+    match: (entry: ReturnedEntry, slot: ReceivedSlot) => void,
+  ): void => {
+    const slotsByEntry = new Map<GradingResult, ReceivedSlot[]>();
+    for (const slot of slots) {
+      let group = slotsByEntry.get(slot.entry);
+      if (!group) {
+        group = [];
+        slotsByEntry.set(slot.entry, group);
+      }
+      group.push(slot);
+    }
+    const returnedByEntry = new Map<GradingResult, ReturnedEntry[]>();
+    for (const entry of returned) {
+      let group = returnedByEntry.get(entry.component);
+      if (!group) {
+        group = [];
+        returnedByEntry.set(entry.component, group);
+      }
+      group.push(entry);
+    }
+    for (const [entry, entrySlots] of slotsByEntry) {
+      const entryReturned = returnedByEntry.get(entry) ?? [];
+      const oneRole = entrySlots.every((slot) => slot.genuine === entrySlots[0].genuine);
+      if (entryReturned.length >= entrySlots.length) {
+        entrySlots.forEach((slot, rank) => match(entryReturned[rank], slot));
+      } else if (oneRole) {
+        entryReturned.forEach((returnedEntry, rank) => match(returnedEntry, entrySlots[rank]));
+      }
+    }
+  };
+  for (const [identity, slots] of slotsByIdentity) {
+    const returned = returnedByIdentity.get(identity) ?? [];
+    if (returned.length === 0) {
+      continue;
+    }
+    const matchedReturned = new Set<number>();
+    const consumedSlots = new Set<number>();
+    const match = (entry: ReturnedEntry, slot: ReceivedSlot): void => {
+      matchedReturned.add(entry.index);
+      consumedSlots.add(slot.index);
+      if (slot.genuine) {
+        preserved.add(entry.index);
+      }
+    };
+    matchExactEntries(slots, returned, match);
+    const remainingSlots = slots.filter((slot) => !consumedSlots.has(slot.index));
+    const remainingReturned = returned.filter((entry) => !matchedReturned.has(entry.index));
+    const assigned = Math.min(remainingSlots.length, remainingReturned.length);
+    let preservedRemaining = 0;
+    for (let rank = 0; rank < assigned; rank++) {
+      if (remainingSlots[rank].genuine) {
+        preserved.add(remainingReturned[rank].index);
+        preservedRemaining++;
+      }
+    }
+    // Duplicates removed with no exact signal: the recorded
+    // genuine count stands among the survivors, so the
+    // earliest survivors take the genuine roles the slot
+    // order assignment above left unclaimed.
+    const genuineRemaining = remainingSlots.filter((slot) => slot.genuine).length;
+    const targetPreserved = Math.min(remainingReturned.length, genuineRemaining);
+    for (let rank = 0; rank < assigned && preservedRemaining < targetPreserved; rank++) {
+      if (!preserved.has(remainingReturned[rank].index)) {
+        preserved.add(remainingReturned[rank].index);
+        preservedRemaining++;
+      }
+    }
+  }
+  return preserved;
+}
+
+// Whether a list still holds exactly the entries it was received
+// with, resolved through provenance stamps, in received order.
+function recordedListUnchanged(
+  node: GradingResult,
+  components: GradingResult[],
+  receivedLists: Map<GradingResult, GradingResult[] | undefined> | undefined,
+  resolveIdentity: ResolveIdentity,
+): boolean {
+  const received = receivedLists?.get(resolveIdentity(node));
+  return (
+    received !== undefined &&
+    received.length === components.length &&
+    components.every(
+      (component, index) =>
+        component &&
+        typeof component === 'object' &&
+        received[index] &&
+        typeof received[index] === 'object' &&
+        resolveIdentity(component) === resolveIdentity(received[index]),
+    )
+  );
+}
+
 // Which distinct entries hold a recordable list in their subtree,
 // following only the children the recording walk descends into, so a
 // shared raw subtree is pruned by identity instead of rewalked at
@@ -2849,6 +4129,7 @@ function recordableSubtrees(
   savedCopyOriginals: Map<GradingResult, GradingResult>,
   changedListOwners: Set<GradingResult> = new Set(),
   receivedOwners: Set<GradingResult> = new Set(),
+  receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
 ): {
   recordable: Set<GradingResult>;
   hasRecordable: Set<GradingResult>;
@@ -2870,6 +4151,16 @@ function recordableSubtrees(
         new Set(),
         savedCopyOriginals,
       );
+      const preservedGenuine = preservedRecordedGenuineIndexes(
+        node,
+        components,
+        nestedMapRecordedIndexes.get(node),
+        receivedLists,
+        resolveIdentity,
+      );
+      if (preservedGenuine.size > 0) {
+        indexes = indexes.filter((index) => !preservedGenuine.has(index));
+      }
       copyIndexesCache.set(node, indexes);
     }
     return indexes;
@@ -3020,8 +4311,17 @@ function recordableSubtrees(
     // holds genuine per occurrence roles. Recomputing it from
     // identity rewrites a genuine additional copy to skipped
     // when its owner is repeated through serialization, so the
-    // recorded empty role stands.
-    const recordedGenuineList = nestedMapRecordedIndexes.get(node)?.length === 0;
+    // recorded empty role stands while the list is unchanged.
+    // A changed list is recorded again instead, with the
+    // received genuine slots preserved and only newly inserted
+    // entries taking fresh roles, so a copy the scorer moved
+    // into the list is still marked skipped beside them.
+    const recordedIndexes = nestedMapRecordedIndexes.get(node);
+    const receivedListKnown = receivedLists?.has(resolveIdentity(node)) ?? false;
+    const recordedGenuineList =
+      recordedIndexes?.length === 0 &&
+      (!receivedListKnown ||
+        recordedListUnchanged(node, components, receivedLists, resolveIdentity));
     const authoritativeSavedList =
       recordedGenuineList ||
       (savedCopy &&
@@ -3107,6 +4407,7 @@ function nestedCopyEntryIndexes(
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   receivedOwners: Set<GradingResult> = new Set(),
+  receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
 ): Record<string, number[]> {
   const subtreeChanged = changedSubtreeOwners(
     scoringComponents,
@@ -3193,6 +4494,7 @@ function nestedCopyEntryIndexes(
     savedCopyOriginals,
     changedListOwners,
     receivedOwners,
+    receivedLists,
   );
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
@@ -3298,6 +4600,13 @@ function nestedCopyEntryIndexes(
         // candidates are resolved against the whole retained tree
         // after the walk.
         const recorded = new Set(copyEntryIndexes);
+        const preservedGenuine = preservedRecordedGenuineIndexes(
+          node,
+          components,
+          nestedMapRecordedIndexes.get(node),
+          receivedLists,
+          resolveIdentity,
+        );
         // A repeated copy entry is a genuine addition, as at the root:
         // only its first occurrence in the whole tree can resolve as a
         // copy against an occurrence surviving outside the list.
@@ -3310,6 +4619,17 @@ function nestedCopyEntryIndexes(
               isSavedCopyEntry(resolveIdentity(component), savedCopyOriginals))
           ) {
             const resolved = resolveIdentity(component);
+            if (preservedGenuine.has(index)) {
+              // A received genuine slot keeps its role and does
+              // not claim the copy allowance: claiming it would
+              // read a recorded skipped slot beside it, or in a
+              // repeated occurrence of this list, as a genuine
+              // repeat instead of the copy it was recorded as.
+              for (const candidateAncestor of candidateAncestors ?? []) {
+                taintedCandidatePaths.add(candidateAncestor);
+              }
+              return;
+            }
             const seen = seenCopies.get(resolved);
             // A copy inside a marked whole-list repeat keeps its
             // role in that list whatever claim came first: a
@@ -3476,6 +4796,7 @@ function resolveCopyRoles(
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   receivedOwners: Set<GradingResult> = new Set(),
+  receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
 ): { copyEntryIndexes: number[]; nestedCopyEntries: Record<string, number[]> } {
   // A copy already skipped inside a marked whole-list repeat has
   // used its copy role in that list, so the same copy standing
@@ -3532,6 +4853,7 @@ function resolveCopyRoles(
     resolveIdentity,
     savedCopyOriginals,
     receivedOwners,
+    receivedLists,
   );
   const reconciled = reconcileRootClaims(copyEntryIndexes, nestedCopyEntries);
   if (reconciled.length !== copyEntryIndexes.length) {
@@ -3543,6 +4865,7 @@ function resolveCopyRoles(
       resolveIdentity,
       savedCopyOriginals,
       receivedOwners,
+      receivedLists,
     );
   }
   const seenRootStates: number[][] = [copyEntryIndexes];
@@ -3642,6 +4965,7 @@ function resolveCopyRoles(
         resolveIdentity,
         savedCopyOriginals,
         receivedOwners,
+        receivedLists,
       );
       break;
     }
@@ -3654,6 +4978,7 @@ function resolveCopyRoles(
       resolveIdentity,
       savedCopyOriginals,
       receivedOwners,
+      receivedLists,
     );
   }
   return { copyEntryIndexes, nestedCopyEntries };
@@ -4527,6 +5852,7 @@ function scoringComponentProvenance(
       resolveIdentity,
       savedCopyOriginals,
       new Set(nestedSnapshot.keys()),
+      nestedSnapshot,
     );
     return { rawComponentList, rawEntryIndexes, copyEntryIndexes: undefined, nestedCopyEntries };
   }
@@ -4540,6 +5866,7 @@ function scoringComponentProvenance(
     resolveIdentity,
     savedCopyOriginals,
     new Set(nestedSnapshot.keys()),
+    nestedSnapshot,
   );
   return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
@@ -4774,7 +6101,13 @@ export class AssertionsResult {
       GradingResult,
       { parent: GradingResult; original: GradingResult }
     >();
+    // Rank of each result among repeated occurrences of the same
+    // object, so a copy emitted beside the second occurrence of
+    // one group records that occurrence, not the first.
+    const parentRanks = new Map<GradingResult, number>();
     const flattenedComponentResults = this.componentResults.flatMap((result) => {
+      const parentRank = parentRanks.get(result) ?? 0;
+      parentRanks.set(result, parentRank + 1);
       if (result.componentResults) {
         // Rank among matching source slots, so a copy retained
         // after its sibling copies were filtered still names its
@@ -4791,7 +6124,7 @@ export class AssertionsResult {
             };
             flattenedCopyOrigins.set(copy, { parent: result, original: subResult });
             flattenedCopyOriginals.set(copy, subResult);
-            flattenedCopyOriginParents.set(copy, { parent: result, childIndex });
+            flattenedCopyOriginParents.set(copy, { parent: result, childIndex, parentRank });
             return copy;
           }),
         ];
@@ -5305,13 +6638,15 @@ export class AssertionsResult {
       // its metadata as it was. Nested lists inside the retained
       // entries get the same recording a scorer run would leave.
       const savedCopyOriginals = snapshotSavedNestedCopyOriginals(flattenedComponentResults);
+      const receivedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
       const { copyEntryIndexes, nestedCopyEntries } = resolveCopyRoles(
         flattenedComponentResults,
         (entry) => flattenedCopyOrigins.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals),
         new Set(),
         identityResolve,
         savedCopyOriginals,
-        new Set(snapshotNestedComponentLists(flattenedComponentResults).keys()),
+        new Set(receivedSnapshot.keys()),
+        receivedSnapshot,
       );
       if (copyEntryIndexes.length > 0 || Object.keys(nestedCopyEntries).length > 0) {
         const copyProvenance = recordedCopyProvenance(
