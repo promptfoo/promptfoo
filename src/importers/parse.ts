@@ -38,11 +38,15 @@ function parseJsonlLines(fileContent: string): unknown[] | undefined {
 }
 
 export function parseImportFile(fileContent: string): ParsedImportFile {
+  // Some Windows editors/tools (e.g. PowerShell 5.1 Out-File -Encoding utf8)
+  // prepend a UTF-8 BOM, which JSON.parse rejects. Strip it so an export
+  // saved that way imports the same as the BOM-free file.
+  const content = fileContent.replace(/^\uFEFF/, '');
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(fileContent);
+    parsedJson = JSON.parse(content);
   } catch (jsonError) {
-    const parsedRows = parseJsonlLines(fileContent);
+    const parsedRows = parseJsonlLines(content);
     if (parsedRows) {
       const openaiResult = tryConvertOpenAIEvals(parsedRows);
       if (openaiResult !== undefined) {
