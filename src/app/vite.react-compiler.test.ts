@@ -37,6 +37,13 @@ export function Card(${props}) { return <button onClick={load}>{name}</button> }
 );
 
 it.each([
+  ['type-only eval with ordinary props', 'type eval = string;', '{name}: {name: eval}', 'name'],
+  [
+    'type-only eval with defaulted props',
+    'type eval = string;',
+    '{name = "Guest"}: {name?: eval}',
+    'name',
+  ],
   [
     'negative-literal suffix with ordinary props',
     'type Values = -1[];',
