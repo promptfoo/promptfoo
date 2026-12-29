@@ -43,8 +43,6 @@ it('hydrates hash-free markup before displaying the deep-linked walkthrough', ()
 });
 
 it.each([
-  ['#guardrails', 'Guardrails', '/guardrails'],
-  ['#mcp', 'MCP', '/mcp'],
   ['#codescanning', 'Code Scanning', '/code-scanning'],
   ['#modelsecurity', 'Model Security', '/model-security'],
 ])('initially selects the walkthrough for %s', (hash, name, destination) => {
@@ -62,8 +60,8 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expectStep('Red Teaming', '/red-teaming');
   navigate('#evals');
   expectStep('Evaluations', '/docs/intro');
-  navigate('#guardrails');
-  expectStep('Guardrails', '/guardrails');
+  navigate('#modelsecurity');
+  expectStep('Model Security', '/model-security');
   navigate('#unknown');
   expectStep('Red Teaming', '/red-teaming');
   navigate('#evals');
@@ -107,12 +105,14 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   expectStep('Evaluations', '/docs/intro');
 });
 
-it('separates legacy guardrails from the hosted offer and links the worked example to docs', () => {
-  navigate('#guardrails');
+it.each(['#guardrails', '#mcp'])('shows the first walkthrough for the retired %s link', (hash) => {
+  navigate(hash);
   render(<Home />);
-  expect(
-    screen.getByText(/OpenAI-hosted Promptfoo does not include Adaptive Guardrails/),
-  ).toBeVisible();
+  expectStep('Red Teaming', '/red-teaming');
+});
+
+it('links the worked example to the access control docs', () => {
+  render(<Home />);
   expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
     'href',
     '/docs/red-team/plugins/bola/',

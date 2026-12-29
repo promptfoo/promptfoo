@@ -197,44 +197,6 @@ function HomepageWalkthrough() {
       ),
       destinationUrl: '/model-security',
     },
-    {
-      id: '#guardrails',
-      caption: 'Guardrails',
-      image: '/img/guardrails-framed.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>
-            Build filtering policies from red team findings
-          </p>
-          <p>
-            Adaptive Guardrails use patterns from successful attacks to check requests and responses
-            at runtime.
-          </p>
-          <p>
-            Available in legacy Promptfoo Enterprise. OpenAI-hosted Promptfoo does not include
-            Adaptive Guardrails.
-          </p>
-          <WalkthroughLink to="/guardrails">Learn more about Guardrails</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/guardrails',
-    },
-    {
-      id: '#mcp',
-      caption: 'MCP',
-      image: '/img/mcp-proxy-dashboard.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>Control which MCP servers your team can use</p>
-          <p>
-            With the Promptfoo Enterprise MCP proxy, you can approve servers, grant access by user
-            or application, and monitor tool calls for sensitive data.
-          </p>
-          <WalkthroughLink to="/mcp">Learn more about MCP Security</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/mcp',
-    },
   ];
 
   const selected = steps.find((step) => step.id === selectedStep) ?? steps[0];
