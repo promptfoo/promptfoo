@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { ResultFailureReason } from '../../../src/types';
+import { calculateRepeatStability } from '../../../src/util/eval/repeatStability';
 import { generateEvalSummary } from '../../../src/util/eval/summary';
 import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../src/util/tokenUsageUtils';
+import { createEvaluateResult } from '../../factories/eval';
 import { stripAnsi } from '../utils';
 
+import type { EvaluateResult } from '../../../src/types';
 import type { EvalSummaryParams } from '../../../src/util/eval/summary';
 
 const tracker = TokenUsageTracker.getInstance();
@@ -32,6 +36,53 @@ function summary(options: Partial<EvalSummaryParams> = {}) {
   });
   return stripAnsi(lines.join('\n'));
 }
+
+describe('repeat stability', () => {
+  function runs(overrides: Partial<EvaluateResult>, stable = false) {
+    const group = { description: 'City name', repeatGroupId: 'test-0-vars-0', ...overrides };
+    return [
+      createEvaluateResult({ ...group, repeatIndex: 0 }),
+      createEvaluateResult({
+        ...group,
+        repeatIndex: 1,
+        success: stable,
+        failureReason: stable ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
+      }),
+    ];
+  }
+
+  it('identifies an unstable column even when its namesake is stable', () => {
+    const repeatStability = calculateRepeatStability([
+      ...runs({ promptIdx: 1 }),
+      ...runs({ promptIdx: 0 }, true),
+    ]);
+    const output = summary({ repeatStability, successes: 3, failures: 1 });
+    expect(output).toContain('City name [group 2, column 2]: 1/2 passed');
+    expect(output).not.toContain('group 1,');
+  });
+
+  it('distinguishes providers and variable combinations in the same column', () => {
+    const repeatStability = calculateRepeatStability([
+      ...runs({ repeatGroupId: 'test-0-vars-1' }),
+      ...runs({ provider: { id: 'b' } }),
+      ...runs({ provider: { id: 'a' } }, true),
+    ]);
+    const output = summary({ repeatStability, successes: 4, failures: 2 });
+    expect(output).toContain('City name [group 2, column 1]: 1/2 passed');
+    expect(output).toContain('City name [group 3, column 1]: 1/2 passed');
+  });
+
+  it('checks labels beyond the five visible groups and leaves unique labels alone', () => {
+    const labels = ['City', 'Region', 'County', 'River', 'Lake', 'City'];
+    const repeatStability = calculateRepeatStability(
+      labels.flatMap((description, promptIdx) => runs({ description, promptIdx })),
+    );
+    const output = summary({ repeatStability, successes: 6, failures: 6 });
+    expect(output).toContain('City [group 1, column 1]: 1/2 passed');
+    expect(output).toContain('Region: 1/2 passed');
+    expect(output).not.toContain('group 6,');
+  });
+});
 
 it('explains an aborted scan after an authentication failure', () => {
   const output = summary({
