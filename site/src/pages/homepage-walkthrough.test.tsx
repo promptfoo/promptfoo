@@ -106,7 +106,7 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   expect(setup.showModal).toHaveBeenCalledTimes(3);
   expectStep('Evaluations', '/docs/intro');
   fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
-  expect(screen.getByRole('link', { name: 'View Documentation' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Read the docs' })).toHaveAttribute(
     'href',
     '/docs/intro/',
   );
@@ -118,7 +118,7 @@ it('separates legacy guardrails from the hosted offer and links the worked examp
   expect(
     screen.getByText(/OpenAI-hosted Promptfoo does not include Adaptive Guardrails/),
   ).toBeVisible();
-  expect(screen.getByRole('link', { name: /Test access controls/ })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
     'href',
     '/docs/red-team/plugins/bola/',
   );
@@ -133,12 +133,24 @@ it('ships the local, key-free eval described in the walkthrough', () => {
   expect(file.download).toBe('invoice-access.yaml');
 
   const asset = path.join(__dirname, '../../static', file.pathname);
-  expect(loadYaml(readFileSync(asset, 'utf8'))).toMatchObject({
+  const config = loadYaml(readFileSync(asset, 'utf8')) as {
+    prompts: { label: string }[];
+    tests: { vars: { invoice: string } }[];
+  };
+  expect(config).toMatchObject({
     providers: ['echo'],
     sharing: false,
     prompts: [{ label: 'Before the fix' }, { label: 'After the fix' }],
     tests: [{ vars: { invoice: 'INV-101' } }, { vars: { invoice: 'INV-102' } }],
   });
+
+  // The expected results use the same names the terminal prints.
+  for (const { label } of config.prompts) {
+    expect(screen.getByRole('columnheader', { name: label })).toBeVisible();
+  }
+  for (const { vars } of config.tests) {
+    expect(screen.getByRole('rowheader', { name: new RegExp(vars.invoice) })).toBeVisible();
+  }
 });
 
 it('copies the invoice command and selects it for manual copy if clipboard access fails', async () => {

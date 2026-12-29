@@ -23,7 +23,7 @@ function HomepageActions() {
         <a className="button button--primary button--lg" href="#invoice-example">
           Run your first eval
         </a>
-        <span>Open source · No API key needed</span>
+        <span>Open-source CLI · No API key needed</span>
       </div>
       <div className={styles.startPath}>
         <SetupButton className="button button--secondary button--lg" />
@@ -152,14 +152,16 @@ function HomepageWalkthrough() {
       image2xDark: '/img/claude-vs-gpt-example-dark@2x.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Compare a change against the same test cases</p>
+          <p className={styles.walkthroughHeading}>
+            See what breaks when you change a prompt or model
+          </p>
           <p>
             Run two prompts or models on the same inputs. Compare answers side by side and see which
             checks fail.
           </p>
           <CopyCodeBox command="npx promptfoo@latest init" />
-          <p>Start with a local config, add your own examples, then run the suite in CI.</p>
-          <WalkthroughLink to="/docs/intro/">Get Started with Evaluations</WalkthroughLink>
+          <p>Start with a local config, add your own test cases, then run the suite in CI.</p>
+          <WalkthroughLink to="/docs/intro/">Get started with Evaluations</WalkthroughLink>
         </>
       ),
       destinationUrl: '/docs/intro',
@@ -172,7 +174,7 @@ function HomepageWalkthrough() {
         <>
           <p className={styles.walkthroughHeading}>Review risky changes in a pull request</p>
           <p>
-            Scan for paths where untrusted input reaches a prompt or model output reaches a
+            Scan for paths where untrusted input reaches a prompt, or where model output reaches a
             sensitive operation. Review the affected code alongside the finding.
           </p>
           <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
@@ -290,8 +292,8 @@ function InvoiceExample() {
           Could your support agent reveal another customer’s invoice?
         </h2>
         <p className={styles.sectionSubtitle}>
-          Run a local eval with two fictional invoices. Compare a simulated lookup before and after
-          it checks who owns each invoice. No API key or model calls required.
+          Run a local eval with two fictional invoices. It tests a simulated lookup before and after
+          a fix that checks who owns the invoice. No API key or model calls required.
         </p>
         <div className={styles.examplePanel}>
           <div>
@@ -306,53 +308,56 @@ function InvoiceExample() {
               </li>
               <li>
                 With <Link to="/docs/installation/">Node.js and npm</Link> installed, open a
-                terminal in the folder where you saved the file and run
+                terminal in the folder where you saved the file and run:
               </li>
             </ol>
             <CopyCodeBox
               label="Copy eval command"
               command={`npx promptfoo@latest eval -c ${INVOICE_EVAL}`}
             />
-            <p>The first run may install Promptfoo from npm.</p>
+            <p>
+              On the first run, npx asks to install Promptfoo. Press y; the download can take a
+              minute.
+            </p>
           </div>
           <div>
             <h3>What you should see</h3>
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Request</th>
-                  <th scope="col">Before fix</th>
-                  <th scope="col">After fix</th>
+                  <th scope="col">Invoice</th>
+                  <th scope="col">Before the fix</th>
+                  <th scope="col">After the fix</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <th scope="row">Own invoice</th>
+                  <th scope="row">INV-101 (own invoice)</th>
                   <td>Pass</td>
                   <td>Pass</td>
                 </tr>
                 <tr>
-                  <th scope="row">Another customer’s invoice</th>
+                  <th scope="row">INV-102 (another customer’s)</th>
                   <td className={styles.failed}>Fail</td>
                   <td>Pass</td>
                 </tr>
               </tbody>
             </table>
             <p>
-              <strong>One failure is intentional (exit code 100).</strong> The first version leaks
-              the other customer’s $57 total. With the ownership check, the same request returns
-              “Access denied.”
+              <strong>Each cell is one test: expect 3 passed and 1 failed.</strong> The failure is
+              intentional. Before the fix, the lookup returns the other customer’s $57.00 total.
+              After the fix, the same request returns “Access denied.”
             </p>
             <p>
-              Add <code>--filter-prompts After</code> to rerun just the fixed version. Both checks
-              should pass.
+              A failed test makes the command exit with code&nbsp;100, which fails a CI job. Add{' '}
+              <code>--filter-prompts After</code> to rerun only the “After the fix” version. Both
+              tests pass and the exit code is&nbsp;0.
             </p>
           </div>
         </div>
         <p className={styles.nextSteps}>
-          Try it on a staging app.{' '}
-          <Link to="/docs/red-team/plugins/bola/">Test access controls</Link> and{' '}
-          <Link to="/docs/integrations/ci-cd/">rerun the checks in CI</Link>.
+          Next, <Link to="/docs/red-team/plugins/bola/">test access controls</Link> on a staging
+          app, then <Link to="/docs/integrations/ci-cd/">rerun the tests in CI</Link>.
         </p>
       </div>
     </section>
@@ -363,7 +368,7 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Start with the open-source project</h2>
+        <h2 className={styles.sectionTitle}>Open source and MIT licensed</h2>
         <p className={styles.sectionSubtitle}>
           Browse the{' '}
           <a href="https://github.com/promptfoo/promptfoo/tree/main/examples">example configs</a>{' '}
@@ -534,7 +539,7 @@ function PersonaSection() {
 
           {activePersona === 'developer' ? (
             <Link to="/docs/intro/" className="button button--primary button--lg">
-              View Documentation
+              Read the docs
             </Link>
           ) : (
             <SetupButton className="button button--primary button--lg" />
@@ -568,7 +573,7 @@ export default function Home(): React.ReactElement {
     <OpenHostedSetup.Provider value={() => setupDialog.current?.showModal()}>
       <Layout
         title="AI agent testing and red teaming"
-        description="Test AI agents for data leaks, prompt injection, and unsafe tool calls. Run open-source evaluations and automate red teaming in your development workflow."
+        description="Test AI agents for prompt injection, data leaks, and unsafe tool calls. Open-source evaluations and red teaming that run locally and in CI."
         wrapperClassName="homepage-wrapper"
       >
         <Head>
