@@ -14,6 +14,7 @@ import { OpenAiEmbeddingProvider } from '../../src/providers/openai/embedding';
 import { SageMakerEmbeddingProvider } from '../../src/providers/sagemaker';
 import { TrueFoundryEmbeddingProvider } from '../../src/providers/truefoundry';
 import { VoyageEmbeddingProvider } from '../../src/providers/voyage';
+import telemetry from '../../src/telemetry';
 import { createDeferred } from '../util/utils';
 import { withoutCache } from './openai/shared';
 
@@ -35,6 +36,8 @@ describe('embedding transport cancellation', () => {
   beforeEach(() => {
     controller = new AbortController();
     received = undefined;
+    // A constructor's telemetry request must not trigger cancellation before the transport runs.
+    vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) =>
       cancelRequest(options?.signal),
     );
