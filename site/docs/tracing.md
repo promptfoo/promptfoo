@@ -305,6 +305,8 @@ assert:
 
 This is more robust than counting total `gen_ai.turn` spans: it stays correct regardless of how many follow-up answer rounds the agent takes, and (because subagent tool spans get the subagent turn's index) it does not conflate main-agent batching with subagent activity.
 
+The example above returns a boolean. If your [JavaScript assertion](/docs/configuration/expected-outputs/javascript) returns a grading result instead, it must return `pass: true` and meet any configured `threshold`. For example, `{ pass: true, score: 0.6, reason: '3 of 5 calls batched' }` fails at `threshold: 0.8`. `not-javascript` inverts that verdict after the threshold check and preserves the score and original reason.
+
 Codex SDK and app-server turn markers are still useful for correlating item spans and token usage to a provider turn, but they cannot distinguish batched from sequential tool calls within that turn because those APIs do not expose internal model-generation boundaries.
 
 :::note Caveats
