@@ -18,14 +18,14 @@ function renderSetup() {
   return element;
 }
 
-it('distinguishes workspace and API-only access', async () => {
+it('links to the OpenAI setup guide and sign-in, then closes', async () => {
   const user = userEvent.setup();
   renderSetup();
   expect(screen.getByRole('dialog', { name: 'OpenAI-hosted Promptfoo' })).toBeVisible();
-  expect(screen.getByText(/Permissions → Workspace default/)).toBeVisible();
-  expect(screen.getByText(/whole workspace/)).toBeVisible();
-  expect(screen.getByText(/may cost extra/)).toBeVisible();
-  expect(screen.getByText(/Confirm access for each organization and project/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
+    'href',
+    'https://developers.openai.com/api/docs/guides/promptfoo-enterprise',
+  );
   expect(screen.getByRole('link', { name: 'Sign in with OpenAI' })).toHaveAttribute(
     'href',
     'https://promptfoo.openai.com/',

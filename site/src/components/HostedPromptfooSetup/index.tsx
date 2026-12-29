@@ -72,7 +72,7 @@ export default function HostedPromptfooSetup({
         doesn’t qualify.
       </p>
       <div className={styles.request}>
-        <h3>1. Request access</h3>
+        <h3>Request access</h3>
         <button type="button" onClick={copyRequest}>
           Copy request
         </button>
@@ -92,22 +92,9 @@ export default function HostedPromptfooSetup({
           : 'Replace the bracketed details for each project, then send the request to your account team.'}{' '}
         Keep API keys out of your message.
       </p>
-      <h3>2. Once approved, check your settings</h3>
       <p>
-        <strong>Linked workspace.</strong> Ask a workspace owner to enable Promptfoo under{' '}
-        <strong>Permissions → Workspace default</strong> in ChatGPT and save. This applies to the
-        whole workspace.
-      </p>
-      <p>
-        <strong>API only.</strong> Confirm access for each organization and project pair, including
-        the default project if you use it.
-      </p>
-      <h3>3. Set up project billing</h3>
-      <p>
-        Sign in as a project owner or API organization admin and save an API key from the selected
-        project. The key needs write access to the Responses API. OpenAI bills hosted attack
-        generation and grading at your API rates. Calls to your target or other graders may cost
-        extra.
+        Once approved, follow the setup guide to turn on access for your workspace or projects and
+        set up project billing.
       </p>
     </HomepageDialog>
   );
