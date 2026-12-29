@@ -27,7 +27,7 @@ function HomepageActions() {
       </div>
       <div className={styles.startPath}>
         <SetupButton className="button button--secondary button--lg" />
-        <span>For eligible OpenAI enterprise API customers</span>
+        <span>Eligible OpenAI enterprise API customers</span>
       </div>
     </>
   );

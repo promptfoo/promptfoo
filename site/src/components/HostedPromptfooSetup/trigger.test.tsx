@@ -27,7 +27,7 @@ it('closes the mobile menu and opens hosted setup on the homepage', () => {
     </OpenHostedSetup.Provider>,
   );
 
-  fireEvent.click(screen.getByRole('button', { name: 'Request hosted access' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Get hosted access' }));
   expect(closeMenu).toHaveBeenCalledOnce();
   expect(showSetup).toHaveBeenCalledOnce();
   expect(screen.queryByRole('link')).toBeNull();

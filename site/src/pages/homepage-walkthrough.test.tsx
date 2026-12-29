@@ -98,7 +98,7 @@ it('offers the open-source quickstart and a shared setup dialog without changing
 
   const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
   setup.showModal = vi.fn();
-  const buttons = screen.getAllByRole('button', { name: 'Request hosted access' });
+  const buttons = screen.getAllByRole('button', { name: 'Get hosted access' });
   expect(buttons).toHaveLength(3);
   for (const button of buttons) {
     fireEvent.click(button);

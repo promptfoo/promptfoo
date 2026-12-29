@@ -17,7 +17,7 @@ export function SetupButton({ className, onClick }: { className: string; onClick
         showSetup?.();
       }}
     >
-      Request hosted access
+      Get hosted access
     </button>
   );
 }
