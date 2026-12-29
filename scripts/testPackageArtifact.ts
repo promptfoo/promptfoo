@@ -356,7 +356,7 @@ export function runInstalledBinVersion(
   return run(binPath, ['--version'], consumerDir, envOverrides);
 }
 
-function assertProviderTypeDocumentation(installedPackageDir: string): void {
+export function assertProviderTypeDocumentation(installedPackageDir: string): void {
   const api = new API();
   try {
     for (const declaration of ['contracts.d.ts', 'contracts.d.cts']) {
