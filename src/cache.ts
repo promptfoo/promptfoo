@@ -25,6 +25,7 @@ import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import {
+  isCredentialHeader,
   isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
@@ -402,6 +403,24 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
   return false;
 }
 
+/** Whether a field, variable or header name marks its value as a credential. */
+function isCredentialName(name: string, isBoolean: boolean): boolean {
+  const normalized = name.replace(/-/g, '_');
+  if (isSecretEnvVarName(normalized)) {
+    return true;
+  }
+  // A boolean under a broader match is a setting, such as "useAuth: true".
+  return (
+    !isBoolean &&
+    // Covers names such as "customAuth". A bare "oauth" names a protocol.
+    ((/auth(?:orization)?(?:_?(?:headers?|value|key|config))?\d*$/i.test(normalized) &&
+      !/^oauth\d*$/i.test(normalized)) ||
+      // Header name matching is broad, so limit it to custom headers. It would
+      // otherwise match ordinary fields such as "author" and "max_tokens".
+      (/^x_(?!author(?:s|ity)?$)/i.test(normalized) && isCredentialHeader(normalized, '')))
+  );
+}
+
 function hasSensitiveCacheText(text: string, fieldName: string): boolean {
   // Form and query keys in arbitrary text can make URL sanitization costly.
   // Skip the cache instead of partially scanning an oversized candidate.
@@ -414,21 +433,29 @@ function hasSensitiveCacheText(text: string, fieldName: string): boolean {
   if (
     looksLikeSecret(text) ||
     text.includes('PRIVATE KEY-----') ||
-    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
+    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text) ||
+    // JWTs and URL userinfo can appear anywhere in the text. The bounded prefix
+    // finds JWTs joined to a label (e.g. "jwt-eyJ...") without quadratic scans.
+    /(?<![\w-])(?:[\w-]{0,19}[_-])?eyJ[\w-]{10,}\.[\w-]+\.[\w-]/.test(text) ||
+    /:\\?\/\\?\/[^\s/?#@]+@/.test(text)
   ) {
     return true;
   }
-  // Short Basic credentials still encode "user:password". Check the
+  // Basic credentials, quoted or not, encode "user:password". Check the
   // separator to avoid classifying phrases like "basic math" as credentials.
-  for (const [, token] of text.matchAll(/\bbasic\s+(?=([\w+/=-]{1,19}))/gi)) {
+  for (const [, token] of text.matchAll(
+    /\bbasic(?:["']?\s*[:=]\s*|\s+)["'`“”‘’\\]*(?=([\w+/=-]{1,200}))/gi,
+  )) {
     if (Buffer.from(token, 'base64').includes(':')) {
       return true;
     }
   }
   // Scan whole words once. Key assignments and HTTP headers can carry
   // short credentials that don't look like tokens on their own.
-  for (const [, word, assignment] of text.matchAll(/([\w-]+)(["']?\s*[:=])?/g)) {
-    if (looksLikeSecret(word) || (assignment && isSecretEnvVarName(word.replace(/-/g, '_')))) {
+  for (const [, word, assignment, flag] of text.matchAll(
+    /([\w-]+)(["']?\s*[:=](\s*["']?(?:true|false)\b(?=["'`]*(?:[\s,;)}\]&!?*|]|\.(?:\s|$)|$)))?)?/gi,
+  )) {
+    if (looksLikeSecret(word) || (assignment && isCredentialName(word, Boolean(flag)))) {
       return true;
     }
   }
@@ -451,9 +478,12 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
   if (value == null || value === '') {
     return false;
   }
-  // Check each path component as well as compound env var names.
-  const fields = fieldName.replace(/-/g, '_').split(/[.\[\]"'\s]+/);
-  if (depth > 16 || fields.some(isSecretEnvVarName)) {
+  // Check each path component as well as compound names.
+  const fields = fieldName.split(/[.\[\]"'\s]+/);
+  // Vars loaded from CSV files hold booleans as strings.
+  const isBoolean =
+    typeof value === 'boolean' || (typeof value === 'string' && /^(?:true|false)$/i.test(value));
+  if (depth > 16 || fields.some((field) => isCredentialName(field, isBoolean))) {
     return true;
   }
 

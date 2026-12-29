@@ -120,6 +120,15 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
         role,
         author: 'Ada',
         maxTokens: 5,
+        keyPoints: 'speed',
+        tokenCount: 12,
+        oauth: 'supported',
+        oauth2: 'supported',
+        useAuth: true,
+        requiresAuth: 'false',
+        methods: { toString: 'converts to text' },
+        'x-author': 'Ada',
+        'x-authority': 'example.test',
         headers: { Accept: 'text/plain' },
         __evalId: evalId,
         __evalStepId: `test-${step}-prompt-0-repeat-0`,
@@ -169,15 +178,50 @@ it.each<CallApiContextParams['vars']>([
   { user: { credentials: { id: 'abc' } } },
   { values: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
   { headers: { 'X-Company-Auth': 'abc123' } },
+  { customAuth: 'fixtureA' },
+  { demoAuth: 'opaque' },
+  { customauth2: 'opaque' },
+  { customAuthHeaders: 'opaque' },
+  { customAuth: 'true-opaque' },
+  { customAuthValue: 'opaque' },
+  { customAuthKey: 'opaque' },
+  { customAuthConfig: 'opaque' },
+  { request: 'customAuth: true-opaque' },
+  { request: 'password: true story' },
+  { dbPassWord: 'opaque' },
+  { 'Proxy-Authorization': 'opaque' },
+  { request: 'Use customAuth=opaque for this request' },
+  { message: 'Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln, please.' },
+  { 'X-Honeycomb-Team': 'opaque' },
+  { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque' },
+  { request: 'curl -H "Accept: text/plain" -H "X_Honeycomb_Team: opaque" https://example.test' },
+  { request: 'X-Custom-Auth: opaque' },
+  { request: 'X_Custom_Auth: opaque' },
+  { message: 'token jwt-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln' },
+  { message: 'See https:\\/\\/user:pass@example.test' },
+  { message: 'Request: https://user:pass@example.test/docs' },
+  { message: 'See https://example.test/docs and https://user:pass@example.test/docs' },
+  { request: 'Use Basic "dTpwYXNz" here' },
+  { request: "Use Basic 'dTpw' here" },
+  { request: 'Use Basic `dTpw` here' },
+  { request: 'Use Basic “dTpw” here' },
+  { request: 'Use Basic: dTpw here' },
+  { request: 'Send {"basic": "dTpw"} please' },
+  { request: 'Use Basic=YS1sb25nLXVzZXJuYW1lOnBhc3M= here' },
+  { request: 'Use Basic ‘dTpw’ here' },
+  { request: 'Use Basic \\"dTpwYXNz\\" here' },
 ])('does not cache calls with secret vars: %j', async (vars) => {
   const cache = enableCache();
+  const get = vi.spyOn(cache, 'get');
+  const set = vi.spyOn(cache, 'set');
   write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars).join())');
   const target = new ScriptCompletionProvider(script);
   const context = { prompt: { raw: prompt, label: 'row' }, vars };
   const expected = { output: Object.keys(vars).join() };
   expect(await target.callApi(prompt, context)).toEqual(expected);
   expect(await target.callApi(prompt, context)).toEqual(expected);
-  expect(cache.size).toBe(0);
+  expect(get).not.toHaveBeenCalled();
+  expect(set).not.toHaveBeenCalled();
 });
 
 it('preserves observable key order and keeps inputs out of the cache key', async () => {
@@ -207,6 +251,12 @@ it.each([
   '{Example} Hello',
   'Please use get_customer_transaction_history.',
   'Teach me basic math',
+  'Teach me Basic "math" with x-axis: time, author: Ada and maxTokens: 5',
+  'Read surveyJSON.options.title, keyJsonSerializer.options.title and moneyJar.coins.count()',
+  'Set useAuth: true, requiresAuth=false and {"enableAuth": true}. Basic: math',
+  'Is **useAuth: true** or `useAuth: "true"` right? Set useAuth: true. See https://example.test/?useAuth=true&limit=1',
+  'Explain OAuth: what is it? Return JSON {"keyPoints": [], "tokenCount": 0}',
+  'Read https://example.test/@ada and https://example.test/docs, then email ada@example.test',
 ])('reuses text prompt %s', async (instruction) => {
   enableCache();
   const scriptFile = path.join(dir, 'custom_provider_completion.cjs');
