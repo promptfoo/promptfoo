@@ -129,6 +129,45 @@ it('exports only test cases with at least one failed output', async () => {
   });
 });
 
+it('exports failures outside the loaded page without changing the visible rows', async () => {
+  const page = table(example.body[0]!);
+  useTableStore.setState({ table: page, totalResultsCount: 2 });
+  fetchFile.mockResolvedValueOnce(Response.json(example));
+  renderDialog();
+  expect(button('Download Failed Tests')).toBeEnabled();
+  await userEvent.click(button('Download Failed Tests'));
+  expect(String(fetchFile.mock.calls[0]?.[0])).toContain('/eval/eval-17/table?format=json');
+  expect(yaml.load(await readDownload('eval-17-failed-tests.yaml'))).toEqual({
+    ...config,
+    tests: [example.body[1]!.test],
+  });
+  expect(useTableStore.getState().table).toBe(page);
+});
+
+it.each([
+  ['Burp Payloads', 'burp-payloads.burp'],
+  ['DPO JSON', 'dpo.json'],
+  ['Human Eval YAML', 'human-eval-cases.yaml'],
+])('includes rows from other pages in %s', async (name, suffix) => {
+  useTableStore.setState({ table: table(example.body[0]!), totalResultsCount: 2 });
+  fetchFile.mockResolvedValueOnce(Response.json(example));
+  renderDialog();
+  await userEvent.click(button(name));
+  const content = await readDownload(`eval-17-${suffix}`);
+  expect(content).toContain('one');
+  expect(content).toContain('two');
+});
+
+it('does not save a partial export if fetching the full table fails', async () => {
+  useTableStore.setState({ totalResultsCount: 3 });
+  fetchFile.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  renderDialog();
+  await userEvent.click(button('DPO JSON'));
+  expect(toast).toHaveBeenCalledWith('Failed to export results: HTTP 503', 'error');
+  expect(files).toHaveLength(0);
+  expect(button('DPO JSON')).toBeEnabled();
+});
+
 it.each([
   ['missing table', null],
   ['missing body', { head: example.head, body: null } as unknown as EvaluateTable],
