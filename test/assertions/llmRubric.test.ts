@@ -282,20 +282,23 @@ describe('llm-rubric assertions', () => {
       },
     );
 
-    it('propagates a provider abort error distinct from the signal reason', async () => {
-      const controller = new AbortController();
-      const provider = createMockProvider();
-      const error = new DOMException('Cancelled by provider', 'AbortError');
-      provider.callApi.mockImplementationOnce(async () => {
-        controller.abort(new Error('Grading deadline reached'));
-        throw error;
-      });
-      await expect(
-        withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
-          grade(direct, provider),
-        ),
-      ).rejects.toBe(error);
-    });
+    it.each(['AbortError', 'AbortException'])(
+      'propagates a provider abort error (%s) distinct from the signal reason',
+      async (name) => {
+        const controller = new AbortController();
+        const provider = createMockProvider();
+        const error = new DOMException('Cancelled by provider', name);
+        provider.callApi.mockImplementationOnce(async () => {
+          controller.abort(new Error('Grading deadline reached'));
+          throw error;
+        });
+        await expect(
+          withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+            grade(direct, provider),
+          ),
+        ).rejects.toBe(error);
+      },
+    );
 
     it('marks a rejected grader call as an error under negation', async () => {
       const provider = createMockProvider();
