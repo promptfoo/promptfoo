@@ -24,19 +24,12 @@
   padding: 0 6.9% 0 1.1%;
 }
 
-.usage h2 {
+.label {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-height: 28px;
-}
-
-.label span {
-  display: inline-block;
-}
-
-.label {
   margin: 0;
   color: #65676c;
   font-size: 11px;
@@ -46,8 +39,7 @@
   text-transform: uppercase;
 }
 
-.label b,
-.header .how:hover {
+.label b {
   color: var(--pf-red-darker);
 }
 
@@ -84,35 +76,9 @@
   border-left: 1px solid var(--line);
 }
 
-.header,
-.companies,
-.how {
+.companies {
   display: flex;
   align-items: center;
-}
-
-.header {
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.how {
-  flex-shrink: 0;
-  min-height: 28px;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
-  font: inherit;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 510;
-  line-height: 1.25;
-  letter-spacing: -0.012em;
-}
-
-.companies {
   gap: clamp(14px, 1.9vw, 29px);
   margin-top: 8px;
 }
@@ -163,10 +129,6 @@
   .metrics {
     gap: 9px;
     font-size: 14px;
-  }
-
-  .how {
-    font-size: 11px;
   }
 
   .dots {

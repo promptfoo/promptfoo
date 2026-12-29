@@ -1,8 +1,5 @@
-import React, { useId, useRef } from 'react';
+import React, { useId } from 'react';
 
-import Link from '@docusaurus/Link';
-import { Info } from 'lucide-react';
-import HomepageDialog from '../HomepageDialog';
 import styles from './styles.module.css';
 
 // Refresh the reporting dates, totals, trends and chart descriptions together.
@@ -46,42 +43,6 @@ function Trend({ values, description }: { values: number[]; description: string 
   );
 }
 
-function Methodology() {
-  const dialog = useRef<HTMLDialogElement>(null);
-  return (
-    <>
-      <button
-        className={styles.how}
-        type="button"
-        aria-haspopup="dialog"
-        onClick={() => dialog.current?.showModal()}
-      >
-        How we count <Info size={15} aria-hidden="true" />
-      </button>
-      <HomepageDialog dialog={dialog} category="Usage and reach" title="How we count">
-        <h3>Evaluation activity in {reportingMonth} (UTC)</h3>
-        <p>
-          Promptfoo reported {runs.toLocaleString('en-US')} evaluation runs and detected continuous
-          integration (CI) for {ciRuns.toLocaleString('en-US')} runs ({ciShare.toFixed(1)}%).
-          Together, the runs reported {tests.toLocaleString('en-US')} test results. We count each
-          pass, failure or error as one test.
-        </p>
-        <p>
-          Counts include retries, examples and internal use. Runs may be missing when offline or
-          when <Link to="/docs/configuration/telemetry/">telemetry</Link> is disabled. The charts
-          show monthly values from {trendPeriod}, each on its own scale.
-        </p>
-        <h3>Company reach</h3>
-        <p>
-          We linked evaluation runs or uploads through November 30, 2026 to companies on the 2026 US
-          Fortune 100 list, including subsidiaries. Activity can reflect individual use and does not
-          imply company-wide adoption or endorsement.
-        </p>
-      </HomepageDialog>
-    </>
-  );
-}
-
 export default function HomepageAdoption() {
   return (
     <section className="container" aria-label="Promptfoo evaluation activity">
@@ -109,21 +70,18 @@ export default function HomepageAdoption() {
             </div>
             <div>
               <strong>{(tests / 1_000_000).toFixed(1)}M</strong>
-              tests reported
+              tests run
               <Trend
                 values={testTrend}
-                description="Monthly tests reported rose to a 12-month high in November."
+                description="Tests run per month rose to a 12-month high in November."
               />
             </div>
           </div>
         </div>
         <div className={styles.reach}>
-          <div className={styles.header}>
-            <span className={styles.label}>
-              <b>Company reach</b> <span>/ Through {reportingMonth}</span>
-            </span>
-            <Methodology />
-          </div>
+          <p className={styles.label}>
+            <b>Company reach</b> <span>/ Through {reportingMonth}</span>
+          </p>
           <div className={styles.companies}>
             <div className={styles.dots} aria-hidden="true">
               {Array.from({ length: 100 }, (_, index) => (
