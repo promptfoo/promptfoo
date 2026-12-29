@@ -246,17 +246,56 @@ interface ScoredAssertion {
   brier: number;
 }
 
+// The assertion a descendant is scored under, with the rendered
+// value recorded beside that assertion: a custom grader parent
+// can carry a templated classifier assertion and its rendered
+// label while the child carrying the distribution has no
+// assertion of its own, and inheriting only the raw assertion
+// scores that child against the literal template. A descendant
+// with its own assertion starts a fresh context from its own
+// metadata, so an ancestor label never overrides it.
+interface InheritedAssertionContext {
+  assertion: GraderCalibrationGradingResult['assertion'];
+  renderedAssertionValue?: string;
+}
+
+function assertionContext(
+  node: GraderCalibrationGradingResult,
+  inherited?: InheritedAssertionContext,
+): InheritedAssertionContext | undefined {
+  const rendered = node.metadata?.renderedAssertionValue;
+  if (node.assertion) {
+    return {
+      assertion: node.assertion,
+      ...(typeof rendered === 'string' && { renderedAssertionValue: rendered }),
+    };
+  }
+  if (!inherited) {
+    return undefined;
+  }
+  return typeof rendered === 'string'
+    ? { assertion: inherited.assertion, renderedAssertionValue: rendered }
+    : inherited;
+}
+
 function getExpectedLabel(
   component: GraderCalibrationGradingResult,
   assertion?: GraderCalibrationGradingResult['assertion'],
   distribution?: Record<string, unknown>,
+  inheritedRenderedAssertionValue?: string,
 ): string | undefined {
   // runAssertions records the rendered value in metadata when it differs from
   // the configured template; otherwise the configured value is the rendered
   // one. Anything else (no value, a value that is not a string, or an
   // `undefined` expected, which matches any classification) has no expected
   // label.
-  const rendered = component.metadata?.renderedAssertionValue;
+  const ownRendered = component.metadata?.renderedAssertionValue;
+  const rendered =
+    typeof ownRendered === 'string'
+      ? ownRendered
+      : component.assertion
+        ? undefined
+        : inheritedRenderedAssertionValue;
   if (typeof rendered === 'string') {
     // A templated script assertion returning a classifier result
     // preserves the classifier assertion while the rendered
@@ -289,6 +328,7 @@ function getExpectedLabel(
 function scoreComponent(
   component: GraderCalibrationGradingResult,
   assertion?: GraderCalibrationGradingResult['assertion'],
+  inheritedRenderedAssertionValue?: string,
 ): ScoredAssertion | undefined {
   const distribution = component.metadata?.classification;
   if (!distribution || typeof distribution !== 'object') {
@@ -315,7 +355,12 @@ function scoreComponent(
   if (Math.abs(scoreSum - 1) > DISTRIBUTION_SUM_TOLERANCE) {
     return undefined;
   }
-  const expected = getExpectedLabel(component, assertion, distribution);
+  const expected = getExpectedLabel(
+    component,
+    assertion,
+    distribution,
+    inheritedRenderedAssertionValue,
+  );
   if (expected === undefined) {
     return undefined;
   }
@@ -400,7 +445,7 @@ function componentListFlattened(
 // the retained occurrence outside the owner's own list.
 interface GraderCalibrationAncestor {
   node: GraderCalibrationGradingResult;
-  assertion: GraderCalibrationGradingResult['assertion'];
+  context?: InheritedAssertionContext;
   parent?: GraderCalibrationAncestor;
 }
 
@@ -551,7 +596,7 @@ export class GraderCalibrationCalculator {
   // as the surviving occurrence, scored as usual.
   private isPromotedComponentResult(
     node: GraderCalibrationGradingResult,
-    assertion: GraderCalibrationGradingResult['assertion'],
+    context: InheritedAssertionContext | undefined,
     ancestors?: GraderCalibrationAncestor,
   ): boolean {
     const promotedPath = node.metadata?.promotedComponentPath;
@@ -565,22 +610,29 @@ export class GraderCalibrationCalculator {
     }
     const calibrationKey = (
       component: GraderCalibrationGradingResult,
-      componentAssertion: GraderCalibrationGradingResult['assertion'],
+      componentContext: InheritedAssertionContext | undefined,
     ): string => {
       const classification = component.metadata?.classification;
+      const ownRendered = component.metadata?.renderedAssertionValue;
+      const rendered =
+        typeof ownRendered === 'string'
+          ? ownRendered
+          : component.assertion
+            ? undefined
+            : componentContext?.renderedAssertionValue;
       return stableStringify({
-        assertion: componentAssertion,
+        assertion: componentContext?.assertion,
         ...(classification !== undefined &&
           classification !== null &&
           typeof classification === 'object' && {
             classification: Object.entries(classification),
           }),
-        ...(typeof component.metadata?.renderedAssertionValue === 'string' && {
-          renderedAssertionValue: component.metadata.renderedAssertionValue,
+        ...(typeof rendered === 'string' && {
+          renderedAssertionValue: rendered,
         }),
       });
     };
-    const rootKey = calibrationKey(node, assertion);
+    const rootKey = calibrationKey(node, context);
     // A recorded promoted path names the retained occurrence
     // exactly, so no content search runs: identical twins elsewhere
     // in the subtree cannot settle it either way. The occurrence
@@ -598,7 +650,7 @@ export class GraderCalibrationCalculator {
       // an occurrence no longer in this result, so the root is
       // the surviving occurrence and no content search runs.
       let current: GraderCalibrationGradingResult | undefined = node;
-      let inheritedAssertion = assertion;
+      let inheritedContext = context;
       let ancestor = ancestors;
       let index = 0;
       while (index < promotedPath.length && promotedPath[index] === -1) {
@@ -606,7 +658,7 @@ export class GraderCalibrationCalculator {
           return false;
         }
         current = ancestor.node;
-        inheritedAssertion = ancestor.assertion;
+        inheritedContext = ancestor.context;
         ancestor = ancestor.parent;
         index++;
       }
@@ -623,11 +675,11 @@ export class GraderCalibrationCalculator {
           valid = false;
           break;
         }
-        inheritedAssertion = current.assertion ?? inheritedAssertion;
+        inheritedContext = assertionContext(current, inheritedContext);
         list = current.componentResults;
       }
       if (valid && current && current !== node) {
-        return calibrationKey(current, inheritedAssertion) === rootKey;
+        return calibrationKey(current, inheritedContext) === rootKey;
       }
       if (relativePath) {
         return false;
@@ -645,41 +697,42 @@ export class GraderCalibrationCalculator {
     // scored under: the same unannotated child beneath groups
     // carrying different assertions matches under one of them and
     // not the other, so identity alone cannot memoize it.
-    const visited = new Map<
-      GraderCalibrationGradingResult,
-      Set<GraderCalibrationGradingResult['assertion']>
-    >();
+    const visited = new Map<GraderCalibrationGradingResult, Set<string>>();
     const stack: {
       component: GraderCalibrationGradingResult;
-      inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
+      inheritedContext?: InheritedAssertionContext;
     }[] = [];
     const retained = Array.isArray(node.componentResults) ? node.componentResults : [];
     for (let index = retained.length - 1; index >= 0; index--) {
-      stack.push({ component: retained[index], inheritedAssertion: assertion });
+      stack.push({ component: retained[index], inheritedContext: context });
     }
     while (stack.length > 0) {
-      const { component, inheritedAssertion } = stack.pop()!;
+      const { component, inheritedContext } = stack.pop()!;
       if (!component || typeof component !== 'object') {
         continue;
       }
-      const componentAssertion = component.assertion ?? inheritedAssertion;
-      let visitedAssertions = visited.get(component);
-      if (visitedAssertions?.has(componentAssertion)) {
+      const componentContext = assertionContext(component, inheritedContext);
+      const visitedKey = stableStringify([
+        componentContext?.assertion,
+        componentContext?.renderedAssertionValue,
+      ]);
+      let visitedContexts = visited.get(component);
+      if (visitedContexts?.has(visitedKey)) {
         continue;
       }
-      if (!visitedAssertions) {
-        visitedAssertions = new Set();
-        visited.set(component, visitedAssertions);
+      if (!visitedContexts) {
+        visitedContexts = new Set();
+        visited.set(component, visitedContexts);
       }
-      visitedAssertions.add(componentAssertion);
-      if (calibrationKey(component, componentAssertion) === rootKey) {
+      visitedContexts.add(visitedKey);
+      if (calibrationKey(component, componentContext) === rootKey) {
         return true;
       }
       if (Array.isArray(component.componentResults)) {
         for (let index = component.componentResults.length - 1; index >= 0; index--) {
           stack.push({
             component: component.componentResults[index],
-            inheritedAssertion: componentAssertion,
+            inheritedContext: componentContext,
           });
         }
       }
@@ -689,25 +742,34 @@ export class GraderCalibrationCalculator {
 
   private scoreComponentResult(
     node: GraderCalibrationGradingResult,
-    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+    inheritedContext?: InheritedAssertionContext,
     ancestors?: GraderCalibrationAncestor,
   ): void {
     // A child without its own assertion inherits its parent's, exactly as
     // AssertionsResult.testResult() annotates the flattened copy: without
     // this the copy is skipped as a duplicate while the original is
-    // visited unannotated and its valid distribution is ignored.
-    const assertion = node.assertion ?? inheritedAssertion;
+    // visited unannotated and its valid distribution is ignored. The
+    // rendered label recorded beside that assertion travels with it.
+    const context = assertionContext(node, inheritedContext);
+    const assertion = context?.assertion;
     const type = assertion?.type;
     if (type !== 'classifier' && type !== 'not-classifier') {
       return;
     }
-    if (this.isPromotedComponentResult(node, assertion, ancestors)) {
+    if (this.isPromotedComponentResult(node, context, ancestors)) {
       return;
     }
     // Inverse assertions are excluded: their retained distribution is
     // over the original expected class, so neither the predicted class
     // nor the outcome has the meaning the aggregates assume.
-    const scoredAssertion = type === 'classifier' ? scoreComponent(node, assertion) : undefined;
+    const scoredAssertion =
+      type === 'classifier'
+        ? scoreComponent(
+            node,
+            assertion,
+            node.assertion ? undefined : context?.renderedAssertionValue,
+          )
+        : undefined;
     if (scoredAssertion) {
       this.scored.push(scoredAssertion);
     } else {
@@ -720,7 +782,7 @@ export class GraderCalibrationCalculator {
   // the stack on its way to being summarized.
   private visitComponent(
     root: GraderCalibrationGradingResult,
-    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+    inheritedContext?: InheritedAssertionContext,
     childrenFlattened = false,
     rawEntryIndexes?: Set<number>,
     copyEntryIndexes?: Set<number>,
@@ -731,7 +793,7 @@ export class GraderCalibrationCalculator {
     const stack: {
       node: GraderCalibrationGradingResult;
       exit?: boolean;
-      inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
+      inheritedContext?: InheritedAssertionContext;
       childrenFlattened?: boolean;
       rawEntryIndexes?: Set<number>;
       copyEntryIndexes?: Set<number>;
@@ -741,7 +803,7 @@ export class GraderCalibrationCalculator {
     }[] = [
       {
         node: root,
-        inheritedAssertion,
+        inheritedContext,
         childrenFlattened,
         rawEntryIndexes,
         copyEntryIndexes,
@@ -753,7 +815,7 @@ export class GraderCalibrationCalculator {
       const {
         node,
         exit,
-        inheritedAssertion: inherited,
+        inheritedContext: inherited,
         childrenFlattened: flattened,
         rawEntryIndexes: rawIndexes,
         copyEntryIndexes: copyIndexes,
@@ -780,7 +842,7 @@ export class GraderCalibrationCalculator {
       if (!Array.isArray(components)) {
         continue;
       }
-      const childInherited = node.assertion ?? inherited;
+      const childInherited = assertionContext(node, inherited);
       // Copy quotas exist only where aggregation actually flattened a
       // list: the root grading result and an assert-set result (marked
       // with metadata.assertionSet) are the lists AssertionsResult
@@ -789,7 +851,12 @@ export class GraderCalibrationCalculator {
       // evaluation: applying quotas there discards an independent
       // sibling that merely matches a classifier inside a nested group.
       const canonical = flattened
-        ? this.flattenedCanonicalComponents(components, childInherited, rawIndexes, copyIndexes)
+        ? this.flattenedCanonicalComponents(
+            components,
+            childInherited?.assertion,
+            rawIndexes,
+            copyIndexes,
+          )
         : components.map((component, index) => ({ component, index }));
       for (let i = canonical.length - 1; i >= 0; i--) {
         const { component, index } = canonical[i];
@@ -830,10 +897,10 @@ export class GraderCalibrationCalculator {
         }
         stack.push({
           node: component,
-          inheritedAssertion: childInherited,
+          inheritedContext: childInherited,
           ancestors: {
             node,
-            assertion: node.assertion ?? inherited,
+            context: childInherited,
             parent: nodeAncestors,
           },
           childrenFlattened: componentListFlattened(

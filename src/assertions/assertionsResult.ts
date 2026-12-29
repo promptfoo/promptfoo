@@ -5530,11 +5530,19 @@ function stampComponentProvenance(
     return ids.join('\n');
   };
   recordSignature(signatureOf(roots, (entry) => stamped.get(entry)?.id));
-  const receivedListsByOwner = new Map<GradingResult, GradingResult[]>();
+  // Per-owner signatures are snapshotted with the list identity
+  // for the same reason: a scorer appending to an owner's
+  // received array in place must not make the mutated contents
+  // read as the list that owner was received with.
+  const receivedListsByOwner = new Map<
+    GradingResult,
+    { list: GradingResult[]; signature: string | undefined }
+  >();
   for (const node of stamped.keys()) {
     if (Array.isArray(node.componentResults)) {
-      receivedListsByOwner.set(node, node.componentResults);
-      recordSignature(signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id));
+      const signature = signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id);
+      receivedListsByOwner.set(node, { list: node.componentResults, signature });
+      recordSignature(signature);
     }
   }
   return {
@@ -5619,11 +5627,11 @@ function stampComponentProvenance(
         }
         const ownerId = provenanceId(node);
         const issuedOwner = ownerId === undefined ? undefined : issued.get(ownerId);
-        const receivedList = issuedOwner ? receivedListsByOwner.get(issuedOwner) : undefined;
-        if (!issuedOwner || !receivedList) {
+        const received = issuedOwner ? receivedListsByOwner.get(issuedOwner) : undefined;
+        if (!issuedOwner || !received) {
           continue;
         }
-        const receivedSignature = signatureOf(receivedList, (entry) => stamped.get(entry)?.id);
+        const receivedSignature = received.signature;
         const returnedSignature = signatureOf(node.componentResults, (entry) =>
           provenanceId(entry),
         );
@@ -5646,7 +5654,7 @@ function stampComponentProvenance(
         // standalone copy holds the genuine added occurrence.
         // Marking both as repeats rewrites the genuine role to
         // skipped in a later no-op aggregation.
-        if (receivedListsByOwner.get(node) === node.componentResults) {
+        if (receivedListsByOwner.get(node)?.list === node.componentResults) {
           continue;
         }
         // A serialized owner clone still holds the list it was
@@ -5657,9 +5665,9 @@ function stampComponentProvenance(
         const ownerId = provenanceId(node);
         const issuedOwner = ownerId === undefined ? undefined : issued.get(ownerId);
         if (issuedOwner) {
-          const receivedList = receivedListsByOwner.get(issuedOwner);
-          if (receivedList) {
-            const receivedSignature = signatureOf(receivedList, (entry) => stamped.get(entry)?.id);
+          const received = receivedListsByOwner.get(issuedOwner);
+          if (received) {
+            const receivedSignature = received.signature;
             const returnedSignature = signatureOf(node.componentResults, (entry) =>
               provenanceId(entry),
             );
@@ -5689,14 +5697,23 @@ function stampComponentProvenance(
               // genuine additional occurrence it settled, and
               // blanket repeat marking recomputes it to skipped.
               const recordedOwn = node.metadata?.componentResultsCopyEntries;
+              // Keyed membership built once per owner: scanning
+              // the recorded index array per copy is quadratic
+              // in the copy count. A lone owner clone earns no
+              // repeat marking, so the guard does not run for it
+              // at all.
+              const recordedOwnIndexes =
+                Array.isArray(recordedOwn) && (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2
+                  ? new Set(recordedOwn)
+                  : undefined;
               const hasGenuineOwnRole =
-                Array.isArray(recordedOwn) &&
+                recordedOwnIndexes !== undefined &&
                 node.componentResults.some(
                   (entry, index) =>
                     entry &&
                     typeof entry === 'object' &&
                     isCopyNode(entry) &&
-                    !recordedOwn.includes(index),
+                    !recordedOwnIndexes.has(index),
                 );
               if (
                 node.componentResults.length >= 2 &&

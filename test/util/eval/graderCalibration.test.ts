@@ -8261,5 +8261,154 @@ describe('calculateGraderCalibration', () => {
       }
       expect(large.elapsed / Math.max(small.elapsed, 1)).toBeLessThan(9);
     }, 30000);
+
+    it('5081245069 carries rendered labels into inherited classifier contexts', async () => {
+      // A custom grader parent carries the templated classifier
+      // assertion and its rendered label, while the child carrying
+      // the distribution has no assertion of its own. The child
+      // inherits both, so it scores against the rendered label,
+      // not the literal template, before and after persistence.
+      const parent: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'grader ok',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: { renderedAssertionValue: 'cat' },
+        componentResults: [
+          {
+            pass: true,
+            score: 0.8,
+            reason: 'child ok',
+            metadata: { classification: distribution },
+          },
+        ],
+      };
+      const result = await aggregate([parent]);
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(1);
+        expect(summary!.accuracy).toBeCloseTo(1);
+        expect(summary!.brierScore).toBeCloseTo(0.08);
+        expect(summary!.labels).toEqual(['cat']);
+      }
+      // A descendant with its own assertion keeps that assertion
+      // and its own rendered label, not the parent context.
+      const own = await aggregate([
+        {
+          ...parent,
+          componentResults: [
+            {
+              pass: false,
+              score: 0.2,
+              reason: 'child ok',
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: distribution,
+                renderedAssertionValue: 'dog',
+              },
+            },
+          ],
+        },
+      ]);
+      for (const candidate of [own, JSON.parse(JSON.stringify(own))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(1);
+        expect(summary!.accuracy).toBeCloseTo(0);
+        expect(summary!.brierScore).toBeCloseTo(1.28);
+      }
+    });
+
+    it('5081245071 snapshots owner list signatures before the scorer runs', async () => {
+      // A serialized scorer appends the group emitted child copy
+      // to the group received list and returns the incorrect
+      // sibling beside the group twice. Appending in place and
+      // assigning the identical contents are the same returned
+      // aggregate, so both score four observations at 3 / 4,
+      // before and after persistence. Reading the owner received
+      // signature from the mutated list grants a repeat
+      // exemption the assigned form does not get.
+      for (const append of [true, false]) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const result = await aggregate([group, classifier('dog')], async (_scores, context) => {
+          const received = context!.componentResults!;
+          const receivedGroup = received[0];
+          const copy = received[1];
+          const bad = received[2];
+          if (append) {
+            receivedGroup.componentResults!.push(copy);
+          } else {
+            receivedGroup.componentResults = [receivedGroup.componentResults![0], copy];
+          }
+          return JSON.parse(
+            JSON.stringify({
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [bad, receivedGroup, receivedGroup],
+            }),
+          ) as GradingResult;
+        });
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
+    it('5081245074 uses keyed membership for recorded owner copy roles', async () => {
+      // A serialized scorer returns one already flattened owner
+      // unchanged. Checking each recorded copy role by scanning
+      // the recorded index array makes that guard quadratic in
+      // the copy count, even though only one owner returns.
+      // Count linear membership scans over large arrays during
+      // the outer aggregation instead of relying on a wall clock
+      // budget: keyed membership needs none of them.
+      const groups = 2000;
+      const inner = await aggregate(
+        Array.from({ length: groups }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        })),
+      );
+      const originalIncludes = Array.prototype.includes;
+      let largeScans = 0;
+      Array.prototype.includes = function (this: unknown[], ...args: [unknown, number?]) {
+        if (this.length >= groups) {
+          largeScans++;
+        }
+        return originalIncludes.apply(this, args);
+      } as typeof Array.prototype.includes;
+      let result: GradingResult;
+      try {
+        result = await aggregate(
+          [inner],
+          async (_scores, context) =>
+            JSON.parse(
+              JSON.stringify({
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: context!.componentResults,
+              }),
+            ) as GradingResult,
+        );
+      } finally {
+        Array.prototype.includes = originalIncludes;
+      }
+      const owner = result.componentResults![0];
+      expect(owner.componentResults).toHaveLength(groups * 2);
+      expect(owner.metadata?.componentResultsCopyEntries).toHaveLength(groups);
+      expect(largeScans).toBeLessThan(groups / 10);
+    }, 30000);
   });
 });
