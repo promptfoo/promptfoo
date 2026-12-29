@@ -158,6 +158,25 @@ function isWholeListRepeat(list: GradingResult[]): boolean {
   );
 }
 
+// Whole-list repeat validation rescans the marked list entry by
+// entry, and a provenance walk asks it once per copy in a repeated
+// list, which is quadratic in that list. A list cannot change
+// during one synchronous provenance pass, so each distinct list
+// validates once per pass through this cache; a later aggregation
+// builds a fresh cache and revalidates against the contents the
+// list then holds.
+function wholeListRepeatValidator(): (list: GradingResult[]) => boolean {
+  const cache = new Map<GradingResult[], boolean>();
+  return (list) => {
+    let repeat = cache.get(list);
+    if (repeat === undefined) {
+      repeat = isWholeListRepeat(list);
+      cache.set(list, repeat);
+    }
+    return repeat;
+  };
+}
+
 // Maps an entry in the list a scoring function leaves behind to the
 // entry it stands for. Identity for most entries; the legacy result
 // conversion clones a component that omits a field and its ancestors,
@@ -4482,6 +4501,7 @@ function nestedCopyEntryIndexes(
     }
   }
 
+  const isWholeListRepeatCached = wholeListRepeatValidator();
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
   const { recordable, hasRecordable, copyEntryIndexesFor } = recordableSubtrees(
     scoringComponents,
@@ -4640,7 +4660,9 @@ function nestedCopyEntryIndexes(
             // in a fresh list after any earlier claim is genuine.
             const repeat =
               seen !== undefined &&
-              (seen.list === components ? seen.index !== index : !isWholeListRepeat(components));
+              (seen.list === components
+                ? seen.index !== index
+                : !isWholeListRepeatCached(components));
             if (!seen) {
               seenCopies.set(resolved, { list: components, index });
             }
@@ -4738,7 +4760,7 @@ function nestedCopyEntryIndexes(
       if (
         owner &&
         Array.isArray(owner.componentResults) &&
-        isWholeListRepeat(owner.componentResults)
+        isWholeListRepeatCached(owner.componentResults)
       ) {
         for (const index of indexes) {
           const entry = owner.componentResults[index];
@@ -4754,7 +4776,7 @@ function nestedCopyEntryIndexes(
         if (
           owner &&
           Array.isArray(owner.componentResults) &&
-          !isWholeListRepeat(owner.componentResults)
+          !isWholeListRepeatCached(owner.componentResults)
         ) {
           nested[path] = indexes.filter((index) => {
             const entry = owner.componentResults![index];
@@ -4804,6 +4826,7 @@ function resolveCopyRoles(
   // not a further redundant occurrence summaries may also skip.
   // Without this, two wrappers around the received list plus the
   // flattened copy at the root skip all three occurrences.
+  const isWholeListRepeatCached = wholeListRepeatValidator();
   const reconcileRootClaims = (
     rootIndexes: number[],
     nested: Record<string, number[]>,
@@ -4822,7 +4845,7 @@ function resolveCopyRoles(
         owner &&
         typeof owner === 'object' &&
         Array.isArray(owner.componentResults) &&
-        isWholeListRepeat(owner.componentResults)
+        isWholeListRepeatCached(owner.componentResults)
       ) {
         for (const index of indexes) {
           const entry = owner.componentResults[index];
@@ -5026,7 +5049,14 @@ const activeProvenanceStamps = new WeakMap<GradingResult, ActiveProvenanceStamp>
 interface ComponentProvenance {
   // Builds the clone resolution map from the tree the scorer left
   // behind and returns the identity resolver for it.
-  resolverFor(roots: GradingResult[]): ResolveIdentity;
+  // The verdict root is not a component-list occurrence, so it
+  // claims no allowance: a serialized verdict clone holding a
+  // filtered list that still contains the selected component
+  // must leave that component clone its allowance, or the
+  // retained occurrence reads as raw and no promoted path is
+  // recorded. The same object also standing in a component list
+  // is an occurrence there and claims as usual.
+  resolverFor(roots: GradingResult[], verdictRoot?: GradingResult): ResolveIdentity;
   // Resolves the entry a scorer returned as its verdict, without
   // claiming any component-list allowance: the verdict is not an
   // additional list occurrence, so a serialized direct selection
@@ -5508,7 +5538,7 @@ function stampComponentProvenance(
     }
   }
   return {
-    resolverFor(returnedRoots) {
+    resolverFor(returnedRoots, verdictRoot) {
       const clones = new Map<GradingResult, GradingResult>();
       const claimed = new Map<string, number>();
       const visited = new Set<GradingResult>();
@@ -5534,10 +5564,19 @@ function stampComponentProvenance(
           (flattenedCopyOriginals.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals))
         );
       };
-      const walk = [...returnedRoots].reverse().map((node) => ({ node, under: false }));
+      let verdictAlsoComponent = false;
+      const walk = [...returnedRoots]
+        .reverse()
+        .map((node) => ({ node, under: false, isRoot: true }));
       while (walk.length > 0) {
-        const { node, under } = walk.pop()!;
-        if (!node || typeof node !== 'object' || visited.has(node)) {
+        const { node, under, isRoot } = walk.pop()!;
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        if (!isRoot && node === verdictRoot) {
+          verdictAlsoComponent = true;
+        }
+        if (visited.has(node)) {
           continue;
         }
         visited.add(node);
@@ -5548,7 +5587,7 @@ function stampComponentProvenance(
         if (Array.isArray(node.componentResults)) {
           const childUnder = under || isCopyNode(node);
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
-            walk.push({ node: node.componentResults[index], under: childUnder });
+            walk.push({ node: node.componentResults[index], under: childUnder, isRoot: false });
           }
         }
       }
@@ -5644,10 +5683,26 @@ function stampComponentProvenance(
                 Object.values(recordedNested).some(
                   (indexes) => Array.isArray(indexes) && indexes.length === 0,
                 );
+              // The same genuine role can live in the owner own
+              // copy entries instead of an ancestor nested map: a
+              // copy entry the owner record does not name is a
+              // genuine additional occurrence it settled, and
+              // blanket repeat marking recomputes it to skipped.
+              const recordedOwn = node.metadata?.componentResultsCopyEntries;
+              const hasGenuineOwnRole =
+                Array.isArray(recordedOwn) &&
+                node.componentResults.some(
+                  (entry, index) =>
+                    entry &&
+                    typeof entry === 'object' &&
+                    isCopyNode(entry) &&
+                    !recordedOwn.includes(index),
+                );
               if (
                 node.componentResults.length >= 2 &&
                 (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2 &&
-                !hasGenuineNestedRole
+                !hasGenuineNestedRole &&
+                !hasGenuineOwnRole
               ) {
                 wholeListRepeatLists.set(node.componentResults, [...node.componentResults]);
                 for (const entry of node.componentResults) {
@@ -5687,6 +5742,9 @@ function stampComponentProvenance(
       // list, and resolving it past the allowance there would
       // still spend the claim the root original needs.
       const claim = (node: GradingResult, pastAllowance: boolean): void => {
+        if (node === verdictRoot && !verdictAlsoComponent) {
+          return;
+        }
         const id = provenanceId(node);
         if (id === undefined) {
           return;
@@ -6224,6 +6282,7 @@ export class AssertionsResult {
         };
         const resolveProvenance = provenance.resolverFor(
           'componentResults' in scoringResult ? [scoringResult] : [scoringResult, retained],
+          scoringResult,
         );
         const resolveIdentity: ResolveIdentity = (entry) => {
           const direct = resolveProvenance(entry);

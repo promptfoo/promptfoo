@@ -8136,5 +8136,130 @@ describe('calculateGraderCalibration', () => {
         originalPath: [...prefix, 1, 0],
       });
     }, 30000);
+
+    it('5080900450 keeps a serialized verdict clone out of component allowances', async () => {
+      // A serialized scorer selects the correct classifier as its
+      // verdict and returns a filtered list still holding that
+      // classifier beside the incorrect sibling. The verdict clone
+      // is not a list occurrence: claiming the sole provenance
+      // allowance for it leaves the retained child reading as a
+      // raw addition with no promoted path, so the root scores
+      // beside both children. In process and serialized alike,
+      // two assertions score at 1 / 2, before and after a JSON
+      // round trip of the stored result.
+      for (const serialized of [false, true]) {
+        const result = await aggregate(
+          [classifier('cat'), harmless(), classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const returned: GradingResult = {
+              ...received[0],
+              componentResults: [received[0], received[2]],
+            };
+            return serialized ? JSON.parse(JSON.stringify(returned)) : returned;
+          },
+        );
+        expect(result.metadata?.promotedComponentResult).toBe(true);
+        expect(result.metadata?.promotedComponentPath).toEqual([0]);
+        expectCanonical(result);
+      }
+    });
+
+    it('5080900457 preserves root-owned genuine slots on serialized owner repeats', async () => {
+      // The inner aggregate records copy roles of its own: the
+      // first flattened copy is skipped and its repeat beside it
+      // is a genuine additional evaluation, so three assertions
+      // score at 2 / 3. Repeating that owner through a serialized
+      // outer scorer expands the owner as a whole: each repeat
+      // keeps the genuine slot its own record settled, scoring
+      // six at 2 / 3 in process, serialized, and after a JSON
+      // round trip of the stored result.
+      for (const serialized of [false, true]) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const inner = await aggregate([group, classifier('dog')], async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [received[0], received[1], received[1], received[2]],
+          };
+        });
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1]);
+        const outer = await aggregate([inner], async (_scores, context) => {
+          const owner = context!.componentResults![0];
+          const returned: GradingResult = {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [owner, owner],
+          };
+          return serialized ? JSON.parse(JSON.stringify(returned)) : returned;
+        });
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(6);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+      }
+    });
+
+    it('5080900465 validates a repeated whole list once per provenance pass', async () => {
+      // Two fresh wrappers around copies of the complete received
+      // list repeat that list as a unit, so the flattened copies
+      // in the second wrapper keep their copy roles. Validating
+      // the marked list again for every copy in it rescans the
+      // whole list per copy: quadrupling the width multiplies
+      // that validation sixteenfold, while validating each
+      // distinct list once per pass keeps the growth near the
+      // fourfold width increase. The ratio bound sits between
+      // those growth rates rather than on a fixed millisecond
+      // budget.
+      const run = async (groups: number): Promise<{ elapsed: number; result: GradingResult }> => {
+        const results = Array.from({ length: groups }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        }));
+        const started = performance.now();
+        const result = await aggregate(results, async (_scores, context) => {
+          const received = context!.componentResults!;
+          const wrapper = (): GradingResult => ({
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: [...received],
+          });
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [wrapper(), wrapper()],
+          };
+        });
+        return { elapsed: performance.now() - started, result };
+      };
+      await run(250);
+      const small = await run(2000);
+      const large = await run(8000);
+      for (const [runResult, groups] of [
+        [small.result, 2000],
+        [large.result, 8000],
+      ] as const) {
+        const nested = runResult.metadata?.componentResultsNestedCopyEntries ?? {};
+        expect(nested['0']).toHaveLength(groups);
+        expect(nested['1']).toHaveLength(groups);
+        expect(nested['1'][0]).toBe(1);
+        expect(nested['1'][groups - 1]).toBe(groups * 2 - 1);
+      }
+      expect(large.elapsed / Math.max(small.elapsed, 1)).toBeLessThan(9);
+    }, 30000);
   });
 });
