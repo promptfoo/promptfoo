@@ -418,7 +418,4 @@ To learn more about setting up AI red teaming, see [Introduction to LLM red team
 
 ## Additional Resources
 
-- [MITRE ATLAS Official Website](https://atlas.mitre.org/)
-- [ATLAS Matrix Navigator](https://atlas.mitre.org/matrices/ATLAS)
-- [ATLAS Case Studies](https://atlas.mitre.org/studies)
-- [ATLAS Tactics Overview](https://atlas.mitre.org/tactics)
+- [MITRE ATLAS Official Website](https://atlas.mitre.org/) - browse the matrix, case studies, and tactics
