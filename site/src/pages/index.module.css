@@ -818,6 +818,11 @@ html {
   margin-top: 0.8rem;
 }
 
+/* Keep a command-line flag on one line so it can be copied whole. */
+.examplePanel p code {
+  white-space: nowrap;
+}
+
 .examplePanel table {
   display: table;
   width: 100%;
