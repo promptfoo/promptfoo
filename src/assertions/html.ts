@@ -79,13 +79,8 @@ function isUserProvidedElement(element: HtmlElement, inputLowercase: string): bo
 
 // Patterns that indicate HTML content, with their contribution to the score.
 const HTML_PATTERNS = [
-  // Opening and closing tags count independently, even when their names differ.
-  // Opening tags with optional attributes - fixed to prevent ReDoS
-  [/<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?>/, 1],
-  // Closing tags
+  // Closing tags count independently of opening tags, even when their names differ.
   [/<\/[a-zA-Z][a-zA-Z0-9-]*\s*>/, 1],
-  // Self-closing tags - fixed to prevent ReDoS
-  [/<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?\/>/, 1],
   // HTML entities
   [/&(?:[a-zA-Z]+|#[0-9]+|#x[0-9a-fA-F]+);/, 1],
   // DOCTYPE is a strong indicator
@@ -101,6 +96,29 @@ const HTML_PATTERNS = [
   ],
 ] as const;
 
+// A tag name followed by attributes, or by the end of the segment.
+const TAG_START_PATTERN = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s|$)/;
+
+// Finds opening and self-closing tags in one pass. Tags end at the next `>`, so each
+// segment before a `>` is checked once. A single regex would rescan the rest of the
+// input from every unclosed tag, which is quadratic.
+function findTags(text: string): { hasOpeningTag: boolean; hasSelfClosingTag: boolean } {
+  let hasOpeningTag = false;
+  let hasSelfClosingTag = false;
+  let start = 0;
+  let end = text.indexOf('>');
+
+  while (end !== -1 && !(hasOpeningTag && hasSelfClosingTag)) {
+    const segment = text.slice(start, end);
+    hasOpeningTag ||= TAG_START_PATTERN.test(segment);
+    hasSelfClosingTag ||= segment.endsWith('/') && TAG_START_PATTERN.test(segment.slice(0, -1));
+    start = end + 1;
+    end = text.indexOf('>', start);
+  }
+
+  return { hasOpeningTag, hasSelfClosingTag };
+}
+
 // Maximum input size to prevent DoS attacks (10MB)
 const MAX_INPUT_SIZE = 10 * 1024 * 1024;
 
@@ -111,7 +129,8 @@ function containsHtml(text: string): boolean {
   }
 
   // First try the pattern-based approach for performance
-  let htmlIndicators = 0;
+  const { hasOpeningTag, hasSelfClosingTag } = findTags(text);
+  let htmlIndicators = Number(hasOpeningTag) + Number(hasSelfClosingTag);
 
   for (const [pattern, weight] of HTML_PATTERNS) {
     if (pattern.test(text)) {
