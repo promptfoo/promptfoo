@@ -199,23 +199,25 @@ function HomepageWalkthrough() {
   const [selectedStep, setSelectedStep] = React.useState('');
 
   React.useEffect(() => {
-    const applyHash = (hash: string) => {
-      const linksToStep = TOUR_STEPS.some((step) => step.id === hash);
-      // Only a link to a step, or a URL without a fragment, changes the tour. Section links such
-      // as #start and fragments that other scripts use, such as #manage-cookies, leave it alone.
-      if (hash && !linksToStep) {
-        return;
-      }
-      setSelectedStep(hash);
-      if (linksToStep) {
+    const isStep = (hash: string) => TOUR_STEPS.some((step) => step.id === hash);
+    // The tour follows links to its steps. Section links such as #start and fragments that other
+    // scripts use, such as #manage-cookies, leave the selected step alone.
+    const applyHash = (hash: string, previous = '') => {
+      if (isStep(hash)) {
+        setSelectedStep(hash);
         // The tour sits below the start section, so bring the linked step into view.
         tour.current?.scrollIntoView();
+      } else if (!hash && isStep(previous)) {
+        // Going back from a step link to the bare address returns to the first step.
+        setSelectedStep('');
       }
     };
-    // Take the fragment from the event. The consent script removes #manage-cookies from the
+    // Take both fragments from the event. The consent script removes #manage-cookies from the
     // address while this event is being handled, so the address can already be without it.
-    const onHashChange = (event: HashChangeEvent) =>
-      applyHash(new URL(event.newURL || window.location.href).hash);
+    const onHashChange = (event: HashChangeEvent) => {
+      const here = window.location.href;
+      applyHash(new URL(event.newURL || here, here).hash, new URL(event.oldURL || here, here).hash);
+    };
     applyHash(window.location.hash);
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);

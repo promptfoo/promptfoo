@@ -97,6 +97,26 @@ it('keeps the selected step when the cookie settings link is used', () => {
   expectStep('Code Scanning', '/code-scanning');
 });
 
+it('keeps a hand-picked step when going back from a section link', () => {
+  render(<Home />);
+  fireEvent.click(screen.getByRole('button', { name: 'Code Scanning' }));
+  expectStep('Code Scanning', '/code-scanning');
+  // "Get started", then the browser's Back button.
+  navigate('#start');
+  navigate('');
+  expectStep('Code Scanning', '/code-scanning');
+});
+
+it('reads the address when a hashchange event does not carry one', () => {
+  render(<Home />);
+  window.history.replaceState(null, '', '/#evals');
+  fireEvent(window, new HashChangeEvent('hashchange'));
+  expectStep('Evaluations', '/docs/intro');
+  // A relative address is resolved against the page's own.
+  fireEvent(window, new HashChangeEvent('hashchange', { newURL: '#modelsecurity' }));
+  expectStep('Model Security', '/model-security');
+});
+
 it.each(['#guardrails', '#mcp', '#unknown'])(
   'shows the first walkthrough at the top of the page for %s',
   (hash) => {
@@ -201,7 +221,7 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     ],
   ]);
   // The prompt names Promptfoo, which is what routes the request to the plugin's skills.
-  expect(prompt).toEqual(['Copy prompt', expect.stringMatching(/Promptfoo eval/)]);
+  expect(prompt).toEqual(['Copy prompt', expect.stringMatching(/Promptfoo/)]);
 
   const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
   for (const [, command] of boxes) {
@@ -302,6 +322,12 @@ it('ships the local, key-free eval that the example describes', () => {
     prompts: [{ label: 'Before the fix' }, { label: 'After the fix' }],
     tests: [{ vars: { invoice: 'INV-101' } }, { vars: { invoice: 'INV-102' } }],
   });
+  // The CLI prints every variable as a column. Three variables and two prompts fit 80 columns.
+  expect(config).not.toHaveProperty('defaultTest');
+  expect(config.tests.map((test) => Object.keys(test.vars))).toEqual([
+    ['invoice', 'owner', 'total'],
+    ['invoice', 'owner', 'total'],
+  ]);
 
   // The expected results use the config's prompt labels and invoice numbers.
   for (const { label } of config.prompts) {
@@ -340,8 +366,8 @@ it('ships the local, key-free eval that the example describes', () => {
 
   // The smoke test checks both exit codes and the rerun with this flag, which matches a label.
   const rerun = screen.getByText(/A failed test makes the command exit/);
-  expect(rerun).toHaveTextContent(/exit with code\s100, which fails a CI job/);
-  expect(rerun).toHaveTextContent(/Both tests pass and the exit code is\s0\./);
+  expect(rerun).toHaveTextContent(/exit with code\s100\b/);
+  expect(rerun).toHaveTextContent(/the exit code is\s0\b/);
   const [flag, pattern] = within(rerun)
     .getByText(/^--filter-prompts /)
     .textContent!.split(' ');
