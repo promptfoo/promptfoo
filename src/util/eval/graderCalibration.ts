@@ -208,10 +208,26 @@ function stableStringify(value: unknown): string {
 function componentOwnFieldsKey(
   component: GraderCalibrationGradingResult,
   assertion: GraderCalibrationGradingResult['assertion'],
+  inheritedRenderedAssertionValue?: string,
 ): string {
   const classification = component.metadata?.classification;
+  // A flattened copy carrying the rendered label of the
+  // assertion it inherited must key the same as the
+  // unannotated original scored under that label, so an
+  // inherited label fills in where the node records none of
+  // its own and its metadata container could carry one:
+  // absent metadata gains the label on the copy, while null
+  // or primitive metadata is preserved without it.
+  const renderedAssertionValue =
+    typeof component.metadata?.renderedAssertionValue === 'string'
+      ? component.metadata.renderedAssertionValue
+      : component.metadata === undefined ||
+          (component.metadata !== null && typeof component.metadata === 'object')
+        ? inheritedRenderedAssertionValue
+        : undefined;
   const metadata =
-    component.metadata === undefined || component.metadata === null
+    component.metadata === null ||
+    (component.metadata === undefined && renderedAssertionValue === undefined)
       ? undefined
       : {
           ...(classification !== undefined &&
@@ -219,9 +235,7 @@ function componentOwnFieldsKey(
             typeof classification === 'object' && {
               classification: Object.entries(classification),
             }),
-          ...(typeof component.metadata.renderedAssertionValue === 'string' && {
-            renderedAssertionValue: component.metadata.renderedAssertionValue,
-          }),
+          ...(renderedAssertionValue !== undefined && { renderedAssertionValue }),
         };
   return stableStringify({
     assertion,
@@ -514,6 +528,7 @@ export class GraderCalibrationCalculator {
   private identityWithAssertion(
     component: GraderCalibrationGradingResult,
     assertion: GraderCalibrationGradingResult['assertion'],
+    inheritedRenderedAssertionValue?: string,
   ): number {
     const children = component.componentResults;
     let childrenKey: string;
@@ -530,7 +545,9 @@ export class GraderCalibrationCalculator {
     } else {
       childrenKey = `value:${stableStringify(children)}`;
     }
-    return this.internIdentity(`${componentOwnFieldsKey(component, assertion)}|${childrenKey}`);
+    return this.internIdentity(
+      `${componentOwnFieldsKey(component, assertion, inheritedRenderedAssertionValue)}|${childrenKey}`,
+    );
   }
 
   // Computes subtree identities for a node and every descendant,
@@ -573,12 +590,13 @@ export class GraderCalibrationCalculator {
   private occurrenceIdentity(
     component: GraderCalibrationGradingResult,
     assertion: GraderCalibrationGradingResult['assertion'],
+    inheritedRenderedAssertionValue?: string,
   ): number {
     this.ensureSubtreeIds(component);
-    if (assertion === component.assertion) {
+    if (assertion === component.assertion && inheritedRenderedAssertionValue === undefined) {
       return this.subtreeIds.get(component)!;
     }
-    return this.identityWithAssertion(component, assertion);
+    return this.identityWithAssertion(component, assertion, inheritedRenderedAssertionValue);
   }
 
   // Scores one genuine occurrence of an assertion: classifier assertions
@@ -851,12 +869,7 @@ export class GraderCalibrationCalculator {
       // evaluation: applying quotas there discards an independent
       // sibling that merely matches a classifier inside a nested group.
       const canonical = flattened
-        ? this.flattenedCanonicalComponents(
-            components,
-            childInherited?.assertion,
-            rawIndexes,
-            copyIndexes,
-          )
+        ? this.flattenedCanonicalComponents(components, childInherited, rawIndexes, copyIndexes)
         : components.map((component, index) => ({ component, index }));
       for (let i = canonical.length - 1; i >= 0; i--) {
         const { component, index } = canonical[i];
@@ -923,7 +936,7 @@ export class GraderCalibrationCalculator {
   // occurrence there.
   private flattenedCanonicalComponents(
     components: GraderCalibrationGradingResult[],
-    inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+    inheritedContext?: InheritedAssertionContext,
     rawEntryIndexes?: Set<number>,
     copyEntryIndexes?: Set<number>,
   ): { component: GraderCalibrationGradingResult; index: number }[] {
@@ -967,7 +980,11 @@ export class GraderCalibrationCalculator {
       // The identity must use the assertion the node is scored with, so
       // an unannotated child matches the flattened copy testResult()
       // emitted for it.
-      const key = this.occurrenceIdentity(component, component.assertion ?? inheritedAssertion);
+      const key = this.occurrenceIdentity(
+        component,
+        component.assertion ?? inheritedContext?.assertion,
+        component.assertion ? undefined : inheritedContext?.renderedAssertionValue,
+      );
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         // This occurrence is itself a flattened copy of an earlier group:
@@ -981,13 +998,18 @@ export class GraderCalibrationCalculator {
         continue;
       }
       // A copy is keyed with the assertion the child is scored with:
-      // the parent's own, or the one the parent itself inherited.
-      const parentAssertion = component?.assertion ?? inheritedAssertion;
+      // the parent's own, or the one the parent itself inherited,
+      // rendered label included.
+      const parentContext = assertionContext(component, inheritedContext);
       for (const child of children) {
         if (!child || typeof child !== 'object') {
           continue;
         }
-        const copyKey = this.occurrenceIdentity(child, child.assertion || parentAssertion);
+        const copyKey = this.occurrenceIdentity(
+          child,
+          child.assertion || parentContext?.assertion,
+          child.assertion ? undefined : parentContext?.renderedAssertionValue,
+        );
         flattenedCopies.set(copyKey, (flattenedCopies.get(copyKey) ?? 0) + 1);
       }
     }
@@ -1007,7 +1029,11 @@ export class GraderCalibrationCalculator {
       // an unannotated child matches the flattened copy testResult()
       // emitted for it and is skipped exactly once, instead of being
       // skipped as a copy and then visited unannotated and ignored.
-      const key = this.occurrenceIdentity(component, component.assertion ?? inheritedAssertion);
+      const key = this.occurrenceIdentity(
+        component,
+        component.assertion ?? inheritedContext?.assertion,
+        component.assertion ? undefined : inheritedContext?.renderedAssertionValue,
+      );
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         flattenedCopies.set(key, copies - 1);

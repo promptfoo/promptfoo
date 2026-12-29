@@ -8410,5 +8410,118 @@ describe('calculateGraderCalibration', () => {
       expect(owner.metadata?.componentResultsCopyEntries).toHaveLength(groups);
       expect(largeScans).toBeLessThan(groups / 10);
     }, 30000);
+
+    it('5082540148 carries the rendered label on a retained flattened copy', async () => {
+      // The parent carries the templated classifier assertion
+      // and its rendered label; the unannotated child carrying
+      // the distribution inherits the assertion on its flattened
+      // copy. A scorer retaining only that copy leaves it as the
+      // surviving occurrence, so it scores against the rendered
+      // label, not the literal template, before and after
+      // persistence. The child's own metadata survives the carry.
+      const parent: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'grader ok',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: { renderedAssertionValue: 'cat' },
+        componentResults: [
+          {
+            pass: true,
+            score: 0.8,
+            reason: 'child ok',
+            metadata: { classification: distribution, graderOutputs: { raw: 'kept' } },
+          },
+        ],
+      };
+      const result = await aggregate([parent], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [context!.componentResults![1]],
+      }));
+      expect(result.componentResults).toHaveLength(1);
+      expect(result.componentResults![0].metadata?.renderedAssertionValue).toBe('cat');
+      expect(result.componentResults![0].metadata?.classification).toEqual(distribution);
+      expect(result.componentResults![0].metadata?.graderOutputs).toEqual({ raw: 'kept' });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(1);
+        expect(summary!.accuracy).toBeCloseTo(1);
+        expect(summary!.brierScore).toBeCloseTo(0.08);
+        expect(summary!.labels).toEqual(['cat']);
+      }
+    });
+
+    it('5082540135 matches copy support to the originating parent occurrence', async () => {
+      // The same group stands at two slots beside an incorrect
+      // classifier: three observations at 2 / 3. A scorer
+      // dropping the first group occurrence but retaining both
+      // emitted copies leaves the surviving group supporting
+      // only its own copy; the other copy is the surviving
+      // occurrence of the dropped group, so three observations
+      // at 2 / 3 remain, before and after persistence.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const result = await aggregate(
+        [group, group, classifier('dog')],
+        async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: context!.componentResults!.slice(1),
+        }),
+      );
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5082540135 supports one copy per surviving occurrence across three slots', async () => {
+      // The same group stands at three slots beside an incorrect
+      // classifier: four observations at 3 / 4. A scorer dropping
+      // the first two group occurrences but retaining all three
+      // emitted copies and the incorrect classifier leaves the
+      // surviving group supporting only its own copy; the other
+      // two copies are the surviving occurrences of the dropped
+      // groups, so four observations at 3 / 4 remain, before and
+      // after persistence.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const result = await aggregate(
+        [group, group, group, classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            // Received order: group, copy, group, copy, group,
+            // copy, incorrect classifier. Drop the first two
+            // groups; keep every copy, the third group, and the
+            // incorrect classifier.
+            componentResults: [received[1], received[3], received[4], received[5], received[6]],
+          };
+        },
+      );
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(4);
+        expect(summary!.accuracy).toBeCloseTo(3 / 4);
+      }
+    });
   });
 });
