@@ -349,6 +349,7 @@ html {
 }
 
 .codeBox {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -371,6 +372,16 @@ html {
 
 .codeBox span {
   font-size: 13px;
+}
+
+/* The check icon confirms a copy on screen. This keeps the status for screen readers. */
+.codeBox .srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .copyButton {

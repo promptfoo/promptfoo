@@ -168,10 +168,16 @@ it('copies the invoice command and selects it for manual copy if clipboard acces
   const command = 'npx promptfoo@latest eval -c invoice-access.yaml';
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe(command);
+  // The check icon confirms the copy; the text is for screen readers only.
+  const status = within(copy.parentElement!).getByRole('status');
+  expect(status).toHaveTextContent('Copied');
+  expect(status).toHaveClass(styles.srOnly);
+
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied'));
   await user.click(copy);
   expect(window.getSelection()?.toString()).toBe(command);
-  expect(screen.getByText('Copy the selected command.')).toBeVisible();
+  expect(status).toHaveTextContent('Copy the selected command.');
+  expect(status).not.toHaveClass(styles.srOnly);
 });
 
 it('clears copy feedback when switching walkthrough commands', async () => {

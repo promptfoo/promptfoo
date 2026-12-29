@@ -85,7 +85,7 @@ function CopyCodeBox({ command, label = 'Copy command' }: { command: string; lab
           <ContentCopyIcon fontSize="small" />
         )}
       </button>
-      <span role="status" className={status === 'Copied' ? 'visually-hidden' : undefined}>
+      <span role="status" className={status === 'Copied' ? styles.srOnly : undefined}>
         {status}
       </span>
     </div>
