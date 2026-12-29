@@ -4,7 +4,6 @@ import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
 import CheckIcon from '@mui/icons-material/Check';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
@@ -440,116 +439,6 @@ function AsSeenOnSection() {
   );
 }
 
-const personaTabs = [
-  { id: 'ciso', title: 'For CISOs', subtitle: 'Release decisions' },
-  { id: 'director', title: 'For Security Directors', subtitle: 'Risk coverage' },
-  { id: 'developer', title: 'For Developers', subtitle: 'Regression tests' },
-] as const;
-
-function PersonaSection() {
-  const [activePersona, setActivePersona] =
-    React.useState<(typeof personaTabs)[number]['id']>('director');
-
-  const personas = {
-    ciso: {
-      title: 'Which failures would stop this release?',
-      description: 'Give reviewers concrete examples of what the agent did and which risks remain.',
-      benefits: [
-        {
-          title: 'Define release criteria',
-          description:
-            'Agree on behaviors the agent must never allow, such as sharing private records.',
-        },
-        {
-          title: 'Review the evidence',
-          description:
-            'Read successful attacks and the agent’s responses alongside the risk report.',
-        },
-      ],
-    },
-    director: {
-      title: 'Which attacks still work?',
-      description: 'Test the permissions, tools, and data sources each application actually uses.',
-      benefits: [
-        {
-          title: 'Choose what to test',
-          description: 'Combine built-in attacks with rules specific to your application.',
-        },
-        {
-          title: 'Confirm the fix',
-          description:
-            'Give developers a reproducible case and check whether the same attack still succeeds.',
-        },
-      ],
-    },
-    developer: {
-      title: 'What changed when I switched models?',
-      description: 'Keep the inputs and checks fixed while you compare prompts, tools, or models.',
-      benefits: [
-        {
-          title: 'Inspect the difference',
-          description: 'Compare outputs side by side and open the cases that failed.',
-        },
-        {
-          title: 'Keep the test with your code',
-          description: 'Version the eval config and rerun it locally or in CI.',
-        },
-      ],
-    },
-  };
-
-  const currentPersona = personas[activePersona];
-
-  return (
-    <section className={styles.personaSection}>
-      <div className="container">
-        <h2 className={styles.sectionTitle}>What does your team need to know?</h2>
-
-        <div className={styles.personaTabs}>
-          {personaTabs.map(({ id, title, subtitle }) => (
-            <button
-              key={id}
-              aria-pressed={activePersona === id}
-              className={clsx(styles.personaTab, activePersona === id && styles.personaTabActive)}
-              onClick={() => setActivePersona(id)}
-            >
-              <div className={styles.personaTabTitle}>{title}</div>
-              <div className={styles.personaTabSubtitle}>{subtitle}</div>
-            </button>
-          ))}
-        </div>
-
-        <div className={styles.personaContent}>
-          <h3>{currentPersona.title}</h3>
-          <p className={styles.personaDescription}>{currentPersona.description}</p>
-
-          <div className={styles.benefitsList}>
-            {currentPersona.benefits.map(
-              (benefit: { title: string; description: string }, idx: number) => (
-                <div key={idx} className={styles.benefitItem}>
-                  <CheckCircleIcon className={styles.benefitIcon} />
-                  <div>
-                    <strong>{benefit.title}</strong>
-                    <p>{benefit.description}</p>
-                  </div>
-                </div>
-              ),
-            )}
-          </div>
-
-          {activePersona === 'developer' ? (
-            <Link to="/docs/intro/" className="button button--primary button--lg">
-              Read the docs
-            </Link>
-          ) : (
-            <SetupButton className="button button--primary button--lg" />
-          )}
-        </div>
-      </div>
-    </section>
-  );
-}
-
 function FinalCTA() {
   return (
     <section className={styles.finalCTA}>
@@ -588,7 +477,6 @@ export default function Home(): React.ReactElement {
           <InvoiceExample />
           <CommunitySection />
           <AsSeenOnSection />
-          <PersonaSection />
           <FinalCTA />
         </main>
         <HostedPromptfooSetup dialog={setupDialog} />

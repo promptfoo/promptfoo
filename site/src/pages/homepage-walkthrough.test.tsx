@@ -99,17 +99,12 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
   setup.showModal = vi.fn();
   const buttons = screen.getAllByRole('button', { name: 'Get hosted access' });
-  expect(buttons).toHaveLength(3);
+  expect(buttons).toHaveLength(2);
   for (const button of buttons) {
     fireEvent.click(button);
   }
-  expect(setup.showModal).toHaveBeenCalledTimes(3);
+  expect(setup.showModal).toHaveBeenCalledTimes(2);
   expectStep('Evaluations', '/docs/intro');
-  fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
-  expect(screen.getByRole('link', { name: 'Read the docs' })).toHaveAttribute(
-    'href',
-    '/docs/intro/',
-  );
 });
 
 it('separates legacy guardrails from the hosted offer and links the worked example to docs', () => {
@@ -122,8 +117,6 @@ it('separates legacy guardrails from the hosted offer and links the worked examp
     'href',
     '/docs/red-team/plugins/bola/',
   );
-  fireEvent.click(screen.getByRole('button', { name: /For CISOs/ }));
-  expect(screen.getByText(/Which failures would stop this release/)).toBeVisible();
 });
 
 it('ships the local, key-free eval described in the walkthrough', () => {
