@@ -8,19 +8,11 @@
  * that cause cryptic syntax errors on unsupported Node.js versions. By checking the version first,
  * we can provide a helpful error message instead.
  */
-import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
-
 type NodeEngineComparatorOperator = '=' | '>' | '>=' | '<' | '<=';
 type NodeEngineVersionTuple = [number, number, number];
 type NodeEngineComparator = {
   operator: '' | NodeEngineComparatorOperator;
   version: string;
-};
-type ParseNodeEngineVersionOptions = {
-  allowPrerelease?: boolean;
 };
 
 // Build-time constants injected by tsdown from package.json engines field
@@ -50,41 +42,27 @@ const nodeEngineComparatorSets =
     : __PROMPTFOO_NODE_ENGINE_COMPARATOR_SETS__;
 function parseNodeEngineVersion(
   version: string,
-  options: ParseNodeEngineVersionOptions = {},
+  allowPrerelease = false,
 ): NodeEngineVersionTuple | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(version);
-  if (!match) {
-    return null;
-  }
-  if (!options.allowPrerelease && match[4]) {
-    return null;
-  }
-
-  return [
-    Number.parseInt(match[1], 10),
-    Number.parseInt(match[2], 10),
-    Number.parseInt(match[3], 10),
-  ];
-}
-
-function compareNodeEngineVersion(
-  left: NodeEngineVersionTuple,
-  right: NodeEngineVersionTuple,
-): number {
-  const index = left.findIndex((part, index) => part !== right[index]);
-  return index === -1 ? 0 : left[index] > right[index] ? 1 : -1;
+  return !match || (!allowPrerelease && match[4])
+    ? null
+    : [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
 function satisfiesNodeEngineComparator(
   currentVersion: NodeEngineVersionTuple,
   comparator: NodeEngineComparator,
 ): boolean {
-  const comparatorVersion = parseNodeEngineVersion(comparator.version, { allowPrerelease: true });
+  const comparatorVersion = parseNodeEngineVersion(comparator.version, true);
   if (!comparatorVersion) {
     return false;
   }
 
-  const comparison = compareNodeEngineVersion(currentVersion, comparatorVersion);
+  const comparison =
+    currentVersion[0] - comparatorVersion[0] ||
+    currentVersion[1] - comparatorVersion[1] ||
+    currentVersion[2] - comparatorVersion[2];
   switch (comparator.operator || '=') {
     case '=':
       return comparison === 0;
@@ -138,7 +116,8 @@ function formatMalformedNodeVersionMessage(currentVersion: string): string {
 const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
 const isDeno = typeof (globalThis as Record<string, unknown>).Deno !== 'undefined';
 
-if (!isBun && !isDeno) {
+// Old Node releases lack import.meta.main and still need the diagnostic.
+if (import.meta.main !== false && !isBun && !isDeno) {
   const isSupportedVersion = isSupportedNodeEngineVersion(process.version);
   if (isSupportedVersion === null) {
     console.error(formatMalformedNodeVersionMessage(process.version));
@@ -150,26 +129,25 @@ if (!isBun && !isDeno) {
   }
 }
 
-// Only mutate global state when this file is the actual CLI entry point. Test runners
-// that import this module (e.g. to exercise version checks) keep `process.argv` from the
-// runner itself, which would otherwise leak `LOG_LEVEL=error` into the test process.
-const entryUrl = fileURLToPath(import.meta.url);
-const invokedAsCli =
-  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === entryUrl;
-
-// Structured code-scan modes reserve stdout for the payload. This has to happen
-// before importing main.ts because some startup modules log while they initialize.
-if (invokedAsCli && requestsStructuredCodeScanOutput(process.argv.slice(2))) {
-  // Reserve stdout for the SARIF/JSON payload: quiet the logger and route
-  // whatever it still emits to stderr so it cannot corrupt that payload.
-  Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+// Keep the installed bin and the development launcher on the same startup path.
+export async function launchCli(main: 'main.ts' | 'main.js') {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '-V')) {
+    const { VERSION } = await import('./version.js');
+    process.stdout.write(`${VERSION}\n`);
+    return;
+  }
+  const { requestsStructuredCodeScanOutput } = await import(
+    './codeScan/util/structuredOutputDetect.js'
+  );
+  if (requestsStructuredCodeScanOutput(args)) {
+    Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+  }
+  const { fileURLToPath } = await import('node:url');
+  process.argv[1] = fileURLToPath(new URL(main, import.meta.url));
+  await import('./main.js');
 }
 
-// Update argv[1] so isMainModule() in main.ts correctly detects CLI execution.
-// Trade-off: This permanently changes argv[1] for the process lifetime.
-// Any code reading argv[1] will see the synthetic main.js path, not entrypoint.js.
-process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
-await import('./main.js');
-
-// Required for top-level await - makes this file an ES module
-export {};
+if (import.meta.main) {
+  await launchCli('main.js');
+}
