@@ -83,9 +83,7 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   }
   expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
   expect(container.querySelector('a[href="/contact/"]')).toBeNull();
-  expect(
-    screen.getByRole('heading', { name: 'Activity linked to 48 of the Fortune 100' }),
-  ).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Used at 48 of the Fortune 100' })).toBeVisible();
 
   navigate('#invoice-example');
   expectStep('Evaluations', '/docs/intro');

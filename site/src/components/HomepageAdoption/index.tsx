@@ -88,7 +88,7 @@ export default function HomepageAdoption() {
                 <span key={index} className={index < fortune100Count ? styles.active : undefined} />
               ))}
             </div>
-            <h2>Activity linked to {fortune100Count} of the Fortune 100</h2>
+            <h2>Used at {fortune100Count} of the Fortune 100</h2>
           </div>
         </div>
       </div>

@@ -14,9 +14,7 @@ describe('Homepage adoption', () => {
     expect(screen.getByText('1.97M')).toBeVisible();
     expect(screen.getByText('54%')).toBeVisible();
 
-    expect(
-      screen.getByRole('heading', { name: 'Activity linked to 48 of the Fortune 100' }),
-    ).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Used at 48 of the Fortune 100' })).toBeVisible();
 
     const [ci, runs, tests] = screen.getAllByRole('img');
     expect(ci).toHaveAccessibleName(/share of runs in CI rose from 19% to 54%/);
