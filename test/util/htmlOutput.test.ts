@@ -97,3 +97,52 @@ it('filters the exported report and opens the selected result with its own varia
   }
   expect(document.querySelector('[data-forged]')).toBeNull();
 });
+
+it('requires every output in a row to pass the fully passing filter', async () => {
+  const prompts = [createCompletedPrompt('first'), createCompletedPrompt('second')];
+  const record = new Eval({}, { prompts });
+  const { NONE, ASSERT, ERROR } = ResultFailureReason;
+  const cases = [
+    [NONE, NONE],
+    [NONE, ASSERT],
+    [ERROR, NONE],
+    [ASSERT, ASSERT],
+  ];
+  for (const [testIdx, states] of cases.entries()) {
+    for (const [promptIdx, failureReason] of states.entries()) {
+      const success = failureReason === NONE;
+      await record.addResult(
+        createEvaluateResult({
+          testIdx,
+          promptIdx,
+          prompt: prompts[promptIdx],
+          failureReason,
+          success,
+          score: success ? 1 : 0,
+        }),
+      );
+    }
+  }
+
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'out.html');
+  await writeOutput(file, record, null);
+  document.open();
+  document.write(fs.readFileSync(file, 'utf8'));
+  document.close();
+
+  const rows = [...document.querySelectorAll<HTMLTableRowElement>('tbody tr')];
+  const filter = document.querySelector<HTMLSelectElement>('[data-status-filter]')!;
+  const visible = (status: string) => {
+    filter.value = status;
+    filter.dispatchEvent(new Event('change'));
+    return rows.filter((row) => !row.hidden);
+  };
+  expect(rows).toHaveLength(4);
+  expect(visible('pass')).toEqual([rows[0]]);
+  expect(document.querySelector('[data-visible-count]')?.textContent).toBe('1');
+  expect(visible('fail')).toEqual([rows[1], rows[3]]);
+  expect(visible('error')).toEqual([rows[2]]);
+  expect(visible('all')).toEqual(rows);
+});
