@@ -12,10 +12,19 @@ it.each([
   'DATA:image/svg+xml;base64,+/8=',
   'DaTa:image/svg+xml;base64,+/8=',
   'data: image/svg+xml ;charset=utf-8;name=icon.svg;base64, +/8= ',
+  'data:image/svg+xml;BASE64,+/8=',
+  'data:image/svg+xml;Base64,+/8=',
+  'data:image/svg+xml;charset=utf-8;BASE64,+/8=',
 ])('extracts the MIME type and raw provider input from %s', (url) => {
   expect(isDataUrl(url)).toBe(true);
   expect(parseDataUrl(url)).toEqual({ mimeType: 'image/svg+xml', base64Data: encoded });
   expect(extractBase64FromDataUrl(url)).toBe(encoded);
+});
+it('preserves MIME type and payload casing with an uppercase base64 indicator', () => {
+  expect(parseDataUrl('data:Image/PNG;BASE64,AbC+/8=')).toEqual({
+    mimeType: 'Image/PNG',
+    base64Data: 'AbC+/8=',
+  });
 });
 it('formats a data URI for a provider expecting the entire image', () => {
   expect(toDataUri('image/jpeg', encoded)).toBe('data:image/jpeg;base64,+/8=');
