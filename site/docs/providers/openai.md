@@ -409,7 +409,7 @@ For [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serving/quic
 
 Promptfoo checks `config.apiHost`, then `config.apiBaseUrl`, then the endpoint environment variables listed [below](#supported-environment-variables). `apiHost` constructs `https://<host>/v1`; use `apiBaseUrl` when you need a protocol, port, or custom path.
 
-Built-in OpenAI API requests include `X-OpenAI-Originator: promptfoo`. Override that value with `config.headers` if your integration needs a different originator. Custom headers also override the configured organization header.
+Built-in OpenAI API requests include `X-OpenAI-Originator: promptfoo`. Override that value with `config.headers` if your integration needs a different originator. Custom headers also override the configured organization header. An ambient `OPENAI_ORGANIZATION` is not forwarded to a gateway selected with `config.apiBaseUrl` or `config.apiHost`; set `config.organization` when that endpoint expects the header.
 
 </details>
 
@@ -418,6 +418,8 @@ Built-in OpenAI API requests include `X-OpenAI-Originator: promptfoo`. Override 
 Promptfoo estimates costs from reported usage, model, service tier, and region. Missing usage or pricing can leave an estimate incomplete. Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) for current rates and [your usage dashboard](https://platform.openai.com/usage) for billed usage.
 
 For Chat Completions and Responses, set `inputCost` and `outputCost` in dollars per token to override the estimate. For audio, use `audioInputCost` and `audioOutputCost`. The older `cost` and `audioCost` options are shared input and output fallbacks.
+
+These overrides also apply to models that are absent from Promptfoo's pricing catalog, such as a custom or third-party model served through an OpenAI-compatible `apiBaseUrl`. The cost is then derived entirely from the rates you supply, so every token side that was actually used needs one: a request that reports both prompt and completion tokens needs `inputCost` and `outputCost` (or a shared `cost`), while a side that reports zero tokens does not. Promptfoo reports no cost for an uncatalogued model when the response includes audio tokens without the matching `audioInputCost`, `audioOutputCost`, or shared `audioCost`. Image tokens get no cost when both text rates are set; with a single text rate they are counted as text at that rate.
 
 ### Generating multiple responses
 
@@ -1154,7 +1156,7 @@ Prefer provider configuration when comparing different settings in the same eval
 | Variable                       | Behavior                                                                                                                        |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | `OPENAI_API_KEY`               | Default API key                                                                                                                 |
-| `OPENAI_ORGANIZATION`          | Organization ID                                                                                                                 |
+| `OPENAI_ORGANIZATION`          | Organization ID. Not sent to a `config.apiBaseUrl`/`config.apiHost` endpoint unless `config.organization` is set                |
 | `OPENAI_API_HOST`              | Constructs `https://<host>/v1`; checked before base URL environment variables                                                   |
 | `OPENAI_API_BASE_URL`          | Full base URL; preferred over `OPENAI_BASE_URL` at the same environment level                                                   |
 | `OPENAI_BASE_URL`              | Alternate full base URL                                                                                                         |

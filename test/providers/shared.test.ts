@@ -90,6 +90,26 @@ describe('calculateCost', () => {
     expect(calculateCost('other', {}, 11, 2, models)).toBe(67);
   });
 
+  it('prices uncatalogued models when explicit rates cover non-zero token sides', () => {
+    expect(calculateCost('nonexistent', { cost: 0.005 }, 1000, 500, models)).toBe(7.5);
+    expect(
+      calculateCost('nonexistent', { inputCost: 0.003, outputCost: 0.007 }, 1000, 500, models),
+    ).toBe(6.5);
+    expect(calculateCost('nonexistent', { inputCost: 0.003 }, 1000, 0, models)).toBe(3);
+    expect(calculateCost('nonexistent', { outputCost: 0.007 }, 0, 500, models)).toBe(3.5);
+    expect(calculateCost('nonexistent', { inputCost: 0.003 }, 1000, 500, models)).toBeUndefined();
+    expect(calculateCost('nonexistent', { outputCost: 0.007 }, 1000, 500, models)).toBeUndefined();
+    expect(calculateCost('nonexistent', {}, 0, 0, models)).toBe(0);
+    expect(calculateCost('model', {}, -1, 500, models)).toBeUndefined();
+    expect(calculateCost('nonexistent', { inputCost: -1 }, 1000, 0, models)).toBeUndefined();
+    expect(
+      calculateCost('nonexistent', { inputCost: Number.NaN, outputCost: 1 }, 0, 2, models),
+    ).toBeUndefined();
+    expect(
+      calculateCost('nonexistent', { inputCost: Number.MAX_VALUE }, 2, 0, models),
+    ).toBeUndefined();
+  });
+
   it('prefers per-direction overrides, then the flat override, then catalog prices', () => {
     expect(calculateCost('model', { cost: 0 }, 11, 2, models)).toBe(0);
     expect(calculateCost('model', { cost: 7, inputCost: 5, outputCost: 6 }, 11, 2, models)).toBe(

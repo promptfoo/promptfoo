@@ -92,10 +92,21 @@ it.each([
     if (proxy) {
       expect(request.url).toBe(proxy + '/chat/completions');
     }
-    expect(request.headers.get('openai-organization')).toBe(
-      proxy ? (organization ?? 'ambient') : null,
-    );
+    expect(request.headers.get('openai-organization')).toBe(proxy ? (organization ?? null) : null);
   }
+});
+
+it('sends ambient OPENAI_ORGANIZATION only to the first-party OpenAI endpoint', async () => {
+  vi.stubEnv('OPENAI_ORGANIZATION', 'ambient');
+  const provider = await loadApiProvider('openai:chat:gpt-4.1', {
+    options: { config: { apiKey: 'fixture-key' } },
+  });
+  reply('chat');
+  const result = await provider.callApi('prompt');
+  expect(result.output, result.error).toBe('ok');
+  const request = http.mock.lastCall![0];
+  expect(request.url).toBe('https://api.openai.com/v1/chat/completions');
+  expect(request.headers.get('openai-organization')).toBe('ambient');
 });
 
 function sent() {

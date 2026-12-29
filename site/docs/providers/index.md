@@ -62,6 +62,7 @@ providers:
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
 | [Docker Model Runner](./docker.md)                      | Evaluate with local models                                       | `docker:ai/llama3.2:3B-Q4_K_M`                                                                                        |
+| [EmpirioLabs AI](./empiriolabs.md)                      | Specialized AI inference and integration provider                | `openai:chat:qwen3-7-plus` with `apiBaseUrl`                                                                          |
 | [Envoy AI Gateway](./envoy.md)                          | OpenAI-compatible AI Gateway proxy                               | `envoy:my-model`                                                                                                      |
 | [ElevenLabs](./elevenlabs.md)                           | Speech, transcription, agents, and audio utilities               | `elevenlabs:tts`, `elevenlabs:stt`, `elevenlabs:agents`                                                               |
 | [F5](./f5.md)                                           | OpenAI-compatible AI Gateway interface                           | `f5:path-name`                                                                                                        |
@@ -206,7 +207,7 @@ To run a test against a subset of your providers, copy their IDs or labels into 
 
 ### Overriding Pricing
 
-To override a provider's cost estimate, set `config.inputCost` and `config.outputCost` in USD per token. Use `config.cost` for a single rate. OpenAI audio models also accept `audioInputCost` and `audioOutputCost`, with `audioCost` as the shared fallback.
+To override a provider's cost estimate, set `config.inputCost` and `config.outputCost` in USD per token. Use `config.cost` for a single rate. OpenAI audio models also accept `audioInputCost` and `audioOutputCost`, with `audioCost` as the shared fallback. On OpenAI-compatible endpoints, the same options also price models that have no built-in pricing entry.
 
 ## Custom Integrations
 

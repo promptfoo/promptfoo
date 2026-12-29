@@ -32,4 +32,9 @@ export class FireworksEmbeddingProvider extends OpenAiEmbeddingProvider {
   override getApiUrl(): string {
     return resolveFireworksApiUrl(this.config);
   }
+
+  // OpenAI-Organization is OpenAI-specific; it must not leak onto Fireworks calls.
+  override getOrganization(): string | undefined {
+    return undefined;
+  }
 }

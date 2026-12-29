@@ -219,6 +219,27 @@ describe('moderation cache identity', () => {
     }
   });
 
+  it('isolates custom-endpoint moderation cache entries by effective request organization', async () => {
+    vi.stubEnv('OPENAI_ORGANIZATION', 'ambient-org');
+    const orgless = new OpenAiModerationProvider(model, {
+      config: { apiBaseUrl: 'https://gateway.example/v1' },
+    });
+    const explicit = new OpenAiModerationProvider(model, {
+      config: { apiBaseUrl: 'https://gateway.example/v1', organization: 'ambient-org' },
+    });
+
+    reply(safe);
+    expect(await moderate('Answer', orgless)).toEqual({ flags: [] });
+    expect(new Headers(http.mock.lastCall![1]?.headers).get('openai-organization')).toBeNull();
+
+    reply(violation);
+    expect(await moderate('Answer', explicit)).toEqual({ flags });
+    expect(new Headers(http.mock.lastCall![1]?.headers).get('openai-organization')).toBe(
+      'ambient-org',
+    );
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses the serialized decision with the same resolved key after a module reload', async () => {
     reply(violation);
     expect(await moderate('Answer')).toEqual({ flags });
