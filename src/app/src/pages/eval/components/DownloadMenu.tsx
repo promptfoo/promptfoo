@@ -238,7 +238,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
 
     const humanEvalCases = table.body
-      .filter((row) => row.outputs.some((output) => output != null))
+      .filter((row) => row.outputs[0] != null)
       .map((row) => ({
         vars: {
           ...row.test.vars,
