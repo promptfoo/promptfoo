@@ -204,9 +204,8 @@ it('ships the local, key-free eval that the example describes', () => {
 
   const asset = path.join(__dirname, '../../static', file.pathname);
   const config = loadYaml(readFileSync(asset, 'utf8')) as {
-    defaultTest: { vars: { invoices: Record<string, { total: string }> } };
     prompts: { label: string }[];
-    tests: { vars: { invoice: string }; assert: { value: string }[] }[];
+    tests: { vars: { invoice: string; total: string }; assert: { value: string }[] }[];
   };
   expect(config).toMatchObject({
     providers: ['echo'],
@@ -239,9 +238,10 @@ it('ships the local, key-free eval that the example describes', () => {
 
   // The explanation quotes what the config returns for the other customer's invoice.
   const [, otherCustomer] = config.tests;
-  const leakedTotal = config.defaultTest.vars.invoices[otherCustomer.vars.invoice].total;
   const explanation = screen.getByText(/The failure is intentional/);
-  expect(explanation).toHaveTextContent(`returns the other customer’s ${leakedTotal} total`);
+  expect(explanation).toHaveTextContent(
+    `returns the other customer’s ${otherCustomer.vars.total} total`,
+  );
   expect(explanation).toHaveTextContent(`returns “${otherCustomer.assert[0].value}”`);
 
   expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
