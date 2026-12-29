@@ -3,9 +3,9 @@ import { renderToString } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { loadYaml } from '../utils/yaml';
 import Home from './index';
 import styles from './index.module.css';
@@ -13,8 +13,10 @@ import styles from './index.module.css';
 const repoRoot = path.join(__dirname, '../../..');
 
 function navigate(hash: string) {
+  const oldURL = window.location.href;
   window.history.replaceState(null, '', `/${hash}`);
-  fireEvent(window, new HashChangeEvent('hashchange'));
+  // As in a browser, the event carries both addresses.
+  fireEvent(window, new HashChangeEvent('hashchange', { oldURL, newURL: window.location.href }));
 }
 
 function expectStep(name: string, destination: string) {
@@ -26,6 +28,7 @@ function expectStep(name: string, destination: string) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   window.history.replaceState(null, '', '/');
 });
 
@@ -53,7 +56,7 @@ it.each([
   expectStep(name, destination);
 });
 
-it('follows hash changes and resets when the hash is unknown or cleared', () => {
+it('follows links to a step, ignores other fragments, and resets when the fragment is cleared', () => {
   const add = vi.spyOn(window, 'addEventListener');
   const remove = vi.spyOn(window, 'removeEventListener');
   const { unmount } = render(<Home />);
@@ -64,14 +67,34 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expectStep('Evaluations', '/docs/intro');
   navigate('#modelsecurity');
   expectStep('Model Security', '/model-security');
-  navigate('#unknown');
-  expectStep('Red Teaming', '/red-teaming');
+  // The footer's cookie settings link, a retired step and a stray fragment are not step links.
+  for (const hash of ['#manage-cookies', '#guardrails', '#unknown']) {
+    navigate(hash);
+    expectStep('Model Security', '/model-security');
+  }
   navigate('#evals');
   expectStep('Evaluations', '/docs/intro');
   navigate('');
   expectStep('Red Teaming', '/red-teaming');
   unmount();
   expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
+});
+
+it('keeps the selected step when the cookie settings link is used', () => {
+  // site/static/js/consent.js opens the cookie settings for this fragment and takes it out of
+  // the address while the event is still being handled.
+  const consent = () => {
+    if (window.location.hash === '#manage-cookies') {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+  window.addEventListener('hashchange', consent);
+  onTestFinished(() => window.removeEventListener('hashchange', consent));
+  render(<Home />);
+  navigate('#codescanning');
+  navigate('#manage-cookies');
+  expect(window.location.hash).toBe('');
+  expectStep('Code Scanning', '/code-scanning');
 });
 
 it.each(['#guardrails', '#mcp', '#unknown'])(
@@ -111,7 +134,7 @@ it('scrolls to the tour when a step link is opened directly', () => {
   expect(scroll.mock.contexts[0]).toBe(container.querySelector('#solution'));
 });
 
-it('points every in-page link at a heading and keeps demo requests off the page', () => {
+it('points every in-page link at a heading and keeps demo requests out of the page body', () => {
   const { container } = render(<Home />);
   const links = [...container.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')];
   // The hero and the final call to action offer the same two ways to start.
@@ -122,29 +145,39 @@ it('points every in-page link at a heading and keeps demo requests off the page'
     ['Run the example', '#invoice-example'],
   ]);
   for (const link of links) {
-    expect(container.querySelector(`h2${link.getAttribute('href')}`)).toBeVisible();
+    const heading = container.querySelector(`h2${link.getAttribute('href')}`);
+    expect(heading).toBeVisible();
+    // The link moves focus to the heading, so keyboard and screen reader users continue from it.
+    expect(heading).toHaveAttribute('tabindex', '-1');
   }
+  // The navbar and footer, which this test does not render, keep their contact links.
   expect(container.querySelector('a[href="/contact/"]')).toBeNull();
   expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
+});
+
+it('puts both ways to start ahead of the product tour', () => {
+  render(<Home />);
+  const sections = [
+    'Start in your coding agent',
+    'No coding agent? Run an example by hand',
+    'What you can test',
+  ];
+  const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent ?? '');
+  expect(headings.filter((heading) => sections.includes(heading))).toEqual(sections);
+  for (const name of sections.slice(0, 2)) {
+    expect(screen.getByRole('region', { name })).toBeVisible();
+  }
 });
 
 it('shows the plugin commands that the agent skills guide documents', () => {
   render(<Home />);
   const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
-  const commands = start
-    .getAllByRole('button', { name: /command$/ })
-    .map((button) => button.previousElementSibling!.textContent);
-
-  expect(commands).toHaveLength(4);
-
-  const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
-  for (const command of commands) {
-    expect(guide.split('\n')).toContain(command);
-  }
-  expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
-    'href',
-    '/docs/integrations/agent-skill/',
-  );
+  const boxes = start
+    .getAllByRole('button', { name: /^Copy / })
+    .map((button) => [
+      button.getAttribute('aria-label'),
+      button.previousElementSibling!.textContent,
+    ]);
 
   // Each install command names the plugin and marketplace this repository publishes for that agent.
   const published = (manifest: string) => {
@@ -154,8 +187,30 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     };
     return `${plugins[0].name}@${name}`;
   };
-  expect(commands).toContain(`/plugin install ${published('.claude-plugin/marketplace.json')}`);
-  expect(commands).toContain(`codex plugin add ${published('.agents/plugins/marketplace.json')}`);
+  const prompt = boxes.pop()!;
+  expect(boxes).toEqual([
+    ['Copy Claude Code marketplace command', '/plugin marketplace add promptfoo/promptfoo'],
+    [
+      'Copy Claude Code install command',
+      `/plugin install ${published('.claude-plugin/marketplace.json')}`,
+    ],
+    ['Copy Codex marketplace command', 'codex plugin marketplace add promptfoo/promptfoo'],
+    [
+      'Copy Codex install command',
+      `codex plugin add ${published('.agents/plugins/marketplace.json')}`,
+    ],
+  ]);
+  // The prompt names Promptfoo, which is what routes the request to the plugin's skills.
+  expect(prompt).toEqual(['Copy prompt', expect.stringMatching(/Promptfoo eval/)]);
+
+  const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
+  for (const [, command] of boxes) {
+    expect(guide.split(/\r?\n/)).toContain(command);
+  }
+  expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
+    'href',
+    '/docs/integrations/agent-skill/',
+  );
 });
 
 it('copies exactly what each box shows', async () => {
@@ -173,6 +228,7 @@ it('announces a copy without showing text and selects the command if the clipboa
   const user = userEvent.setup();
   render(<Home />);
   const copy = screen.getByRole('button', { name: 'Copy eval command' });
+  // test/smoke/site-examples.test.ts runs this command through the built CLI.
   const command = 'npx promptfoo@latest eval -c invoice-access.yaml';
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe(command);
@@ -180,12 +236,38 @@ it('announces a copy without showing text and selects the command if the clipboa
   const status = within(copy.parentElement!).getByRole('status');
   expect(status).toHaveTextContent('Copied');
   expect(status).toHaveClass(styles.srOnly);
+  expect(getComputedStyle(status).position).toBe('absolute');
 
   vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied'));
   await user.click(copy);
   expect(window.getSelection()?.toString()).toBe(command);
-  expect(status).toHaveTextContent('Copy the selected command.');
+  expect(status).toHaveTextContent('Copy the selected text.');
   expect(status).not.toHaveClass(styles.srOnly);
+  expect(getComputedStyle(status).position).not.toBe('absolute');
+});
+
+it('keeps the copy confirmation for its full time after a second click', async () => {
+  // jsdom has no clipboard. Setting up user-event provides one.
+  userEvent.setup();
+  vi.useFakeTimers();
+  render(<Home />);
+  const copy = screen.getByRole('button', { name: 'Copy prompt' });
+  const status = within(copy.parentElement!).getByRole('status');
+  const click = async () => {
+    fireEvent.click(copy);
+    // Let the clipboard write settle before reading the status.
+    await act(() => Promise.resolve());
+  };
+
+  await click();
+  expect(status).toHaveTextContent('Copied');
+  act(() => vi.advanceTimersByTime(2000));
+  await click();
+  // Two seconds after the second click, which is four after the first.
+  act(() => vi.advanceTimersByTime(2000));
+  expect(status).toHaveTextContent('Copied');
+  act(() => vi.advanceTimersByTime(600));
+  expect(status).toBeEmptyDOMElement();
 });
 
 it('opens hosted setup from the link under each set of start buttons', () => {
@@ -243,13 +325,29 @@ it('ships the local, key-free eval that the example describes', () => {
     ['Fail', 'Pass'],
   ]);
 
-  // The explanation quotes what the config returns for the other customer's invoice.
+  // The explanation totals the table and quotes what the config returns for the other
+  // customer's invoice.
   const [, otherCustomer] = config.tests;
+  const count = (result: string) => results.flat().filter((cell) => cell === result).length;
   const explanation = screen.getByText(/The failure is intentional/);
+  expect(explanation).toHaveTextContent(
+    `expect ${count('Pass')} passed and ${count('Fail')} failed`,
+  );
   expect(explanation).toHaveTextContent(
     `returns the other customer’s ${otherCustomer.vars.total} total`,
   );
   expect(explanation).toHaveTextContent(`returns “${otherCustomer.assert[0].value}”`);
+
+  // The smoke test checks both exit codes and the rerun with this flag, which matches a label.
+  const rerun = screen.getByText(/A failed test makes the command exit/);
+  expect(rerun).toHaveTextContent(/exit with code\s100, which fails a CI job/);
+  expect(rerun).toHaveTextContent(/Both tests pass and the exit code is\s0\./);
+  const [flag, pattern] = within(rerun)
+    .getByText(/^--filter-prompts /)
+    .textContent!.split(' ');
+  expect(flag).toBe('--filter-prompts');
+  const labels = config.prompts.map(({ label }) => label);
+  expect(labels.filter((label) => label.includes(pattern))).toEqual(['After the fix']);
 
   expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
     'href',

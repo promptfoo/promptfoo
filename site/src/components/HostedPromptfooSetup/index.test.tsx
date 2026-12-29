@@ -22,6 +22,11 @@ it('links to the OpenAI setup guide and sign-in, then closes', async () => {
   const user = userEvent.setup();
   renderSetup();
   expect(screen.getByRole('dialog', { name: 'OpenAI-hosted Promptfoo' })).toBeVisible();
+  // Requesting access is the only step here. Setup and billing steps live in OpenAI's guide.
+  expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toEqual([
+    'OpenAI-hosted Promptfoo',
+    'Request access',
+  ]);
   expect(screen.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
     'href',
     'https://developers.openai.com/api/docs/guides/promptfoo-enterprise',

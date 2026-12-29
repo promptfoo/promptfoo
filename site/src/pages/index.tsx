@@ -62,24 +62,27 @@ function HomepageHeader({ onHostedAccess }: HostedAccess) {
 
 function CopyCodeBox({ command, label }: { command: string; label: string }) {
   const code = React.useRef<HTMLElement>(null);
+  const timer = React.useRef(0);
   const [status, setStatus] = React.useState('');
 
-  React.useEffect(() => {
-    if (status) {
-      const timer = window.setTimeout(() => setStatus(''), 2500);
-      return () => window.clearTimeout(timer);
-    }
-  }, [status]);
+  React.useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  function show(message: string) {
+    setStatus(message);
+    // Start the timer again so a second click keeps its confirmation for the full time.
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setStatus(''), 2500);
+  }
 
   async function copyCommand() {
     try {
       await navigator.clipboard.writeText(command);
-      setStatus('Copied');
+      show('Copied');
     } catch {
       if (code.current) {
         window.getSelection()?.selectAllChildren(code.current);
       }
-      setStatus('Copy the selected command.');
+      show('Copy the selected text.');
     }
   }
 
@@ -196,22 +199,26 @@ function HomepageWalkthrough() {
   const [selectedStep, setSelectedStep] = React.useState('');
 
   React.useEffect(() => {
-    const applyHash = () => {
-      const { hash } = window.location;
-      // A hash that names an element, such as #start, is a section link and leaves the tour alone.
-      if (hash && document.getElementById(hash.slice(1))) {
+    const applyHash = (hash: string) => {
+      const linksToStep = TOUR_STEPS.some((step) => step.id === hash);
+      // Only a link to a step, or a URL without a fragment, changes the tour. Section links such
+      // as #start and fragments that other scripts use, such as #manage-cookies, leave it alone.
+      if (hash && !linksToStep) {
         return;
       }
       setSelectedStep(hash);
-      // The tour sits below the start section, so bring a linked step into view. Any other
-      // fragment shows the first step and leaves the page where it is.
-      if (TOUR_STEPS.some((step) => step.id === hash)) {
+      if (linksToStep) {
+        // The tour sits below the start section, so bring the linked step into view.
         tour.current?.scrollIntoView();
       }
     };
-    applyHash();
-    window.addEventListener('hashchange', applyHash);
-    return () => window.removeEventListener('hashchange', applyHash);
+    // Take the fragment from the event. The consent script removes #manage-cookies from the
+    // address while this event is being handled, so the address can already be without it.
+    const onHashChange = (event: HashChangeEvent) =>
+      applyHash(new URL(event.newURL || window.location.href).hash);
+    applyHash(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const selected = TOUR_STEPS.find((step) => step.id === selectedStep) ?? TOUR_STEPS[0];
@@ -339,8 +346,8 @@ function InvoiceExample() {
                 .
               </li>
               <li>
-                With <Link to="/docs/installation/">Node.js and npm</Link> installed, open a
-                terminal in the folder where you saved the file and run:
+                With <Link to="/docs/installation/">a supported version of Node.js</Link> and npm
+                installed, open a terminal in the folder where you saved the file and run:
               </li>
             </ol>
             <CopyCodeBox
