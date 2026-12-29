@@ -2495,18 +2495,63 @@ const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
 };
 
 /**
- * Recursively sanitizes a JSON Schema for Gemini API compatibility.
- *
- * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
- * - Converts type values to uppercase (string → STRING, object → OBJECT)
- * - Recursively processes nested schemas in 'properties' and 'items'
- *
- * @param schema - The JSON Schema object to sanitize
- * @returns A sanitized schema compatible with Gemini's function calling API
+ * Resolves a local JSON Pointer reference (e.g. `#/$defs/Address`) against the
+ * root schema. Returns undefined for external or unresolvable references.
  */
-export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<string, any> {
+function resolveLocalSchemaRef(
+  ref: string,
+  root: Record<string, any>,
+): Record<string, any> | undefined {
+  if (!ref.startsWith('#/')) {
+    return undefined;
+  }
+
+  let current: any = root;
+  for (const rawSegment of ref.slice(2).split('/')) {
+    let segment: string;
+    try {
+      segment = decodeURIComponent(rawSegment).replace(/~1/g, '/').replace(/~0/g, '~');
+    } catch {
+      return undefined;
+    }
+    if (!current || typeof current !== 'object' || !(segment in current)) {
+      return undefined;
+    }
+    current = current[segment];
+  }
+
+  return current && typeof current === 'object' && !Array.isArray(current) ? current : undefined;
+}
+
+function sanitizeSchemaForGeminiInternal(
+  schema: Record<string, any>,
+  root: Record<string, any>,
+  activeRefs: ReadonlySet<string>,
+): Record<string, any> {
   if (!schema || typeof schema !== 'object') {
     return schema;
+  }
+
+  // Gemini's Schema subset cannot express $ref/$defs, so inline local
+  // references instead of dropping them (which would empty the property).
+  // Sibling keywords override the referenced schema. A reference already
+  // being expanded on this branch is recursive and cannot be inlined
+  // finitely, so it collapses to an unconstrained schema.
+  if (typeof schema.$ref === 'string') {
+    if (activeRefs.has(schema.$ref)) {
+      return {};
+    }
+    const resolved = resolveLocalSchemaRef(schema.$ref, root);
+    if (resolved) {
+      const { $ref: _ref, ...siblings } = schema;
+      return sanitizeSchemaForGeminiInternal(
+        { ...resolved, ...siblings },
+        root,
+        new Set([...activeRefs, schema.$ref]),
+      );
+    }
+    // External or unresolvable reference: fall through and keep any
+    // supported sibling keywords, dropping the $ref itself.
   }
 
   const result: Record<string, any> = {};
@@ -2530,14 +2575,18 @@ export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<str
       result[key] = {};
       for (const [propName, propSchema] of Object.entries(value)) {
         if (typeof propSchema === 'object' && propSchema !== null) {
-          result[key][propName] = sanitizeSchemaForGemini(propSchema as Record<string, any>);
+          result[key][propName] = sanitizeSchemaForGeminiInternal(
+            propSchema as Record<string, any>,
+            root,
+            activeRefs,
+          );
         } else {
           result[key][propName] = propSchema;
         }
       }
     } else if (key === 'items' && typeof value === 'object' && value !== null) {
       // Recursively sanitize array item schema
-      result[key] = sanitizeSchemaForGemini(value as Record<string, any>);
+      result[key] = sanitizeSchemaForGeminiInternal(value as Record<string, any>, root, activeRefs);
     } else {
       // Pass through allowed primitive values (enum, required, maxItems, etc.)
       result[key] = value;
@@ -2545,6 +2594,22 @@ export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<str
   }
 
   return result;
+}
+
+/**
+ * Recursively sanitizes a JSON Schema for Gemini API compatibility.
+ *
+ * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
+ * - Inlines local $ref references (e.g. `#/$defs/...`) against the root schema,
+ *   since Gemini cannot express them; recursive references collapse to `{}`
+ * - Converts type values to uppercase (string → STRING, object → OBJECT)
+ * - Recursively processes nested schemas in 'properties' and 'items'
+ *
+ * @param schema - The JSON Schema object to sanitize
+ * @returns A sanitized schema compatible with Gemini's function calling API
+ */
+export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<string, any> {
+  return sanitizeSchemaForGeminiInternal(schema, schema, new Set());
 }
 
 /**

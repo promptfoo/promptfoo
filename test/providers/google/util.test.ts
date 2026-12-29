@@ -12,6 +12,7 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  sanitizeSchemaForGemini,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -674,4 +675,117 @@ it('leaves invalid usage or rates unpriced for an unlisted Google model', () => 
   expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
   expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
   expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
+});
+
+describe('sanitizeSchemaForGemini local $ref handling', () => {
+  it('inlines a property referencing #/$defs instead of emptying it', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { address: { $ref: '#/$defs/Address' } },
+        required: ['address'],
+        $defs: {
+          Address: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        address: {
+          type: 'OBJECT',
+          properties: { city: { type: 'STRING' } },
+          required: ['city'],
+        },
+      },
+      required: ['address'],
+    });
+  });
+
+  it('inlines an items reference into #/definitions', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { tags: { type: 'array', items: { $ref: '#/definitions/Tag' } } },
+        definitions: { Tag: { type: 'string', enum: ['a', 'b'] } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['a', 'b'] } },
+      },
+    });
+  });
+
+  it('lets sibling keywords override the referenced schema', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          name: { $ref: '#/$defs/Name', description: 'override' },
+        },
+        $defs: { Name: { type: 'string', description: 'original' } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: { name: { type: 'STRING', description: 'override' } },
+    });
+  });
+
+  it('expands the same reference in sibling properties and collapses recursive references', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          a: { $ref: '#/$defs/Node' },
+          b: { $ref: '#/$defs/Node' },
+        },
+        $defs: {
+          Node: {
+            type: 'object',
+            properties: {
+              value: { type: 'string' },
+              children: { type: 'array', items: { $ref: '#/$defs/Node' } },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        a: {
+          type: 'OBJECT',
+          properties: {
+            value: { type: 'STRING' },
+            children: { type: 'ARRAY', items: {} },
+          },
+        },
+        b: {
+          type: 'OBJECT',
+          properties: {
+            value: { type: 'STRING' },
+            children: { type: 'ARRAY', items: {} },
+          },
+        },
+      },
+    });
+  });
+
+  it('keeps supported siblings for unresolvable and external references', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          x: { $ref: '#/$defs/Missing', description: 'keep me' },
+          y: { $ref: 'https://example.com/schema.json' },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: { x: { description: 'keep me' }, y: {} },
+    });
+  });
 });
