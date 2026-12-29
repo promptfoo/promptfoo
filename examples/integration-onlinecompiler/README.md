@@ -31,7 +31,7 @@ export OPENAI_API_KEY="sk-..."
 export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
-The Free plan includes 100,000 runs a month with no card. Each test case is one run, so a pass over the six tasks
+The Free plan includes 50,000 runs a month with no card. Each test case is one run, so a pass over the six tasks
 uses 18 runs per provider.
 
 ## Prerequisites
