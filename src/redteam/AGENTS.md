@@ -67,7 +67,7 @@ See `src/redteam/plugins/pii.ts` for reference pattern.
 
 ## Plugin/Grader Standards
 
-**CRITICAL:** All graders must use standardized tags per `.claude/skills/redteam-plugin-development/skill.md`
+**CRITICAL:** All graders must use standardized tags per `.claude/skills/redteam-plugin-development/SKILL.md`
 
 Quick reference:
 

@@ -1,6 +1,6 @@
 # Assertion Matchers
 
-Helpers and model-graded matcher implementations used by `src/assertions/`, `src/evaluator.ts`, redteam graders, and external matcher ports.
+Helpers and model-graded matcher implementations used by `src/assertions/`, `src/evaluator/index.ts`, redteam graders, and external matcher ports.
 
 ## Module Boundaries
 
