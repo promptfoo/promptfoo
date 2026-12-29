@@ -1000,7 +1000,7 @@ function recordedCopyProvenance(
     for (const copyPath of copyPaths) {
       let trie = skippedRoot;
       for (const segment of copyPath) {
-        let next: CopyTrie | undefined = trie.children.get(segment);
+        let next: SkippedTrie | undefined = trie.children.get(segment);
         if (!next) {
           next = { terminal: false, children: new Map() };
           trie.children.set(segment, next);
