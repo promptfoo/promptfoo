@@ -110,6 +110,85 @@ function WalkthroughLink({ to, children }: { to: string; children: string }) {
   );
 }
 
+const TOUR_STEPS = [
+  {
+    id: '#redteam',
+    caption: 'Red Teaming',
+    image: '/img/redteam-vulnerability-report-hero.png',
+    image2x: '/img/redteam-vulnerability-report-hero@2x.png',
+    description: (
+      <>
+        <p className={styles.walkthroughHeading}>See which attacks work on your agent</p>
+        <p>
+          Describe what your agent can do. Promptfoo generates attacks for your app and shows you
+          the inputs and responses behind each finding.
+        </p>
+        <ul>
+          <li>Can a retrieved document override your instructions?</li>
+          <li>Can a user get another customer’s records?</li>
+          <li>Can the agent call a tool without permission?</li>
+        </ul>
+        <WalkthroughLink to="/red-teaming">Learn more about Red Teaming</WalkthroughLink>
+      </>
+    ),
+    destinationUrl: '/red-teaming',
+  },
+  {
+    id: '#evals',
+    caption: 'Evaluations',
+    image: '/img/claude-vs-gpt-example.png',
+    image2x: '/img/claude-vs-gpt-example@2x.png',
+    imageDark: '/img/claude-vs-gpt-example-dark.png',
+    image2xDark: '/img/claude-vs-gpt-example-dark@2x.png',
+    description: (
+      <>
+        <p className={styles.walkthroughHeading}>
+          See what breaks when you change a prompt or model
+        </p>
+        <p>
+          Run two prompts or models on the same inputs. Compare answers side by side and see which
+          checks fail.
+        </p>
+        <p>Start with a local config, add your own test cases, then run the suite in CI.</p>
+        <WalkthroughLink to="/docs/intro/">Get started with Evaluations</WalkthroughLink>
+      </>
+    ),
+    destinationUrl: '/docs/intro',
+  },
+  {
+    id: '#codescanning',
+    caption: 'Code Scanning',
+    image: '/img/docs/code-scanning/github.png',
+    description: (
+      <>
+        <p className={styles.walkthroughHeading}>Review risky changes in a pull request</p>
+        <p>
+          Scan for paths where untrusted input reaches a prompt, or where model output reaches a
+          sensitive operation. Review the affected code alongside the finding.
+        </p>
+        <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
+      </>
+    ),
+    destinationUrl: '/code-scanning',
+  },
+  {
+    id: '#modelsecurity',
+    caption: 'Model Security',
+    image: '/img/model-ranking-framed.png',
+    description: (
+      <>
+        <p className={styles.walkthroughHeading}>Check a model before you switch</p>
+        <p>
+          Scan open-weight model files for unsafe code. Run the same attacks against different
+          models or versions to compare their behavior.
+        </p>
+        <WalkthroughLink to="/model-security">Learn more about Model Security</WalkthroughLink>
+      </>
+    ),
+    destinationUrl: '/model-security',
+  },
+];
+
 function HomepageWalkthrough() {
   const isDarkTheme = useColorMode().colorMode === 'dark';
   const tour = React.useRef<HTMLElement>(null);
@@ -124,8 +203,9 @@ function HomepageWalkthrough() {
         return;
       }
       setSelectedStep(hash);
-      if (hash) {
-        // The tour sits below the start section, so bring a linked step into view.
+      // The tour sits below the start section, so bring a linked step into view. Any other
+      // fragment shows the first step and leaves the page where it is.
+      if (TOUR_STEPS.some((step) => step.id === hash)) {
         tour.current?.scrollIntoView();
       }
     };
@@ -134,86 +214,7 @@ function HomepageWalkthrough() {
     return () => window.removeEventListener('hashchange', applyHash);
   }, []);
 
-  const steps = [
-    {
-      id: '#redteam',
-      caption: 'Red Teaming',
-      image: '/img/redteam-vulnerability-report-hero.png',
-      image2x: '/img/redteam-vulnerability-report-hero@2x.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>See which attacks work on your agent</p>
-          <p>
-            Describe what your agent can do. Promptfoo generates attacks for your app and shows you
-            the inputs and responses behind each finding.
-          </p>
-          <ul>
-            <li>Can a retrieved document override your instructions?</li>
-            <li>Can a user get another customer’s records?</li>
-            <li>Can the agent call a tool without permission?</li>
-          </ul>
-          <WalkthroughLink to="/red-teaming">Learn more about Red Teaming</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/red-teaming',
-    },
-    {
-      id: '#evals',
-      caption: 'Evaluations',
-      image: '/img/claude-vs-gpt-example.png',
-      image2x: '/img/claude-vs-gpt-example@2x.png',
-      imageDark: '/img/claude-vs-gpt-example-dark.png',
-      image2xDark: '/img/claude-vs-gpt-example-dark@2x.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>
-            See what breaks when you change a prompt or model
-          </p>
-          <p>
-            Run two prompts or models on the same inputs. Compare answers side by side and see which
-            checks fail.
-          </p>
-          <p>Start with a local config, add your own test cases, then run the suite in CI.</p>
-          <WalkthroughLink to="/docs/intro/">Get started with Evaluations</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/docs/intro',
-    },
-    {
-      id: '#codescanning',
-      caption: 'Code Scanning',
-      image: '/img/docs/code-scanning/github.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>Review risky changes in a pull request</p>
-          <p>
-            Scan for paths where untrusted input reaches a prompt, or where model output reaches a
-            sensitive operation. Review the affected code alongside the finding.
-          </p>
-          <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/code-scanning',
-    },
-    {
-      id: '#modelsecurity',
-      caption: 'Model Security',
-      image: '/img/model-ranking-framed.png',
-      description: (
-        <>
-          <p className={styles.walkthroughHeading}>Check a model before you switch</p>
-          <p>
-            Scan open-weight model files for unsafe code. Run the same attacks against different
-            models or versions to compare their behavior.
-          </p>
-          <WalkthroughLink to="/model-security">Learn more about Model Security</WalkthroughLink>
-        </>
-      ),
-      destinationUrl: '/model-security',
-    },
-  ];
-
-  const selected = steps.find((step) => step.id === selectedStep) ?? steps[0];
+  const selected = TOUR_STEPS.find((step) => step.id === selectedStep) ?? TOUR_STEPS[0];
   const image = isDarkTheme && selected.imageDark ? selected.imageDark : selected.image;
   const image2x = isDarkTheme && selected.image2xDark ? selected.image2xDark : selected.image2x;
 
@@ -223,7 +224,7 @@ function HomepageWalkthrough() {
         <h2 className={styles.sectionTitle}>What you can test</h2>
         <div className={styles.walkthroughContainer}>
           <div className={styles.walkthroughTabs}>
-            {steps.map((step) => (
+            {TOUR_STEPS.map((step) => (
               <button
                 key={step.id}
                 aria-pressed={step === selected}

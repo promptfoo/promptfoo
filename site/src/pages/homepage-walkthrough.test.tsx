@@ -74,11 +74,16 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
 });
 
-it.each(['#guardrails', '#mcp'])('shows the first walkthrough for the retired %s link', (hash) => {
-  navigate(hash);
-  render(<Home />);
-  expectStep('Red Teaming', '/red-teaming');
-});
+it.each(['#guardrails', '#mcp', '#unknown'])(
+  'shows the first walkthrough at the top of the page for %s',
+  (hash) => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    navigate(hash);
+    render(<Home />);
+    expectStep('Red Teaming', '/red-teaming');
+    expect(scroll).not.toHaveBeenCalled();
+  },
+);
 
 it('scrolls to the tour for a step link and leaves section links to the browser', () => {
   const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
@@ -96,6 +101,14 @@ it('scrolls to the tour for a step link and leaves section links to the browser'
     expectStep('Evaluations', '/docs/intro');
   }
   expect(scroll).toHaveBeenCalledOnce();
+});
+
+it('scrolls to the tour when a step link is opened directly', () => {
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+  navigate('#modelsecurity');
+  const { container } = render(<Home />);
+  expect(scroll).toHaveBeenCalledOnce();
+  expect(scroll.mock.contexts[0]).toBe(container.querySelector('#solution'));
 });
 
 it('points every in-page link at a heading and keeps demo requests off the page', () => {
