@@ -97,6 +97,8 @@ If `componentResults` is set, a table of assertion details will be shown in the 
 
 Numeric returns, `score`, and all values in `namedScores` and `namedScoreWeights` must be finite, including in nested `componentResults`. `NaN` or infinity fails the assertion; finite scores outside 0–1 are accepted. `pass: false` still fails when `reason` is empty.
 
+If you set a `threshold`, a grading result must have both `pass: true` and a `score` at or above the threshold to pass. A high score cannot override `pass: false`.
+
 A `componentResults` array must contain a valid grading result at every index; sparse arrays are rejected.
 
 In results from custom graders and scoring functions, a named score that is a boolean, `null`, or a numeric string is recorded as a number: `true` is 1, and `false` and `null` are 0. A nested component result may omit `reason` and `score`; an omitted score is 1 when `pass` is true and 0 otherwise.
@@ -453,7 +455,7 @@ ES modules are supported, but must have a `.mjs` file extension. Alternatively, 
 
 ## Negation
 
-Use `not-javascript` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted. If the function returns a `{pass, score, reason}` object, its `reason` is kept verbatim for either inverted outcome, including an empty string, so write reasons that still read correctly when the assertion is negated. Boolean and numeric results use generated reasons such as `Custom function returned true`:
+Use `not-javascript` to invert the final pass/fail result while preserving the returned score. Numeric scores and `GradingResult.score` values are compared against `threshold` before the result is inverted. If the function returns a `{pass, score, reason}` object, its `reason` is kept verbatim for either inverted outcome, including an empty string, so write reasons that still read correctly when the assertion is negated. Boolean and numeric results use generated reasons such as `Custom function returned true`:
 
 ```yaml
 assert:
