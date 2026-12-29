@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
@@ -256,6 +257,44 @@ describe('llm-rubric assertions', () => {
         ),
       ).rejects.toBe(reason);
       expect(provider.callApi).toHaveBeenCalledTimes(stage === 'queued' ? 0 : 1);
+    });
+
+    it.each([true, false])(
+      'preserves a grader failure racing cancellation (throwOnError: %s)',
+      async (throwOnError) => {
+        const controller = new AbortController();
+        const provider = createMockProvider();
+        provider.callApi.mockImplementationOnce(async () => {
+          controller.abort(new Error('Grading deadline reached'));
+          throw new Error('Judge unavailable');
+        });
+        const result = withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+          matchesLlmRubric('Names a bird', 'A robin', { provider }, {}, direct, { throwOnError }),
+        );
+        if (throwOnError) {
+          await expect(result).rejects.toThrow('Judge unavailable');
+        } else {
+          await expect(result).resolves.toMatchObject({
+            pass: false,
+            metadata: { graderError: true },
+          });
+        }
+      },
+    );
+
+    it('propagates a provider abort error distinct from the signal reason', async () => {
+      const controller = new AbortController();
+      const provider = createMockProvider();
+      const error = new DOMException('Cancelled by provider', 'AbortError');
+      provider.callApi.mockImplementationOnce(async () => {
+        controller.abort(new Error('Grading deadline reached'));
+        throw error;
+      });
+      await expect(
+        withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+          grade(direct, provider),
+        ),
+      ).rejects.toBe(error);
     });
 
     it('marks a rejected grader call as an error under negation', async () => {

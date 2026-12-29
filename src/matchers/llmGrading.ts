@@ -12,6 +12,7 @@ import {
 import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
+import { isAbortError } from '../util/fetch/errors';
 import invariant from '../util/invariant';
 import { extractFirstJsonObject } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
@@ -261,8 +262,11 @@ export async function matchesLlmRubric(
     });
   } catch (error) {
     if (binary) {
-      // The evaluator needs the original abort reason to classify interrupted rows for retry.
-      getGradingProviderCallOptions()?.abortSignal?.throwIfAborted();
+      // A provider failure can race cancellation. Match the evaluator's abort classification.
+      const signal = getGradingProviderCallOptions()?.abortSignal;
+      if (signal?.aborted && (error === signal.reason || isAbortError(error))) {
+        throw error;
+      }
     }
     if (options?.throwOnError) {
       throw new LlmRubricProviderError((error as Error).message || 'No output');
