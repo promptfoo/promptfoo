@@ -1234,14 +1234,13 @@ html {
   }
 }
 
-/* Keep both setup paths usable on narrow phones and compact desktop navbars. */
-@media (max-width: 360px) {
-  .heroButtons :global(.button),
-  .finalCTAButtons :global(.button) {
-    padding-inline: 1.1rem;
-  }
+/* Both start buttons share one width. Trimmed side padding keeps a longer label centered. */
+.heroButtons :global(.button),
+.finalCTAButtons :global(.button) {
+  padding-inline: 1.1rem;
 }
 
+/* Keep the hosted link usable in the mobile menu and compact desktop navbars. */
 :global(.header-setup-link) {
   border: 0;
   font-family: inherit;

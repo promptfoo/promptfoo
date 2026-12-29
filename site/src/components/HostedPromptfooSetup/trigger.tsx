@@ -17,7 +17,7 @@ export function SetupButton({ className, onClick }: { className: string; onClick
         showSetup?.();
       }}
     >
-      Set up with OpenAI
+      Request hosted access
     </button>
   );
 }
