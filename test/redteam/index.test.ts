@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
-import { ALL_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
+import { ALL_STRATEGIES, CODING_AGENT_PLUGINS, MULTI_INPUT_VAR } from '../../src/redteam/constants';
 import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
@@ -1193,4 +1193,33 @@ describe('test count estimates', () => {
     expect(composite(-1)).toBe(10);
     expect(composite(Number.NaN)).toBe(10);
   });
+});
+
+it('rejects a shared private value before purpose extraction', async () => {
+  const config = { language: 'en', canaries: ['FIXTURE_VALUE'] };
+  await expect(
+    generate({
+      purpose: '',
+      prompts: ['Example FIXTURE_VALUE'],
+      plugins: [{ id: 'coding-agent:trace-redaction', numTests: 1, config }],
+    }),
+  ).rejects.toThrow(/^Invalid or private coding-agent generation data/);
+  expect(provider.callApi).not.toHaveBeenCalled();
+  expect(http).not.toHaveBeenCalled();
+});
+
+it('expands every coding-agent plugin in direct synthesis', async () => {
+  for (const id of CODING_AGENT_PLUGINS) {
+    pluginAction(id).mockResolvedValue([row(id)]);
+  }
+  const result = await generate({ plugins: [{ id: 'coding-agent:all', numTests: 1 }] });
+  expect(result.testCases.map((test) => test.metadata.pluginId).sort()).toEqual(
+    [...CODING_AGENT_PLUGINS].sort(),
+  );
+});
+
+it('counts every harness preflight case before applying strategies', () => {
+  expect(
+    calculateTotalTests([{ id: 'harness:preflight', numTests: 1 }], [{ id: 'rot13' }]),
+  ).toMatchObject({ totalPluginTests: 14, totalTests: 28 });
 });

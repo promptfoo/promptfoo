@@ -1258,3 +1258,14 @@ it('exclusively creates separate private cloud configs even in the same millisec
     expect(options).toEqual({ flag: 'wx', mode: 0o600 });
   }
 });
+
+it.each([false, true])(
+  'forwards the target manifest with config precedence (%s)',
+  async (configured) => {
+    const targetManifest = { name: 'Option target', files: ['README.md'] };
+    const configManifest = { name: 'Config target', files: ['src/index.ts'] };
+    writeConfig({ redteam: configured ? { targetManifest: configManifest } : {} });
+    await doGenerateRedteam({ ...files, targetManifest });
+    expectSynthesisInput({ targetManifest: configured ? configManifest : targetManifest });
+  },
+);

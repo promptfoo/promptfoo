@@ -114,6 +114,19 @@ it('persists the linked spans in an independent SDK protobuf export', async () =
 });
 
 describe('trace ingestion', () => {
+  it('drops unknown and private unlinked spans while accepting a public trace', async () => {
+    const emit = () => postTraces(traces([span])).expect(200);
+    await emit();
+    expect(await store.getTraceMetadata(traceId)).toBeUndefined();
+    await createTrace(traceId, { privateForensicEvidence: true });
+    await emit();
+    expect(await stored()).toEqual([]);
+    const publicId = 'a'.repeat(32);
+    await createTrace(publicId);
+    await postTraces(traces([{ ...span, traceId: publicId }])).expect(200);
+    expect(await stored(publicId)).toHaveLength(1);
+  });
+
   it.each(['application/json; charset=utf-8', protobuf])(
     'links and stores a batch sent as %s',
     async (type) => {

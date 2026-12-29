@@ -4,23 +4,18 @@ import { extractBlobHashesFromValue } from '../blobs/blobRefs';
 import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
-import { isApiProvider, isProviderOptions } from '../types/providers';
-import {
-  GRADING_PROVIDER_TYPE_KEYS,
-  isProviderTypeMap,
-  providerDeclarations,
-} from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
 import {
   isSecretField,
-  mapTestProviderRefs,
+  mapGradingResultProviderRefs,
   REDACTED,
   sanitizeObject,
+  snapshotResultProviderRefs,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
 } from '../util/sanitizer';
+import { sanitizeRedactionResult } from '../util/verifierPrivacy';
 
-import type { ProviderConfig } from '../providers/shared';
 import type {
   ApiProvider,
   AtomicTestCase,
@@ -31,14 +26,6 @@ import type {
   ProviderResponse,
   TraceData,
 } from '../types/index';
-
-function sanitizeProviderConfig(config: ProviderConfig): ProviderConfig {
-  return sanitizeObject(JSON.parse(safeJsonStringify(config) as string), {
-    context: 'provider config',
-    sanitizeUrls: true,
-    maxDepth: Number.POSITIVE_INFINITY,
-  }) as ProviderConfig;
-}
 
 function stripMediaReferences(value: unknown): unknown {
   if (
@@ -234,34 +221,6 @@ export function projectTestCase(
     : projectedTestCase;
 }
 
-/** Map only grading assertion providers and component results. */
-function mapGradingResultProviderRefs<T>(
-  gradingResult: T,
-  mapProvider: (provider: unknown) => unknown,
-): T {
-  const visited = new WeakMap<object, Record<string, unknown>>();
-  const project = (value: unknown): unknown => {
-    const result = asRecord(value);
-    if (!result) {
-      return value;
-    }
-    const previous = visited.get(result);
-    if (previous) {
-      return previous;
-    }
-    const projected = { ...result };
-    visited.set(result, projected);
-    if (result.assertion) {
-      projected.assertion = mapTestProviderRefs(result.assertion, mapProvider);
-    }
-    if (Array.isArray(result.componentResults)) {
-      projected.componentResults = result.componentResults.map(project);
-    }
-    return projected;
-  };
-  return project(gradingResult) as T;
-}
-
 /** Project assertion providers only, preserving grading details and unrelated metadata. */
 export function projectGradingResult<T>(gradingResult: T, stripPromptText: boolean): T {
   return stripPromptText
@@ -273,154 +232,30 @@ export function projectGradingResult<T>(gradingResult: T, stripPromptText: boole
 export function sanitizeProvider(
   provider: ApiProvider | ProviderOptions | string,
 ): ProviderOptions {
-  try {
-    if (isApiProvider(provider)) {
-      return {
-        id: provider.id(),
-        label: provider.label,
-        ...(provider.config && {
-          config: sanitizeProviderConfig(provider.config),
-        }),
-      };
-    }
-    if (isProviderOptions(provider)) {
-      return {
-        id: provider.id,
-        label: provider.label,
-        ...(provider.config && {
-          config: sanitizeProviderConfig(provider.config),
-        }),
-      };
-    }
-    if (typeof provider === 'object' && provider) {
-      const providerObj = provider as {
-        id: string | (() => string);
-        label?: string;
-        config?: ProviderConfig;
-      };
-      return {
-        id: typeof providerObj.id === 'function' ? providerObj.id() : providerObj.id,
-        label: providerObj.label,
-        ...(providerObj.config && {
-          config: sanitizeProviderConfig(providerObj.config),
-        }),
-      };
-    }
-  } catch {}
+  if (provider && typeof provider === 'object') {
+    // Keep config nested so serializers receive the same key as in a saved
+    // evaluation. Never fall back to serializing the complete live instance.
+    const options = JSON.parse(safeJsonStringify({ config: provider.config }) ?? '{}');
+    return {
+      id: typeof provider.id === 'function' ? provider.id() : provider.id,
+      label: provider.label,
+      ...sanitizeObject(options, {
+        context: 'provider config',
+        sanitizeUrls: true,
+        maxDepth: Number.POSITIVE_INFINITY,
+        throwOnError: true,
+      }),
+    };
+  }
   return JSON.parse(safeJsonStringify(provider) as string);
 }
 
-// Transport URLs and commands can contain credentials absent from the result ID.
-function isReplayableId(id: string): boolean {
-  return (
-    (!id.includes('://') && !id.startsWith('exec:')) || /^promptfoo:\/\/provider\/[\w-]+$/.test(id)
-  );
-}
+export { toSerializableProviderRef } from '../util/sanitizer';
 
-type ReplayRole = 'target' | 'grader';
-
-function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, role: ReplayRole) {
-  const declaration = providerDeclarations.get(provider);
-  if (!declaration || typeof saved.id !== 'string') {
-    return saved;
-  }
-  const [adapterPath, ...ids] = declaration.ids;
-  const path = isReplayableId(adapterPath) ? adapterPath : saved.id;
-  const { defaultApiKeyEnvar, defaultHeaders, scopedApiKey } = declaration;
-  if (
-    defaultApiKeyEnvar &&
-    provider.config?.apiKeyEnvar === defaultApiKeyEnvar &&
-    saved.config?.apiKeyEnvar === REDACTED
-  ) {
-    delete saved.config.apiKeyEnvar;
-  }
-  // A scoped credential must be supplied again. Omitting its source would
-  // silently select a process-wide key on the next load.
-  if (scopedApiKey) {
-    saved.env = { [scopedApiKey]: REDACTED };
-  }
-  const headers = asRecord(saved.config?.headers);
-  if (headers) {
-    for (const [name, value] of defaultHeaders) {
-      if (headers[name] === REDACTED && provider.config?.headers?.[name] === value) {
-        delete headers[name];
-      }
-    }
-  }
-  if (role === 'grader') {
-    return { ...saved, id: path };
-  }
-  const aliases = ids.filter((id) => id !== path && id !== saved.id && isReplayableId(id));
-  if (aliases.length) {
-    saved.config = { ...saved.config, __promptfooProviderAliases: aliases };
-  }
-  // The map form loads the original adapter and retains the ID shown in the results.
-  return path === saved.id ? saved : { [path]: saved };
-}
-
-/** Snapshot live provider references without retaining runtime client state. */
-export function toSerializableProviderRef(provider: unknown, replayRole?: ReplayRole): unknown {
-  if (isApiProvider(provider)) {
-    const saved = {
-      ...sanitizeProvider(provider),
-      ...sanitizeObject(
-        {
-          transform: typeof provider.transform === 'string' ? provider.transform : undefined,
-          delay: provider.delay,
-          inputs: provider.inputs,
-        },
-        { context: 'provider options', sanitizeUrls: true, maxDepth: Number.POSITIVE_INFINITY },
-      ),
-      ...(provider.prompts && { prompts: [...provider.prompts] }),
-    };
-    return replayRole ? serializeDeclaration(provider, saved, replayRole) : saved;
-  }
-  if (Array.isArray(provider)) {
-    return provider.map((value) => toSerializableProviderRef(value, replayRole));
-  }
-  if (isProviderTypeMap(provider)) {
-    let serialized: Record<string, unknown> | undefined;
-    for (const type of GRADING_PROVIDER_TYPE_KEYS) {
-      if (isApiProvider(provider[type])) {
-        serialized ??= { ...provider };
-        serialized[type] = toSerializableProviderRef(provider[type], replayRole);
-      }
-    }
-    return serialized ?? provider;
-  }
-  return provider;
-}
-
-/** Snapshot live grading references before generic result serialization invokes provider toJSON. */
+/** Private rows must drop provider internals without invoking any provider methods. */
 export function serializeResultProviderRefs<T extends object>(result: T): T {
-  const record = result as Record<string, unknown>;
-  const serializeProvider = (provider: unknown) => {
-    if (!isApiProvider(provider) && !isProviderTypeMap(provider)) {
-      return provider;
-    }
-    return sanitizeObject(toSerializableProviderRef(provider), {
-      context: 'grading provider',
-      sanitizeUrls: true,
-      maxDepth: Number.POSITIVE_INFINITY,
-      throwOnError: true,
-    });
-  };
-  const projected: Record<string, unknown> = { ...record };
-  if (record.testCase) {
-    projected.testCase = mapTestProviderRefs(record.testCase, serializeProvider);
-  }
-  const prompt = asRecord(record.prompt);
-  const config = asRecord(prompt?.config);
-  if (config?.provider !== undefined) {
-    projected.prompt = {
-      ...prompt,
-      config: { ...config, provider: serializeProvider(config.provider) },
-    };
-  }
-  if (record.gradingResult) {
-    projected.gradingResult = mapGradingResultProviderRefs(record.gradingResult, serializeProvider);
-  }
-  return projected as T;
+  const projected = sanitizeRedactionResult(result);
+  return projected === result ? snapshotResultProviderRefs(result) : projected;
 }
 
 /**
@@ -977,7 +812,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
   });
 
   return {
-    ...result,
+    ...artifactResult,
     ...(artifactResult.testCase
       ? {
           testCase: projectTestCase(

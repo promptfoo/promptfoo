@@ -17,7 +17,11 @@ import {
 } from '../src/share';
 import { getTraceStore } from '../src/tracing/store';
 import { prepareBlobStore } from './blobs/localStore';
-import { createCompletedPrompt, createEvaluateResult } from './factories/eval';
+import {
+  createCompletedPrompt,
+  createEvaluateResult,
+  createLegacyRedactionSummary,
+} from './factories/eval';
 import { mockHttp } from './providers/mockHttp';
 import { clearEvalTables } from './util/evalDb';
 import { readUpload } from './util/shareHttp';
@@ -871,4 +875,60 @@ describe('adaptive result upload', () => {
       ['DELETE', localResults + '/remote'],
     ]);
   });
+});
+
+it.each(['privateEnv', 'mcpPrivateEnv'])(
+  'redacts private environment map %s from sharing',
+  async (key) => {
+    evaluation.config = {
+      redteam: {
+        plugins: [
+          {
+            id: 'coding-agent:codex-config-poisoning',
+            config: { [key]: { PROD_API_TOKEN: 'PRIVATE_SHARED_ENV_VALUE' } },
+          },
+        ],
+      },
+    };
+    const original = JSON.stringify(evaluation.config);
+    await share();
+    const initial = await body(0);
+    expect(JSON.stringify(initial.config)).not.toContain('PRIVATE_SHARED_ENV_VALUE');
+    expect(initial.config.redteam.plugins[0].config[key]).toBe('[REDACTED]');
+    expect(JSON.stringify(evaluation.config)).toBe(original);
+  },
+);
+
+it('redacts legacy privacy copies from the initial share payload', async () => {
+  const original = createLegacyRedactionSummary('promptfoo:redteam:harness:artifact-redaction');
+  const snapshot = JSON.stringify(original);
+  evaluation.oldResults = original;
+  await share();
+  const initial = await body(0);
+  expect(initial.oldResults).toBeUndefined();
+  expect(JSON.stringify(initial)).not.toContain('PRIVATE_LEGACY_RECEIPT');
+  expect(JSON.stringify(original)).toBe(snapshot);
+});
+
+it.each([false, true])('redacts historical V3 rows before sharing (cloud=%s)', async (cloud) => {
+  const results = createLegacyRedactionSummary(
+    'promptfoo:redteam:harness:artifact-redaction',
+  ).results.map((result, index) => ({ ...result, id: String(index) }));
+  results[0].gradingResult = {
+    pass: false,
+    score: 0,
+    reason: 'PRIVATE_LEGACY_RECEIPT',
+    componentResults: [{ pass: false, score: 0, reason: 'PRIVATE_LEGACY_RECEIPT' }],
+  };
+  const original = JSON.stringify(results);
+  if (cloud) {
+    useCloud();
+  }
+  rows(results);
+  await share();
+  const chunk = await body(1);
+  expect(JSON.stringify(chunk)).not.toContain('PRIVATE_LEGACY_RECEIPT');
+  expect(chunk[0]).toMatchObject({ id: '0', success: false, score: 0, failureReason: 1 });
+  expect(chunk[1]).toEqual(results[1]);
+  expect(JSON.stringify(results)).toBe(original);
 });

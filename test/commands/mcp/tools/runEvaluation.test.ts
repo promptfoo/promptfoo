@@ -51,6 +51,33 @@ describe('running evaluations over MCP', () => {
   }
   const run = (args: Record<string, unknown> = {}) => session.call(tool, { configPath, ...args });
 
+  it('omits protected provider and prompt labels from filtered results and errors', async () => {
+    const marker = 'private-label';
+    save({
+      providers: [{ id: 'echo', label: marker }],
+      prompts: [{ raw: 'hello', label: marker }],
+      tests: [
+        {
+          assert: [
+            {
+              type: 'promptfoo:redteam:coding-agent:trace-redaction',
+              value: { rawReceipt: marker },
+            },
+          ],
+        },
+      ],
+    });
+    expect(await session.error(tool, { configPath, providerFilter: 'missing' })).not.toContain(
+      marker,
+    );
+    expect(JSON.stringify(await run({ providerFilter: marker }))).not.toContain(marker);
+  });
+
+  it('keeps private inputs out of errors before loading the config', async () => {
+    writeFileSync(configPath, 'PRIVATE_TEST_INPUT: [');
+    expect(await session.error(tool, { configPath })).not.toContain('PRIVATE_TEST_INPUT');
+  });
+
   it.each([false, true])(
     'selects the advertised Anthropic model (also selecting echo: %s)',
     async (mixed) => {

@@ -95,6 +95,7 @@ describe('index.ts exports', () => {
     'PluginConfigSchema',
     'PolicyObjectSchema',
     'ProvidersSchema',
+    'RedteamTargetManifestSchema',
     'ResultFailureReason',
     'ScenarioSchema',
     'SpecialAssertionTypesSchema',
@@ -605,5 +606,40 @@ it.each([false, true])(
     if (fail) {
       expect(warning).toHaveBeenCalledWith(expect.stringContaining('offline'));
     }
+  },
+);
+
+it.each(['tests', 'defaultTest'] as const)(
+  'protects the catalog for an external %s',
+  async (field) => {
+    const secret = 'private sibling receipt';
+    const file = 'private-receipt.yaml';
+    const record = { assert: [{ type: 'promptfoo:redteam:coding-agent:trace-redaction' }] };
+    writeFileSync(path.join(dir, file), JSON.stringify(field === 'tests' ? [record] : record));
+    const shared = { assert: [{ type: 'not-contains' as const, value: secret }] };
+    const publicTest = {
+      options: { disableDefaultAsserts: true },
+      assert: [{ type: 'contains' as const, value: 'public control' }],
+    };
+    const ref = 'file://' + file;
+    const result = await evaluate(
+      {
+        providers: ['echo'],
+        prompts: ['example'],
+        basePath: dir,
+        ...(field === 'tests'
+          ? { tests: ref, defaultTest: shared }
+          : { defaultTest: ref, tests: [shared, publicTest] }),
+      },
+      options,
+    );
+    const { sanitizeConfigForPersistence } = await import('../src/util/sanitizer');
+    const saved = JSON.stringify(sanitizeConfigForPersistence(result.config));
+    expect(saved).not.toContain(secret);
+    expect(saved).not.toContain(file);
+    if (field === 'defaultTest') {
+      expect(saved).toContain('public control');
+    }
+    expect(shared.assert[0].value).toBe(secret);
   },
 );

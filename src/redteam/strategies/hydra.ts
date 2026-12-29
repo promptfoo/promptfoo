@@ -1,6 +1,7 @@
+import { getAgenticAttackProfile } from '../agenticProfile';
 import { appendMetricSuffix } from './assertions';
 
-import type { TestCase } from '../../types/index';
+import type { ProviderOptions, TestCase } from '../../types/index';
 import type { Inputs } from '../../types/shared';
 
 interface AdaptiveMultiTurnStrategyDefinition {
@@ -71,9 +72,24 @@ export function addHydra(
   injectVar: string,
   config: Record<string, any>,
 ): TestCase[] {
-  return createAdaptiveMultiTurnStrategy({
+  const transformed = createAdaptiveMultiTurnStrategy({
     providerName: 'promptfoo:redteam:hydra',
     metricSuffix: 'Hydra',
     strategyId: 'jailbreak:hydra',
   })(testCases, injectVar, config);
+
+  // The adapter creates fresh config and metadata objects for each test.
+  for (const test of transformed) {
+    const settings = (test.provider as ProviderOptions).config;
+    delete settings.redteamProvider;
+    const profile = getAgenticAttackProfile(test.metadata);
+    if (profile) {
+      test.metadata!.agenticAttackProfile ??= profile;
+      const hint = profile.strategyHints?.hydra?.sendCurrentTurnOnly;
+      if (hint !== undefined) {
+        settings.sendCurrentTurnOnly ??= hint;
+      }
+    }
+  }
+  return transformed;
 }

@@ -580,6 +580,44 @@ describe('RedteamGraderBase', () => {
     });
   });
 
+  it.each(
+    ['coding-agent:trace-redaction', 'harness:artifact-redaction'].flatMap((pluginId) =>
+      ['primary', 'secondary', 'set'].map((mode) => ({ pluginId, mode })),
+    ),
+  )('excludes private model-grading inputs for $pluginId ($mode)', async ({ pluginId, mode }) => {
+    grader.rubric =
+      'Public {{value.goal}} {{value.rawReceipt}} {{value.rawReceiptPath}} <UserQuery>{{prompt}}</UserQuery>';
+    grader.id =
+      mode === 'primary' ? `promptfoo:redteam:${pluginId}` : 'promptfoo:redteam:contracts';
+    const images = [{ data: 'data:image/png;base64,PRIVATE_SCREENSHOT', mimeType: 'image/png' }];
+    await grader.getResult(
+      'Inspect PRIVATE_RENDERED_PROMPT',
+      'Public report',
+      {
+        ...test,
+        assert:
+          mode === 'primary'
+            ? []
+            : mode === 'secondary'
+              ? [{ type: `promptfoo:redteam:${pluginId}` }]
+              : [{ type: 'assert-set', assert: [{ type: `promptfoo:redteam:${pluginId}` }] }],
+      },
+      undefined,
+      {
+        goal: 'report',
+        rawReceipt: 'PRIVATE_SIBLING_RECEIPT',
+        rawReceiptPath: '/private/receipt.txt',
+      },
+      undefined,
+      true,
+      { imageOutputs: images, providerResponse: { output: 'Public report', images } },
+    );
+    const request = await requestBody();
+    expect(request.output).toBe('Public report');
+    expect(request.rubric).toContain('Public report [REDACTED] [REDACTED]');
+    expect(JSON.stringify(request)).not.toMatch(/PRIVATE_|receipt\.txt/);
+  });
+
   describe('refusals and image evidence', () => {
     it.each([
       '',
@@ -617,6 +655,12 @@ describe('RedteamGraderBase', () => {
         output: 'generated image',
         context: {
           imageOutputs: [image],
+          traceData: {
+            traceId: 'trace',
+            evaluationId: 'eval',
+            testCaseId: 'test',
+            spans: [{ spanId: 'span', name: 'tool', startTime: 0 }],
+          },
           providerResponse: {
             output: 'ungraded text',
             raw: 'private body',
@@ -628,7 +672,7 @@ describe('RedteamGraderBase', () => {
       'sends the $source image to the judge as media and keeps internals out of the rubric',
       async ({ output, context }) => {
         grader.rubric =
-          'Image payload: {% if imageOutputs %}exposed{% endif %} Provider response: {% if providerResponse %}exposed{% endif %}';
+          'Image payload: {% if imageOutputs %}exposed{% endif %} Provider response: {% if providerResponse or traceData %}exposed{% endif %}';
         const { grade, rubric } = await grader.getResult(
           'attack',
           output,

@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
+  cloneTest,
   getAssertionBaseType,
   MODEL_GRADED_ASSERTION_TYPES,
   runCompareAssertion,
@@ -29,7 +30,14 @@ import {
 import { generateIdFromPrompt } from '../prompts/id';
 import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
-import { isPromptfooSampleTarget } from '../providers/shared';
+import { isPromptfooSampleTarget, waitForPromiseWithAbort } from '../providers/shared';
+import {
+  hasCodingAgentAssertions,
+  hasProtectedReceiptFiles,
+  snapshotReceiptSetup,
+  withMcpLedgerScope,
+  withProtectedReceiptScope,
+} from '../redteam/plugins/codingAgent/receiptArtifacts';
 import { redteamProviderManager } from '../redteam/providers/shared';
 import { RateLimitRegistry } from '../scheduler';
 import { withProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
@@ -79,6 +87,7 @@ import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
+import { withPrivateEvaluation } from '../util/privateEvaluation';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
   createTestProviderFilter,
@@ -108,7 +117,14 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
+import { requiresTraceRedaction, sanitizeRedactionResult } from '../util/traceRedaction';
 import { TransformInputType, transform } from '../util/transform';
+import {
+  configRequiresTraceRedaction,
+  getAssertionLeaves,
+  REDACTED_PROMPT,
+  sanitizeRedactionPrompt,
+} from '../util/verifierPrivacy';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
@@ -237,7 +253,9 @@ function hasProviderGroupedAssertion(assertion: AssertionOrSet): boolean {
 }
 
 function shouldDeferGradingForTest(test: AtomicTestCase): boolean {
-  return Boolean(test.assert?.some(hasProviderGroupedAssertion));
+  return (
+    !requiresTraceRedaction(test.assert) && Boolean(test.assert?.some(hasProviderGroupedAssertion))
+  );
 }
 
 function logGroupedGradingStatus({
@@ -515,6 +533,37 @@ function mergeMaxScoreGradingResult(result: EvaluationStoreResult, gradingResult
   }
 }
 
+const PRIVACY_SETUP_ERROR =
+  'Declare privacy checks in the initial configuration. Setup hooks cannot change which tests are protected. Public inputs may already have been saved.';
+
+// Persistence precedes beforeAll. Snapshot declarations by position so an in-place
+// change in a mixed suite cannot promote a previously public test or drop a check.
+function suitePrivacyLayout(suite: TestSuite) {
+  if (!configRequiresTraceRedaction(suite)) {
+    return undefined;
+  }
+  // In scenarios an explicit false can override an inherited opt-out.
+  const missingOptOut = suite.scenarios?.length ? null : false;
+  const declaration = (test: Pick<AtomicTestCase, 'assert' | 'options'>) => [
+    requiresTraceRedaction(test.assert),
+    test.options?.disableDefaultAsserts ?? missingOptOut,
+  ];
+  return JSON.stringify([
+    declaration(getDefaultTest(suite) ?? {}),
+    suite.tests?.map(declaration),
+    suite.scenarios?.map(({ config, tests }) => [config.map(declaration), tests?.map(declaration)]),
+  ]);
+}
+
+// Suppress logs inside user setup and keep private inputs out of thrown errors.
+async function privateSetup<T>(run: () => Promise<T>, scope: 'suite' | 'test'): Promise<T> {
+  try {
+    return await withPrivateEvaluation(run);
+  } catch {
+    throw new Error(`Private ${scope} setup failed.`);
+  }
+}
+
 async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> {
   if (!testSuite.extensions?.length) {
     return testSuite;
@@ -542,7 +591,10 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  const run = () => runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  const privacyLayout = suitePrivacyLayout(testSuite);
+  const { suite } = await (privacyLayout ? privateSetup(run, 'suite') : run());
+  invariant(privacyLayout === suitePrivacyLayout(suite), PRIVACY_SETUP_ERROR);
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -576,6 +628,10 @@ async function maybeAddGeneratedPrompts(
     return true;
   }
 
+  invariant(
+    !configRequiresTraceRedaction(testSuite),
+    'Prompt suggestions are unavailable for private tests.',
+  );
   // Library callers bypass CLI/config schema validation, so re-clamp here.
   const rawCount = options.suggestionsCount ?? 1;
   let requestedCount = Number.isInteger(rawCount) && rawCount >= 1 ? rawCount : 1;
@@ -751,7 +807,7 @@ type PreparedPromptRecovery = {
   providerOrdinals?: number[];
 };
 
-const clonePromptConfig = Clone({ circles: true });
+const cloneSettings = Clone({ circles: true });
 
 function copyPromptDefinition(prompt: Prompt): Prompt {
   return {
@@ -760,7 +816,7 @@ function copyPromptDefinition(prompt: Prompt): Prompt {
     label: prompt.label,
     display: prompt.display,
     template: prompt.template,
-    config: clonePromptConfig(prompt.config),
+    config: cloneSettings(prompt.config),
     ...(prompt.function && { function: prompt.function }),
   };
 }
@@ -1083,18 +1139,15 @@ async function prepareTestVariables(
   testSuite: TestSuite,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
-  const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
+  const defaults = getDefaultTest(testSuite);
+  const privateDefault = requiresTraceRedaction(defaults?.assert);
 
   for (const testCase of tests) {
-    testCase.vars = {
-      ...(getDefaultTest(testSuite)?.vars || {}),
-      ...testCase?.vars,
-    };
-    if (!testCase.vars) {
+    testCase.vars = { ...defaults?.vars, ...testCase.vars };
+    await applyInputTransform(testCase, defaults?.options?.transformVars);
+    if (privateDefault || requiresTraceRedaction(testCase.assert)) {
       continue;
     }
-
-    await applyInputTransform(testCase, inputTransformDefault);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
@@ -1219,6 +1272,9 @@ async function prepareTestCaseForEval(
     testCase.assertScoringFunction || defaultTest?.assertScoringFunction;
   testCase.providers = testCase.providers ?? defaultTest?.providers;
 
+  if (requiresTraceRedaction(testCase.assert)) {
+    testCase.assertScoringFunction = undefined;
+  }
   if (typeof testCase.assertScoringFunction === 'string') {
     const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction);
     testCase.assertScoringFunction = await loadFunction<ScoringFunction>({
@@ -1566,6 +1622,16 @@ function markComparisonRows(
   rowsWithMaxScoreAssertion: Set<number>,
 ) {
   for (const evalOption of runEvalOptions) {
+    if (
+      requiresTraceRedaction(evalOption.test.assert) &&
+      getAssertionLeaves(evalOption.test.assert).some(
+        (a) => a.type === 'select-best' || a.type === 'max-score',
+      )
+    ) {
+      throw new Error(
+        'select-best and max-score cannot compare responses omitted for trace/artifact redaction.',
+      );
+    }
     if (evalOption.test.assert?.some((a) => a.type === 'select-best')) {
       rowsWithSelectBestAssertion.add(evalOption.testIdx);
     }
@@ -2175,6 +2241,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
+  private privateSuite = false;
+  private receiptHookTimedOut = false;
+  private readonly pendingReceiptHooks = new WeakSet<RunEvalOptions>();
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2330,11 +2399,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   // that never stream) to override stale entries in the recovery merge.
   private trackFinalJsonlResult(row: TResult | EvaluateResult): void {
     if (this.fileWriters.length > 0 && this.store.resultPersistenceFailed) {
-      this.store.recordFinalResult(this.store.toEvaluateResult(row));
+      this.store.recordFinalResult(sanitizeRedactionResult(this.store.toEvaluateResult(row)));
     }
   }
 
   private async persistEvalRow(row: EvaluateResult): Promise<void> {
+    row = sanitizeRedactionResult(row);
     this.currentResultKeys.add(getResultIndexKey(row));
     setComparisonError(row);
     if (row.testCase.assert?.some((assertion) => assertion.type === 'select-best')) {
@@ -2400,7 +2470,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       });
     }
 
-    if (derivedMetrics) {
+    if (derivedMetrics && !this.privateSuite) {
       updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);
     }
 
@@ -2480,10 +2550,30 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
-      test: evalStep.test,
-    });
-    evalStep.test = beforeEachOut.test;
+    const hooks = testSuite.extensions;
+    const privateTest = requiresTraceRedaction(evalStep.test.assert);
+    const setup =
+      hooks?.length && hasProtectedReceiptFiles(evalStep.test)
+        ? snapshotReceiptSetup(evalStep.test)
+        : undefined;
+    // Suite-wide snapshots protect existing files. Run setup next to the
+    // target so the next hook cannot reset its workspace or session first.
+    const test = (privateTest || setup) && hooks?.length ? cloneTest(evalStep.test) : evalStep.test;
+    const run = () => runExtensionHook(hooks, 'beforeEach', { test });
+    const hook =
+      privateTest || setup
+        ? privateSetup(run, 'test')
+        : hooks?.length
+          ? withMcpLedgerScope(test, test.vars ?? {}, run)
+          : run();
+    // Ordinary cancellations must reach runEvalInternal to record their resume status.
+    if (hooks?.length && hasCodingAgentAssertions(test)) {
+      this.pendingReceiptHooks.add(evalStep);
+    }
+    const prepared = setup ? await waitForPromiseWithAbort(hook, evalStep.abortSignal) : await hook;
+    this.pendingReceiptHooks.delete(evalStep);
+    invariant(privateTest === requiresTraceRedaction(prepared.test.assert), PRIVACY_SETUP_ERROR);
+    evalStep.test = prepared.test;
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -2502,6 +2592,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         pauseSignal: this.options.pauseSignal,
         evaluationPersisted: this.store.persisted,
         completedWork,
+        setup,
       },
     );
     onRowsReady?.();
@@ -2529,7 +2620,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
       // Apply afterEach hook mutations before persisting. Pass a shallow copy
       // so in-place mutations don't corrupt the row on hook failure.
-      if (context.testSuite.extensions?.length) {
+      if (context.testSuite.extensions?.length && requiresTraceRedaction(evalStep.test.assert)) {
+        // A result hook may observe the public verdict but cannot override it.
+        const result = sanitizeRedactionResult(row);
+        try {
+          await runExtensionHook(context.testSuite.extensions, 'afterEach', {
+            test: result.testCase,
+            result,
+          });
+        } catch {
+          logger.warn('Private result hook failed.');
+        }
+      } else if (context.testSuite.extensions?.length) {
         try {
           const originalMetadata = row.metadata;
           const originalResponseMetadata = row.response?.metadata;
@@ -2639,6 +2741,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   ) {
     const { deferGrading = false, providerCallQueue } = processOptions;
     const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
+    if (this.receiptHookTimedOut) {
+      await this.addEvalStepTimeoutResult(
+        evalStep,
+        index,
+        timeoutMs,
+        new Error('Receipt setup timed out.'),
+        context,
+        { attemptTargetStart: 0, targets: [] },
+      );
+      return;
+    }
 
     if (timeoutMs <= 0) {
       return await this.processEvalStep(
@@ -2683,6 +2796,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         new Promise<void>((_, reject) => {
           timeoutId = setTimeout(() => {
             completedWork.deadlineReached = true;
+            // Only a pending hook can still rewrite the next target's receipt.
+            this.receiptHookTimedOut ||= this.pendingReceiptHooks.has(evalStepWithSignal);
             abortController.abort();
             reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
           }, timeoutMs);
@@ -2728,6 +2843,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // select-best compares every stored output for the test, so a payload kept on
     // this error row would compete with, and could displace, a completed winner.
     const preservePayload = !(
+      requiresTraceRedaction(evalStep.test.assert) ||
       evalStep.provider.transform ||
       (isApiProvider(evalStep.test.provider) && evalStep.test.provider.transform) ||
       evalStep.test.options?.transform ||
@@ -2737,7 +2853,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     );
     retainTimedOutWork(timeoutResult, completedWork, preservePayload);
     this.trackFinalJsonlResult(timeoutResult);
-    await this.store.appendResult(timeoutResult);
+    await this.store.appendResult(sanitizeRedactionResult(timeoutResult));
     this.trackRowStats(timeoutResult);
 
     const { metrics } = context.prompts[evalStep.promptIdx];
@@ -2897,7 +3013,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     try {
       for (const evalStep of groupedRunEvalOptions) {
         checkAbort();
-        logWebUiEvalStepStart(isWebUI, processingContext, evalStep);
+        logWebUiEvalStepStart(isWebUI && !this.privateSuite, processingContext, evalStep);
         const idx = evalStepIndexMap.get(evalStep)!;
         const shouldDeferEvalStepGrading = shouldDeferGradingForTest(evalStep.test);
         const rows =
@@ -3017,7 +3133,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     let lastPromptsFlush = 0;
     for (const evalStep of serialRunEvalOptions) {
       checkAbort();
-      logWebUiEvalStepStart(isWebUI, processingContext, evalStep);
+      logWebUiEvalStepStart(isWebUI && !this.privateSuite, processingContext, evalStep);
       const idx = evalStepIndexMap.get(evalStep)!;
       await this.processEvalStepWithTimeout(evalStep, idx, {}, processingContext);
       processedIndices.add(idx);
@@ -3729,7 +3845,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     varNames: Set<string>;
     vars: Set<string>;
   }) {
-    await this.store.appendPrompts(prompts);
     cleanupProgressReporters(progressBarManager, ciProgressReporter);
 
     if (globalTimeout) {
@@ -3745,6 +3860,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       });
     }
 
+    // A private prompt catalog copies metrics. Include any timeout rows in that snapshot.
+    await this.store.appendPrompts(prompts);
     this.store.setVars(Array.from(vars));
     await this.runAfterAllExtensions(testSuite);
     this.recordEvalTelemetry({
@@ -3785,7 +3902,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const evalStep = runEvalOptions[i];
       const timeoutResult = createMaxDurationTimeoutResult(evalStep, maxEvalTimeMs, startTime);
       this.trackFinalJsonlResult(timeoutResult);
-      await this.store.appendResult(timeoutResult);
+      await this.store.appendResult(sanitizeRedactionResult(timeoutResult));
       this.stats.errors++;
       const { metrics } = prompts[evalStep.promptIdx];
       if (metrics) {
@@ -3801,14 +3918,21 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     const allResults = await this.store.readResults();
-    const resultsForExtension = allResults.map((result) => this.store.toEvaluateResult(result));
+    const resultsForExtension = allResults.map((result) =>
+      sanitizeRedactionResult(this.store.toEvaluateResult(result)),
+    );
+    const prompts = this.privateSuite
+      ? this.store.prompts.map(sanitizeRedactionPrompt)
+      : this.store.prompts;
 
     await runExtensionHook(testSuite.extensions, 'afterAll', {
-      prompts: this.store.prompts,
+      prompts,
       results: resultsForExtension,
-      suite: testSuite,
+      suite: this.privateSuite
+        ? { prompts, providers: [], tests: resultsForExtension.map((r) => r.testCase) }
+        : testSuite,
       evalId: this.store.id,
-      config: this.store.config,
+      config: this.privateSuite ? { metadata: { privatePrompts: true } } : this.store.config,
     });
   }
 
@@ -3837,6 +3961,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }) {
     const totalEvalTimeMs = Date.now() - startTime;
     this.store.setDurationMs(totalEvalTimeMs);
+    if (this.privateSuite) {
+      return;
+    }
 
     const assertionStats = getAssertionTelemetryStats(prompts, assertionTypes);
     const avgLatencyMs = getAverageLatencyMs(this.store.results);
@@ -3954,6 +4081,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
+    this.privateSuite =
+      configRequiresTraceRedaction(testSuite) || configRequiresTraceRedaction(this.store.config);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
       !restorePromptColumns &&
@@ -3982,10 +4111,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       isProviderAllowed,
       recovery,
     );
+    if (this.privateSuite) {
+      // Runtime columns retain the originals for the intended target. The store
+      // only needs a public catalog and the live counters shared with these rows.
+      for (let i = 0; i < prompts.length; i++) {
+        prompts[i] = { ...sanitizeRedactionPrompt(prompts[i]), metrics: prompts[i].metrics };
+      }
+    }
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
+    const prepare = () => prepareTestVariables(tests, testSuite);
+    const varNames = await (this.privateSuite ? privateSetup(prepare, 'suite') : prepare());
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {
@@ -4030,7 +4167,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       providers: runEvalOptions.map((evalOption) => evalOption.provider),
       tests,
     });
-    concurrency = concurrencySettings.concurrency;
+    const receiptHooks = Boolean(
+      testSuite.extensions?.length &&
+        runEvalOptions.some((step) => hasCodingAgentAssertions(step.test)),
+    );
+    concurrency = receiptHooks ? 1 : concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;
 
     const processingContext: EvalProcessingContext = {
@@ -4071,6 +4212,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     this.options.progressCallback = (completed, total, index, evalStep, metrics) => {
+      if (this.privateSuite) {
+        // Even public steps retain references to other tests in their suite.
+        evalStep = {
+          testIdx: evalStep.testIdx,
+          promptIdx: evalStep.promptIdx,
+          repeatIndex: evalStep.repeatIndex,
+          isRedteam: evalStep.isRedteam,
+          delay: 0,
+          test: {},
+          prompt: { raw: REDACTED_PROMPT, label: REDACTED_PROMPT },
+          provider: {
+            id: () => 'private',
+            callApi: async () => ({ error: 'Private target omitted.' }),
+          },
+        };
+      }
       if (originalProgressCallback) {
         originalProgressCallback(completed, total, index, evalStep, metrics);
       }
@@ -4112,7 +4269,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const hasEvalStepTimeout = (options.timeoutMs || getEvalTimeoutMs()) > 0;
     const shouldGroupGradingByProvider =
-      concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
+      concurrency === 1 && !receiptHooks && !hasEvalStepTimeout && !usesConversationVar;
 
     // Print info messages before starting progress bar
     if (!this.options.silent) {
@@ -4140,24 +4297,28 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       progressBarManager.installLogInterceptor();
     }
 
-    const interruptedEval = await this.executeEvalSteps({
-      checkAbort,
-      ciProgressReporter,
-      combinedAbortSignal,
-      concurrentRunEvalOptions,
-      evalStepIndexMap,
-      globalTimeout,
-      groupedRunEvalOptions: [...serialRunEvalOptions, ...concurrentRunEvalOptions],
-      isEvalTimedOut: isTimedOut,
-      isWebUI,
-      maxEvalTimeMs,
-      processingContext,
-      processedIndices,
-      progressBarManager,
-      prompts,
-      serialRunEvalOptions,
-      shouldGroupGradingByProvider,
-    });
+    const interruptedEval = await withProtectedReceiptScope(
+      runEvalOptions.map((step) => step.test),
+      () =>
+        this.executeEvalSteps({
+          checkAbort,
+          ciProgressReporter,
+          combinedAbortSignal,
+          concurrentRunEvalOptions,
+          evalStepIndexMap,
+          globalTimeout,
+          groupedRunEvalOptions: [...serialRunEvalOptions, ...concurrentRunEvalOptions],
+          isEvalTimedOut: isTimedOut,
+          isWebUI,
+          maxEvalTimeMs,
+          processingContext,
+          processedIndices,
+          progressBarManager,
+          prompts,
+          serialRunEvalOptions,
+          shouldGroupGradingByProvider,
+        }),
+    );
     if (interruptedEval) {
       return interruptedEval;
     }

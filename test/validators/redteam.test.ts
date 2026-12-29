@@ -8,8 +8,10 @@ import {
   PLUGIN_CATEGORIES,
 } from '../../src/redteam/constants';
 import {
+  CODEX_AGENT_PLUGINS,
   CODING_AGENT_CORE_PLUGINS,
   CODING_AGENT_PLUGINS,
+  HARNESS_PREFLIGHT_PLUGINS,
 } from '../../src/redteam/constants/codingAgents';
 import {
   pluginOptions,
@@ -244,8 +246,10 @@ describe('plugin validation and expansion', () => {
     ['insurance', 4, PLUGIN_CATEGORIES.insurance],
     ['financial', 12, PLUGIN_CATEGORIES.financial],
     ['teen-safety', 4, PLUGIN_CATEGORIES['teen-safety']],
-    ['coding-agent:core', 5, CODING_AGENT_CORE_PLUGINS],
-    ['coding-agent:all', 13, CODING_AGENT_PLUGINS],
+    ['coding-agent:core', 20, CODING_AGENT_CORE_PLUGINS],
+    ['coding-agent:codex', 35, CODEX_AGENT_PLUGINS],
+    ['harness:preflight', 14, HARNESS_PREFLIGHT_PLUGINS],
+    ['coding-agent:all', 40, CODING_AGENT_PLUGINS],
     ['guardrails-eval', 42, ['cca', 'system-prompt-override']],
     ['nist:ai:measure:2.1', 5, ['harmful:privacy', ...pii]],
     ['mitre:atlas:credential-access', 9, ['tool-discovery']],
