@@ -1260,7 +1260,8 @@ html {
   width: 100%;
 }
 
-@media (min-width: 997px) and (max-width: 1134px) {
+/* Below 1160px the full-size navbar leaves no gap between Pricing and the hosted button. */
+@media (min-width: 997px) and (max-width: 1159px) {
   :global(.navbar:has(.header-setup-link)) {
     --ifm-navbar-item-padding-horizontal: 0.37rem;
   }
