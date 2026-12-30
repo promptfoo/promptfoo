@@ -1,22 +1,16 @@
-# eval-javascript-assert-external (Javascript Assert External)
+# eval-javascript-assert-external (External JavaScript Assertion)
 
-You can run this example with:
+Echo returns the two sample strings without a model request. The named export in `assert.cjs` checks each string for a banana and its color. Remove one word to see a failing component and an overall score of 0.5.
+
+## Run the example
 
 ```bash
 npx promptfoo@latest init --example eval-javascript-assert-external
 cd eval-javascript-assert-external
 ```
 
-## Usage
-
-To get started, set your OPENAI_API_KEY environment variable.
-
-Next, edit assert.js and promptfooconfig.yaml.
-
-Then run:
+Check the downloaded configuration before running it. Older releases may use a paid provider.
 
 ```bash
-promptfoo eval
+npx promptfoo@latest eval
 ```
-
-Afterwards, you can view the results by running `promptfoo view`
