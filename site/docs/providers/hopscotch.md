@@ -15,6 +15,8 @@ providers:
     config:
       apiBaseUrl: https://api.hopscotchlabs.ai/v1
       apiKeyEnvar: HOPSCOTCH_API_KEY
+      headers:
+        OpenAI-Organization: ''
       max_tokens: 1024
 ```
 
@@ -33,6 +35,8 @@ defaultTest:
         config:
           apiBaseUrl: https://api.hopscotchlabs.ai/v1
           apiKeyEnvar: HOPSCOTCH_API_KEY
+          headers:
+            OpenAI-Organization: ''
 ```
 
 See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for the model ID format and the endpoints it serves.
