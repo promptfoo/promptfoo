@@ -53,6 +53,7 @@ export function modelAuditInvocation(args: readonly string[]) {
       'exclude-scanner': multiple,
       output: string,
       format: string,
+      'sarif-baseline': string,
       timeout: string,
       sbom: string,
       'max-size': string,

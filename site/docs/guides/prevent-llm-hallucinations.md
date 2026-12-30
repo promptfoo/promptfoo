@@ -117,7 +117,7 @@ To set this up, we use the `defaultTest` property to set a requirement on every 
 
 ```yaml
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 prompts:
   - file://prompt1.txt
   - file://prompt2.txt
@@ -153,20 +153,30 @@ assert:
 
 In this example, we've decided that a perplexity score greater than 5 signals that the model is not certain enough about its prediction, and hallucination risk is too high.
 
-Determining the perplexity threshold is a bit of trial and error. You can also remove the threshold and simply compare multiple models:
+To compare models before choosing a threshold, use `perplexity-score`. Set reasoning effort to `none` on these GPT-5.4 models and request token log probabilities from the Responses API.
 
 ```yaml
+prompts:
+  - '{{question}}'
 providers:
-  - openai:gpt-5
-  - openai:gpt-5-mini
-
+  - id: openai:responses:gpt-5.4
+    config:
+      reasoning: { effort: none }
+      include: [message.output_text.logprobs]
+      passthrough: { top_logprobs: 1 }
+  - id: openai:responses:gpt-5.4-mini
+    config:
+      reasoning: { effort: none }
+      include: [message.output_text.logprobs]
+      passthrough: { top_logprobs: 1 }
 tests:
-  # ...
-  assert:
-    - type: perplexity
+  - vars:
+      question: What's the weather in New York?
+    assert:
+      - type: perplexity-score
 ```
 
-The evaluation will output the perplexity scores of each model, and you can get a feel for what scores you're comfortable with. Keep in mind that different models and domains may require different thresholds for optimal performance.
+Higher scores indicate lower perplexity. Check the answers against a reliable source before choosing a threshold for each model. A model can be confident about an incorrect answer.
 
 For more detailed information on perplexity and other useful metrics, refer to the [perplexity assertion](/docs/configuration/expected-outputs/deterministic#perplexity).
 
@@ -211,7 +221,7 @@ prompts:
   - file://prompt1.txt
 // highlight-start
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
   - exec:python langchain_provider.py
 // highlight-end
 tests:

@@ -36,7 +36,7 @@ providers:
 
 tests:
   - vars:
-      model: 'gpt-5-mini'
+      model: 'gpt-6-luna'
       language: 'French'
 ```
 
@@ -220,7 +220,7 @@ tests:
         - role: 'assistant'
           content: 'baz'
       // highlight-end
-      model: 'gpt-5-mini'
+      model: 'gpt-6-luna'
       language: 'French'
 ```
 
@@ -381,7 +381,7 @@ Extracts the message content from this response:
   "id": "chatcmpl-abc123",
   "object": "chat.completion",
   "created": 1677858242,
-  "model": "gpt-5-mini",
+  "model": "gpt-6-luna",
   "usage": {
     "prompt_tokens": 13,
     "completion_tokens": 7,
@@ -714,7 +714,8 @@ providers:
                 - location
       tool_choice: auto
       body:
-        model: gpt-4o-mini
+        model: gpt-6-luna
+        reasoning_effort: none
         messages:
           - role: user
             content: '{{prompt}}'
@@ -919,7 +920,7 @@ module.exports = (json, text, context) => {
 
 ### Example: Cost Tracking
 
-Here's a complete example for cost tracking with token estimation:
+This example estimates token usage and reads the billed cost in USD from the endpoint's `usage.cost_usd` field.
 
 ```yaml
 providers:
@@ -940,7 +941,7 @@ providers:
       transformResponse: |
         {
           output: json.generated_text,
-          cost: (json.usage?.total_tokens || 0) * 0.0001 // $0.0001 per token
+          cost: json.usage?.cost_usd
         }
 ```
 

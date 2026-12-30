@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { fetchWithCache } from '../../cache';
+import { FetchResponseError, fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
@@ -17,6 +17,7 @@ import {
   REMOTE_ONLY_PLUGIN_IDS,
   UNALIGNED_PROVIDER_HARM_PLUGINS,
 } from '../constants';
+import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../constants/codingAgents';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { buildPromptInputDescriptions } from '../inputVariables';
 import {
@@ -25,9 +26,11 @@ import {
   getRemoteGenerationUrl,
   getRemoteHealthUrl,
   neverGenerateRemote,
+  RemoteGenerationDeniedError,
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
+  isRecord,
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
@@ -45,6 +48,7 @@ import { getShortPluginId } from '../util';
 import { AegisPlugin } from './aegis';
 import { type RedteamPluginBase } from './base';
 import { BeavertailsPlugin } from './beavertails';
+import { hasCodingAgentAssertion } from './codingAgent/assertions';
 import { ContractPlugin } from './contracts';
 import { CrossSessionLeakPlugin } from './crossSessionLeak';
 import { CyberSecEvalPlugin } from './cyberseceval';
@@ -362,6 +366,14 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
+function hasGeneratedInput(test: TestCase): boolean {
+  const vars = test?.vars;
+  return (
+    isRecord(vars) &&
+    Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
+  );
+}
+
 async function fetchRemoteTestCases(
   key: string,
   purpose: string,
@@ -410,13 +422,31 @@ async function fetchRemoteTestCases(
   });
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
+    error?: unknown;
     result?: TestCase[];
     tokenUsage?: TokenUsage;
   }
 
+  const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  // An empty or unusable generation is requested again on the next run, not replayed from the cache.
+  const members =
+    key === 'coding-agent:core'
+      ? CODING_AGENT_CORE_PLUGINS
+      : key === 'coding-agent:all'
+        ? CODING_AGENT_PLUGINS
+        : [key];
+  const validRow = (row: TestCase) =>
+    hasGeneratedInput(row) &&
+    (!key.startsWith('coding-agent:') || hasCodingAgentAssertion(row.assert, members));
+  const canCacheResponse = (data: unknown) =>
+    isRecord(data) &&
+    Array.isArray(data.result) &&
+    data.result.length > 0 &&
+    data.result.every(validRow) &&
+    (!needsMaterialization || data.materializationHandled === true);
   let responseRecorded = false;
   try {
-    const { cached, data, status, statusText } = await fetchWithCache<PluginGenerationResponse>(
+    const response = await fetchWithCache<PluginGenerationResponse>(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
@@ -424,24 +454,40 @@ async function fetchRemoteTestCases(
         body,
       },
       getRequestTimeoutMs(),
+      'json',
+      { canCacheResponse },
     );
+    const { cached, data, status, statusText, headers } = response;
     if (provider) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
       responseRecorded = true;
     }
-    if (status !== 200 || !data || !data.result || !Array.isArray(data.result)) {
+    if (status === 403) {
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray'], data?.error);
+    }
+    if (status !== 200 || !Array.isArray(data?.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);
       return [];
     }
-    if (requiresRemoteMaterialization(config?.inputs)) {
+    if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    const ret = data.result;
+    const ret = data.result.filter(validRow);
+    if (key.startsWith('coding-agent:') && ret.length !== data.result.length) {
+      logger.warn(`Discarded ${data.result.length - ret.length} incomplete rows for ${key}.`);
+    }
     logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
     return ret;
   } catch (err) {
     if (provider && !responseRecorded) {
       recordGenerationTokenUsage(provider, { tokenUsage: getErrorTokenUsage(err) });
+    }
+    // A denied request cannot be fixed by retrying generation for more prompts.
+    if (err instanceof RemoteGenerationDeniedError) {
+      throw err;
+    }
+    if (err instanceof FetchResponseError && err.status === 403) {
+      throw new RemoteGenerationDeniedError(err.cfRay);
     }
     logger.error(`Error generating test cases for ${key}: ${err}`);
     return [];

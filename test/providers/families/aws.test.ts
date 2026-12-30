@@ -308,6 +308,7 @@ it.each([
 });
 
 it.each([
+  ['openai.gpt-6.3-astra', 'us-east-1'],
   ['openai.gpt-6.2-astra', 'us-east-1'],
   ['responses:openai.gpt-6.2-sol', 'us-east-1'],
   ['openai.gpt-5.6-sol', 'us-east-2'],

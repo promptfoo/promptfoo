@@ -39,7 +39,7 @@ being embedded directly in cache keys.
 
 ```js
 // Provider-specific scope plus a digest of request material
-const providerCacheKey = `openai:gpt-5:<request-digest>`;
+const providerCacheKey = `openai:gpt-5.5:<request-digest>`;
 
 // HTTP fetch cache entries include URL, method, headers, options, and body identity
 const fetchCacheKey = `fetch:v3:<request-digest>`;

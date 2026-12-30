@@ -292,11 +292,11 @@ For output-based model-graded assertions (`llm-rubric`, `factuality`, `g-eval`,
 no explicit grader is configured — **after** `--grader`, `assertion.provider`, and
 `test.options.provider` / `defaultTest.options.provider` have all been checked and found absent.
 
-In practice this means the following config generates responses **and** grades them with `gpt-4.1`:
+In practice this means the following config generates responses **and** grades them with `gpt-6.1-terra`.
 
 ```yaml
 defaultTest:
-  provider: openai:gpt-4.1 # ← also becomes the judge when no grader is set
+  provider: openai:gpt-6.1-terra # ← also becomes the judge when no grader is set
 tests:
   - assert:
       - type: llm-rubric
@@ -308,7 +308,7 @@ To use a dedicated judge while still pinning the target, set `defaultTest.option
 
 ```yaml
 defaultTest:
-  provider: openai:gpt-4.1 # target model
+  provider: openai:gpt-6.1-terra # target model
   options:
     provider: openai:gpt-6-sol # explicit judge — takes precedence over the fallback
 ```
@@ -317,18 +317,28 @@ defaultTest:
 
 - This fallback applies to the output-based assertions listed above. `agent-rubric` and
   `search-rubric` use capability-specific provider selection and are not affected.
-  **Red-team runs (`promptfoo redteam run`):** `RedteamProviderManager` selects `defaultTest.provider`
-  _before_ `defaultTest.options.provider`, so setting `defaultTest.options.provider` alone does not
-  override the judge. The reliable pattern is to move the target to the top-level `providers` list
-  and reserve `defaultTest.options.provider` for the judge:
+
+**Red-team runs (`promptfoo redteam run`)** use `defaultTest.provider` before
+`defaultTest.options.provider` for grading. Move the target to `providers` and remove
+`defaultTest.provider` to use a separate judge. For local generation, run this example with
+`PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`.
 
 ```yaml
 providers:
-  - openai:gpt-4.1 # target — no longer in defaultTest.provider
+  - openai:gpt-6.1-terra # target
 defaultTest:
   options:
-    provider: openai:gpt-6-sol # judge — now effective in both standard and red-team grading
+    provider: openai:gpt-6-astra # judge
+redteam:
+  provider: openai:gpt-6-sol # local attack generator
+  plugins: [contracts]
+  strategies: [basic]
 ```
+
+If you omit `redteam.provider` here, local generation falls back to the judge. With remote
+generation enabled, supported plugins can use the remote service, which selects its own model.
+When disabling remote generation, choose plugins and strategies that run locally. Strategies such
+as `jailbreak:meta` and `jailbreak:composite` require remote generation.
 
 :::
 

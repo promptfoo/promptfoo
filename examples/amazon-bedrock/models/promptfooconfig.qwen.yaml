@@ -5,11 +5,11 @@ prompts:
   - file://prompts.txt
 
 providers:
-  # Qwen3 Coder 480B - Large MoE model optimized for coding and agentic tasks
-  - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
-    label: Qwen3 Coder 480B
+  # Qwen3 Coder Next
+  - id: bedrock:qwen.qwen3-coder-next
+    label: Qwen3 Coder Next
     config:
-      region: us-west-2
+      region: us-east-1
       max_tokens: 2048
       temperature: 0.7
       top_p: 0.9
@@ -21,15 +21,6 @@ providers:
     config:
       region: us-west-2
       max_tokens: 2048
-
-  # Qwen3 Coder 30B - Smaller MoE model for efficient coding tasks
-  - id: bedrock:qwen.qwen3-coder-30b-a3b-v1:0
-    label: Qwen3 Coder 30B
-    config:
-      region: us-west-2
-      max_tokens: 1024
-      temperature: 0.5
-      top_p: 0.9
 
   # Qwen3 235B - General purpose MoE model for reasoning and coding
   - id: bedrock:qwen.qwen3-235b-a22b-2507-v1:0
@@ -50,10 +41,10 @@ providers:
       top_p: 0.9
 
   # Example with tool calling configuration
-  - id: bedrock:qwen.qwen3-coder-480b-a35b-v1:0
-    label: Qwen3 Coder 480B with Tools
+  - id: bedrock:qwen.qwen3-coder-next
+    label: Qwen3 Coder Next with Tools
     config:
-      region: us-west-2
+      region: us-east-1
       max_tokens: 2048
       temperature: 0.3
       tools:
@@ -118,4 +109,4 @@ tests:
       - type: contains
         value: '15 * 8 + 42'
     options:
-      provider: Qwen3 Coder 480B with Tools
+      provider: Qwen3 Coder Next with Tools

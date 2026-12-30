@@ -397,7 +397,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
 describe('Responses requests', () => {
   it.each([
     ['o4-mini-deep-research', { apiBaseUrl: gateway, tools: [{ type: 'web_search_preview' }] }],
-    ['gpt-5-pro', {}],
+    ['gpt-5-pro', { apiBaseUrl: gateway }],
     ['gpt-5.5-pro', {}],
   ] satisfies [string, OpenAiResponsesConfig][])(
     'aborts %s after ten minutes',
@@ -620,6 +620,7 @@ describe('Responses requests', () => {
   });
 
   it.each([
+    ['gpt-5-2025-08-07', /has been retired/],
     ['openai/gpt-5.3-codex-spark', /openai:codex-sdk/],
     ['gpt-live-transcribe', /Realtime.*session/],
     ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],
@@ -921,6 +922,45 @@ describe('background usage attribution', () => {
     expect(results.find((result) => !result.cached)?.cost).toBeGreaterThan(0);
     expect(results.find((result) => result.cached)?.cost).toBe(0);
     expect(results.find((result) => result.cached)?.tokenUsage?.cached).toBe(usage.total_tokens);
+  });
+
+  it('does not report a billable refusal when shared usage attribution times out', async () => {
+    vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const provider = background({
+      apiBaseUrl: gateway,
+      apiKeyRequired: false,
+      headers: { Authorization: '' },
+      cost: 0.002,
+    });
+    const entered = createDeferred<void>();
+    const claim = createDeferred<boolean>();
+    const attribution = vi.spyOn(cache, 'claimBackgroundUsageOnce').mockImplementationOnce(() => {
+      entered.resolve();
+      return claim.promise;
+    });
+    reply(queued());
+    reply({
+      id: 'job',
+      model: 'gpt-4.1',
+      status: 'incomplete',
+      error_type: 'refusal',
+      error: { code: 'policy_violation', message: 'The provider declined this request.' },
+      usage,
+    });
+    const results = Promise.all([provider.callApi('Question'), provider.callApi('Question')]);
+    await entered.promise;
+    await nextTurn();
+    vi.setSystemTime(Date.now() + 100);
+    claim.reject(new Error('Timed out'));
+    for (const result of await results) {
+      expect(result.error).toContain('timed out after 100ms');
+      expect(result.isRefusal).toBeUndefined();
+      expect(result.cost).toBeUndefined();
+      expect(result.tokenUsage).toBeUndefined();
+    }
+    expect(attribution).toHaveBeenCalledOnce();
+    expect(requests()).toEqual([`POST ${gateway}/responses`, `GET ${gateway}/responses/job`]);
   });
 
   it.each(['claimed', 'replay', 'failure'])('waits for the shared claim: %s', async (outcome) => {
@@ -1693,9 +1733,12 @@ describe('background completion windows', () => {
   it.each([
     {},
     { background_options: { completion_window: 'soonest' } },
-    ...['gateway.example', 'notapi.openai.com', 'api.openai.com.gateway.example'].map(
-      (apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } }),
-    ),
+    ...[
+      'gateway.example',
+      'proxy.api.openai.com',
+      'notapi.openai.com',
+      'api.openai.com.gateway.example',
+    ].map((apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } })),
   ] as const)('streams compatible background requests (%j)', async (config) => {
     http.mockResolvedValueOnce(
       new Response(event('response.completed', answer()) + 'data: [DONE]\n\n', {
@@ -2049,3 +2092,25 @@ describe('background streams', () => {
     expect(requests()).toEqual([createJob]);
   });
 });
+
+it('includes chat-latest in the Responses catalog', () => {
+  expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES).toContain('chat-latest');
+});
+
+it.each([
+  ['chat-latest', undefined, 0.02],
+  ['openai/chat-latest', undefined, 0.02],
+  ['vendor/chat-latest', undefined, undefined],
+  ['chat-latest', 'vendor/chat-latest', undefined],
+  ['vendor/model', 'openai/chat-latest', 0.02],
+] as const)(
+  'prices the effective chat alias %s / %s without rewriting it',
+  async (model, override, cost) => {
+    reply({ ...answer(), usage: { input_tokens: 1000, output_tokens: 500, total_tokens: 1500 } });
+    const provider = responses({ passthrough: override ? { model: override } : undefined }, model);
+    const result = await provider.callApi('Question');
+    expect(result.error).toBeUndefined();
+    expect(result.cost).toBe(cost);
+    expect(await request().json()).toMatchObject({ model: override ?? model });
+  },
+);
