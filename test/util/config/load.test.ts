@@ -1040,3 +1040,18 @@ it('isolates an empty runtime scenario list from its authored and saved configs'
   expect(authored.scenarios).toEqual([]);
   expect(config.scenarios).toEqual([]);
 });
+
+it('keeps the sharing restriction when merging configs', async () => {
+  const { testSuite } = await resolveFiles(
+    {
+      providers: ['echo'],
+      prompts: ['Hi'],
+      env: { PROMPTFOO_DISABLE_SHARING: 'yes', OPENAI_API_BASE_URL: 'first' },
+    },
+    { env: { PROMPTFOO_DISABLE_SHARING: 'false', OPENAI_API_BASE_URL: 'later' } },
+  );
+  expect(testSuite.env).toMatchObject({
+    PROMPTFOO_DISABLE_SHARING: 'yes',
+    OPENAI_API_BASE_URL: 'later',
+  });
+});

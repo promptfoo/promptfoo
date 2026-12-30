@@ -118,3 +118,24 @@ it('refreshes the config directory from the host during early loading and holds 
   expect(process.env.PROMPTFOO_CONFIG_DIR).toBe('later');
   expect(getConfigDirectoryPath()).toBe('later');
 });
+
+const disable = 'PROMPTFOO_DISABLE_SHARING';
+it.each(['false', ''])('preserves process sharing restrictions against %j', (value) => {
+  vi.stubEnv(disable, '1');
+  setupEnv(file('override.env', disable + '=' + value));
+  expect(process.env[disable]).toBe('1');
+});
+it('preserves sharing restrictions in selected files without leaking across invocations', () => {
+  vi.stubEnv(disable, 'false');
+  const restrict = file('.env', disable + '=yes\n' + disable + '=false');
+  const clear = file('clear.env', disable + '=0');
+  const first = {};
+  const second = {};
+  setupEnv(undefined, { processEnv: first });
+  expect(first).toEqual({ [disable]: 'yes' });
+  setupEnv([restrict, clear], { processEnv: first });
+  setupEnv(clear, { processEnv: second });
+  expect(first).toEqual({ [disable]: 'yes' });
+  expect(second).toEqual({ [disable]: '0' });
+  expect(process.env[disable]).toBe('false');
+});

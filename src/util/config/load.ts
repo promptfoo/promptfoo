@@ -20,6 +20,7 @@ import {
   type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
+  type EnvOverrides,
   EvaluateOptionsSchema,
   type Prompt,
   type ProviderOptions,
@@ -40,6 +41,7 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
+import { isTruthyEnvValue } from '../envFile';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
@@ -577,6 +579,19 @@ async function readTestSources(
   return tests;
 }
 
+function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
+  const combinedEnv: EnvOverrides = Object.fromEntries(
+    configs.flatMap(({ env }) => Object.entries(env ?? {})),
+  );
+  // Preserve the first restriction, including booleans and numbers from YAML.
+  const key = 'PROMPTFOO_DISABLE_SHARING';
+  const restricted = configs.find(({ env }) => isTruthyEnvValue(env?.[key]));
+  if (restricted?.env) {
+    combinedEnv[key] = restricted.env[key];
+  }
+  return combinedEnv;
+}
+
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
@@ -601,7 +616,7 @@ async function prepareCombinedConfig(
   }
 
   const configs = configSources.map(({ config }) => config);
-  const combinedEnv = configs.reduce((env, config) => ({ ...env, ...config.env }), {});
+  const combinedEnv = mergeConfigEnvs(configs);
   const providers: UnifiedConfig['providers'] = [];
   const seenProviders = new Set<unknown>();
   const functionIds = new Map<Function, number>();

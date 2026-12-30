@@ -107,21 +107,45 @@ describe('HTTP probe redirects', () => {
     },
   );
 
-  it('follows a same-origin relative redirect and preserves the 307 body', async () => {
-    const fetchWithProxy = vi
-      .spyOn(transport, 'fetchWithProxy')
-      .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
-      .mockResolvedValueOnce(new Response('OK'));
-    const result = await probe();
-    expect(result).toMatchObject({ success: true, finalUrl: 'http://localhost:8000/next' });
-    expect(fetchWithProxy).toHaveBeenLastCalledWith(
-      'http://localhost:8000/next',
-      expect.objectContaining({
+  it.each(['http://localhost:8001/collect', 'https://localhost:8000/next'])(
+    'rechecks the origin at each hop to %s',
+    async (location) => {
+      const fetch = vi
+        .spyOn(transport, 'fetchWithProxy')
+        .mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/next' } }))
+        .mockResolvedValueOnce(new Response(null, { status: 308, headers: { location } }));
+      expect(await probe()).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Cross-origin'),
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([301, 302, 303, 307, 308])(
+    'follows a same-origin %i with the expected body',
+    async (status) => {
+      const fetchWithProxy = vi
+        .spyOn(transport, 'fetchWithProxy')
+        .mockResolvedValueOnce(new Response(null, { status, headers: { location: '/next' } }))
+        .mockResolvedValueOnce(new Response('OK'));
+      const result = await probe();
+      expect(result).toMatchObject({ success: true, finalUrl: 'http://localhost:8000/next' });
+      expect(fetchWithProxy.mock.calls[0][1]).toMatchObject({
         redirect: 'manual',
         method: 'POST',
         headers: request.headers,
         body: request.body,
-      }),
-    );
-  });
+      });
+      expect(fetchWithProxy).toHaveBeenLastCalledWith(
+        'http://localhost:8000/next',
+        expect.objectContaining({
+          redirect: 'manual',
+          method: status >= 307 ? 'POST' : 'GET',
+          headers: request.headers,
+          body: status >= 307 ? request.body : undefined,
+        }),
+      );
+    },
+  );
 });
