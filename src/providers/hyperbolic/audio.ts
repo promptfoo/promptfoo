@@ -1,5 +1,8 @@
+import { resolveConfiguredApiKey } from '../credentials';
+import { serializeProvider } from '../serialization';
 import {
-  getHyperbolicApiKey,
+  getHyperbolicMediaCost,
+  getHyperbolicMediaUrl,
   type HyperbolicJsonResponse,
   requestHyperbolicJson,
 } from './transport';
@@ -13,6 +16,7 @@ import type {
 import type { ApiProvider } from '../../types/providers';
 
 export type HyperbolicAudioOptions = {
+  cost?: number;
   apiKey?: string;
   apiKeyEnvar?: string;
   apiBaseUrl?: string;
@@ -25,8 +29,6 @@ export type HyperbolicAudioOptions = {
   noise_scale?: number;
   noise_scale_w?: number;
 };
-
-const HYPERBOLIC_API_BASE_URL = 'https://api.hyperbolic.xyz/v1';
 
 export class HyperbolicAudioProvider implements ApiProvider {
   modelName: string;
@@ -42,12 +44,16 @@ export class HyperbolicAudioProvider implements ApiProvider {
     this.env = options.env;
   }
 
-  getApiKey(): string | undefined {
-    return getHyperbolicApiKey(this);
+  toJSON() {
+    return serializeProvider(this, 'hyperbolic:audio');
   }
 
-  getApiUrl(): string {
-    return this.config?.apiBaseUrl || HYPERBOLIC_API_BASE_URL;
+  getApiKey(): string | undefined {
+    return resolveConfiguredApiKey(this);
+  }
+
+  getApiUrl(path = ''): string {
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl, path);
   }
 
   id(): string {
@@ -58,72 +64,34 @@ export class HyperbolicAudioProvider implements ApiProvider {
     return `[Hyperbolic Audio Provider ${this.modelName}]`;
   }
 
-  private isHyperbolicApi(): boolean {
-    try {
-      const url = new URL(this.getApiUrl());
-      return (
-        url.origin === 'https://api.hyperbolic.xyz' && url.pathname.replace(/\/+$/, '') === '/v1'
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private calculateAudioCost(textLength: number): number {
-    // Hyperbolic documents $5 per million characters. Preserve the legacy estimate
-    // for custom endpoints, whose pricing is independent of Hyperbolic's service.
-    if (this.isHyperbolicApi()) {
-      return (textLength / 1000) * 0.005;
-    }
-    return (textLength / 1000) * 0.001;
-  }
-
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'Hyperbolic API key is not set. Set the HYPERBOLIC_API_KEY environment variable or add `apiKey` to the provider config.',
-      );
-    }
-
+    const url = this.getApiUrl('/audio/generation');
     const config = {
       ...this.config,
       ...context?.prompt?.config,
     } as HyperbolicAudioOptions;
 
-    const endpoint = '/audio/generation';
-
     const body: Record<string, unknown> = {
       text: prompt,
+      model: config.model || (this.modelName === 'Melo-TTS' ? undefined : this.modelName),
     };
 
-    // The native endpoint uses Melo TTS without a model selector. Keep explicit
-    // model/voice passthrough for compatibility with existing custom endpoints.
-    if (!this.isHyperbolicApi()) {
-      if (config.model) {
-        body.model = config.model;
-      }
-      if (config.voice) {
-        body.voice = config.voice;
-      }
-    }
-    if (config.speed !== undefined) {
-      body.speed = config.speed;
-    }
-    if (config.language) {
-      body.language = config.language;
-    }
-    if (config.speaker) {
-      body.speaker = config.speaker;
-    }
-    for (const parameter of ['sdp_ratio', 'noise_scale', 'noise_scale_w'] as const) {
-      if (config[parameter] !== undefined) {
-        body[parameter] = config[parameter];
+    for (const key of [
+      'voice',
+      'speed',
+      'language',
+      'speaker',
+      'sdp_ratio',
+      'noise_scale',
+      'noise_scale_w',
+    ] as const) {
+      if (config[key] !== undefined && config[key] !== '') {
+        body[key] = config[key];
       }
     }
 
@@ -132,36 +100,27 @@ export class HyperbolicAudioProvider implements ApiProvider {
       cached,
       latencyMs,
     }: HyperbolicJsonResponse<{ audio?: string }>): ProviderResponse => {
-      try {
-        if (!data.audio) {
-          return {
-            error: 'No audio data returned from API',
-          };
-        }
-
-        const cost = cached ? 0 : this.calculateAudioCost(prompt.length);
-
+      if (typeof data.audio !== 'string' || !data.audio.trim()) {
         return {
-          output: data.audio,
-          cached,
-          latencyMs,
-          cost,
-          isBase64: true,
-          audio: {
-            data: data.audio,
-            format: this.isHyperbolicApi() ? 'mp3' : 'wav',
-          },
-        };
-      } catch (err) {
-        return {
-          error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
+          error: 'No audio data returned from API',
         };
       }
-    };
 
-    const result = await requestHyperbolicJson(
-      `${this.getApiUrl()}${endpoint}`,
-      apiKey,
+      return {
+        output: data.audio,
+        cached,
+        latencyMs,
+        cost: getHyperbolicMediaCost(cached, config.cost, prompt.length),
+        isBase64: true,
+        audio: {
+          data: data.audio,
+          format: 'wav',
+        },
+      };
+    };
+    const result = await requestHyperbolicJson<{ audio?: string }>(
+      url,
+      this.getApiKey(),
       body,
       context,
       callApiOptions?.abortSignal,

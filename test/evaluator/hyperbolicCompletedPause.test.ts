@@ -22,6 +22,7 @@ type Media = 'audio' | 'image';
 const prompt = 'Generate the requested media.';
 const audio = 'YXVkaW8=';
 const image = 'iVBORw0KGgo=';
+const apiBaseUrl = 'https://media.example.test/v1';
 const actualFetchWithCache = cache.fetchWithCache;
 
 function payload(kind: Media) {
@@ -31,9 +32,11 @@ function payload(kind: Media) {
 function targetFor(kind: Media): ApiProvider {
   return Object.assign(
     kind === 'audio'
-      ? new HyperbolicAudioProvider('Melo-TTS', { config: { apiKey: 'fixture' } })
+      ? new HyperbolicAudioProvider('Melo-TTS', {
+          config: { apiBaseUrl, apiKey: 'fixture', cost: 0.000005 },
+        })
       : new HyperbolicImageProvider('Flux.1-dev', {
-          config: { apiKey: 'fixture', response_format: 'b64_json' },
+          config: { apiBaseUrl, apiKey: 'fixture', response_format: 'b64_json', cost: 0.025 },
         }),
     { delay: 0 },
   );
@@ -84,7 +87,7 @@ describeCancellationEvaluator('completed Hyperbolic media during pause', () => {
     sentPrompts = [];
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     send.mockImplementation(async (request) => {
-      expect(new URL(request.url).origin).toBe('https://api.hyperbolic.xyz');
+      expect(new URL(request.url).origin).toBe(new URL(apiBaseUrl).origin);
       const body = await request.json();
       sentPrompts.push(body.text ?? body.prompt);
       return Response.json(payload(request.url.includes('/audio/') ? 'audio' : 'image'));
@@ -112,9 +115,9 @@ describeCancellationEvaluator('completed Hyperbolic media during pause', () => {
     return {
       output: kind === 'audio' ? audio : JSON.stringify({ data: [{ b64_json: image }] }),
       cached,
-      cost: cached ? 0 : kind === 'audio' ? (sentPrompts[0].length / 1000) * 0.005 : 0.025,
+      cost: cached ? 0 : kind === 'audio' ? sentPrompts[0].length * 0.000005 : 0.025,
       isBase64: true,
-      ...(kind === 'audio' ? { audio: { data: audio, format: 'mp3' } } : { format: 'json' }),
+      ...(kind === 'audio' ? { audio: { data: audio, format: 'wav' } } : { format: 'json' }),
     };
   }
 

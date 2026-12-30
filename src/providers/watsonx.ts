@@ -4,16 +4,22 @@ import { z } from 'zod';
 import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
-import { getRequestTimeoutMs, isCallerAbortError, parseChatPrompt } from './shared';
+import { resolveApiKeyWithFallback } from './credentials';
+import {
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  withResponseCacheMetadata,
+} from './shared';
 import { getTargetResponseHandler } from './targetResponse';
 import { loadWatsonXDependency } from './watsonx-availability';
 import type { WatsonXAI as WatsonXAIClient } from '@ibm-cloud/watsonx-ai';
 import type { BearerTokenAuthenticator, IamAuthenticator } from 'ibm-cloud-sdk-core';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
@@ -23,33 +29,6 @@ import type {
   TokenUsage,
 } from '../types/index';
 import type { ProviderOptions } from '../types/providers';
-
-interface TextGenRequestParametersModel {
-  max_new_tokens?: number;
-  min_new_tokens?: number;
-  decoding_method?: 'greedy' | 'sample';
-  length_penalty?: {
-    decay_factor?: number;
-    start_index?: number;
-  };
-  random_seed?: number;
-  stop_sequences?: string[];
-  temperature?: number;
-  time_limit?: number;
-  top_k?: number;
-  top_p?: number;
-  repetition_penalty?: number;
-  truncate_input_tokens?: number;
-  include_stop_sequence?: boolean;
-}
-
-interface TextGenRequestParams {
-  input: string;
-  modelId: string;
-  projectId: string;
-  parameters: TextGenRequestParametersModel;
-  signal?: AbortSignal;
-}
 
 const ConfigSchema = z.object({
   // Authentication options
@@ -125,35 +104,48 @@ const TIER_PRICING = {
   mistral_large: 10.07,
 };
 
-function convertResponse(response: z.infer<typeof TextGenResponseSchema>): ProviderResponse {
-  const firstResult = response.results && response.results[0];
+function textParameters(config: z.infer<typeof ConfigSchema>) {
+  return {
+    max_new_tokens: config.maxNewTokens ?? 100,
+    min_new_tokens: config.minNewTokens,
+    decoding_method: config.decodingMethod,
+    length_penalty: config.lengthPenalty && {
+      decay_factor: config.lengthPenalty.decayFactor,
+      start_index: config.lengthPenalty.startIndex,
+    },
+    random_seed: config.randomSeed,
+    stop_sequences: config.stopSequences?.length ? config.stopSequences : undefined,
+    temperature: config.temperature,
+    time_limit: config.timeLimit,
+    top_k: config.topK,
+    top_p: config.topP,
+    repetition_penalty: config.repetitionPenalty,
+    truncate_input_tokens: config.truncateInputTokens,
+    include_stop_sequence: config.includeStopSequence,
+  };
+}
 
+function parseTextResponse(apiResponse: { result: unknown }) {
+  const parsedResponse = TextGenResponseSchema.safeParse(apiResponse.result);
+
+  if (!parsedResponse.success) {
+    const resultKeys =
+      apiResponse?.result && typeof apiResponse.result === 'object'
+        ? Object.keys(apiResponse.result)
+        : undefined;
+    logger.error('Watsonx: Invalid response structure from API', {
+      issues: parsedResponse.error.issues,
+      resultKeys,
+    });
+    throw new Error(
+      `Invalid API response structure: ${parsedResponse.error.issues.map((i) => i.message).join(', ')}`,
+    );
+  }
+  const firstResult = parsedResponse.data.results[0];
   if (!firstResult) {
     throw new Error('No results returned from text generation API.');
   }
-
-  // watsonx reports input (prompt) and generated (completion) token counts
-  // separately; the total is their sum. See IBM docs:
-  // https://www.ibm.com/docs/en/watsonx/saas?topic=solutions-tokens
-  const promptTokens = firstResult.input_token_count ?? 0;
-  const completionTokens = firstResult.generated_token_count ?? 0;
-
-  const tokenUsage: Partial<TokenUsage> = {
-    total: promptTokens + completionTokens,
-    prompt: promptTokens,
-    completion: completionTokens,
-  };
-
-  const providerResponse: ProviderResponse = {
-    error: undefined,
-    output: firstResult.generated_text || '',
-    tokenUsage,
-    cost: undefined,
-    cached: undefined,
-    logProbs: undefined,
-  };
-
-  return providerResponse;
+  return firstResult;
 }
 
 function sortObject(obj: any): any {
@@ -288,27 +280,6 @@ async function waitWithAbort<T>(
 }
 
 type RetainCompletedResponse = (snapshot: () => ProviderResponse) => void;
-
-function normalizeTextResponse(result: unknown) {
-  const parsedResponse = TextGenResponseSchema.safeParse(result);
-  if (!parsedResponse.success) {
-    const resultKeys = result && typeof result === 'object' ? Object.keys(result) : undefined;
-    logger.error('Watsonx: Invalid response structure from API', {
-      issues: parsedResponse.error.issues,
-      resultKeys,
-    });
-    throw new Error(
-      `Invalid API response structure: ${parsedResponse.error.issues.map((i) => i.message).join(', ')}`,
-    );
-  }
-  const response = convertResponse(parsedResponse.data);
-  const first = parsedResponse.data.results[0];
-  return {
-    response,
-    promptTokens: first.input_token_count,
-    completionTokens: first.generated_token_count,
-  };
-}
 
 // A client binds the service URL, API version and authenticator. Keep metadata
 // in memory per client so different regions/accounts never share model prices.
@@ -513,22 +484,13 @@ export class WatsonXProvider implements ApiProvider {
   }
 
   private getApiKey(): string | undefined {
-    const namedKey = this.config.apiKeyEnvar
-      ? (getProviderEnvString(this.env, this.config.apiKeyEnvar) ??
-        getEnvString(this.config.apiKeyEnvar as EnvVarKey))
-      : undefined;
-    return (
-      this.config.apiKey ||
-      (namedKey ??
-        getProviderEnvString(this.env, 'WATSONX_AI_APIKEY') ??
-        getEnvString('WATSONX_AI_APIKEY'))
-    );
+    return resolveApiKeyWithFallback(this, 'WATSONX_AI_APIKEY');
   }
 
   private getBearerToken(): string | undefined {
     const namedToken = this.config.apiBearerTokenEnvar
       ? (getProviderEnvString(this.env, this.config.apiBearerTokenEnvar) ??
-        getEnvString(this.config.apiBearerTokenEnvar as EnvVarKey))
+        getEnvString(this.config.apiBearerTokenEnvar))
       : undefined;
     return (
       this.config.apiBearerToken ||
@@ -673,19 +635,6 @@ export class WatsonXProvider implements ApiProvider {
       ...context?.prompt?.config,
     };
 
-    // Set up tracing context
-    const spanContext: GenAISpanContext = {
-      system: 'watsonx',
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      maxTokens: config.maxNewTokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     const onCompletedTarget = getTargetResponseHandler(this);
     let completed: (() => ProviderResponse) | undefined;
     const retain = onCompletedTarget
@@ -695,10 +644,17 @@ export class WatsonXProvider implements ApiProvider {
       : undefined;
 
     return withGenAISpan(
-      spanContext,
+      {
+        system: 'watsonx',
+        operationName: 'chat',
+        model: this.modelName,
+        providerId: this.id(),
+        maxTokens: config.maxNewTokens,
+        ...getSpanTestContext(context),
+      },
       async () => {
         try {
-          return await this.callApiInternal(prompt, context, options, retain);
+          return await this.callApiInternal(prompt, config, context, options, retain);
         } catch (error) {
           if (
             onCompletedTarget &&
@@ -719,8 +675,13 @@ export class WatsonXProvider implements ApiProvider {
     );
   }
 
-  protected async callApiInternal(
+  protected get isChat(): boolean {
+    return false;
+  }
+
+  private async callApiInternal(
     prompt: string,
+    config: z.infer<typeof ConfigSchema>,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
     retain?: RetainCompletedResponse,
@@ -730,31 +691,25 @@ export class WatsonXProvider implements ApiProvider {
     const client = await waitWithAbort(this.getClient(), signal);
     throwIfAborted(signal);
 
-    // Merge configs: provider config -> prompt-level config
-    const config = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
-
     const modelId = this.getModelId();
     const projectId = this.getProjectId();
-
-    const cache = getCache();
-    const configHash = generateConfigHash(config);
-    const authHash = this.getAuthCacheHash();
-    const cacheKey = `watsonx:${WATSONX_RESPONSE_CACHE_VERSION}:${this.modelName}:${configHash}:${authHash}:${generatePromptHash(prompt)}`;
-    const cacheEnabled = isCacheEnabled();
-    if (cacheEnabled) {
+    const chat = this.isChat;
+    const prefix = chat ? 'watsonx:chat' : 'watsonx';
+    const cacheKey =
+      isCacheEnabled() && !shouldBustProviderCache(context)
+        ? `${prefix}:${WATSONX_RESPONSE_CACHE_VERSION}:${this.modelName}:${generateConfigHash(config)}:${this.getAuthCacheHash()}:${generatePromptHash(prompt)}`
+        : undefined;
+    if (cacheKey) {
       const cachedResponse = await waitWithAbort(
-        cache.get(cacheKey),
+        getCache().get(cacheKey),
         signal,
         retain
           ? (value) => {
               if (value) {
-                const response = {
-                  ...(JSON.parse(value as string) as ProviderResponse),
-                  cached: true,
-                };
+                const response = withResponseCacheMetadata(
+                  JSON.parse(value as string) as ProviderResponse,
+                  true,
+                );
                 retain(() => response);
               }
             }
@@ -762,91 +717,113 @@ export class WatsonXProvider implements ApiProvider {
       );
       throwIfAborted(signal);
       if (cachedResponse) {
-        logger.debug('Watsonx: Returning cached response', {
-          model: this.modelName,
-          configHash,
-        });
-        const resp = JSON.parse(cachedResponse as string) as ProviderResponse;
-        return { ...resp, cached: true };
+        return withResponseCacheMetadata(
+          JSON.parse(cachedResponse as string) as ProviderResponse,
+          true,
+        );
       }
     }
 
     try {
-      // Build parameters with conditional inclusion
-      const parameters: TextGenRequestParametersModel = {
-        max_new_tokens: config.maxNewTokens ?? 100,
-        ...(config.minNewTokens !== undefined && { min_new_tokens: config.minNewTokens }),
-        ...(config.decodingMethod && { decoding_method: config.decodingMethod }),
-        ...(config.lengthPenalty && {
-          length_penalty: {
-            ...(config.lengthPenalty.decayFactor !== undefined && {
-              decay_factor: config.lengthPenalty.decayFactor,
-            }),
-            ...(config.lengthPenalty.startIndex !== undefined && {
-              start_index: config.lengthPenalty.startIndex,
-            }),
-          },
-        }),
-        ...(config.randomSeed !== undefined && { random_seed: config.randomSeed }),
-        ...(config.stopSequences?.length && { stop_sequences: config.stopSequences }),
-        ...(config.temperature !== undefined && { temperature: config.temperature }),
-        ...(config.timeLimit !== undefined && { time_limit: config.timeLimit }),
-        ...(config.topK !== undefined && { top_k: config.topK }),
-        ...(config.topP !== undefined && { top_p: config.topP }),
-        ...(config.repetitionPenalty !== undefined && {
-          repetition_penalty: config.repetitionPenalty,
-        }),
-        ...(config.truncateInputTokens !== undefined && {
-          truncate_input_tokens: config.truncateInputTokens,
-        }),
-        ...(config.includeStopSequence !== undefined && {
-          include_stop_sequence: config.includeStopSequence,
-        }),
+      type Completion = { response: ProviderResponse; usage: TokenUsage };
+      const waitForCompletion = async <T>(
+        result: Promise<T>,
+        normalize: (value: T) => Completion,
+      ): Promise<Completion> => {
+        let prepared: Completion | undefined;
+        const value = await waitWithAbort(
+          result,
+          signal,
+          retain
+            ? (received) => {
+                prepared = normalize(received);
+                retainWatsonXCompletion(
+                  retain,
+                  client,
+                  modelId,
+                  config,
+                  prepared.response,
+                  prepared.usage.prompt,
+                  prepared.usage.completion,
+                );
+              }
+            : undefined,
+        );
+        throwIfAborted(signal);
+        return prepared ?? normalize(value);
       };
+      let completed: Completion;
+      if (chat) {
+        const messages = parseChatPrompt(prompt, [{ role: 'user' as const, content: prompt }]);
+        const params = {
+          modelId,
+          projectId,
+          messages,
+          ...(config.temperature !== undefined && { temperature: config.temperature }),
+          ...(config.maxNewTokens !== undefined && { maxTokens: config.maxNewTokens }),
+          ...(config.topP !== undefined && { topP: config.topP }),
+          ...(config.stopSequences?.length && { stop: config.stopSequences }),
+          ...(config.randomSeed !== undefined && { seed: config.randomSeed }),
+          ...(signal && { signal }),
+        };
 
-      const params: TextGenRequestParams = {
-        input: prompt,
-        modelId,
-        projectId,
-        parameters,
-        ...(signal && { signal }),
-      };
+        completed = await waitForCompletion(client.textChat(params), (response) => {
+          const result = response.result;
+          const message = result?.choices?.[0]?.message;
+          if (!message) {
+            throw new Error('No message returned from chat API.');
+          }
+          const output = message.tool_calls?.length
+            ? JSON.stringify(message.tool_calls)
+            : message.content || '';
+          const usage = {
+            prompt: result?.usage?.prompt_tokens,
+            completion: result?.usage?.completion_tokens,
+            total: result?.usage?.total_tokens,
+          };
+          return { response: { output, tokenUsage: usage }, usage };
+        });
+      } else {
+        const params = {
+          input: prompt,
+          modelId,
+          projectId,
+          parameters: textParameters(config),
+          ...(signal && { signal }),
+        };
+        completed = await waitForCompletion(client.generateText(params), (apiResponse) => {
+          const result = parseTextResponse(apiResponse);
+          // Display missing counts as zero, but never price an incomplete pair.
+          const usage = {
+            prompt: result.input_token_count,
+            completion: result.generated_token_count,
+          };
+          const promptTokens = usage.prompt ?? 0;
+          const completionTokens = usage.completion ?? 0;
+          const response = {
+            output: result.generated_text,
+            tokenUsage: {
+              total: promptTokens + completionTokens,
+              prompt: promptTokens,
+              completion: completionTokens,
+            },
+          };
+          return { response, usage };
+        });
+      }
 
-      let prepared: ReturnType<typeof normalizeTextResponse> | undefined;
-      const apiResponse = await waitWithAbort(
-        client.generateText(params),
-        signal,
-        retain
-          ? (value) => {
-              prepared = normalizeTextResponse(value.result);
-              retainWatsonXCompletion(
-                retain,
-                client,
-                modelId,
-                config,
-                prepared.response,
-                prepared.promptTokens,
-                prepared.completionTokens,
-              );
-            }
-          : undefined,
-      );
-      throwIfAborted(signal);
-      const normalized = prepared ?? normalizeTextResponse(apiResponse.result);
-      const providerResponse = normalized.response;
-
+      const { response: providerResponse, usage } = completed;
       providerResponse.cost = await calculateWatsonXCost(
         client,
         modelId,
         config,
-        normalized.promptTokens,
-        normalized.completionTokens,
+        usage.prompt,
+        usage.completion,
         signal,
       );
-
       throwIfAborted(signal);
-      if (isCacheEnabled()) {
-        await waitWithAbort(cache.set(cacheKey, JSON.stringify(providerResponse)), signal);
+      if (cacheKey) {
+        await waitWithAbort(getCache().set(cacheKey, JSON.stringify(providerResponse)), signal);
         throwIfAborted(signal);
       }
 
@@ -855,7 +832,7 @@ export class WatsonXProvider implements ApiProvider {
       if (isCallerAbortError(err, signal, { requireReasonMatch: true })) {
         throw err;
       }
-      logger.error(`Watsonx: API call error: ${String(err)}`);
+      logger.error(`${chat ? 'Watsonx Chat' : 'Watsonx'}: API call error: ${String(err)}`);
 
       return {
         error: `API call error: ${String(err)}`,
@@ -866,156 +843,8 @@ export class WatsonXProvider implements ApiProvider {
   }
 }
 
-/**
- * WatsonX Chat Provider using the textChat API for messages-based interactions.
- */
 export class WatsonXChatProvider extends WatsonXProvider {
-  protected override async callApiInternal(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-    retain?: RetainCompletedResponse,
-  ): Promise<ProviderResponse> {
-    const signal = options?.abortSignal;
-    throwIfAborted(signal);
-    const client = await waitWithAbort(this.getClient(), signal);
-    throwIfAborted(signal);
-
-    // Merge configs: provider config -> prompt-level config
-    const config = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
-
-    const modelId = this.getModelId();
-    const projectId = this.getProjectId();
-
-    const cache = getCache();
-    const configHash = generateConfigHash(config);
-    const authHash = this.getAuthCacheHash();
-    const cacheKey = `watsonx:chat:${WATSONX_RESPONSE_CACHE_VERSION}:${this.modelName}:${configHash}:${authHash}:${generatePromptHash(prompt)}`;
-    const cacheEnabled = isCacheEnabled();
-    if (cacheEnabled) {
-      const cachedResponse = await waitWithAbort(
-        cache.get(cacheKey),
-        signal,
-        retain
-          ? (value) => {
-              if (value) {
-                const response = {
-                  ...(JSON.parse(value as string) as ProviderResponse),
-                  cached: true,
-                };
-                retain(() => response);
-              }
-            }
-          : undefined,
-      );
-      throwIfAborted(signal);
-      if (cachedResponse) {
-        logger.debug(
-          `Watsonx Chat: Returning cached response for prompt with config "${configHash}"`,
-        );
-        const resp = JSON.parse(cachedResponse as string) as ProviderResponse;
-        return { ...resp, cached: true };
-      }
-    }
-
-    try {
-      // Parse chat messages using shared utility
-      const messages = parseChatPrompt(prompt, [{ role: 'user' as const, content: prompt }]);
-
-      // Build chat params
-      const params: Record<string, any> = {
-        modelId,
-        projectId,
-        messages,
-        ...(config.temperature !== undefined && { temperature: config.temperature }),
-        ...(config.maxNewTokens !== undefined && { maxTokens: config.maxNewTokens }),
-        ...(config.topP !== undefined && { topP: config.topP }),
-        ...(config.stopSequences?.length && { stop: config.stopSequences }),
-        ...(config.randomSeed !== undefined && { seed: config.randomSeed }),
-        ...(signal && { signal }),
-      };
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let prepared: ProviderResponse | undefined;
-      const response: any = await waitWithAbort(
-        (client as any).textChat(params),
-        signal,
-        retain
-          ? (value: any) => {
-              prepared = this.convertChatResponse(value.result);
-              retainWatsonXCompletion(
-                retain,
-                client,
-                modelId,
-                config,
-                prepared,
-                prepared.tokenUsage?.prompt,
-                prepared.tokenUsage?.completion,
-              );
-            }
-          : undefined,
-      );
-      throwIfAborted(signal);
-      const result = response.result as any;
-
-      const providerResponse = prepared ?? this.convertChatResponse(result);
-
-      providerResponse.cost = await calculateWatsonXCost(
-        client,
-        modelId,
-        config,
-        providerResponse.tokenUsage?.prompt,
-        providerResponse.tokenUsage?.completion,
-        signal,
-      );
-
-      throwIfAborted(signal);
-      if (isCacheEnabled()) {
-        await waitWithAbort(cache.set(cacheKey, JSON.stringify(providerResponse)), signal);
-        throwIfAborted(signal);
-      }
-
-      return providerResponse;
-    } catch (err) {
-      if (isCallerAbortError(err, signal, { requireReasonMatch: true })) {
-        throw err;
-      }
-      logger.error(`Watsonx Chat: API call error: ${String(err)}`);
-
-      return {
-        error: `API call error: ${String(err)}`,
-        output: '',
-        tokenUsage: createEmptyTokenUsage(),
-      };
-    }
-  }
-
-  private convertChatResponse(result: any): ProviderResponse {
-    const choice = result?.choices?.[0];
-    const message = choice?.message;
-
-    // Handle tool calls if present
-    if (message?.tool_calls?.length) {
-      return {
-        output: JSON.stringify(message.tool_calls),
-        tokenUsage: {
-          prompt: result?.usage?.prompt_tokens,
-          completion: result?.usage?.completion_tokens,
-          total: result?.usage?.total_tokens,
-        },
-      };
-    }
-
-    return {
-      output: message?.content || '',
-      tokenUsage: {
-        prompt: result?.usage?.prompt_tokens,
-        completion: result?.usage?.completion_tokens,
-        total: result?.usage?.total_tokens,
-      },
-    };
+  protected override get isChat(): boolean {
+    return true;
   }
 }

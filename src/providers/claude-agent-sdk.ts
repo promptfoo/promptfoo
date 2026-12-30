@@ -2253,6 +2253,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // but the last are empty, so a workflow's empty result hands its answer on to
           // the next result in the same session.
           let workflowBatchSessionId: string | undefined;
+          let streamEnded = false;
           let reportInterruptedResult: ((response: ProviderResponse) => never) | undefined;
 
           try {
@@ -2356,6 +2357,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 }
               }
             }
+            streamEnded = true;
           } catch (error) {
             const executionContext = getProviderCallExecutionContext();
             const onTargetResponse = executionContext?.onTargetResponse;
@@ -2376,42 +2378,44 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               onTargetResponse(prompt, response);
               throw callerAbort;
             };
-          }
+          } finally {
+            // Runs when the stream aborts or throws too, so a tool that was still
+            // running keeps its span instead of vanishing from the trace.
+            drainOrphans();
 
-          // The stream is about to close; emit any orphan tool spans first so
-          // abort/hook-stop runs don't silently drop them.
-          drainOrphans();
+            // A failed stream gets the same fallback as a completed one, unless it
+            // failed before producing anything to fall back to.
+            if (nativeTraceContext && (streamEnded || deferredSyntheticSpans.length > 0)) {
+              let nativeSpansArrived = false;
+              try {
+                nativeSpansArrived = await waitForNativeTraceExport(
+                  nativeTraceContext.traceId,
+                  nativeTraceContext.spanId,
+                  env,
+                  callOptions?.abortSignal,
+                );
+              } catch (error) {
+                logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+
+              if (!nativeSpansArrived && !callOptions?.abortSignal?.aborted) {
+                logger.warn(
+                  '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
+                );
+                for (const emit of deferredSyntheticSpans) {
+                  emit();
+                }
+              }
+            }
+          }
 
           // Prefer the origin-tagged main result; fall back to the last result
           // overall when older SDK servers don't emit `origin` (or — defensively
           // — when every result was a task-notification, which would indicate
           // the main agent's result never arrived).
           const finalMsg = lastMainResultMsg ?? lastResultMsg;
-
-          if (nativeTraceContext) {
-            let nativeSpansArrived = false;
-            try {
-              nativeSpansArrived = await waitForNativeTraceExport(
-                nativeTraceContext.traceId,
-                nativeTraceContext.spanId,
-                env,
-                callOptions?.abortSignal,
-              );
-            } catch (error) {
-              logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-
-            if (!nativeSpansArrived && !callOptions?.abortSignal?.aborted) {
-              logger.warn(
-                '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
-              );
-              for (const emit of deferredSyntheticSpans) {
-                emit();
-              }
-            }
-          }
 
           if (!finalMsg) {
             return { error: "Claude Agent SDK call didn't return a result" };

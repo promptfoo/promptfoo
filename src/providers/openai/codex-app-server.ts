@@ -67,20 +67,9 @@ export interface CodexAppServerGranularApprovalPolicy {
   };
 }
 export type CodexAppServerApprovalPolicy =
-  | 'never'
-  | 'on-request'
-  | 'on-failure'
-  | 'untrusted'
-  | CodexAppServerGranularApprovalPolicy;
+  'never' | 'on-request' | 'on-failure' | 'untrusted' | CodexAppServerGranularApprovalPolicy;
 export type CodexAppServerReasoningEffort =
-  | 'none'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh'
-  | 'max'
-  | 'ultra';
+  'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export type CodexAppServerReasoningSummary = 'auto' | 'concise' | 'detailed' | 'none';
 export type CodexAppServerServiceTier = 'fast' | 'flex';
 export type CodexAppServerPersonality = 'none' | 'friendly' | 'pragmatic';
@@ -136,10 +125,7 @@ type CodexAppServerCommandExecutionApprovalDecision =
       };
     };
 type CodexAppServerFileChangeApprovalDecision =
-  | 'accept'
-  | 'acceptForSession'
-  | 'decline'
-  | 'cancel';
+  'accept' | 'acceptForSession' | 'decline' | 'cancel';
 type CodexAppServerMcpElicitationPolicy =
   | 'accept'
   | 'decline'

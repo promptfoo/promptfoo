@@ -20,8 +20,8 @@ type Kind = 'hyperbolic' | 'meta';
 const prompt = 'Explain the answer.';
 const output = 'paid subclass answer';
 const actualFetchWithCache = cache.fetchWithCache;
-const modelNames = { hyperbolic: 'deepseek-ai/DeepSeek-R1', meta: 'muse-spark-1.1' };
-const knownCosts = { hyperbolic: 0.00268, meta: 0.00506 };
+const modelNames = { hyperbolic: 'glm-5.3-flash', meta: 'muse-spark-1.1' };
+const knownCosts = { hyperbolic: 0.000602, meta: 0.00506 };
 
 async function targetFor(
   kind: Kind,
@@ -67,8 +67,10 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     send.mockImplementation(async (request) => {
       const url = new URL(request.url);
-      expect(['https://api.hyperbolic.xyz', 'https://api.meta.ai']).toContain(url.origin);
-      expect(url.pathname).toBe('/v1/chat/completions');
+      expect(['https://api.hyperbolic.ai', 'https://api.meta.ai']).toContain(url.origin);
+      expect(url.pathname).toBe(
+        url.hostname === 'api.meta.ai' ? '/v1/chat/completions' : '/inference/v1/chat/completions',
+      );
       const body = await request.json();
       return Response.json({
         id: 'subclass-priced-completion',
@@ -82,9 +84,7 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
           completion_tokens: 1000,
           total_tokens: 2000,
           completion_tokens_details: { reasoning_tokens: 100 },
-          ...(url.hostname === 'api.meta.ai' && {
-            prompt_tokens_details: { cached_tokens: 400 },
-          }),
+          prompt_tokens_details: { cached_tokens: 400 },
         },
       });
     });
@@ -195,7 +195,7 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
   );
 
   it.each([
-    ['hyperbolic', undefined],
+    ['hyperbolic', 0],
     ['meta', knownCosts.meta],
   ] as const)(
     'retains the existing %s cache price with zero incurred cost',
@@ -278,7 +278,7 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
   );
 
   it.each([
-    ['hyperbolic', { cost: 0.001 }, knownCosts.hyperbolic],
+    ['hyperbolic', { cost: 0.001 }, 2],
     ['meta', { cost: 0 }, 0],
   ] as const)('keeps the existing %s prompt pricing precedence', async (kind, config, expected) => {
     const target = await targetFor(kind);
@@ -291,7 +291,7 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
   });
 
   it.each([
-    ['hyperbolic', 'DeepSeek-R1', {}, knownCosts.hyperbolic],
+    ['hyperbolic', modelNames.hyperbolic, { passthrough: { model: 'glm-5.3' } }, 0.005344],
     ['meta', modelNames.meta, { passthrough: { model: 'muse-spark-1.3-contributor' } }, 0.0002608],
   ] as const)('keeps the resolved %s model price', async (kind, model, config, expected) => {
     const target = await targetFor(kind, config, model);

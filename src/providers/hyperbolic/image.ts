@@ -1,5 +1,8 @@
+import { resolveConfiguredApiKey } from '../credentials';
+import { serializeProvider } from '../serialization';
 import {
-  getHyperbolicApiKey,
+  getHyperbolicMediaCost,
+  getHyperbolicMediaUrl,
   type HyperbolicJsonResponse,
   requestHyperbolicJson,
 } from './transport';
@@ -13,6 +16,7 @@ import type {
 import type { ApiProvider } from '../../types/providers';
 
 export type HyperbolicImageOptions = {
+  cost?: number;
   apiKey?: string;
   apiKeyEnvar?: string;
   apiBaseUrl?: string;
@@ -40,74 +44,33 @@ export type HyperbolicImageOptions = {
 
 const NO_IMAGES_ERROR = 'No images returned from API';
 
-const HYPERBOLIC_IMAGE_MODELS = [
-  {
-    id: 'Flux.1-dev',
-    aliases: ['flux-dev', 'flux.1-dev', 'FLUX.1-dev'],
-    cost: 0.025, // $0.025 per image
-  },
-  {
-    id: 'SDXL1.0-base',
-    aliases: ['sdxl', 'sdxl-base'],
-    cost: 0.01, // $0.01 per image
-  },
-  {
-    id: 'SD1.5',
-    aliases: ['stable-diffusion-1.5', 'sd-1.5'],
-    cost: 0.005, // $0.005 per image
-  },
-  {
-    id: 'SD2',
-    aliases: ['stable-diffusion-2', 'sd-2'],
-    cost: 0.008, // $0.008 per image
-  },
-  {
-    id: 'SSD',
-    aliases: ['segmind-sd-1b'],
-    cost: 0.005, // $0.005 per image
-  },
-  {
-    id: 'SDXL-turbo',
-    aliases: ['sdxl-turbo'],
-    cost: 0.008, // $0.008 per image
-  },
-  {
-    id: 'SDXL-ControlNet',
-    aliases: ['sdxl-controlnet'],
-    cost: 0.015, // $0.015 per image
-  },
-  {
-    id: 'SD1.5-ControlNet',
-    aliases: ['sd1.5-controlnet'],
-    cost: 0.008, // $0.008 per image
-  },
-];
+const imageAliases = new Map([
+  ['flux-dev', 'Flux.1-dev'],
+  ['flux.1-dev', 'Flux.1-dev'],
+  ['FLUX.1-dev', 'Flux.1-dev'],
+  ['sdxl', 'SDXL1.0-base'],
+  ['sdxl-base', 'SDXL1.0-base'],
+  ['stable-diffusion-1.5', 'SD1.5'],
+  ['sd-1.5', 'SD1.5'],
+  ['stable-diffusion-2', 'SD2'],
+  ['sd-2', 'SD2'],
+  ['segmind-sd-1b', 'SSD'],
+  ['sdxl-turbo', 'SDXL-turbo'],
+  ['sdxl-controlnet', 'SDXL-ControlNet'],
+  ['sd1.5-controlnet', 'SD1.5-ControlNet'],
+]);
 
-export function formatHyperbolicImageOutput(
-  imageData: string,
-  _prompt: string,
-  responseFormat?: string,
-): string {
-  if (responseFormat === 'b64_json') {
-    // Return structured JSON for b64_json format
-    return JSON.stringify({
-      data: [{ b64_json: imageData }],
-    });
-  } else {
-    // For URL format or default, format as data URL for proper rendering
-    // Determine image format from base64 header
-    let mimeType = 'image/jpeg'; // Default to JPEG
-    if (imageData.startsWith('/9j/')) {
-      mimeType = 'image/jpeg';
-    } else if (imageData.startsWith('iVBORw0KGgo')) {
-      mimeType = 'image/png';
-    } else if (imageData.startsWith('UklGR')) {
-      mimeType = 'image/webp';
-    }
-
-    // Return as data URL for proper image rendering in the viewer
-    return `data:${mimeType};base64,${imageData}`;
+function imageType(base64: string): string {
+  if (base64.startsWith('iVBORw0KGgo')) {
+    return 'png';
   }
+  if (base64.startsWith('UklGR')) {
+    return 'webp';
+  }
+  if (base64.startsWith('R0lGOD')) {
+    return 'gif';
+  }
+  return 'jpeg';
 }
 
 export class HyperbolicImageProvider implements ApiProvider {
@@ -124,12 +87,16 @@ export class HyperbolicImageProvider implements ApiProvider {
     this.env = options.env;
   }
 
-  getApiKey(): string | undefined {
-    return getHyperbolicApiKey(this);
+  toJSON() {
+    return serializeProvider(this, 'hyperbolic:image');
   }
 
-  getApiUrl(): string {
-    return this.config?.apiBaseUrl || 'https://api.hyperbolic.xyz/v1';
+  getApiKey(): string | undefined {
+    return resolveConfiguredApiKey(this);
+  }
+
+  getApiUrl(path = ''): string {
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl, path);
   }
 
   id(): string {
@@ -140,40 +107,19 @@ export class HyperbolicImageProvider implements ApiProvider {
     return `[Hyperbolic Image Provider ${this.modelName}]`;
   }
 
-  private getApiModelName(): string {
-    const model = HYPERBOLIC_IMAGE_MODELS.find(
-      (m) => m.id === this.modelName || (m.aliases && m.aliases.includes(this.modelName)),
-    );
-    return model?.id || this.modelName;
-  }
-
-  private calculateImageCost(): number {
-    const model = HYPERBOLIC_IMAGE_MODELS.find(
-      (m) => m.id === this.modelName || (m.aliases && m.aliases.includes(this.modelName)),
-    );
-    return model?.cost || 0.01; // Default to $0.01 per image
-  }
-
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'Hyperbolic API key is not set. Set the HYPERBOLIC_API_KEY environment variable or add `apiKey` to the provider config.',
-      );
-    }
-
+    const url = this.getApiUrl('/image/generation');
     const config = {
       ...this.config,
       ...context?.prompt?.config,
     } as HyperbolicImageOptions;
 
-    const modelName = config.model_name || this.getApiModelName();
-    const endpoint = '/image/generation';
+    const modelName = config.model_name || imageAliases.get(this.modelName) || this.modelName;
     const responseFormat = config.response_format || 'url';
 
     const body: Record<string, unknown> = {
@@ -184,48 +130,25 @@ export class HyperbolicImageProvider implements ApiProvider {
       backend: config.backend || 'auto',
     };
 
-    // Add optional parameters
-    if (config.prompt_2) {
-      body.prompt_2 = config.prompt_2;
-    }
-    if (config.negative_prompt) {
-      body.negative_prompt = config.negative_prompt;
-    }
-    if (config.negative_prompt_2) {
-      body.negative_prompt_2 = config.negative_prompt_2;
-    }
-    if (config.image) {
-      body.image = config.image;
-    }
-    if (config.strength !== undefined) {
-      body.strength = config.strength;
-    }
-    if (config.seed !== undefined) {
-      body.seed = config.seed;
-    }
-    if (config.cfg_scale !== undefined) {
-      body.cfg_scale = config.cfg_scale;
-    }
-    if (config.sampler) {
-      body.sampler = config.sampler;
-    }
-    if (config.steps !== undefined) {
-      body.steps = config.steps;
-    }
-    if (config.style_preset) {
-      body.style_preset = config.style_preset;
-    }
-    if (config.enable_refiner !== undefined) {
-      body.enable_refiner = config.enable_refiner;
-    }
-    if (config.controlnet_name) {
-      body.controlnet_name = config.controlnet_name;
-    }
-    if (config.controlnet_image) {
-      body.controlnet_image = config.controlnet_image;
-    }
-    if (config.loras) {
-      body.loras = config.loras;
+    for (const key of [
+      'prompt_2',
+      'negative_prompt',
+      'negative_prompt_2',
+      'image',
+      'strength',
+      'seed',
+      'cfg_scale',
+      'sampler',
+      'steps',
+      'style_preset',
+      'enable_refiner',
+      'controlnet_name',
+      'controlnet_image',
+      'loras',
+    ] as const) {
+      if (config[key] !== undefined && config[key] !== '') {
+        body[key] = config[key];
+      }
     }
 
     const toResponse = ({
@@ -233,33 +156,24 @@ export class HyperbolicImageProvider implements ApiProvider {
       cached,
       latencyMs,
     }: HyperbolicJsonResponse<{ images?: { image: string }[] }>): ProviderResponse => {
-      try {
-        const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
-        if (typeof imageData !== 'string' || !imageData.trim()) {
-          return { error: NO_IMAGES_ERROR };
-        }
-        const cost = cached ? 0 : this.calculateImageCost();
-
-        // Format the output for proper rendering
-        const formattedOutput = formatHyperbolicImageOutput(imageData, prompt, responseFormat);
-
-        return {
-          output: formattedOutput,
-          cached,
-          latencyMs,
-          cost,
-          ...(responseFormat === 'b64_json' ? { isBase64: true, format: 'json' } : {}),
-        };
-      } catch (err) {
-        return {
-          error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
-        };
+      const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
+      if (typeof imageData !== 'string' || !imageData.trim()) {
+        return { error: NO_IMAGES_ERROR };
       }
+      const json = responseFormat === 'b64_json';
+      return {
+        output: json
+          ? JSON.stringify({ data: [{ b64_json: imageData }] })
+          : `data:image/${imageType(imageData)};base64,${imageData}`,
+        cached,
+        latencyMs,
+        cost: getHyperbolicMediaCost(cached, config.cost),
+        ...(json ? { isBase64: true, format: 'json' } : {}),
+      };
     };
-
-    const result = await requestHyperbolicJson(
-      `${this.getApiUrl()}${endpoint}`,
-      apiKey,
+    const result = await requestHyperbolicJson<{ images?: { image: string }[] }>(
+      url,
+      this.getApiKey(),
       body,
       context,
       callApiOptions?.abortSignal,

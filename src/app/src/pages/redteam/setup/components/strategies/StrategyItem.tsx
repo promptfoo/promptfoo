@@ -31,14 +31,14 @@ export function StrategyItem({
   isStrategyConfigured,
 }: StrategyItemProps) {
   const { id, name, subtitle } = strategy;
-  const { handleTestCaseGeneration, isGenerating, isCurrentStrategy } =
+  const { handleTestCaseGeneration, isGenerating, isCurrentStrategy, previewDisabledReason } =
     useStrategyTestGeneration(id);
   const isSelected = selectedIds.includes(id);
   const isDisabled = isStrategyDisabled(id);
   const needsRemote = isDisabled && isRemoteGenerationDisabled;
   const requiresConfig = isSelected && isStrategyConfigured?.(id) === false;
   const hasSettingsButton = requiresConfig || (isSelected && CONFIGURABLE_STRATEGIES_SET.has(id));
-  const previewUnavailable = id === 'retry' || id === 'other-encodings';
+  const previewUnavailable = ['retry', 'other-encodings'].includes(id);
 
   let tooltipTitle = `Generate an example test case using the ${name} Strategy.`;
   if (requiresConfig) {
@@ -167,10 +167,16 @@ export function StrategyItem({
       <div className="relative z-10 mt-auto flex items-center gap-2">
         <TestCaseGenerateButton
           onClick={handleTestCaseGeneration}
-          disabled={isDisabled || isGenerating || requiresConfig || previewUnavailable}
+          disabled={
+            isDisabled ||
+            isGenerating ||
+            requiresConfig ||
+            previewUnavailable ||
+            Boolean(previewDisabledReason)
+          }
           isGenerating={isGenerating && isCurrentStrategy}
           size="small"
-          tooltipTitle={tooltipTitle}
+          tooltipTitle={previewDisabledReason ?? tooltipTitle}
         />
 
         {hasSettingsButton && (
