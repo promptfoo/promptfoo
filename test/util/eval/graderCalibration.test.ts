@@ -8810,5 +8810,189 @@ describe('calculateGraderCalibration', () => {
       const large = await run(24000);
       expect(large / Math.max(small, 1)).toBeLessThan(9);
     }, 30000);
+
+    it('5090729380 preserves each orphaned copy originating occurrence', async () => {
+      // Two distinct groups reuse the same correct classifier
+      // child beside an incorrect classifier: three observations
+      // at 2 / 3. A scorer returning a wrapper holding the first
+      // group's emitted copy, the second group's emitted copy at
+      // the root, and the incorrect classifier drops both
+      // groups. Each orphaned copy is its own group's surviving
+      // occurrence, so the root copy must not suppress the
+      // wrapped copy as a standalone genuine entry: three
+      // observations at 2 / 3 remain, before and after
+      // persistence.
+      // The same shape with the copies swapped, wrapper
+      // holding the second group's copy beside the first
+      // group's copy at the root, keeps both occurrences too.
+      for (const wrappedIndex of [1, 3]) {
+        const shared = classifier('cat');
+        const group = (): GradingResult => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        });
+        const result = await aggregate(
+          [group(), group(), classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            // Received order: first group, its copy, second
+            // group, its copy, incorrect classifier.
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'wrapper ok',
+                  componentResults: [received[wrappedIndex]],
+                },
+                received[wrappedIndex === 1 ? 3 : 1],
+                received[4],
+              ],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+        // Re-aggregating the result, in process or after a
+        // JSON reload, keeps both originating occurrences:
+        // the inner list recorded no copies, so the orphaned
+        // copy there stands genuine in the outer aggregation
+        // instead of being recomputed as a copy beside the
+        // other originating occurrence.
+        for (const input of [result, JSON.parse(JSON.stringify(result))]) {
+          const outer = await aggregate([input]);
+          for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary).toBeDefined();
+            expect(summary!.scoredAssertions).toBe(3);
+            expect(summary!.accuracy).toBeCloseTo(2 / 3);
+          }
+        }
+      }
+      // A fresh entry carrying the inner aggregate's recorded
+      // metadata, with a copy of the root orphan inserted
+      // into its list by an outer scorer, does not inherit
+      // the genuine reading: the inserted copy is redundant
+      // beside the orphan it copies, so three observations
+      // at 2 / 3 remain instead of four.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const inner = await aggregate(
+        [group(), group(), classifier('dog')],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[1]],
+              },
+              received[3],
+              received[4],
+            ],
+          };
+        },
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        // Received order: inner aggregate, then its flattened
+        // copies. Insert the copy of the root orphan into a
+        // fresh entry carrying the inner recorded metadata.
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            {
+              ...inner,
+              componentResults: [...inner.componentResults!, received[2]],
+            },
+          ],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5090729388 does not rescan origin expansions per shared branch', async () => {
+      // Many distinct groups reuse one child and a scorer wraps
+      // each emitted copy in a fresh component group, so every
+      // occurrence of the shared original carries a different
+      // originating group and no earlier expansion dominates a
+      // later one. Rescanning every retained expansion for each
+      // occurrence is quadratic in the group count:
+      // quadrupling the groups multiplies that work
+      // sixteenfold, while keyed expansion lookup keeps growth
+      // near the fourfold width increase. The ratio bound sits
+      // between those growth rates rather than on a fixed
+      // millisecond budget.
+      const run = async (groups: number): Promise<number> => {
+        // A shared branch, not only a shared leaf, so the
+        // expansion lookup itself is exercised at every
+        // occurrence and not only the leaf skip.
+        const shared: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'branch ok',
+          componentResults: [harmless()],
+        };
+        const results = Array.from({ length: groups }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        }));
+        const started = performance.now();
+        await aggregate(results, async (_scores, context) => {
+          const received = context!.componentResults!;
+          const returned: GradingResult[] = [];
+          for (let index = 0; index < received.length; index += 2) {
+            returned.push(received[index], {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [received[index + 1]],
+            });
+          }
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: returned,
+          };
+        });
+        return performance.now() - started;
+      };
+      await run(250);
+      // Fastest of two runs at each width, so a scheduling
+      // pause on a shared runner cannot inflate either side
+      // of the ratio on its own.
+      const small = Math.min(await run(2000), await run(2000));
+      const large = Math.min(await run(8000), await run(8000));
+      expect(large / Math.max(small, 1)).toBeLessThan(8);
+    }, 90000);
   });
 });

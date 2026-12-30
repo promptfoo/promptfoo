@@ -4134,6 +4134,14 @@ function candidateOccurrenceAncestors(
   const candidateIndexByPath = new Map<string, number>();
   const originParents = new Set<GradingResult>();
   const originIds = new Map<GradingResult, number>();
+  const originId = (origin: GradingResult): number => {
+    let id = originIds.get(origin);
+    if (id === undefined) {
+      id = originIds.size;
+      originIds.set(origin, id);
+    }
+    return id;
+  };
   candidates.forEach((candidate, index) => {
     let byAssertion = byCanonical.get(candidate.canonical);
     if (!byAssertion) {
@@ -4209,10 +4217,15 @@ function candidateOccurrenceAncestors(
     if (!currentOrigins || currentOrigins.size === 0) {
       return !priorOrigins || priorOrigins.size === 0;
     }
-    if (!priorOrigins || priorOrigins.size === 0) {
+    if (!priorOrigins || priorOrigins.size < currentOrigins.size) {
       return false;
     }
-    return [...currentOrigins].every((origin) => priorOrigins.has(origin));
+    for (const origin of currentOrigins) {
+      if (!priorOrigins.has(origin)) {
+        return false;
+      }
+    }
+    return true;
   };
   const occurrences: number[][][] = candidates.map(() => []);
   const seenOccurrences: Set<string>[] = candidates.map(() => new Set());
@@ -4240,10 +4253,51 @@ function candidateOccurrenceAncestors(
   // scored under: the same unannotated child beneath groups
   // carrying different assertions is a different occurrence under
   // each, so identity alone cannot memoize the expansion.
-  const expandedUnder = new Map<
-    GradingResult,
-    Map<string, { ancestors: Set<number>; chain: ChainFrame }[]>
-  >();
+  // Expansions are indexed by the originating groups on their
+  // chain: an earlier expansion can dominate a later one only
+  // when its origins hold every origin the later chain holds
+  // (or both chains hold none), so a later occurrence under a
+  // fresh originating group, as when many distinct groups reuse
+  // one child, looks in that group's bucket alone instead of
+  // rescanning every retained expansion. An expansion is filed
+  // under each of its origins and, for chains of at most eight
+  // origins, under each pair of its origins: a chain holding
+  // two origins reads the smallest pair bucket, so a grid of
+  // origin pairs sharing one origin each does not rescan the
+  // whole single-origin bucket per occurrence. Missing a
+  // dominating expansion in the index only expands again,
+  // which is always safe, so the pair cap cannot change
+  // results, only repeat a walk. A chain holding more than
+  // eight origins reads the smallest single-origin bucket
+  // instead, since its expansions are filed there, so deep
+  // chains keep their memoization.
+  interface Expansion {
+    origins: Set<GradingResult>;
+  }
+  // Expansions under one origin bucket, filed in a trie over
+  // their sorted candidate ancestors: a dominating expansion's
+  // ancestors are a subset of the later chain's, so the lookup
+  // walks only trie paths that stay inside the later ancestors
+  // instead of scanning expansions filed under unrelated
+  // candidate ancestors, however deep the ancestors nest.
+  interface ExpansionBucket {
+    children: Map<number, ExpansionBucket>;
+    expansions: Expansion[];
+    // Expansions filed under this bucket, counted at its root
+    // so the lookup can read the smallest bucket first.
+    size: number;
+  }
+  const newExpansionBucket = (): ExpansionBucket => ({
+    children: new Map(),
+    expansions: [],
+    size: 0,
+  });
+  interface ExpansionIndex {
+    emptyOrigins: ExpansionBucket;
+    byOrigin: Map<GradingResult, ExpansionBucket>;
+    byOriginPair: Map<GradingResult, Map<GradingResult, ExpansionBucket>>;
+  }
+  const expandedUnder = new Map<GradingResult, Map<string, ExpansionIndex>>();
   const stack: {
     node: GradingResult;
     path: string;
@@ -4284,14 +4338,33 @@ function candidateOccurrenceAncestors(
     }
     const resolvedNode = resolveIdentity(node);
     const parentOrigins = parentChain?.origins;
-    const chain: ChainFrame = {
-      node: resolvedNode,
-      parent: parentChain,
-      origins:
-        originParents.has(resolvedNode) && !parentOrigins?.has(resolvedNode)
-          ? new Set(parentOrigins).add(resolvedNode)
-          : (parentOrigins ?? new Set()),
-    };
+    // An orphaned copy standing as a genuine occurrence carries
+    // the originating group it was emitted beside, wherever a
+    // scorer relocated it: support from it, and from genuine
+    // entries inside it, settles only that group's candidates,
+    // exactly as support from the child still inside the group
+    // does. Without the emitted origin on the chain, a root
+    // orphan copy beside a wrapper holding another group's copy
+    // read as the standalone genuine entry and suppressed the
+    // wrapped copy, losing one of the two originating
+    // occurrences. Only origins some candidate is matched
+    // against join the chain, so an unrelated copy origin does
+    // not split expansions or support keys.
+    const copyOriginParent = flattenedCopyOriginParents.get(resolvedNode)?.parent;
+    const resolvedCopyOrigin =
+      copyOriginParent === undefined ? undefined : resolveIdentity(copyOriginParent);
+    let chainOrigins = parentOrigins ?? new Set<GradingResult>();
+    if (originParents.has(resolvedNode) && !chainOrigins.has(resolvedNode)) {
+      chainOrigins = new Set(chainOrigins).add(resolvedNode);
+    }
+    if (
+      resolvedCopyOrigin !== undefined &&
+      originParents.has(resolvedCopyOrigin) &&
+      !chainOrigins.has(resolvedCopyOrigin)
+    ) {
+      chainOrigins = new Set(chainOrigins).add(resolvedCopyOrigin);
+    }
+    const chain: ChainFrame = { node: resolvedNode, parent: parentChain, origins: chainOrigins };
     const context = assertionContext(node, inheritedContext);
     if (
       recordedGenuine ||
@@ -4303,29 +4376,34 @@ function candidateOccurrenceAncestors(
       const group = byCanonical.get(canonical)?.get(assertionKey);
       if (group) {
         // Origin-matched candidates this occurrence supports:
-        // those whose originating group holds the occurrence.
-        // An occurrence under no originating group is the
-        // standalone genuine entry and supports every candidate
-        // of the identity. The originating groups holding the
-        // occurrence join the coalescing key, so an occurrence
-        // under one group does not coalesce away a later
-        // occurrence under another, and the target list for a
-        // given set of groups is built once per group.
+        // those whose originating group holds the occurrence,
+        // or whose group an orphaned copy occurrence was
+        // emitted beside. An occurrence under no originating
+        // group at all is the standalone genuine entry and
+        // supports every candidate of the identity. An
+        // occurrence tied to originating groups, none of them
+        // this identity's, is one originating occurrence of
+        // some other emission and supports only the candidates
+        // settled by any occurrence, never every origin-matched
+        // candidate as a standalone entry would. The
+        // originating groups holding the occurrence join the
+        // coalescing key, so an occurrence under one group
+        // does not coalesce away a later occurrence under
+        // another, and the target list for a given set of
+        // groups is built once per group. The '-' key takes
+        // the non-standalone target branch below, where no
+        // originating group matches, so its targets are the
+        // plain candidates alone.
         let originsKey = '';
         if (group.byOrigin.size > 0) {
           const relevant: number[] = [];
           for (const origin of chain.origins) {
             if (group.originParents.has(origin)) {
-              let id = originIds.get(origin);
-              if (id === undefined) {
-                id = originIds.size;
-                originIds.set(origin, id);
-              }
-              relevant.push(id);
+              relevant.push(originId(origin));
             }
           }
           relevant.sort((a, b) => a - b);
-          originsKey = relevant.join(',');
+          originsKey = relevant.length > 0 ? relevant.join(',') : chain.origins.size > 0 ? '-' : '';
         }
         const supportKey = `${ancestors.join(',')}|${originsKey}`;
         let byAssertion = recordedSupport.get(canonical);
@@ -4366,6 +4444,15 @@ function candidateOccurrenceAncestors(
         }
       }
     }
+    // A leaf has nothing to expand, so it needs no expansion
+    // bookkeeping at all: recording one entry per originating
+    // group for a shared leaf, then comparing each new
+    // occurrence against every retained entry, was quadratic
+    // in the group count for a scorer wrapping each emitted
+    // copy of a shared child in a fresh component group.
+    if (!Array.isArray(node.componentResults) || node.componentResults.length === 0) {
+      continue;
+    }
     const ancestorSet = new Set(ancestors);
     const expansionKey = occurrenceAssertionKey(node, inheritedContext);
     let expansionsByAssertion = expandedUnder.get(resolvedNode);
@@ -4373,27 +4460,128 @@ function candidateOccurrenceAncestors(
       expansionsByAssertion = new Map();
       expandedUnder.set(resolvedNode, expansionsByAssertion);
     }
-    const expansions = expansionsByAssertion.get(expansionKey) ?? [];
+    let expansionIndex = expansionsByAssertion.get(expansionKey);
+    if (!expansionIndex) {
+      expansionIndex = {
+        emptyOrigins: newExpansionBucket(),
+        byOrigin: new Map(),
+        byOriginPair: new Map(),
+      };
+      expansionsByAssertion.set(expansionKey, expansionIndex);
+    }
     const origins = originParents.size > 0 ? chain.origins : undefined;
-    if (
-      expansions.some(
-        (prior) =>
-          [...prior.ancestors].every((ancestor) => ancestorSet.has(ancestor)) &&
-          originsDominate(originParents.size > 0 ? prior.chain.origins : undefined, origins),
-      )
-    ) {
+    // Only expansions filed under the smallest bucket among
+    // this chain's origins can dominate it, since a dominating
+    // expansion holds every one of those origins; with no
+    // origins, only the empty-origin expansions can. Earlier
+    // expansions this one dominates stay filed: the bucket
+    // lookup never rescans them for an unrelated origin, and
+    // pruning them was the second linear scan per occurrence.
+    const sortedOrigins =
+      origins && origins.size > 1
+        ? [...origins].sort((a, b) => originId(a) - originId(b))
+        : undefined;
+    let bucket: ExpansionBucket | undefined;
+    if (!origins || origins.size === 0) {
+      bucket = expansionIndex.emptyOrigins;
+    } else if (sortedOrigins && sortedOrigins.length <= 8) {
+      for (let first = 0; first < sortedOrigins.length; first++) {
+        for (let second = first + 1; second < sortedOrigins.length; second++) {
+          const candidate = expansionIndex.byOriginPair
+            .get(sortedOrigins[first])
+            ?.get(sortedOrigins[second]);
+          if (!candidate) {
+            bucket = undefined;
+            first = sortedOrigins.length;
+            break;
+          }
+          if (!bucket || candidate.size < bucket.size) {
+            bucket = candidate;
+          }
+        }
+      }
+    } else {
+      for (const origin of origins) {
+        const candidate = expansionIndex.byOrigin.get(origin);
+        if (!candidate) {
+          bucket = undefined;
+          break;
+        }
+        if (!bucket || candidate.size < bucket.size) {
+          bucket = candidate;
+        }
+      }
+    }
+    const sortedAncestors = [...ancestorSet].sort((a, b) => a - b);
+    // A filed expansion dominates this chain when its candidate
+    // ancestors are a subset of this chain's and its origins
+    // dominate this chain's origins. The trie walk visits only
+    // filed ancestor sets inside this chain's ancestors: each
+    // step either takes the next filed ancestor from this
+    // chain or stops at a filed set, so expansions under
+    // unrelated candidate ancestors are never read.
+    let dominated = false;
+    if (bucket) {
+      const trieStack: { node: ExpansionBucket; index: number }[] = [{ node: bucket, index: 0 }];
+      while (trieStack.length > 0 && !dominated) {
+        const { node: trieNode, index } = trieStack.pop()!;
+        dominated = trieNode.expansions.some((prior) =>
+          originsDominate(originParents.size > 0 ? prior.origins : undefined, origins),
+        );
+        for (let next = index; next < sortedAncestors.length; next++) {
+          const child = trieNode.children.get(sortedAncestors[next]);
+          if (child) {
+            trieStack.push({ node: child, index: next + 1 });
+          }
+        }
+      }
+    }
+    if (dominated) {
       continue;
     }
-    expansionsByAssertion.set(expansionKey, [
-      ...expansions.filter(
-        (prior) =>
-          !(
-            [...ancestorSet].every((ancestor) => prior.ancestors.has(ancestor)) &&
-            originsDominate(origins, originParents.size > 0 ? prior.chain.origins : undefined)
-          ),
-      ),
-      { ancestors: ancestorSet, chain },
-    ]);
+    const expansion: Expansion = { origins: chain.origins };
+    const fileExpansion = (target: ExpansionBucket): void => {
+      target.size++;
+      let trieNode = target;
+      for (const ancestor of sortedAncestors) {
+        let child = trieNode.children.get(ancestor);
+        if (!child) {
+          child = newExpansionBucket();
+          trieNode.children.set(ancestor, child);
+        }
+        trieNode = child;
+      }
+      trieNode.expansions.push(expansion);
+    };
+    if (chain.origins.size === 0) {
+      fileExpansion(expansionIndex.emptyOrigins);
+    } else {
+      for (const origin of chain.origins) {
+        let originBucket = expansionIndex.byOrigin.get(origin);
+        if (!originBucket) {
+          originBucket = newExpansionBucket();
+          expansionIndex.byOrigin.set(origin, originBucket);
+        }
+        fileExpansion(originBucket);
+      }
+      if (sortedOrigins && sortedOrigins.length <= 8) {
+        for (let first = 0; first < sortedOrigins.length; first++) {
+          for (let second = first + 1; second < sortedOrigins.length; second++) {
+            let bySecond = expansionIndex.byOriginPair.get(sortedOrigins[first]);
+            if (!bySecond) {
+              bySecond = new Map();
+              expansionIndex.byOriginPair.set(sortedOrigins[first], bySecond);
+            }
+            let pairBucket = bySecond.get(sortedOrigins[second]);
+            if (!pairBucket) {
+              pairBucket = newExpansionBucket();
+              bySecond.set(sortedOrigins[second], pairBucket);
+            }
+            fileExpansion(pairBucket);
+          }
+        }
+      }
+    }
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = nestedCopies.get(path);
       const recordedEntries = node.metadata?.componentResultsCopyEntries;
@@ -4852,7 +5040,8 @@ function recordableSubtrees(
       const preservedGenuine = preservedRecordedGenuineIndexes(
         node,
         components,
-        nestedMapRecordedIndexes.get(node),
+        nestedMapRecordedIndexes.get(node) ??
+          savedCopyIndexes(node.metadata?.componentResultsCopyEntries),
         receivedLists,
         resolveIdentity,
       );
@@ -5014,12 +5203,30 @@ function recordableSubtrees(
     // received genuine slots preserved and only newly inserted
     // entries taking fresh roles, so a copy the scorer moved
     // into the list is still marked skipped beside them.
-    const recordedIndexes = nestedMapRecordedIndexes.get(node);
+    // The node's own recorded copy indexes settle its list the
+    // same way an ancestor nested map entry does: an embedded
+    // aggregate that recorded no copies in its list holds
+    // genuine per occurrence roles there, including an
+    // orphaned copy standing as its originating occurrence,
+    // and recomputing that list in an outer aggregation
+    // rewrites the orphan to skipped beside another
+    // originating occurrence of the same evaluation.
+    const nestedMapIndexes = nestedMapRecordedIndexes.get(node);
+    const recordedIndexes =
+      nestedMapIndexes ?? savedCopyIndexes(node.metadata?.componentResultsCopyEntries);
     const receivedListKnown = receivedLists?.has(resolveIdentity(node)) ?? false;
+    const listUnchanged =
+      receivedListKnown && recordedListUnchanged(node, components, receivedLists, resolveIdentity);
+    // An ancestor record stands even when this list was not
+    // received as its own owner, since the ancestor aggregate
+    // addressed it by path. The node's own record stands only
+    // for the list as received, unchanged: a fresh entry a
+    // scorer built carrying copied metadata, with a copy
+    // inserted into its list, takes fresh roles instead of
+    // inheriting the genuine reading.
     const recordedGenuineList =
       recordedIndexes?.length === 0 &&
-      (!receivedListKnown ||
-        recordedListUnchanged(node, components, receivedLists, resolveIdentity));
+      (nestedMapIndexes === undefined ? listUnchanged : !receivedListKnown || listUnchanged);
     const authoritativeSavedList =
       recordedGenuineList ||
       (savedCopy &&
@@ -5039,7 +5246,7 @@ function recordableSubtrees(
     // marker: the saved indexes then point at whichever genuine
     // entry moved into a removed copy's place, and summaries skip
     // that entry instead of the copy that is gone.
-    const savedCopyIndexes = node.metadata?.componentResultsCopyEntries;
+    const savedCopyIndexList = node.metadata?.componentResultsCopyEntries;
     // A list addressed by an ancestor aggregate's saved nested copy
     // map needs the same refresh: that map, not this entry's own
     // metadata, is what summaries apply to the list, so removing
@@ -5053,7 +5260,7 @@ function recordableSubtrees(
       (nestedMapStaleAddressed.has(node) && !recordedGenuineList) ||
       (!recordedGenuineList &&
         (node.metadata?.assertionSet != null ||
-          (Array.isArray(savedCopyIndexes) && savedCopyIndexes.length > 0) ||
+          (Array.isArray(savedCopyIndexList) && savedCopyIndexList.length > 0) ||
           nestedMapAddressed.has(node)) &&
         subtreeChanged.has(resolveIdentity(node)));
     let indexes = components.map((_component, index) => index);
@@ -5304,7 +5511,8 @@ function nestedCopyEntryIndexes(
         const preservedGenuine = preservedRecordedGenuineIndexes(
           node,
           components,
-          nestedMapRecordedIndexes.get(node),
+          nestedMapRecordedIndexes.get(node) ??
+            savedCopyIndexes(node.metadata?.componentResultsCopyEntries),
           receivedLists,
           resolveIdentity,
         );
