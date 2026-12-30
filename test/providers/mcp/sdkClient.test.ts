@@ -3,6 +3,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaginatedMcpClient } from '../../../src/providers/mcp/sdkClient';
+import { createDeferred } from '../../util/utils';
 import type { ListToolsResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
 describe('PaginatedMcpClient', () => {
@@ -90,10 +91,11 @@ describe('PaginatedMcpClient', () => {
     { timeout: 5_000, maxTotalTimeout: 100 },
   ])('cancels a stalled second page at the listing deadline with %j', async (options) => {
     vi.useFakeTimers();
+    const firstPage = createDeferred<void>();
     let secondPage: AbortSignal | undefined;
     server.setRequestHandler(ListToolsRequestSchema, async ({ params }, { signal }) => {
       if (params?.cursor === undefined) {
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await firstPage.promise;
         return { tools: [], nextCursor: 'next' };
       }
       secondPage = signal;
@@ -103,7 +105,9 @@ describe('PaginatedMcpClient', () => {
       return { tools: [] };
     });
     const result = client.listTools(undefined, options).catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(99);
+    await vi.advanceTimersByTimeAsync(60);
+    firstPage.resolve();
+    await vi.advanceTimersByTimeAsync(39);
     expect(secondPage?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(secondPage?.aborted).toBe(true);
@@ -115,9 +119,11 @@ describe('PaginatedMcpClient', () => {
 
   it.each([110, 200])('extends discovery on progress only up to %i ms', async (maxTotalTimeout) => {
     vi.useFakeTimers();
+    const firstPage = createDeferred<void>();
+    const lastPage = createDeferred<void>();
     server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
       if (params?.cursor === undefined) {
+        await firstPage.promise;
         const progressToken = params?._meta?.progressToken;
         if (progressToken === undefined) {
           throw new Error('Expected a progress token');
@@ -128,6 +134,7 @@ describe('PaginatedMcpClient', () => {
         });
         return { tools: [], nextCursor: 'next' };
       }
+      await lastPage.promise;
       return { tools: [tool('last')] };
     });
 
@@ -140,7 +147,10 @@ describe('PaginatedMcpClient', () => {
         onprogress,
       })
       .catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(60);
+    firstPage.resolve();
+    await vi.advanceTimersByTimeAsync(60);
+    lastPage.resolve();
     expect(onprogress).toHaveBeenCalledWith({ progress: 1 });
     if (maxTotalTimeout < 120) {
       expect(await result).toMatchObject({ message: expect.stringMatching(/timeout/i) });
