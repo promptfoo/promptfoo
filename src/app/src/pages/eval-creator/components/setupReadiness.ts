@@ -1,5 +1,9 @@
 import { getMissingAssertionVariables } from './assertionPrerequisites';
-import { getFirstRunnableAssertionValueError, isRecord } from './assertionValueValidation';
+import {
+  getFirstRunnableAssertionValueError,
+  getTraceAssertionValueError,
+  isRecord,
+} from './assertionValueValidation';
 import type { AssertionOrSet, ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 export type SetupStepId = 1 | 2 | 3 | 4;
@@ -139,13 +143,44 @@ function containsComparisonAssertion(
   return assertions.some((assertion) => assertion.type === type);
 }
 
+function disablesDefaults(test: unknown): boolean {
+  return isRecord(test) && isRecord(test.options) && test.options.disableDefaultAsserts === true;
+}
+
 function getEffectiveAssertions(
   testCase: Record<string, unknown>,
   defaultAssertions: AssertionOrSet[],
 ): AssertionOrSet[] {
-  const disablesDefaultAsserts =
-    isRecord(testCase.options) && testCase.options.disableDefaultAsserts === true;
-  return [...(disablesDefaultAsserts ? [] : defaultAssertions), ...getAssertions(testCase)];
+  return [...(disablesDefaults(testCase) ? [] : defaultAssertions), ...getAssertions(testCase)];
+}
+
+export function getTraceSetupIssue(config: Partial<UnifiedConfig>): string | undefined {
+  const findError = (assertions: AssertionOrSet[]): string | undefined => {
+    for (const assertion of assertions) {
+      const error =
+        assertion.type === 'assert-set'
+          ? findError(getAssertions(assertion))
+          : getTraceAssertionValueError(assertion);
+      if (error) {
+        return error;
+      }
+    }
+  };
+
+  if (Array.isArray(config.tests)) {
+    for (const [index, test] of config.tests.entries()) {
+      const error = findError(getAssertions(test));
+      if (error) {
+        return `Test case ${index + 1}: ${error}`;
+      }
+    }
+    if (config.tests.every(disablesDefaults)) {
+      return undefined;
+    }
+  }
+
+  const error = findError(getAssertions(config.defaultTest));
+  return error && `Default test: ${error}`;
 }
 
 function referenceMatchesValue(reference: string, value: string | undefined): boolean {
@@ -734,14 +769,7 @@ export function getSetupReadiness(config: Partial<UnifiedConfig>): SetupReadines
     ? config.tests.flatMap((testCase, index) => (hasInvalidAssertionValue(testCase) ? [index] : []))
     : [];
   const defaultAssertionsApply =
-    !Array.isArray(config.tests) ||
-    config.tests.some((testCase) => {
-      if (!isRecord(testCase)) {
-        return true;
-      }
-      const options = 'options' in testCase ? testCase.options : undefined;
-      return !isRecord(options) || options.disableDefaultAsserts !== true;
-    });
+    !Array.isArray(config.tests) || !config.tests.every(disablesDefaults);
   const defaultTestHasInvalidAssertions =
     defaultAssertionsApply && hasInvalidAssertionValue(config.defaultTest);
 

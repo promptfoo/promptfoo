@@ -170,7 +170,7 @@ it.each([
   'not-trace-error-spans',
 ] as const)('checks attribute filters for %s', (type) => {
   const value = { pattern: '*', max: 250 };
-  expect(error(type, { ...value, attributes: [] })).toMatch(/attribute filters/);
+  expect(error(type, { ...value, attributes: [] })).toMatch(/attributes must be/);
   expect(
     error(type, {
       ...value,
@@ -190,7 +190,7 @@ it('requires an attribute dictionary of JSON scalars with finite numbers', () =>
     { count: Infinity },
     { count: NaN },
   ]) {
-    expect(error('trace-error-spans', { attributes })).toMatch(/attribute filters/);
+    expect(error('trace-error-spans', { attributes })).toMatch(/attributes must be/);
   }
   expect(error('trace-error-spans', { attributes: {} })).toBeUndefined();
   expect(error('trace-error-spans', { attributes: Object.create(null) })).toBeUndefined();
@@ -246,4 +246,11 @@ it('returns the first failing check in authored order, descending into sets', ()
     getFirstRunnableAssertionValueError([{ type: 'assert-set', assert: [valid] }]),
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
+});
+
+it('checks trace budgets and allows external values', () => {
+  expect(error('trace-span-count', { pattern: '*', max: -1 })).toMatch(/non-negative/);
+  expect(error('trace-error-spans', { max_percentage: 101 })).toMatch(/100/);
+  expect(error('trace-span-duration', 'package:my-package:duration')).toBeUndefined();
+  expect(error('trace-span-duration', 'file://duration.yaml')).toBeUndefined();
 });

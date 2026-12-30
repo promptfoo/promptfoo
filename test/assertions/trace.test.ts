@@ -247,3 +247,53 @@ it.each([
   const spans = createTrace([{ name: 'exec\nls', startTime: 1000, endTime: 1500, statusCode: 2 }]);
   expect(await runTraceAssertion({ type, value }, spans)).toMatchObject({ pass: false });
 });
+
+it.each([
+  ['trace-span-duration', 80, true],
+  ['not-trace-span-duration', 80, false],
+  ['trace-span-duration', 79.999, false],
+  ['not-trace-span-duration', 79.999, true],
+] as const)('applies %s to the inclusive linear p90 budget %i', async (type, max, pass) => {
+  const trace = createTrace([10, 10, 10, 110].map((endTime) => ({ name: 'request', endTime })));
+  expect(
+    (await runTraceAssertion({ type, value: { max, percentile: 90, method: 'linear' } }, trace))
+      .pass,
+  ).toBe(pass);
+});
+
+it.each([
+  'trace-span-duration',
+  'not-trace-span-duration',
+  'trace-error-spans',
+  'not-trace-error-spans',
+] as const)('fails %s when required evidence is missing', async (type) => {
+  const value = { pattern: 'missing', max: 100, requirePresence: true };
+  expect((await runTraceAssertion({ type, value }, trace)).pass).toBe(false);
+});
+
+it('matches rendered names and typed attributes without evaluating target templates', async () => {
+  const traceData = createTrace([{ name: '{{unknown}}', attributes: { count: 2 } }]);
+  const options = {
+    test: { vars: { operation: '{{unknown}}', n: 2 } },
+    providerResponse: { output: '' },
+    traceId: traceData.traceId,
+    traceData,
+  };
+  const value = { pattern: '{{operation}}', attributes: { count: '{{n}}' }, min: 1 };
+  expect(
+    (await runAssertion({ ...options, assertion: { type: 'trace-span-count', value } })).pass,
+  ).toBe(true);
+  expect(
+    (await runAssertion({ ...options, assertion: { type: 'not-trace-span-count', value } })).pass,
+  ).toBe(false);
+});
+
+it('keeps the displayed passing error rate below its precise budget', async () => {
+  const spans = createTrace([2, 2, 0].map((statusCode) => ({ name: 'tool', statusCode })));
+  const grade = await runTraceAssertion(
+    { type: 'trace-error-spans', value: { max_percentage: 66.68 } },
+    spans,
+  );
+  expect(grade.pass).toBe(true);
+  expect(grade.reason).toContain('66.66');
+});

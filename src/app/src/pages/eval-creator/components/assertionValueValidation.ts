@@ -1,3 +1,8 @@
+import {
+  traceErrorSpansConfigError,
+  traceSpanCountBoundsError,
+  traceSpanDurationConfigError,
+} from '@promptfoo/contracts';
 import { BaseAssertionTypesSchema } from '@promptfoo/types';
 import type { Assertion, AssertionType } from '@promptfoo/types';
 
@@ -308,53 +313,18 @@ function getWordCountError(assertion: Assertion): string | undefined {
   return undefined;
 }
 
-function getTraceAttributeFiltersError(value: unknown): string | undefined {
-  if (!isRecord(value) || value.attributes === undefined) {
-    return undefined;
-  }
-  const attributes = value.attributes;
-  if (
-    !isRecord(attributes) ||
-    ![Object.prototype, null].includes(Object.getPrototypeOf(attributes)) ||
-    Object.values(attributes).some(
-      (attribute) =>
-        typeof attribute !== 'string' &&
-        typeof attribute !== 'boolean' &&
-        !(typeof attribute === 'number' && Number.isFinite(attribute)),
-    )
-  ) {
-    return 'Enter trace attribute filters as a JSON object with string, boolean, or finite number values.';
-  }
-  return undefined;
-}
-
 function getTraceSpanCountValueError(value: unknown): string | undefined {
   if (!isRecord(value) || !hasNonBlankString(value.pattern)) {
     return 'Enter JSON with a span name pattern.';
   }
-  if (
-    (value.min !== undefined && (typeof value.min !== 'number' || !Number.isFinite(value.min))) ||
-    (value.max !== undefined && (typeof value.max !== 'number' || !Number.isFinite(value.max)))
-  ) {
-    return 'Enter numeric trace span count limits.';
-  }
-  return getTraceAttributeFiltersError(value);
+  return traceSpanCountBoundsError(value);
 }
 
 function getTraceSpanDurationValueError(value: unknown): string | undefined {
   if (!isRecord(value) || typeof value.max !== 'number' || !Number.isFinite(value.max)) {
     return 'Enter JSON with a maximum trace span duration.';
   }
-  if (
-    value.percentile !== undefined &&
-    (typeof value.percentile !== 'number' ||
-      !Number.isFinite(value.percentile) ||
-      value.percentile < 0 ||
-      value.percentile > 100)
-  ) {
-    return 'Enter a trace span percentile from 0 to 100.';
-  }
-  return getTraceAttributeFiltersError(value);
+  return traceSpanDurationConfigError(value);
 }
 
 function getTrajectoryToolArgsMatchValueError(value: unknown): string | undefined {
@@ -388,6 +358,34 @@ function getTrajectoryToolSequenceValueError(value: unknown): string | undefined
   return undefined;
 }
 
+export function getTraceAssertionValueError(assertion: Assertion): string | undefined {
+  const { value } = assertion;
+  const type = assertion.type.startsWith('not-') ? assertion.type.slice(4) : assertion.type;
+  if (!type.startsWith('trace-')) {
+    return undefined;
+  }
+  if (typeof value === 'string') {
+    if (value.startsWith('package:')) {
+      return /^package:[^:\s]+:[^:\s]+$/.test(value)
+        ? undefined
+        : 'Use package:packageName:exportedFunction for a trace assertion.';
+    }
+    if (value.startsWith('file://')) {
+      return value.slice(7).trim() ? undefined : 'Enter a path for the trace assertion.';
+    }
+  }
+  switch (type) {
+    case 'trace-span-count':
+      return getTraceSpanCountValueError(value);
+    case 'trace-span-duration':
+      return getTraceSpanDurationValueError(value);
+    case 'trace-error-spans':
+      return traceErrorSpansConfigError(value);
+    default:
+      return undefined;
+  }
+}
+
 function getStructuredValueError(assertion: Assertion): string | undefined {
   if (
     OPTIONAL_SQL_CONFIGURATION_TYPES.has(assertion.type) &&
@@ -397,15 +395,6 @@ function getStructuredValueError(assertion: Assertion): string | undefined {
     return 'Enter optional SQL validation settings as a JSON object.';
   }
 
-  if (assertion.type === 'trace-span-count' || assertion.type === 'not-trace-span-count') {
-    return getTraceSpanCountValueError(assertion.value);
-  }
-  if (assertion.type === 'trace-span-duration' || assertion.type === 'not-trace-span-duration') {
-    return getTraceSpanDurationValueError(assertion.value);
-  }
-  if (assertion.type === 'trace-error-spans' || assertion.type === 'not-trace-error-spans') {
-    return getTraceAttributeFiltersError(assertion.value);
-  }
   if (
     assertion.type === 'trajectory:tool-args-match' ||
     assertion.type === 'not-trajectory:tool-args-match'
@@ -588,6 +577,7 @@ export function getRunnableAssertionValueError(assertion: Assertion): string | u
   return (
     getThresholdError(assertion) ||
     getWordCountError(assertion) ||
+    getTraceAssertionValueError(assertion) ||
     getStructuredValueError(assertion) ||
     getExpectedValueError(assertion)
   );

@@ -115,7 +115,7 @@ export function RunOptionsSection({
             <h3 className="text-lg font-semibold">Ready to run your evaluation?</h3>
             <p className="text-sm text-muted-foreground">
               {isReadyToRun
-                ? 'All required steps are complete. Start when you are ready.'
+                ? 'Review your configuration before starting the evaluation.'
                 : 'Add providers, prompts, and test cases to run this evaluation.'}
             </p>
           </div>

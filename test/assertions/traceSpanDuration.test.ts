@@ -80,6 +80,6 @@ describe('trace-span-duration', () => {
   it.each([-5, 150, Number.NaN, '95'])('rejects invalid percentile %s', async (percentile) => {
     await expect(
       runTraceAssertion({ type, value: { max: 1000, percentile } }, trace),
-    ).rejects.toThrow('percentile must be a number between 0 and 100');
+    ).rejects.toThrow('percentile must be between 0 and 100');
   });
 });

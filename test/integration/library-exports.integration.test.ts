@@ -94,6 +94,11 @@ describeIfBuildExists('Library exports', () => {
     const entry = path.join(distDir, `contracts.${extension}`);
     const contracts =
       extension === 'cjs' ? require(entry) : await import(pathToFileURL(entry).href);
+    expect(contracts.traceSpanCountBoundsError({ min: 0 })).toBeUndefined();
+    expect(contracts.traceSpanDurationConfigError({ max: 0, attributes: [] })).toMatch(
+      /attributes/,
+    );
+    expect(contracts.traceErrorSpansConfigError(-1)).toMatch(/integer/);
     expect(contracts.EmailSchema).toBeDefined();
     expect(contracts.GetUserResponseSchema).toBeDefined();
     expect(contracts.InputsSchema).toBeDefined();

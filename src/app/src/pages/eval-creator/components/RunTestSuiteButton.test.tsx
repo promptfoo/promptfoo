@@ -63,6 +63,11 @@ it.each([
   ['blank tests', { tests: '  ' }],
   ['missing tests', { tests: undefined }],
   ['providers', { providers: [{ label: 'Missing id', config: { foo: 'bar' } }] }],
+  ['trace assertions', { tests: [{ assert: [{ type: 'not-trace-error-spans', value: -1 }] }] }],
+  [
+    'default assertions',
+    { defaultTest: { assert: [{ type: 'trace-span-count', value: { pattern: '*' } }] } },
+  ],
 ] as const)('disables Run if only %s are unusable', (_, config) => {
   useStore.getState().updateConfig(config as Partial<UnifiedConfig>);
   render(<RunTestSuiteButton />);

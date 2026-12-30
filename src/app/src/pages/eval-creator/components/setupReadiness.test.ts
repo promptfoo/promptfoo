@@ -162,11 +162,11 @@ describe('imported assertion issues', () => {
       { assert: [null] },
       { assert: [{ type: 'containz', value: 'hello' }] },
       { assert: [{ type: 'cost', value: 0.01 }] },
-      { assert: [{ type: 'trace-span-count', value: { pattern: '*', attributes: [] } }] },
+      { assert: [{ type: 'trace-span-count', value: { pattern: '*', min: 1, attributes: [] } }] },
       {
         assert: [
           { type: 'cost', threshold: 0.01 },
-          { type: 'trace-span-count', value: { pattern: '*', attributes: {} } },
+          { type: 'trace-span-count', value: { pattern: '*', min: 1, attributes: {} } },
         ],
       },
     ] as unknown as UnifiedConfig['tests'];
