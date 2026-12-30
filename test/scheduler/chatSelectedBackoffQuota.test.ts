@@ -143,6 +143,56 @@ function expectIdle(registry: RateLimitRegistry, completed: number, failed: numb
 }
 
 describe('Chat fetch backoff and queued requests', () => {
+  it.each([
+    { provider: 'openai:chat:gpt-4o-mini', kind: 'choice' },
+    { provider: 'openai:chat:gpt-4o-mini', kind: 'top-level' },
+    { provider: 'openrouter:fixture', kind: 'choice' },
+    { provider: 'openrouter:fixture', kind: 'top-level' },
+    { provider: 'openrouter:fixture', kind: 'bare 429 choice' },
+  ])(
+    'waits for Retry-After before granting a slot on $provider ($kind error)',
+    async ({ provider, kind }) => {
+      const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 0 }, provider);
+      const { call, registry } = bypass(target, createRegistry(2));
+      const companion = createDeferred<Response>();
+      responses.push(
+        success('answer A', {
+          'x-ratelimit-remaining-tokens': '0',
+          'x-ratelimit-reset-tokens': '1h',
+        }),
+        companion.promise,
+      );
+      const first = call('A');
+      const second = call('B');
+      const queued = call('C');
+      await first;
+      await advanceTo(150);
+      expectSent([0, 'A'], [0, 'B']);
+      expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+
+      // The restored token balance must not wake C before B's error is classified.
+      const error = {
+        code: 429,
+        message: 'Too many requests',
+        ...(kind === 'bare 429 choice' ? {} : { metadata: { error_type: 'rate_limit_exceeded' } }),
+      };
+      const body =
+        kind === 'top-level' ? { error } : { choices: [{ finish_reason: 'error', error }] };
+      companion.resolve(
+        Response.json(body, {
+          headers: { 'x-ratelimit-remaining-tokens': '20', 'retry-after': '60' },
+        }),
+      );
+      await expect(second).resolves.toMatchObject({ metadata: { rateLimitKind: 'rate_limit' } });
+      await advanceTo(60_149);
+      expectSent([0, 'A'], [0, 'B']);
+      expectPool(registry, { queueDepth: 1, rateLimitHits: 1 });
+      await advanceTo(60_150);
+      expectSent([0, 'A'], [0, 'B'], [60_150, 'C']);
+      await expect(queued).resolves.toMatchObject({ output: 'answer C' });
+    },
+  );
+
   const variants = [
     { name: '429 Retry-After', response: () => limited({ 'retry-after': '2' }) },
     { name: '403 exhausted requests', response: headerLimit },

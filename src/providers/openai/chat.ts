@@ -103,6 +103,17 @@ export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_li
   return getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ? 'rate_limit' : undefined;
 }
 
+// A gateway can return HTTP 200 with a throttle in the body. Publishing its
+// positive balances early would wake queued calls before the scheduler can
+// apply Retry-After. Error results carry their headers to the scheduler instead.
+export function canPublishChatQuota(data: unknown): boolean {
+  return (
+    !isOpenAiErrorOnlyResponse(data) &&
+    !getOpenAiChatChoiceError(data) &&
+    !getOpenAiGatewayRateLimitKind(data)
+  );
+}
+
 export function getOpenAiRateLimitResponse(
   error: unknown,
   responseHeaders?: Record<string, string>,
@@ -1014,7 +1025,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             statusText = response.statusText;
             responseHeaders = response.headers;
             if (response.status >= 200 && response.status < 300) {
-              if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
+              if (response.headers && canPublishChatQuota(response.data)) {
                 callApiOptions?.onResponseHeaders?.(response.headers);
               }
               const completion = prepareCompletion(response.data);
@@ -1206,6 +1217,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // A completed error-only envelope is independent of caller cancellation.
       // Nonempty choices retain their existing success/refusal precedence.
       if (isOpenAiErrorOnlyResponse(data)) {
+        const rateLimitKind = this.usesGatewayErrorFormat()
+          ? getOpenAiGatewayRateLimitKind(data)
+          : undefined;
         return {
           error: formatOpenAiError({
             ...data,
@@ -1213,6 +1227,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           }),
           ...this.getChatResponseErrorAccounting(data.error, config, data),
           metadata: {
+            ...(rateLimitKind ? { rateLimitKind } : {}),
             http: { status, statusText, headers: responseHeaders ?? {} },
           },
         };

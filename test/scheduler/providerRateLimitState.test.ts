@@ -27,6 +27,45 @@ describe('ProviderRateLimitState', () => {
     return listener;
   }
 
+  it.each([
+    { elapsed: 200, expected: 1 },
+    { elapsed: 2000, expected: 2 },
+  ])(
+    'only throttles for a still-active request window at $elapsed ms',
+    async ({ elapsed, expected }) => {
+      const pool = new ProviderRateLimitState({
+        rateLimitKey: 'overlapping',
+        maxConcurrency: 10,
+        minConcurrency: 1,
+      });
+      const companion = createDeferred<void>();
+      try {
+        const inFlight = pool.executeWithRetry('tokens', () => companion.promise, {
+          getHeaders: () => ({
+            'x-ratelimit-remaining-tokens': '900',
+            'x-ratelimit-limit-tokens': '1000',
+            'x-ratelimit-reset-tokens': '5s',
+          }),
+        });
+        await pool.executeWithRetry('requests', async () => 'ok', {
+          getHeaders: () => ({
+            'x-ratelimit-remaining-requests': '0',
+            'x-ratelimit-limit-requests': '10',
+            'x-ratelimit-reset-requests': '1s',
+          }),
+        });
+        expect(pool.getMetrics()).toMatchObject({ maxConcurrency: 2, queueDepth: 0 });
+        // No queue timer runs while only the second request is in flight.
+        await vi.advanceTimersByTimeAsync(elapsed);
+        companion.resolve();
+        await inFlight;
+        expect(pool.getMetrics().maxConcurrency).toBe(expected);
+      } finally {
+        pool.dispose();
+      }
+    },
+  );
+
   it('reports queue depth and drains waiting requests even when a release listener throws', async () => {
     const pool = new ProviderRateLimitState({
       rateLimitKey: 'serial',

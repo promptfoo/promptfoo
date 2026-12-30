@@ -194,6 +194,9 @@ export class SlotQueue {
     isRateLimited = false,
     receivedAt = Date.now(),
   ): void {
+    // No reset timer runs without waiters. Retire old balances before an
+    // in-flight response updates one budget and triggers adaptive throttling.
+    this.clearExpiredQuotaState(Date.now());
     const genericReset =
       parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
         ? parsed.resetAt

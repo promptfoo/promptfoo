@@ -8,6 +8,7 @@ import {
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
 import {
+  canPublishChatQuota,
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
   OpenAiChatCompletionProvider,
@@ -273,7 +274,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
             response.status >= 200 &&
             response.status < 300 &&
             response.headers &&
-            getOpenAiGatewayRateLimitKind(response.data) !== 'quota'
+            canPublishChatQuota(response.data)
           ) {
             callApiOptions?.onResponseHeaders?.(response.headers);
           }
@@ -352,7 +353,14 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       // Cache coalescing can complete this diagnostic before a shared caller aborts.
       // Usable choices and all other processing retain their cancellation checks.
       if (isOpenAiErrorOnlyResponse(data)) {
-        return { error: formatOpenAiError(data) };
+        const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
+        return {
+          error: formatOpenAiError(data),
+          metadata: {
+            ...(rateLimitKind ? { rateLimitKind } : {}),
+            http: { status, statusText, headers: responseHeaders ?? {} },
+          },
+        };
       }
       throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
