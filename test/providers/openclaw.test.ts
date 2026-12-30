@@ -1130,23 +1130,21 @@ describe('WebSocket agent protocol', () => {
     },
   );
 
-  it('accepts terminal recovery instead of stale partial text', async () => {
-    const { socket, pending } = startAgent('dev');
-    const { wait } = socket.startRun();
-    socket.stream('assistant', { text: 'partial' });
-    socket.stream('error', { error: 'interrupted' });
-    socket.accept(wait, { status: 'ok', output: 'recovered' });
-    expect((await pending).output).toBe('recovered');
-  });
-
-  it('honors terminal text when output is an empty string', async () => {
-    const { socket, pending } = startAgent('dev');
-    const { wait } = socket.startRun();
-    socket.stream('assistant', { text: 'partial' });
-    socket.stream('error', { error: 'interrupted' });
-    socket.accept(wait, { status: 'ok', output: '', text: 'recovered' });
-    expect((await pending).output).toBe('recovered');
-  });
+  it.each([
+    [{}, { error: expect.stringContaining('interrupted') }],
+    [{ output: 'recovered' }, { output: 'recovered' }],
+    [{ output: '', text: 'recovered' }, { output: 'recovered' }],
+  ] as const)(
+    'discards stale partial text after an error with terminal payload %j',
+    async (payload, expected) => {
+      const { socket, pending } = startAgent('dev');
+      const { wait } = socket.startRun();
+      socket.stream('assistant', { text: 'partial' });
+      socket.stream('error', { error: 'interrupted' });
+      socket.accept(wait, { status: 'ok', ...payload });
+      expect(await pending).toEqual(expected);
+    },
+  );
 
   it('reports an unrecovered lifecycle error', async () => {
     const { socket, pending } = startAgent('dev');
