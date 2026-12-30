@@ -100,6 +100,18 @@ it('drops cached and pending rows after a sort reset while the replacement page 
   expect(loading(0)).toBe(false);
 });
 
+it.each([undefined, 'sorted'])(
+  'keeps a fresh seed over a pending first page with reset=%s',
+  async (resetKey) => {
+    const { row, loading, startLoad, rerender } = mountCache();
+    const finishOld = startLoad(0);
+    rerender({ initialRows: ['fresh'], resetKey });
+    expect(loading(0)).toBe(false);
+    await finishOld({ rows: ['stale'] });
+    expect(row(0)).toBe('fresh');
+  },
+);
+
 it('discards a response after abort and allows the range to be retried', async () => {
   const { fetchRows, row, load, startLoad } = mountCache();
   const controller = new AbortController();

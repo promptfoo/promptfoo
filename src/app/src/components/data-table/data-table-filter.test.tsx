@@ -24,8 +24,13 @@ it.each([
   ['lt', ['1']],
   ['lte', ['1', '2']],
 ] as const)('compares numeric strings with %s', (operator, accepted) => {
-  const values = ['1', '2', '10', 'unknown'];
+  const values = ['1', '2', '10', 'unknown', '', '  ', null, undefined];
   expect(values.filter((cell) => matches(cell, { operator, value: '2' }))).toEqual(accepted);
+});
+
+it('treats numeric zero as an applied threshold', () => {
+  expect(matches(1, { operator: 'gt', value: 0 })).toBe(true);
+  expect(matches(0, { operator: 'gt', value: 0 })).toBe(false);
 });
 
 it('leaves rows visible when no filter value has been set', () => {

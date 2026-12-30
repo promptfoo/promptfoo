@@ -216,7 +216,7 @@ it('uses the supplied cloud destination and replaces existing filters with the p
   );
   await userEvent.click(button('Filter by policyName'));
   expect(props.onClose).toHaveBeenCalledOnce();
-  expect(Object.values(useTableStore.getState().filters.values)).toEqual([
+  expect(useTableStore.getState().filters.values).toEqual([
     expect.objectContaining({
       type: 'metadata',
       field: 'policyName',

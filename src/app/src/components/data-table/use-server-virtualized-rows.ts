@@ -33,36 +33,6 @@ function indexRows<TData>(rows: TData[] = []) {
   return new Map(rows.map((row, index) => [index, row]));
 }
 
-function indexedRowsEqual<TData>(indexedRows: Map<number, TData>, rows: TData[] = []) {
-  if (indexedRows.size !== rows.length) {
-    return false;
-  }
-
-  for (let index = 0; index < rows.length; index += 1) {
-    if (indexedRows.get(index) !== rows[index]) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function findFirstChangedIndex<TData>(previousRows: TData[] = [], nextRows: TData[] = []) {
-  const sharedLength = Math.min(previousRows.length, nextRows.length);
-
-  for (let index = 0; index < sharedLength; index += 1) {
-    if (previousRows[index] !== nextRows[index]) {
-      return index;
-    }
-  }
-
-  if (previousRows.length !== nextRows.length) {
-    return sharedLength;
-  }
-
-  return -1;
-}
-
 export function useServerVirtualizedRows<TData>({
   initialRows = EMPTY_INITIAL_ROWS,
   rowCount,
@@ -80,82 +50,26 @@ export function useServerVirtualizedRows<TData>({
   rowsByIndexRef.current = rowsByIndex;
   const loadingIndexesRef = React.useRef(loadingIndexes);
   loadingIndexesRef.current = loadingIndexes;
-  const hasMountedRef = React.useRef(false);
-  const initialRowsRef = React.useRef(initialRows);
-  const rowCountRef = React.useRef(rowCount);
-  const resetKeyRef = React.useRef(resetKey);
+  const previousSeed = React.useRef({ initialRows, rowCount, resetKey });
   const requestIdRef = React.useRef(0);
   const resetGenerationRef = React.useRef(0);
 
-  React.useEffect(() => {
-    if (!hasMountedRef.current) {
-      hasMountedRef.current = true;
-      resetKeyRef.current = resetKey;
-      return;
-    }
-
-    if (Object.is(resetKeyRef.current, resetKey)) {
-      return;
-    }
-
-    resetKeyRef.current = resetKey;
-    resetGenerationRef.current += 1;
-    setRowsByIndex(new Map());
-    setLoadingIndexes(new Map());
-  }, [resetKey]);
-
   React.useLayoutEffect(() => {
-    const previousInitialRows = initialRowsRef.current;
-    const previousRowCount = rowCountRef.current;
-    initialRowsRef.current = initialRows;
-    rowCountRef.current = rowCount;
-
-    if (rowsByIndexRef.current.size === 0) {
-      setRowsByIndex((prev) =>
-        indexedRowsEqual(prev, initialRows) ? prev : indexRows(initialRows),
-      );
+    const previous = previousSeed.current;
+    const reset = !Object.is(previous.resetKey, resetKey);
+    const changed =
+      initialRows.length !== previous.initialRows.length ||
+      initialRows.some((row, i) => !Object.is(row, previous.initialRows[i]));
+    previousSeed.current = { initialRows, rowCount, resetKey };
+    if (!reset && !changed && rowCount === previous.rowCount) {
       return;
     }
-
-    const firstChangedIndex = findFirstChangedIndex(previousInitialRows, initialRows);
-    const rowCountChanged = previousRowCount !== rowCount;
-    if (firstChangedIndex === -1 && !rowCountChanged) {
-      return;
-    }
-    const invalidationIndex = firstChangedIndex === -1 ? initialRows.length : firstChangedIndex;
-
-    resetGenerationRef.current += 1;
-    setLoadingIndexes((prev) => {
-      if (prev.size === 0) {
-        return prev;
-      }
-
-      const next = new Map<number, number>();
-      for (const [index, requestId] of prev) {
-        if (index < invalidationIndex) {
-          next.set(index, requestId);
-        }
-      }
-      return next.size === prev.size ? prev : next;
-    });
-
-    setRowsByIndex((prev) => {
-      if (prev.size === 0) {
-        return indexedRowsEqual(prev, initialRows) ? prev : indexRows(initialRows);
-      }
-
-      const next = new Map<number, TData>();
-      for (const [index, row] of prev) {
-        if (index < invalidationIndex) {
-          next.set(index, row);
-        }
-      }
-      initialRows.forEach((row, index) => {
-        next.set(index, row);
-      });
-      return next;
-    });
-  }, [initialRows, rowCount]);
+    // Retire every pending request, even if the first page hasn't arrived yet.
+    resetGenerationRef.current++;
+    setLoadingIndexes(new Map());
+    // A sort change can arrive before its new seed. Don't render the old order.
+    setRowsByIndex(reset && !changed ? new Map() : indexRows(initialRows));
+  }, [initialRows, rowCount, resetKey]);
 
   const loadRows = React.useCallback(
     async ({ startIndex, endIndex, signal }: ServerVirtualizedRowsRange) => {

@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import { HUMAN_ASSERTION_TYPE } from '@promptfoo/providers/constants';
+import { useLocation, useNavigate } from 'react-router';
 import type { EvaluateTableOutput, PromptMetrics } from '@promptfoo/types';
 
 const EVAL_OUTPUT_PROMPT_HASH_PATTERN = /^#details-row-(\d+)-prompt-(\d+)$/;
@@ -8,12 +9,6 @@ const EVAL_OUTPUT_PROMPT_HASH_PATTERN = /^#details-row-(\d+)-prompt-(\d+)$/;
 export interface EvalOutputPromptHashTarget {
   rowIndex: number;
   promptIndex: number;
-}
-
-export interface EvalUrlParts {
-  pathname: string;
-  search: string;
-  hash: string;
 }
 
 /**
@@ -33,49 +28,45 @@ export function parseEvalOutputPromptHash(hash: string): EvalOutputPromptHashTar
     return null;
   }
 
-  const rowNumber = Number.parseInt(match[1], 10);
-  const promptNumber = Number.parseInt(match[2], 10);
-
-  if (rowNumber < 1 || promptNumber < 1) {
-    return null;
-  }
-
-  return {
-    rowIndex: rowNumber - 1,
-    promptIndex: promptNumber - 1,
-  };
+  const row = Number(match[1]);
+  const prompt = Number(match[2]);
+  return [row, prompt].every((n) => Number.isSafeInteger(n) && n > 0)
+    ? { rowIndex: row - 1, promptIndex: prompt - 1 }
+    : null;
 }
 
-/**
- * Builds router location parts after mutating search params while preserving the current hash.
- *
- * If `source.hash` is omitted, reads the live `window.location.hash`. The dialog deep-link
- * code mutates the hash via `history.replaceState`, which doesn't update React Router's
- * `useLocation()`, so callers that read `location` from React Router must pass the hash
- * explicitly or omit it (in which case we read live).
- */
-export function buildEvalUrlWithSearchParams(
-  source: { pathname: string; search: string; hash?: string },
-  mutateSearchParams: (params: URLSearchParams) => void,
-): EvalUrlParts {
-  const nextSearchParams = new URLSearchParams(source.search);
-  mutateSearchParams(nextSearchParams);
-  const nextSearch = nextSearchParams.toString();
+type EvalResultParam = 'filter' | 'search' | 'view';
 
-  let hash: string;
-  if (source.hash !== undefined) {
-    hash = source.hash;
-  } else if (typeof window === 'undefined') {
-    hash = '';
-  } else {
-    hash = window.location.hash;
+// A different evaluation, filter, search or view invalidates both row hints.
+export function buildEvalResultsLocation(
+  pathname: string,
+  search: string,
+  update?: { key: EvalResultParam; value: string | null },
+) {
+  const params = new URLSearchParams(search);
+  params.delete('rowId');
+  if (update) {
+    if (update.value === null) {
+      params.delete(update.key);
+    } else {
+      params.set(update.key, update.value);
+    }
   }
+  const query = params.toString();
+  return { pathname, search: query ? `?${query}` : '', hash: '' };
+}
 
-  return {
-    pathname: source.pathname,
-    search: nextSearch ? `?${nextSearch}` : '',
-    hash,
-  };
+export function useReplaceEvalParam() {
+  const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  return useCallback(
+    (key: EvalResultParam, value: string | null) => {
+      // Notify open dialogs before the router replaces the current history entry.
+      setEvalDetailsHash('');
+      navigate(buildEvalResultsLocation(pathname, search, { key, value }), { replace: true });
+    },
+    [navigate, pathname, search],
+  );
 }
 
 /**
@@ -178,6 +169,13 @@ export function getHumanRating(output: EvaluateTableOutput | null | undefined) {
   return output.gradingResult.componentResults.find(
     (result) => result?.assertion?.type === HUMAN_ASSERTION_TYPE,
   );
+}
+
+// Only graded cases contribute to the pass rate. Errors are reported separately.
+export function getPromptPassStats(metrics?: PromptMetrics) {
+  const passed = metrics?.testPassCount ?? 0;
+  const count = passed + (metrics?.testFailCount ?? 0);
+  return { passed, count, rate: count === 0 ? 0 : (passed / count) * 100 };
 }
 
 type NamedMetricTotalsSource = Pick<PromptMetrics, 'namedScoresCount' | 'namedScoreWeights'>;
