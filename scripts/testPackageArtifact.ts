@@ -880,7 +880,6 @@ async function checkSdkFormats(
   for (const format of ['esm', 'cjs']) {
     console.log(
       await runNode([script, format, state], consumerDir, {
-        NODE_PATH: '',
         ...env,
         ...fixtureEnv(configDir),
       }),
@@ -1016,7 +1015,6 @@ for (const result of results) {
   const runChecks = async (mode: string) => {
     for (const format of ['esm', 'cjs']) {
       await runNode([scriptPath, mode, format], consumerDir, {
-        NODE_PATH: '',
         PROMPTFOO_CONFIG_DIR: configDir,
         PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
         PROMPTFOO_DISABLE_TELEMETRY: '1',
