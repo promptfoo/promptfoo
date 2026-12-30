@@ -61,6 +61,24 @@ describe.each([
     );
   });
 
+  it('separates labeled clients when the ambient gateway changes after construction', async () => {
+    const label = 'same-provider';
+    const restore = mockProcessEnv({ ANTHROPIC_BASE_URL: 'https://first.example' });
+    const first = new Provider(model, { label });
+    restore();
+    const second = new Provider(model, { label, config: { apiKey: 'second-key' } });
+
+    expect((await first.callApi(prompt)).output).toBe('reply 1');
+    expect((await second.callApi(prompt)).output).toBe('reply 2');
+    expect(send.mock.calls.map(([request]) => new URL(request.url).hostname)).toEqual([
+      'first.example',
+      'api.anthropic.com',
+    ]);
+    expect(await first.callApi(prompt)).toMatchObject({ output: 'reply 1', cached: true });
+    expect(await second.callApi(prompt)).toMatchObject({ output: 'reply 2', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses unlabeled replies only within the same client and repeat namespace', async () => {
     const get = vi.spyOn(getCache(), 'get');
     const set = vi.spyOn(getCache(), 'set');

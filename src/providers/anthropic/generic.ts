@@ -300,6 +300,7 @@ export class AnthropicGenericProvider implements ApiProvider {
   label?: string;
   private readonly propagateTrace: boolean;
   private readonly clientHasCustomHeaders: boolean;
+  private readonly cacheIdentity: string;
   private readonly ephemeralResponseCache = new Map<
     string,
     { response: string; expiresAt: number }
@@ -402,11 +403,15 @@ export class AnthropicGenericProvider implements ApiProvider {
 
     const telemetry = resolveOpenTelemetry(this.config.openTelemetry, this.env);
     this.propagateTrace = telemetry.propagate;
+    // The SDK captures the endpoint at construction. A later environment change must not
+    // route a cached reply to a different client using the same label.
+    const apiBaseUrl = this.getApiBaseUrl();
+    this.cacheIdentity = hashAnthropicCacheValue({ apiBaseUrl });
     this.anthropic = new PromptfooAnthropicClient(
       this.buildAnthropicClientOptions({
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
-        baseURL: this.getApiBaseUrl(),
+        baseURL: apiBaseUrl,
         streamIdleTimeout,
         openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
@@ -507,14 +512,13 @@ export class AnthropicGenericProvider implements ApiProvider {
     api: 'completion' | 'messages',
     params: unknown,
   ): ResponseCacheEntry {
-    const identity = hashAnthropicCacheValue({ apiBaseUrl: this.getApiBaseUrl() });
     // Provider aliases are stable, non-secret tenant namespaces. Credentials
     // must never contribute a persistent cache fingerprint.
     const namespace = hashAnthropicCacheValue({
       providerId: this.id(),
       providerLabel: this.label,
     });
-    const cacheKey = `anthropic:${api}:${this.modelName}:${identity}:${namespace}:${hashAnthropicCacheValue(params)}`;
+    const cacheKey = `anthropic:${api}:${this.modelName}:${this.cacheIdentity}:${namespace}:${hashAnthropicCacheValue(params)}`;
     const clearGeneration = getCacheClearGeneration();
     if (this.label) {
       return { cache: getCache(), key: cacheKey, clearGeneration };
