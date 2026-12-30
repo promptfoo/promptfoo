@@ -359,6 +359,7 @@ describe('strategy validation and normalization', () => {
 
   it.each([
     'unknown',
+    'bad"\nstrategy\u001b[31m',
     'file://strategy.py',
     'file://strategy',
     'strategy.js',
@@ -375,7 +376,7 @@ describe('strategy validation and normalization', () => {
     );
     // What `promptfoo validate` prints: the message has to reach the top-level issue.
     const id = typeof strategy === 'string' ? strategy : strategy.id;
-    expect(z.prettifyError(result.error!)).toContain(`Invalid strategy id "${id}"`);
+    expect(z.prettifyError(result.error!)).toContain(`Invalid strategy id ${JSON.stringify(id)}`);
   });
 
   it('deduplicates layers by label or, without a label, by steps (#6472)', () => {

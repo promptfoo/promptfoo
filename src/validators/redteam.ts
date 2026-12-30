@@ -142,34 +142,18 @@ export const RedteamPluginSchema = z.union([
 ]);
 
 export const strategyIdSchema = z.union([
-  z.enum(ALL_STRATEGIES as unknown as [string, ...string[]]).superRefine((val, ctx) => {
-    // Allow 'multilingual' for backward compatibility - it will be migrated to language config
-    if (val === 'multilingual') {
-      return;
-    }
-    if (!ALL_STRATEGIES.includes(val as Strategy)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Invalid strategy name "${val}". Must be one of: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-      });
-    }
-  }),
-  // One refinement, not one per accepted form: when several union members fail a
-  // refinement, Zod reports only "Invalid input" and the message below is never shown.
-  z.string().superRefine((value, ctx) => {
-    if (
-      // Allow 'multilingual' for backward compatibility
-      value === 'multilingual' ||
-      isCustomStrategy(value) ||
-      (value.startsWith('file://') && isJavascriptFile(value))
-    ) {
-      return;
-    }
-    ctx.addIssue({
-      code: 'custom',
-      message: `Invalid strategy id "${value}". Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
-    });
-  }),
+  z.enum(ALL_STRATEGIES),
+  // Keep one fallback so Zod can surface its message instead of a generic union error.
+  z
+    .string()
+    .refine(
+      (value) =>
+        isCustomStrategy(value) || (value.startsWith('file://') && isJavascriptFile(value)),
+      {
+        error: ({ input }) =>
+          `Invalid strategy id ${JSON.stringify(input)}. Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${ALL_STRATEGIES.join(', ')}`,
+      },
+    ),
 ]);
 /**
  * Schema for individual redteam strategies
