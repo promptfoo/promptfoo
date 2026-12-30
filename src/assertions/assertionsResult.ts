@@ -7423,7 +7423,7 @@ function stampComponentProvenance(
       // internal copy roles as whole list repeats.
       const receivedOwnerCloneCounts = new Map<GradingResult, number>();
       for (const node of returned) {
-        if (!Array.isArray(node.componentResults) || node.componentResults.length < 2) {
+        if (!Array.isArray(node.componentResults) || node.componentResults.length === 0) {
           continue;
         }
         const ownerId = provenanceId(node);
@@ -7517,7 +7517,6 @@ function stampComponentProvenance(
                     !recordedOwnIndexes.has(index),
                 );
               if (
-                node.componentResults.length >= 2 &&
                 (receivedOwnerCloneCounts.get(issuedOwner) ?? 0) >= 2 &&
                 !hasGenuineNestedRole &&
                 !hasGenuineOwnRole

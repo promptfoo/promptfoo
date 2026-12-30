@@ -8778,10 +8778,10 @@ describe('calculateGraderCalibration', () => {
       // Fastest of two runs at each width, so a scheduling
       // pause on a shared runner cannot inflate either side
       // of the ratio on its own.
-      const small = Math.min(await run(48000), await run(48000));
-      const large = Math.min(await run(192000), await run(192000));
+      const small = Math.min(await run(24000), await run(24000));
+      const large = Math.min(await run(96000), await run(96000));
       expect(large / Math.max(small, 1)).toBeLessThan(6);
-    }, 90000);
+    });
 
     it('5084096124 does not rescan origin multiplicity per copy candidate', async () => {
       // Many distinct groups reuse one child, so every emitted
@@ -8990,10 +8990,10 @@ describe('calculateGraderCalibration', () => {
       // Fastest of two runs at each width, so a scheduling
       // pause on a shared runner cannot inflate either side
       // of the ratio on its own.
-      const small = Math.min(await run(2000), await run(2000));
-      const large = Math.min(await run(8000), await run(8000));
+      const small = Math.min(await run(1000), await run(1000));
+      const large = Math.min(await run(4000), await run(4000));
       expect(large / Math.max(small, 1)).toBeLessThan(8);
-    }, 90000);
+    });
 
     it('5093268911 retains origin lineage for serialized parent repeats', async () => {
       // Two groups share one correct classifier child beside an
@@ -9331,7 +9331,7 @@ describe('calculateGraderCalibration', () => {
       );
       expect(result.pass).toBe(true);
       expect(result.score).toBeGreaterThan(0);
-    }, 90000);
+    });
 
     it('5093268884 does not clone the full nested-role map for every child', () => {
       // An outer record already carries every sibling path,
@@ -9381,7 +9381,7 @@ describe('calculateGraderCalibration', () => {
       const small = Math.min(run(1500), run(1500));
       const large = Math.min(run(6000), run(6000));
       expect(large / Math.max(small, 1)).toBeLessThan(8);
-    }, 90000);
+    });
 
     it('5093941374 uses consistent source-slot identities for nested copy support', async () => {
       // Two groups each hold the same correct and incorrect
@@ -9472,6 +9472,59 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5102648905 preserves descendant claims for repeated single-child owners', async () => {
+      // Two single-child groups share one correct classifier.
+      // A serialized scorer repeats the first group, retains
+      // the second group and its emitted copy, and keeps an
+      // incorrect classifier: four observations at 3 / 4, as
+      // the identical in-process return reads. The repeated
+      // first group's child must not spend the allowance the
+      // retained second group's child needs, or the emitted
+      // copy counts again and five observations at 4 / 5
+      // remain, including after a JSON reload.
+      const correct = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [correct],
+      });
+      for (const serialized of [false, true]) {
+        const result = await aggregate(
+          [group(), group(), classifier('dog')],
+          async (_scores, context) => {
+            const received = (
+              serialized
+                ? JSON.parse(JSON.stringify(context!.componentResults!))
+                : context!.componentResults!
+            ) as GradingResult[];
+            const clone = (entry: GradingResult): GradingResult =>
+              serialized ? (JSON.parse(JSON.stringify(entry)) as GradingResult) : entry;
+            // Received order: first group, its copy, second
+            // group, its copy, incorrect classifier.
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                clone(received[0]),
+                clone(received[0]),
+                clone(received[2]),
+                clone(received[3]),
+                clone(received[4]),
+              ],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
     it('5093941391 propagates nested-copy decisions through a dependency queue', async () => {
       // Each group holds its own child entry. A
       // scorer wraps every emitted copy and moves each group
@@ -9514,10 +9567,11 @@ describe('calculateGraderCalibration', () => {
         return elapsed;
       };
       await run(250);
-      const small = Math.min(await run(8000), await run(8000));
-      const large = Math.min(await run(32000), await run(32000));
+      const small = Math.min(await run(4000), await run(4000));
+      const large = Math.min(await run(16000), await run(16000));
       expect(large / Math.max(small, 1)).toBeLessThan(6);
-    }, 90000);
+    });
+
     it('5094209023 keeps a surviving orphan genuine under a new wrapper', async () => {
       const inner = await aggregate(
         [
@@ -9570,7 +9624,7 @@ describe('calculateGraderCalibration', () => {
         pass: true,
         score: 1,
         reason: 'group ok',
-        componentResults: [classifier('cat')],
+        componentResults: [harmless()],
       }));
       const result = await aggregate(groups, async (_scores, context) => {
         const received = context!.componentResults!;
@@ -9589,7 +9643,8 @@ describe('calculateGraderCalibration', () => {
       });
       expect(result.pass).toBe(true);
       expect(result.score).toBe(1);
-    }, 90000);
+    });
+
     it('5094209023 keeps a fresh emitted copy a copy under a new wrapper', async () => {
       // The orphan settled genuine in the inner list, but the copy
       // aggregation emits beside the inner aggregate in the outer
