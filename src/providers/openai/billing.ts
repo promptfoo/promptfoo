@@ -1,3 +1,4 @@
+import { getGemma4MantleRates, isBedrockGemma4Model } from '../bedrock/gemma';
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { BEDROCK_OPENAI_MANTLE_REGIONS, BEDROCK_ULTRAFAST_MODELS } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
@@ -8,6 +9,7 @@ import {
   getOpenAICacheWriteInputTokens,
   isAzureOpenAiEndpoint,
   isOpenAiFirstPartyApiUrl,
+  normalizeOpenAiApiHost,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
   OPENAI_GPT6_CYBER_MODELS,
@@ -833,15 +835,11 @@ function usesOpenAIRegionalProcessing(
   }
 
   const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
-  try {
-    const hostname = new URL(url).hostname.toLowerCase();
-    return (
-      OPENAI_REGIONAL_PROCESSING_HOSTNAMES.has(hostname) ||
-      getBedrockBillingEndpoint(hostname)?.service === 'mantle'
-    );
-  } catch {
-    return false;
-  }
+  const hostname = normalizeOpenAiApiHost(URL.parse(url)?.hostname ?? '');
+  return (
+    OPENAI_REGIONAL_PROCESSING_HOSTNAMES.has(hostname) ||
+    getBedrockBillingEndpoint(hostname)?.service === 'mantle'
+  );
 }
 
 type BedrockPriceRoute = {
@@ -996,6 +994,9 @@ function getBedrockTextRates(
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
   const runtime = endpoint ? endpoint.service === 'runtime' : profile !== undefined;
+  if (isBedrockGemma4Model(modelId)) {
+    return runtime ? null : getGemma4MantleRates(modelId, region, options.serviceTier);
+  }
   const standardTier = [undefined, null, 'default', 'standard'].includes(options.serviceTier);
   const unpricedCacheWrite =
     usage.cacheWrite12hInputTokens > 0 &&
@@ -1205,11 +1206,7 @@ function getTrustedAccessModelRates(
   ) {
     return undefined;
   }
-  try {
-    if (new URL(options.apiUrl).hostname.toLowerCase() !== 'api.openai.com') {
-      return undefined;
-    }
-  } catch {
+  if (normalizeOpenAiApiHost(URL.parse(options.apiUrl)?.hostname ?? '') !== 'api.openai.com') {
     return undefined;
   }
 

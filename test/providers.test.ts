@@ -322,7 +322,7 @@ describe('native OpenAI routes', () => {
         'gpt-5-chat-latest has been retired',
       );
       expect(http).not.toHaveBeenCalled();
-      const fast = await request('openai:gpt-5-mini', { options }, 'responses');
+      const fast = await request('openai:gpt-5.4-mini', { options }, 'responses');
       expect(fast.url).toBe(url + '/responses');
       expect(fast.body.service_tier).toBe('priority');
 
@@ -355,10 +355,6 @@ describe('native OpenAI routes', () => {
       'custom-gpt-daybreak-red-latest',
       'openai/gpt-daybreak-blue-latest',
       'future-model',
-      'o3-pro',
-      'o3-pro-2025-06-10',
-      'gpt-5-pro',
-      'gpt-5-pro-2025-10-06',
       'gpt-5.2-pro',
       'gpt-5.2-pro-2025-12-11',
       'gpt-5.4-pro',
@@ -475,6 +471,11 @@ describe('native OpenAI routes', () => {
     'gpt-4o-mini-realtime-preview-2024-12-17',
     'o1-pro',
     'o1-pro-2025-03-19',
+    'o3-pro',
+    'o3-pro-2025-06-10',
+    'gpt-5-pro',
+    'gpt-5-pro-2025-10-06',
+    'gpt-4.5-preview-2025-02-27',
     'babbage-002',
     'davinci-002',
     'gpt-3.5-turbo-instruct',
@@ -539,7 +540,7 @@ describe('native OpenAI routes', () => {
     ['openai:moderation:omni-moderation-latest', {}],
     ['openai:realtime:gpt-realtime-2.1', {}],
     ['openai:transcription:gpt-transcribe', {}],
-    ['openai:image:gpt-image-1.5', { model: 'gpt-image-1.5' }],
+    ['openai:image:gpt-image-2.6-flare', { model: 'gpt-image-2.6-flare' }],
   ])('should ignore a passthrough model that route %s does not send', async (route, config) => {
     await expect(
       loadApiProvider(route, {

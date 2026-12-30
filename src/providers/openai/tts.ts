@@ -7,7 +7,7 @@ import {
   isAbortError,
 } from '../../util/fetch/errors';
 import { fetchWithRetries } from '../../util/fetch/index';
-import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
+import { sanitizeUrl } from '../../util/sanitizer';
 import { getRequestTimeoutMs, throwIfAborted, withResponseCacheMetadata } from '../shared';
 import { OpenAiGenericProvider } from './';
 import { convertPcm16ToWav } from './audio';
@@ -15,9 +15,10 @@ import { OpenAiRealtimeProvider } from './realtime';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
+  hasSensitiveCacheValue,
   hasSensitiveOpenAiCachePath,
-  hasSensitiveOpenAiCacheString,
   isOpenAiFirstPartyApiUrl,
+  isSensitiveCacheHeader,
   OPENAI_TTS_MODELS,
 } from './util';
 
@@ -32,31 +33,6 @@ import type { OpenAiSharedOptions } from './types';
 const VALID_RESPONSE_FORMATS = new Set(['mp3', 'opus', 'aac', 'flac', 'wav', 'pcm']);
 const MAX_INPUT_CHARACTERS = 4096;
 const inFlightRequests = new Map<string, Promise<ProviderResponse>>();
-
-function isSensitiveCacheHeader(key: string): boolean {
-  return (
-    isSecretField(key) ||
-    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key)
-  );
-}
-
-function hasSensitiveCacheValue(value: unknown, fieldName?: string): boolean {
-  if (fieldName && isSensitiveCacheHeader(fieldName)) {
-    return value !== undefined && value !== null && value !== '';
-  }
-  if (typeof value === 'string') {
-    return hasSensitiveOpenAiCacheString(value);
-  }
-  if (Array.isArray(value)) {
-    return value.some((item) => hasSensitiveCacheValue(item, fieldName));
-  }
-  if (value && typeof value === 'object') {
-    return Object.entries(value).some(([key, nestedValue]) =>
-      hasSensitiveCacheValue(nestedValue, key),
-    );
-  }
-  return false;
-}
 
 function canonicalizeCacheValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -302,15 +278,17 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
     const cacheHeaders = Object.fromEntries(
       Object.entries(requestHeaders)
         .filter(
-          ([key, value]) => !isSensitiveCacheHeader(key) && !hasSensitiveCacheValue(value, key),
+          ([key, value]) =>
+            !isSensitiveCacheHeader(key) && !hasSensitiveCacheValue(value, isSensitiveCacheHeader),
         )
         .map(([key, value]) => [key.toLowerCase(), value])
         .sort(([left], [right]) => left.localeCompare(right)),
     );
     const hasSensitiveHeaderValue = Object.entries(requestHeaders).some(
-      ([key, value]) => !isSensitiveCacheHeader(key) && hasSensitiveCacheValue(value, key),
+      ([key, value]) =>
+        !isSensitiveCacheHeader(key) && hasSensitiveCacheValue(value, isSensitiveCacheHeader),
     );
-    const hasSensitiveBody = hasSensitiveCacheValue(body);
+    const hasSensitiveBody = hasSensitiveCacheValue(body, isSensitiveCacheHeader);
     const hasTenantDiscriminator = Object.entries(cacheHeaders).some(
       ([key, value]) =>
         /(?:^|[-_])(?:project|tenant|account)(?:[-_]|$)/i.test(key) &&
