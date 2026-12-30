@@ -291,7 +291,7 @@ How results are mapped:
 - An incomplete eval does not produce a SARIF file, because the missing results would look like fixed alerts. An eval is incomplete if it is still running, stopped early, or could not save a result. Run `promptfoo eval --resume <evalId>` to finish it, and then export it again.
 - Exports with `PROMPTFOO_STRIP_METADATA` or `PROMPTFOO_STRIP_GRADING_RESULT` keep hashes and the values that select the rule and level (plugin, strategy, severity, and failed assertion types) for results that did not pass. SARIF from an imported export then matches the same alerts.
 
-Like JUnit XML, SARIF leaves out prompts, variables, raw model outputs, grader reasons, and provider error payloads, because code scanning alerts can be visible to everyone with read access to the repository. Open the eval in the viewer for the details.
+Like JUnit XML, SARIF leaves out prompts, variables, raw model outputs, grader reasons, and provider error payloads, because code scanning alerts can be visible to everyone with read access to the repository. The report includes test descriptions, provider labels, and plugin and strategy IDs. Keep sensitive data out of these fields. Open the eval in the viewer for the details.
 
 To upload the file from GitHub Actions:
 

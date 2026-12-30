@@ -1789,6 +1789,17 @@ describe('createSarifLog', () => {
     },
   );
 
+  it.each([
+    ' exec:python chain.py --api-key sk-private-credential',
+    'EXEC:python chain.py --token sk-private-credential',
+    ' webhook:sk-private-credential',
+    'data:text/plain,sk-private-credential',
+  ])('keeps opaque provider arguments out of alerts for %s', async (label) => {
+    const record = new Eval({});
+    await add(record, failedAssertion('contains', { provider: { id: 'echo', label } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('sk-private-credential');
+  });
+
   it('omits executable provider commands from all SARIF fields', async () => {
     const record = new Eval({});
     await add(

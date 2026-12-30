@@ -148,14 +148,11 @@ function sanitizeProviderUrl(url: URL): string {
 }
 
 function getProviderName(result: ProjectedEvalResult): string {
-  const name = result.provider.label || result.provider.id;
-  // Webhook URLs can contain credentials in the authority, path, or query.
-  if (name?.startsWith('webhook:')) {
-    return 'webhook';
-  }
-  // Executable IDs contain the full command, including any credentials in arguments.
-  if (name?.startsWith('exec:')) {
-    return 'exec';
+  const name = (result.provider.label || result.provider.id)?.trim();
+  // Commands, webhook targets and data URIs can carry credentials or raw input.
+  const opaque = name?.match(/^(exec|webhook|data):/i);
+  if (opaque) {
+    return opaque[1].toLowerCase();
   }
   // Parse the entire target first. The URL parser accepts tabs and newlines
   // in HTTP and WebSocket schemes, and spaces in credentials.
@@ -164,9 +161,9 @@ function getProviderName(result: ProjectedEvalResult): string {
     return sanitizeProviderUrl(direct);
   }
   // Some providers wrap a target URL in a provider prefix such as a2a:.
-  const prefix = name?.trim().match(PROVIDER_PREFIX)?.[0];
+  const prefix = name?.match(PROVIDER_PREFIX)?.[0];
   if (prefix) {
-    const target = URL.parse(name.trim().slice(prefix.length));
+    const target = URL.parse(name.slice(prefix.length));
     if (target?.host) {
       return prefix + sanitizeProviderUrl(target);
     }
