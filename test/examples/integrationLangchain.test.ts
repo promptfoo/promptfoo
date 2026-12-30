@@ -33,7 +33,8 @@ class PromptTemplate:
             raise RuntimeError("stubbed invocation failure")
         return "answer for " + question
 
-def chat(*, model, temperature, api_key):
+def chat(*, model, temperature, api_key, reasoning_effort):
+    assert model == "gpt-6-luna" and reasoning_effort == "none"
     assert api_key == "fixture-key"
 
 sys.modules["langchain_core.output_parsers"] = SimpleNamespace(StrOutputParser=object)
