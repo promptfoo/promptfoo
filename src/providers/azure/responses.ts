@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -7,6 +6,7 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import invariant from '../../util/invariant';
+import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
@@ -16,6 +16,7 @@ import {
   getGpt6ResponsesReasoning,
   getGpt6Variant,
   isGpt6Model,
+  isGpt62Or63,
 } from '../openai/gpt6';
 import {
   OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
@@ -114,7 +115,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         const serviceTier = responseData?.service_tier ?? requestedServiceTier;
         const billingModel = typeof config?.model === 'string' ? config.model : modelName;
         if (
-          getGpt6Variant(billingModel)?.startsWith('6.2-') &&
+          isGpt62Or63(getGpt6Variant(billingModel)) &&
           hasUnpricedAzureResponsesToolUsage(responseData)
         ) {
           return undefined;
@@ -369,7 +370,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       const base = `${root}/openai/v1/responses`;
       const url = apiVersion === 'v1' ? base : `${base}?api-version=${apiVersion}`;
 
-      ({ data, cached, status, statusText, latencyMs } = await fetchWithCache(
+      ({ data, cached, status, statusText, latencyMs } = await fetchProviderApi(
         url,
         {
           method: 'POST',

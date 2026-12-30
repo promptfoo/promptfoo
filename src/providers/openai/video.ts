@@ -5,7 +5,7 @@ import path from 'path';
 import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
+import { sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import {
   buildStorageRefUrl,
@@ -22,6 +22,7 @@ import {
   hasSensitiveOpenAiCachePath,
   hasSensitiveOpenAiCacheString,
   isOpenAiFirstPartyApiUrl,
+  isSensitiveCacheHeader,
 } from './util';
 
 import type { MediaStorageRef } from '../../storage/types';
@@ -167,17 +168,6 @@ function hasAuthenticatedInputReference(reference: OpenAiVideoOptions['input_ref
   } catch {
     return true;
   }
-}
-
-function isSensitiveCacheHeader(key: string): boolean {
-  return (
-    isSecretField(key) ||
-    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key)
-  );
-}
-
-function hasSensitiveCacheValue(value: string): boolean {
-  return hasSensitiveOpenAiCacheString(value);
 }
 
 // =============================================================================
@@ -538,7 +528,6 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
     }
 
     // Generate deterministic cache key from inputs
-    // Note: remix_video_id is excluded from cache key as remixes should always regenerate
     const requestHeaders = this.getAuthHeaders(config.headers);
     let hasSensitiveUrlCredentials = false;
     let hasSensitiveUrlPath = false;
@@ -558,14 +547,16 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
             !isSensitiveCacheHeader(key) &&
             typeof value === 'string' &&
             value.trim().length > 0 &&
-            !hasSensitiveCacheValue(value),
+            !hasSensitiveOpenAiCacheString(value),
         )
         .map(([key, value]) => [key.toLowerCase(), value])
         .sort(([left], [right]) => left.localeCompare(right)),
     );
     const hasSensitiveHeaderValue = Object.entries(requestHeaders).some(
       ([key, value]) =>
-        !isSensitiveCacheHeader(key) && typeof value === 'string' && hasSensitiveCacheValue(value),
+        !isSensitiveCacheHeader(key) &&
+        typeof value === 'string' &&
+        hasSensitiveOpenAiCacheString(value),
     );
     const cacheScope = {
       ...safeCacheHeaders,
@@ -583,12 +574,14 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
           typeof config.input_reference === 'object' &&
           'file_id' in config.input_reference,
       );
+    // Remixes must neither read nor replace the mapping for an ordinary generation.
     const canCacheVideo =
-      !hasSensitiveCacheValue(prompt) &&
+      !hasSensitiveOpenAiCacheString(prompt) &&
       !hasSensitiveHeaderValue &&
       !hasSensitiveUrlPath &&
       !hasAuthenticatedInputReference(config.input_reference) &&
       !usesAuthenticatedCustomEndpoint &&
+      !config.remix_video_id &&
       (!hasProjectScopedAsset || hasProjectDiscriminator);
     const cacheKey = generateVideoCacheKey({
       provider: 'openai',
@@ -596,16 +589,12 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
       model,
       size,
       seconds,
-      inputReference: config.remix_video_id || !canCacheVideo ? null : config.input_reference,
-      characters: config.remix_video_id || !canCacheVideo ? undefined : config.characters,
+      inputReference: canCacheVideo ? config.input_reference : null,
+      characters: canCacheVideo ? config.characters : undefined,
       cacheScope: canCacheVideo ? cacheScope : undefined,
     });
 
-    // Check for cached video (skip for remix operations)
-    const mapping =
-      config.remix_video_id || !canCacheVideo
-        ? null
-        : await checkVideoCache(cacheKey, PROVIDER_NAME);
+    const mapping = canCacheVideo ? await checkVideoCache(cacheKey, PROVIDER_NAME) : null;
     if (mapping) {
       logger.info(`[${PROVIDER_NAME}] Cache hit for video: ${cacheKey}`);
 

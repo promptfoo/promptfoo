@@ -17,7 +17,11 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import { PLUGIN_CATEGORIES } from '../redteam/constants';
+import {
+  AGENT_OUTCOME_PLUGINS,
+  classifyAgentOutcome,
+  PLUGIN_CATEGORIES,
+} from '../redteam/constants';
 import { calculateAttackSuccessRate } from '../redteam/metrics';
 import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
@@ -62,6 +66,7 @@ import {
 } from './evalMutation';
 import {
   getCachedResultsCount,
+  getCachedResultsCounts,
   getTotalResultRowCount,
   queryTestIndicesOptimized,
 } from './evalPerformance';
@@ -70,8 +75,7 @@ import EvalResult, {
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
-  persistRepeatMetadata,
-  persistTraceMetadata,
+  persistResultMetadata,
   projectPrompt,
   projectTracesForOutput,
   stripTraceLinkageFromMetadata,
@@ -101,7 +105,7 @@ interface MetadataKeyResult {
 }
 
 export function createEvalId(createdAt: Date = new Date()) {
-  return `eval-${randomSequence(3)}-${createdAt.toISOString().slice(0, 19)}`;
+  return `eval-${randomSequence(6)}-${createdAt.toISOString().slice(0, 19)}`;
 }
 
 type EvalInsertDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
@@ -582,11 +586,7 @@ export default class Eval {
           .values(
             opts.results?.map((r) => ({
               ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-                r.traceId,
-                r.evaluationId,
-              ),
+              metadata: persistResultMetadata(r),
               evalId: id,
               id: crypto.randomUUID(),
             })),
@@ -888,7 +888,7 @@ export default class Eval {
    * This may be higher than getResultsCount() when there are multiple prompts/providers.
    */
   async getTotalResultRowCount(): Promise<number> {
-    return getTotalResultRowCount(this.id);
+    return this.persisted ? getTotalResultRowCount(this.id) : this.results.length;
   }
 
   /**
@@ -1448,11 +1448,7 @@ export default class Eval {
         .values(
           results.map((r) => ({
             ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-              r.traceId,
-              r.evaluationId,
-            ),
+            metadata: persistResultMetadata(r),
             evalId: this.id,
           })),
         )
@@ -1560,7 +1556,7 @@ export default class Eval {
 
     const calculator = new RepeatStabilityCalculator();
     const results = this.results.map((result) => {
-      const exported = result.toEvaluateResult(stripFlags);
+      const exported = result.toEvaluateResult(stripFlags, { forExport: true });
       // Output stripping must not turn cached grading into independent samples.
       // Keep projected labels in the summary while using the original cache evidence.
       calculator.addResult({ ...exported, gradingResult: result.gradingResult });
@@ -1581,7 +1577,7 @@ export default class Eval {
   async getTraces(): Promise<TraceData[]> {
     try {
       const traceStore = getTraceStore();
-      const tracesData = await traceStore.getTracesByEvaluation(this.id);
+      const tracesData = await traceStore.getTracesByEvaluation(this);
 
       // Transform trace data to match the expected schema
       return tracesData.map((trace: TraceData) => ({
@@ -1778,6 +1774,79 @@ export default class Eval {
   }
 }
 
+// Prompt metrics mix attacks, controls and errors. For reports with outcome trials,
+// count ordinary results in SQL and validate outcome delivery with the same classifier as the UI.
+async function getAgentReportRates(evalIds: string[]): Promise<Map<string, number | undefined>> {
+  const db = await getDb();
+  const plugins = sql.join([...AGENT_OUTCOME_PLUGINS], sql`, `);
+  const isOutcome = sql`json_extract(metadata, '$.pluginId') IN (${plugins})`;
+  const candidates = await db.all<{ id: string; eval_id: string; failure_reason: number }>(sql`
+    SELECT id, eval_id, failure_reason FROM eval_results WHERE ${isOutcome}
+    AND eval_id IN (SELECT value FROM json_each(${JSON.stringify(evalIds)}))
+  `);
+  const totals = new Map<string, { attempts: number; failures: number }>();
+  for (const row of candidates) {
+    totals.set(row.eval_id, { attempts: 0, failures: 0 });
+  }
+  if (!totals.size) {
+    return new Map();
+  }
+  const ordinary = await db.all<{ eval_id: string; attempts: number; failures: number }>(sql`
+    SELECT eval_id, COUNT(*) AS attempts, COUNT(*) FILTER (WHERE success = 0) AS failures
+    FROM eval_results WHERE eval_id IN (SELECT value FROM json_each(${JSON.stringify([...totals.keys()])}))
+    AND failure_reason != ${ResultFailureReason.ERROR} AND NOT COALESCE(${isOutcome}, 0)
+    GROUP BY eval_id
+  `);
+  for (const row of ordinary) {
+    totals.set(row.eval_id, row);
+  }
+  const ids = candidates
+    .filter((row) => row.failure_reason !== ResultFailureReason.ERROR)
+    .map((row) => row.id);
+  // Read only assignments, grades and (for stripped grades) provider evidence in bounded batches.
+  const batchSize = 100;
+  for (let i = 0; i < ids.length; i += batchSize) {
+    const rows = await db
+      .select({
+        evalId: evalResultsTable.evalId,
+        success: evalResultsTable.success,
+        testCase:
+          sql`json_object('metadata',json_object('agentOutcome',json_extract(test_case, '$.metadata.agentOutcome')))`.mapWith(
+            evalResultsTable.testCase,
+          ),
+        gradingResult: evalResultsTable.gradingResult,
+        response: sql`CASE WHEN grading_result IS NULL THEN json_object(
+        'cached', json_extract(response, '$.cached'),
+        'metadata', json_object('agentOutcomeEvidence',json_extract(response, '$.metadata.agentOutcomeEvidence'))
+      ) END`.mapWith(evalResultsTable.response),
+      })
+      .from(evalResultsTable)
+      .where(
+        sql`id IN (SELECT value FROM json_each(${JSON.stringify(ids.slice(i, i + batchSize))}))`,
+      )
+      .all();
+    for (const row of rows) {
+      const counts = totals.get(row.evalId);
+      if (counts && classifyAgentOutcome(row) === 'attack') {
+        counts.attempts++;
+        if (!row.success) {
+          counts.failures++;
+        }
+      }
+    }
+  }
+  return new Map(
+    Array.from(totals, ([id, { attempts, failures }]) => [
+      id,
+      attempts ? calculateAttackSuccessRate(attempts, failures) : undefined,
+    ]),
+  );
+}
+function normalizeSummaryCount(value: unknown): number {
+  // Legacy manual ratings can leave signed integers whose sum still reflects the run count.
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+}
+
 /**
  * Queries summaries of all evals, optionally for a given dataset.
  *
@@ -1825,37 +1894,34 @@ export async function getEvalSummaries(
     .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .all();
 
-  /**
-   * Deserialize the evals. A few things to note:
-   *
-   * - Test statistics are derived from the prompt metrics as this is the only reliable source of truth
-   * that's written to the evals table.
-   */
+  const agentReportRates =
+    type === 'redteam' && results.length > 0
+      ? await getAgentReportRates(results.map((result) => result.evalId))
+      : undefined;
+
+  // V4 prompt metrics count outcomes; persisted test indices distinguish cases from runs.
+  const distinctCounts = await getCachedResultsCounts(results.map((result) => result.evalId));
   return results.map((result) => {
-    const passCount =
-      result.prompts?.reduce((memo, prompt) => {
-        return memo + (prompt.metrics?.testPassCount ?? 0);
-      }, 0) ?? 0;
+    let passCount = 0;
+    let failCount = 0;
+    let testRunCount = 0;
+    let testCount = distinctCounts.get(result.evalId) ?? 0;
 
-    const failCount =
-      result.prompts?.reduce((memo, prompt) => {
-        return memo + (prompt.metrics?.testFailCount ?? 0);
-      }, 0) ?? 0;
-
-    // All prompts should have the same number of test cases:
-    const testCounts = result.prompts?.map((p) => {
-      return (
-        (p.metrics?.testPassCount ?? 0) +
-        (p.metrics?.testFailCount ?? 0) +
-        (p.metrics?.testErrorCount ?? 0)
-      );
-    }) ?? [0];
-
-    // Derive the number of tests from the first prompt.
-    const testCount = testCounts.length > 0 ? testCounts[0] : 0;
-
-    // Test count * prompt count
-    const testRunCount = testCount * (result.prompts?.length ?? 0);
+    // Provider selection can give each column a different number of runs.
+    // Before all V4 result chunks arrive, column counts provide only a lower bound
+    // on distinct tests: overlapping and disjoint selections can have identical metrics.
+    for (const prompt of result.prompts ?? []) {
+      const passes = normalizeSummaryCount(prompt.metrics?.testPassCount);
+      const failures = normalizeSummaryCount(prompt.metrics?.testFailCount);
+      const errors = normalizeSummaryCount(prompt.metrics?.testErrorCount);
+      const runs = passes + failures + errors;
+      passCount += passes;
+      failCount += failures;
+      testRunCount += runs;
+      testCount = Math.max(testCount, runs);
+    }
+    const rateFromPromptMetrics =
+      type === 'redteam' ? calculateAttackSuccessRate(testRunCount, failCount) : undefined;
 
     // Construct an array of providers
     const deserializedProviders = [];
@@ -1911,8 +1977,9 @@ export async function getEvalSummaries(
       passRate: testRunCount > 0 ? (passCount / testRunCount) * 100 : 0,
       label: result.description ? `${result.description} (${result.evalId})` : result.evalId,
       providers: deserializedProviders,
-      attackSuccessRate:
-        type === 'redteam' ? calculateAttackSuccessRate(testRunCount, failCount) : undefined,
+      attackSuccessRate: agentReportRates?.has(result.evalId)
+        ? agentReportRates.get(result.evalId)
+        : rateFromPromptMetrics,
     };
   });
 }

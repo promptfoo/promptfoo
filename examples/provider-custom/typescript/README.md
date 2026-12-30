@@ -20,5 +20,5 @@ promptfoo eval
 Full command-line equivalent:
 
 ```bash
-promptfoo eval --prompts prompts.txt --tests vars.csv --providers openai:chat --output output.json --providers customProvider.js
+promptfoo eval --prompts file://prompts.txt --tests file://vars.csv --providers file://customProvider.ts
 ```

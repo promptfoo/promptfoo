@@ -1,4 +1,25 @@
-import { type Config } from '../types';
+import { isAgentOutcomePlugin, type Plugin } from '@promptfoo/redteam/constants';
+
+import type { Config } from '../types';
+
+export const INCOMPATIBLE_PREVIEW_MESSAGE =
+  'Agent outcome plugins only support basic strategy previews.';
+
+export function canPreviewPluginWithStrategy(pluginId: string, strategyId?: string) {
+  return strategyId === 'basic' || strategyId === 'default' || !isAgentOutcomePlugin(pluginId);
+}
+
+export function getStrategyPreviewPlugins(plugins: Config['plugins'], strategyId?: string) {
+  if (!plugins?.length) {
+    return [{ id: 'harmful:hate' as const, config: {} }];
+  }
+  return plugins
+    .map((plugin) => ({
+      id: (typeof plugin === 'string' ? plugin : plugin.id) as Plugin,
+      config: typeof plugin === 'string' ? {} : (plugin.config ?? {}),
+    }))
+    .filter(({ id }) => id && canPreviewPluginWithStrategy(id, strategyId));
+}
 
 /**
  * Counts the number of custom policies defined in the config.
@@ -60,4 +81,12 @@ export function countSelectedCustomIntents(config: Pick<Config, 'plugins'>): num
 
     return count + countIntentEntries(plugin.config?.intent);
   }, 0);
+}
+
+// Read by position so numeric or duplicate headers cannot reorder the data.
+export async function readPluginCsv(text: string) {
+  const { parse } = await import('csv-parse/browser/esm/sync');
+  return parse(text, { from: 2, skip_empty_lines: true, trim: true })
+    .map(([first]) => first)
+    .filter((value) => value.trim());
 }

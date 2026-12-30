@@ -188,6 +188,8 @@ const BuiltInTool = z
     type: z.enum([
       'computer',
       'programmatic_tool_calling',
+      'clock',
+      'video_read',
       'image_generation',
       'local_shell',
       'shell',
@@ -420,6 +422,13 @@ export const OpenAiChatConfigInputSchema = ChatFields.describe(
   'Serializable OpenAI Chat Completions configuration',
 );
 export const OpenAiResponsesConfigInputSchema = ConversationFields.extend({
+  reasoning: Reasoning.extend({
+    experimental: z
+      .strictObject({
+        persistent: z.strictObject({ deadline: z.union([z.literal('24h'), Template]) }),
+      })
+      .optional(),
+  }).optional(),
   prompt_cache_options: PromptCacheOptions.extend({
     ttl: z.enum(['30m', '12h']).optional(),
   }).optional(),

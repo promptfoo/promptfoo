@@ -1,21 +1,32 @@
 import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
 import {
+  GEMINI_NANO_BANANA_MODELS,
   GEMINI_ROBOTICS_STANDARD_MODEL,
   getGoogleProviderRoute,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '../constants';
+import { getLiveModelRouteError } from '../google/liveModels';
+import {
+  DECISIONS_ROUTE_ERROR,
+  GEMINI_DECISION_MODELS,
+  VERTEX_DECISION_MODEL,
+} from '../google/modelCatalog';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS } from '../google/transcription';
 
 import type { ProviderFactory } from '../registryTypes';
 
-const GEMINI_DECISION_MODEL = 'gemini-decision-1';
-
-function isLiveOnlyModel(modelName: string): boolean {
-  return (
-    modelName === 'gemini-3.5-live-translate-preview' ||
-    modelName === 'gemini-3.5-transcribe-live' ||
-    modelName.startsWith('gemini-robotics-er-2-streaming-')
-  );
-}
+// Shorthand also matches custom aliases containing "-image". An explicit chat
+// route should reject only native image models, not text models behind a proxy.
+const NATIVE_GEMINI_IMAGE_MODELS = new Set([
+  ...GEMINI_NANO_BANANA_MODELS,
+  'gemini-2.5-flash-image',
+  'gemini-2.5-flash-preview-image-generation',
+  'gemini-3.1-flash-lite-image',
+  'gemini-3.1-flash-image',
+  'gemini-3.1-flash-image-preview',
+  'gemini-3-pro-image',
+  'gemini-3-pro-image-preview',
+]);
 
 function validateGoogleModelRoute(
   modelName: string,
@@ -27,20 +38,19 @@ function validateGoogleModelRoute(
       'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
-  if (modelName === GEMINI_DECISION_MODEL) {
-    throw new Error(
-      `Model "${modelName}" requires the Gemini Decisions API. Use google:decisions:${modelName}.`,
-    );
+  if (GEMINI_DECISION_MODELS.has(modelName)) {
+    throw new Error(DECISIONS_ROUTE_ERROR);
   }
-  if (isLiveOnlyModel(modelName) && serviceType !== 'live') {
-    if (modelName === 'gemini-3.5-transcribe-live') {
-      throw new Error(
-        `Model "${modelName}" requires google:live:${modelName} or vertex:live:${modelName}.`,
-      );
-    }
-    throw new Error(
-      `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`,
-    );
+  const liveError = getLiveModelRouteError(modelName, serviceType);
+  if (liveError) {
+    throw new Error(liveError);
+  }
+  if (
+    GEMINI_FILE_TRANSCRIPTION_MODELS.has(modelName) &&
+    serviceType !== undefined &&
+    serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
+  ) {
+    throw new Error(`For file transcription, use ${prefix}:${modelName}.`);
   }
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
@@ -74,9 +84,16 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'decisions') {
-        throw new Error(
-          `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,
-        );
+        if (splits.slice(2).join(':') !== VERTEX_DECISION_MODEL) {
+          throw new Error(DECISIONS_ROUTE_ERROR);
+        }
+        const { GoogleDecisionsProvider } = await import('../google/decisions');
+        return new GoogleDecisionsProvider(VERTEX_DECISION_MODEL, {
+          ...providerOptions,
+          id: providerOptions.id ?? providerPath,
+          env: providerOptions.env ?? context.env,
+          config: { ...providerOptions.config, vertexai: true },
+        });
       }
       if (firstPart === 'live') {
         const modelName = splits.slice(2).join(':');
@@ -125,6 +142,7 @@ export const googleProviderFactories: ProviderFactory[] = [
           : splits.slice(1).join(':');
       if (
         explicitServiceType === 'interactions' ||
+        modelName === 'gemini-omni-1.2-flash' ||
         modelName === 'gemini-omni-flash-preview' ||
         modelName === 'gemini-omni-1.1-flash-preview' ||
         modelName === GEMINI_ROBOTICS_STANDARD_MODEL
@@ -175,39 +193,29 @@ export const googleProviderFactories: ProviderFactory[] = [
     },
   },
   {
-    test: (path) =>
-      /^(?:google|palm):decisions(?:$|:)/.test(path) ||
-      path === `google:${GEMINI_DECISION_MODEL}` ||
-      path === `palm:${GEMINI_DECISION_MODEL}`,
-    create: async (providerPath, providerOptions, context) => {
-      const [prefix] = providerPath.split(':');
-      const modelName = getGoogleProviderRoute(providerPath)!.modelName;
-      if (modelName !== GEMINI_DECISION_MODEL) {
-        throw new Error(
-          `The Gemini Decisions API requires model "${GEMINI_DECISION_MODEL}". Use ${prefix}:decisions:${GEMINI_DECISION_MODEL}.`,
-        );
-      }
-      const { GoogleDecisionsProvider } = await import('../google/decisions');
-      return new GoogleDecisionsProvider(modelName, {
-        ...providerOptions,
-        id: providerOptions.id ?? providerPath,
-        env: providerOptions.env ?? context.env,
-      });
-    },
-  },
-  {
     test: (providerPath: string) =>
       providerPath.startsWith('google:') || providerPath.startsWith('palm:'),
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const route = getGoogleProviderRoute(providerPath)!;
 
+      if (route.api === 'decisions') {
+        if (!GEMINI_DECISION_MODELS.has(route.modelName)) {
+          throw new Error(
+            `The Gemini Decisions API requires model "gemini-decision-1" or "gemini-decision-2". Use ${splits[0]}:decisions:gemini-decision-2.`,
+          );
+        }
+        const { GoogleDecisionsProvider } = await import('../google/decisions');
+        return new GoogleDecisionsProvider(route.modelName, {
+          ...providerOptions,
+          id: providerOptions.id ?? providerPath,
+          env: providerOptions.env ?? context.env,
+        });
+      }
+
       if (splits.length >= 3 || splits[1] === 'chat') {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
-        if (modelName === 'gemini-3.5-transcribe' && serviceType !== 'interactions') {
-          throw new Error(`For file transcription, use ${splits[0]}:${modelName}.`);
-        }
         validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'chat') {
@@ -220,7 +228,7 @@ export const googleProviderFactories: ProviderFactory[] = [
           if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
             throw new Error(`Model "${modelName}" requires Interactions. Use ${shorthand}.`);
           }
-          if (getGoogleProviderRoute(shorthand)?.api === 'gemini-image') {
+          if (NATIVE_GEMINI_IMAGE_MODELS.has(modelName)) {
             throw new Error(
               `Model "${modelName}" does not support ${splits[0]}:chat:. Use ${shorthand}.`,
             );

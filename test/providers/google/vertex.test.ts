@@ -25,7 +25,7 @@ import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 import type { GoogleProviderOptions } from '../../../src/providers/google/base';
 import type { ClaudeRequest, GoogleProviderConfig } from '../../../src/providers/google/types';
 
-const { http: send, grant } = mockGoogleMedia();
+const { http: send, grant, file } = mockGoogleMedia();
 aroundEach((run) => cache.withCacheEnabled(true, run));
 
 afterEach(() => {
@@ -224,6 +224,124 @@ describe('Vertex response cache', () => {
       expect(send).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+describe('Vertex Robotics', () => {
+  const model = 'gemini-robotics-er-2-preview';
+
+  it.each([
+    [{ apiBaseUrl: 'https://gateway.example/tenant/' }, 'https://gateway.example/tenant'],
+    [{ apiHost: 'gateway.example/' }, 'https://gateway.example'],
+  ] as const)(
+    'sends private headers only to the configured endpoint %j',
+    async (endpoint, root) => {
+      reply(geminiText('answer'));
+      const provider = await loadVertex(model, {
+        projectId: 'owner',
+        ...endpoint,
+        headers: { 'X-Route': 'private' },
+      });
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      expect(lastRequest().url).toBe(
+        `${root}/v1/projects/owner/locations/global/publishers/google/models/${model}:generateContent`,
+      );
+      expect(lastRequest().headers.get('x-route')).toBe('private');
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('rejects an invalid base URL before making an OAuth or model request', async () => {
+    const provider = new VertexChatProvider(model, {
+      config: { apiBaseUrl: 'https://private.example@wrong.example/proxy' },
+    });
+    await expect(provider.callApi('hello')).rejects.toThrow(/Vertex.*endpoint/);
+    expect(grant).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['projectId', 'keyFile', 'authClient'])(
+    'honors %s before an ambient API key',
+    async (field) => {
+      vi.stubEnv('GOOGLE_API_KEY', 'ambient');
+      reply(geminiText('answer'));
+      const authClient = new JWT({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+      authClient.fromJSON(serviceAccount('owner'));
+      const config =
+        field === 'projectId'
+          ? { projectId: 'owner' }
+          : field === 'keyFile'
+            ? { googleAuthOptions: { keyFile: file('owner') } }
+            : { projectId: 'owner', expressMode: true, googleAuthOptions: { authClient } };
+      const provider = new VertexChatProvider(model, { config });
+      const result = await provider.callApi('hello');
+      expect(result.output, result.error).toBe('answer');
+      expect(lastRequest().url).toContain('/projects/owner/locations/global/');
+      expect(lastRequest().headers.has('x-goog-api-key')).toBe(false);
+      expect(lastRequest().headers.get('authorization')).toBe(
+        field === 'projectId' ? 'Bearer detected@fixture.invalid' : 'Bearer owner@fixture.invalid',
+      );
+    },
+  );
+
+  it('isolates cached answers and prices across Express key rotations and pricing changes', async () => {
+    const provider = new VertexChatProvider(model, { config: { apiKey: 'first-key', cost: 1 } });
+    const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
+    reply(geminiText('first account', usage));
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first account', cost: 5 });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first account', cached: true });
+    provider.config.apiKey = 'second-key';
+    reply(geminiText('second account', usage));
+    expect(await provider.callApi('same')).toMatchObject({
+      output: 'second account',
+      cached: false,
+    });
+    expect(lastRequest().headers.get('x-goog-api-key')).toBe('second-key');
+    provider.config.cost = 2;
+    expect(await provider.callApi('same')).toMatchObject({ cost: 10, cached: false });
+    expect(await provider.callApi('same')).toMatchObject({ cost: 10, cached: true });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('partitions OAuth cache entries by project, account, gateway path and operation', async () => {
+    const config = { projectId: 'first', apiBaseUrl: 'https://gateway.example/tenant' };
+    const provider = new VertexChatProvider(model, { config });
+    reply(geminiText('original'));
+    expect(await provider.callApi('same')).toMatchObject({ output: 'original', cached: false });
+    reply(geminiText('different'));
+    for (const overrides of [
+      { projectId: 'second' },
+      { credentials: JSON.stringify(serviceAccount('other')) },
+      { apiBaseUrl: 'https://gateway.example/other' },
+      { apiVersion: 'v1beta1' },
+      { apiKey: 'express' },
+    ]) {
+      const other = new VertexChatProvider(model, { config: { ...config, ...overrides } });
+      expect(await other.callApi('same')).toMatchObject({ output: 'different', cached: false });
+    }
+    expect(await provider.callApi('same')).toMatchObject({ output: 'original', cached: true });
+    expect(send).toHaveBeenCalledTimes(6);
+  });
+
+  it('bypasses caching when the OAuth client cannot identify the caller', async () => {
+    const provider = new VertexChatProvider(model, { config: { projectId: 'same' } });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ data: geminiText('first') })
+      .mockResolvedValueOnce({ data: geminiText('second') });
+    vi.spyOn(provider, 'getClientWithCredentials').mockResolvedValue({ request });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'first', cached: false });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'second', cached: false });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('still allows explicit Express mode with an ambient project', async () => {
+    vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'ambient');
+    reply(geminiText('answer'));
+    const provider = await loadVertex(model, { apiKey: 'express' });
+    await provider.callApi('hello');
+    expect(lastRequest().url).not.toContain('/projects/');
+    expect(lastRequest().headers.get('x-goog-api-key')).toBe('express');
+  });
 });
 
 describe('Vertex Gemini', () => {
@@ -539,6 +657,10 @@ describe('Vertex Gemini', () => {
   });
 
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
     'gemini-4-hydrogen',
@@ -1161,6 +1283,46 @@ describe('Vertex Gemini', () => {
     },
   );
 
+  it.each([undefined, 'eu'])(
+    'uses the Transcribe 1 multi-region for %s and retains speaker metadata',
+    async (region) => {
+      const client = await loadVertex('gemini-transcribe-1', {
+        region,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+      const audioTranscription = { text: 'Hello', speakerLabel: 'speaker-1' };
+      reply({
+        candidates: [{ content: { parts: [{ audioTranscription }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 },
+      });
+      const contents = [
+        { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }] },
+      ];
+      expect(await client.callApi(JSON.stringify(contents))).toMatchObject({
+        output: 'Hello',
+        metadata: { audioTranscriptions: [audioTranscription] },
+        cost: expect.closeTo((1.25 * 100 + 7.5 * 10) / 1e6, 10),
+      });
+      const location = region ?? 'us';
+      expect(new URL(lastRequest().url).hostname).toBe(`aiplatform.${location}.rep.googleapis.com`);
+      expect(lastRequest().url).toContain(
+        `/locations/${location}/publishers/google/models/gemini-transcribe-1:generateContent`,
+      );
+      expect(await sentBody()).toMatchObject({
+        contents,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+    },
+  );
+
+  it('rejects the global region on Transcribe 1 before transport', async () => {
+    const client = await loadVertex('gemini-transcribe-1', { region: 'global' });
+    await expect(client.callApi('prompt')).resolves.toEqual({
+      error: 'Vertex gemini-transcribe-1 requires region "us" or "eu".',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('sends timestamp configuration and retains speakers and words in a file transcript', async () => {
     const client = await loadVertex('gemini-3.5-transcribe', {
       region: 'global',
@@ -1300,6 +1462,21 @@ describe('Vertex Gemini', () => {
   });
 });
 
+describe('Vertex PaLM', () => {
+  it.each([
+    ['false', [{ messages: [{ author: 'user', content: 'false' }] }]],
+    [
+      '[{"messages":[{"author":"bot","content":"hi"}]}]',
+      [{ messages: [{ author: 'bot', content: 'hi' }] }],
+    ],
+  ])('sends %s in the PaLM instances format', async (prompt, instances) => {
+    reply({ predictions: [{ candidates: [{ content: 'legacy' }] }] });
+    const provider = new VertexChatProvider('chat-bison', { config: { region: 'us-central1' } });
+    await provider.callApi(prompt);
+    expect((await sentBody()).instances).toEqual(instances);
+  });
+});
+
 describe('Vertex Llama', () => {
   it.each(['stop', 'length'])(
     'returns an empty Llama completion (finish_reason %s) as valid output',
@@ -1371,6 +1548,87 @@ describe('Vertex Llama', () => {
     },
   );
 
+  it.each([
+    {
+      name: 'top-level prompt overrides over provider generationConfig, including zero',
+      promptConfig: { maxOutputTokens: 0, temperature: 0 },
+      expected: { max_tokens: 0, temperature: 0, top_p: 0.9, top_k: 40 },
+    },
+    {
+      name: 'nested prompt generationConfig over prompt top-level aliases',
+      promptConfig: {
+        maxOutputTokens: 500,
+        temperature: 0.8,
+        generationConfig: { maxOutputTokens: 128, topP: 0.5, topK: 10 },
+      },
+      expected: { max_tokens: 128, temperature: 0.8, top_p: 0.5, top_k: 10 },
+    },
+  ])('honors prompt-level Llama sampling options ($name)', async ({ promptConfig, expected }) => {
+    const spans = installTracerSpy();
+    const client = new VertexChatProvider(scout, {
+      config: {
+        region: 'us-east5',
+        generationConfig: { maxOutputTokens: 250, temperature: 0.7, topP: 0.9, topK: 40 },
+      },
+    });
+    reply(llamaReply('ok'));
+
+    const response = await client.callApi('hi', {
+      prompt: { raw: 'hi', label: 'test', config: promptConfig },
+      vars: {},
+    });
+
+    expect(response.output).toBe('ok');
+    expect(await sentBody()).toMatchObject(expected);
+    expect(spans.at(-1)?.attributes).toMatchObject({
+      'gen_ai.request.max_tokens': expected.max_tokens,
+      'gen_ai.request.temperature': expected.temperature,
+      'gen_ai.request.top_p': expected.top_p,
+      'gen_ai.request.top_k': expected.top_k,
+    });
+  });
+
+  it('honors prompt-level llamaConfig overrides and validates them on Llama 4', async () => {
+    const legacyProvider = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('legacy-ok'));
+    const legacyResponse = await legacyProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'partial-override',
+        config: {
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'custom' } } },
+        },
+      },
+      vars: {},
+    });
+    expect(legacyResponse.output).toBe('legacy-ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: false, llama_guard_settings: { mode: 'custom' } },
+      },
+    });
+
+    send.mockClear();
+    const scoutProvider = new VertexChatProvider(scout, { config: { region: 'us-east5' } });
+    const scoutResponse = await scoutProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'invalid-guard',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(scoutResponse.error).toMatch(/does not support Llama Guard/i);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   const legacy = 'llama-3.3-70b-instruct-maas';
   const scout = 'llama-4-scout-17b-16e-instruct-maas';
   const maverick = 'llama-4-maverick-17b-128e-instruct-maas';
@@ -1428,6 +1686,54 @@ describe('Vertex Llama', () => {
         } as GoogleProviderConfig,
       });
       expect((await provider.callApi('question')).error).toMatch(error);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('inherits the provider guard when a prompt only enables safety', async () => {
+    const client = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('ok'));
+    const result = await client.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'override',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(result.output).toBe('ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: true, llama_guard_settings: { mode: 'strict' } },
+      },
+    });
+  });
+
+  it.each([{ guard: null }, { guard: [] }])(
+    'rejects invalid prompt guard $guard instead of replacing the provider guard',
+    async ({ guard }) => {
+      const client = new VertexChatProvider(legacy, {
+        config: {
+          region: 'us-central1',
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'strict' } } },
+        },
+      });
+      const result = await client.callApi('hi', {
+        prompt: {
+          raw: 'hi',
+          label: 'invalid',
+          config: { llamaConfig: { safetySettings: { llama_guard_settings: guard } } },
+        },
+        vars: {},
+      });
+      expect(result.error).toMatch(/llama_guard_settings: must be an object/);
       expect(send).not.toHaveBeenCalled();
     },
   );
@@ -1556,6 +1862,21 @@ describe('Vertex Claude', () => {
       cached: true,
     });
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('reports billed schema failures without caching invalid answers', async () => {
+    reply({
+      ...claudeText(),
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    provider = new VertexChatProvider('claude-sonnet-5-6', { config: { region: 'global' } });
+    const response = await provider.callApi('Hello');
+    expect(response.error).toContain('schema_enforcement_failed');
+    expect(response.cost).toBeGreaterThan(0);
+    reply(claudeText());
+    expect((await provider.callApi('Hello')).error).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a Claude response without a content array', async () => {
@@ -1942,6 +2263,9 @@ describe('Vertex Claude', () => {
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'high' }, disabled, 32],
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'xhigh' }, undefined, 32],
     ['claude-opus-5', { max_tokens: 32, effort: 'low' }, undefined, 32],
+    ['claude-opus-5-6', { thinking: manual }, adaptive, 2048],
+    ['claude-sonnet-5-6', { thinking: disabled }, undefined, 2048],
+    ['claude-sonnet-5-6', { thinking: between }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled, effort: 'low' }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled }, undefined, 2048],
     ['claude-opus-5-5', { thinking: manual, effort: 'high' }, adaptive, 2048],
@@ -2074,6 +2398,8 @@ describe('Vertex Claude', () => {
   );
 
   it.each([
+    ['claude-opus-5-6', 'global', 0.00004],
+    ['claude-sonnet-5-6', 'us', 0.000022],
     ['claude-fable-5', 'us-central1', 0.00011],
     ['claude-fable-5-1', 'us-central1', 0.00011],
     ['claude-fable-5-2', 'us-central1', 0.000088],

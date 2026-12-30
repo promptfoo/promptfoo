@@ -279,7 +279,6 @@ const SessionEndpointConfig: React.FC<SessionEndpointConfigProps> = ({ session, 
 interface SessionsTabProps {
   selectedTarget: HttpProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
-  onTestComplete?: (success: boolean) => void;
   isTargetConfigInvalid?: () => boolean;
 }
 
@@ -308,7 +307,6 @@ interface TestResult {
 const SessionsTab: React.FC<SessionsTabProps> = ({
   selectedTarget,
   updateCustomTarget,
-  onTestComplete,
   isTargetConfigInvalid,
 }) => {
   const [isTestRunning, setIsTestRunning] = React.useState(false);
@@ -328,7 +326,6 @@ const SessionsTab: React.FC<SessionsTabProps> = ({
 
   const handleTestSessionClick = () => {
     if (isTargetConfigInvalid?.()) {
-      onTestComplete?.(false);
       return;
     }
     if (hasMultipleInputs) {
@@ -349,7 +346,6 @@ const SessionsTab: React.FC<SessionsTabProps> = ({
 
   const runSessionTest = async (mainInputVariable?: string) => {
     if (isTargetConfigInvalid?.()) {
-      onTestComplete?.(false);
       return;
     }
     setIsTestRunning(true);
@@ -375,7 +371,6 @@ const SessionsTab: React.FC<SessionsTabProps> = ({
         const data: TestResult = await response.json();
         setTestResult(data);
         setDetailsExpanded(!data.success);
-        onTestComplete?.(data.success);
       } else {
         const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
         setTestResult({
@@ -386,7 +381,6 @@ const SessionsTab: React.FC<SessionsTabProps> = ({
           details: errorData.details,
         });
         setDetailsExpanded(true);
-        onTestComplete?.(false);
       }
     } catch (error) {
       setTestResult({
@@ -394,7 +388,6 @@ const SessionsTab: React.FC<SessionsTabProps> = ({
         message: `Test failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
       });
       setDetailsExpanded(true);
-      onTestComplete?.(false);
     } finally {
       setIsTestRunning(false);
     }
