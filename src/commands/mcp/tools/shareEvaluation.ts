@@ -96,6 +96,15 @@ export function registerShareEvaluationTool(server: McpServer) {
               'No evaluations found. Run an evaluation first using run_evaluation or the CLI.',
             );
           }
+          // `promptfoo online watch` keeps recording private agent turns as the latest eval.
+          if (evalRecord.config.metadata?.online) {
+            return createToolResponse(
+              'share_evaluation',
+              false,
+              undefined,
+              `The most recent evaluation, ${evalRecord.id}, holds agent turns graded by promptfoo online watch, which are only shared on request. Pass its evalId to share it.`,
+            );
+          }
         }
 
         // Apply sharing configuration from default config if available

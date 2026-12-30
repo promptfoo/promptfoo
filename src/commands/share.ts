@@ -119,6 +119,14 @@ export function shareCommand(program: Command) {
           const auditTime = latestAudit?.createdAt || 0;
 
           if (evalTime > auditTime) {
+            // `promptfoo online watch` keeps recording private agent turns as the latest eval.
+            if (latestEval?.config.metadata?.online) {
+              logger.error(
+                `The most recent eval, ${chalk.bold(latestEval.id)}, holds agent turns graded by \`promptfoo online watch\`, which are only shared on request. To share it, run \`promptfoo share ${latestEval.id}\`.`,
+              );
+              process.exitCode = 1;
+              return;
+            }
             isEval = true;
             eval_ = latestEval;
           } else {
