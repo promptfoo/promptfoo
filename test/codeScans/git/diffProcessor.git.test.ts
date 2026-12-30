@@ -7,11 +7,13 @@ import { promisify } from 'node:util';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
+import { readGitBlob } from '../../../src/codeScan/git/command';
 import { processDiff } from '../../../src/codeScan/git/diffProcessor';
 import { mockProcessEnv } from '../../util/utils';
 
 describe('processDiff with real git blobs', () => {
   let repoPath: string;
+  let blob: string;
   let files: Awaited<ReturnType<typeof processDiff>>;
   const text = 'const message = "scan this text";\n'.repeat(200);
   const binaries = [
@@ -52,6 +54,8 @@ describe('processDiff with real git blobs', () => {
     await git(['init', '--bare', '--template=']);
     await git(['config', 'diff.renames', 'true']);
     await git(['config', 'core.quotePath', 'true']);
+    blob = await git(['hash-object', '-w', '--stdin'], 'blob content');
+    await git(['update-ref', 'refs/tags/--batch', blob]);
     const originalText = Array.from({ length: 100 }, (_, i) => `const value${i} = ${i};\n`).join(
       '',
     );
@@ -127,6 +131,14 @@ describe('processDiff with real git blobs', () => {
     });
   });
 
+  it('reads blob IDs and option-shaped object names literally', async () => {
+    for (const name of [blob, '--batch']) {
+      expect((await readGitBlob(repoPath, name)).toString()).toBe('blob content');
+      expect((await readGitBlob(repoPath, name, true)).toString()).toBe('blob content');
+    }
+    await expect(readGitBlob(repoPath, '--help')).rejects.toThrow();
+  });
+
   it('treats an option-shaped base as a revision', async () => {
     await expect(processDiff(repoPath, '--output=unexpected', 'HEAD')).rejects.toThrow();
     expect(existsSync(path.join(repoPath, 'unexpected...HEAD'))).toBe(false);
@@ -166,6 +178,17 @@ describe('processDiff with real git blobs', () => {
       skipReason: 'too large',
     });
   });
+});
+
+it('rejects an unknown range even when a file has that name', async () => {
+  const repo = await mkdtemp(path.join(tmpdir(), 'promptfoo-diff-range-'));
+  try {
+    execFileSync('git', ['init', '--quiet', '--template='], { cwd: repo });
+    await writeFile(path.join(repo, 'missing...HEAD'), 'untracked');
+    await expect(processDiff(repo, 'missing', 'HEAD')).rejects.toThrow('Failed to process diff:');
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
 });
 
 describe('full-scan diff data sharing', () => {
