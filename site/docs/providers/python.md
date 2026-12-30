@@ -417,7 +417,7 @@ def call_api(prompt, options, context):
             "prompt": len(prompt.split()),
             "completion": len(response.split())
         },
-        "cost": mock_tokens * 0.00001
+        "cost": mock_tokens * config.get("cost", 0)
     }
 ```
 
@@ -818,7 +818,7 @@ def call_api(prompt, options, context):
         'https://api.openai.com/v1/chat/completions',
         headers={'Authorization': f'Bearer {api_key}'},
         json={
-            'model': 'gpt-5',
+            'model': 'gpt-5.5',
             'messages': [{
                 'role': 'user',
                 'content': [

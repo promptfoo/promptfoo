@@ -1,11 +1,8 @@
-import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { aroundEach, assert, beforeEach, describe, expect, it } from 'vitest';
 import cliState from '../../src/cliState';
 import { loadApiProvider } from '../../src/providers';
-import { AbliterationProvider } from '../../src/providers/abliteration';
-import { CometApiImageProvider } from '../../src/providers/cometapi';
-import { GroqProvider } from '../../src/providers/groq/chat';
-import { GroqResponsesProvider } from '../../src/providers/groq/responses';
 import { createNscaleProvider } from '../../src/providers/nscale';
+import { OpenAiGenericProvider } from '../../src/providers/openai';
 import { createTogetherAiProvider } from '../../src/providers/togetherai';
 import { ProviderOptionsSchema } from '../../src/validators/providers';
 import { mockProcessEnv } from '../util/utils';
@@ -64,6 +61,17 @@ const image = {
   reply: { data: [{ url: imageUrl }] },
   result: { output: `![hello](${imageUrl})` },
 };
+const responses = {
+  endpoint: 'responses',
+  input: { store: false },
+  reply: {
+    status: 'completed',
+    output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
+    ],
+  },
+  result: { output: 'ok' },
+};
 const textRoutes = [
   ['chat', chat],
   ['completion', completion],
@@ -73,12 +81,17 @@ const aliases = [...textRoutes, ['embeddings', embedding], ['default', chat]] as
 const imageRoutes = [...aliases, ['image', image]] as const;
 const imageVendors = [
   ['nscale', 'NSCALE_SERVICE_TOKEN', 'https://inference.api.nscale.com/v1', imageRoutes],
-  ['cometapi', 'COMETAPI_KEY', 'https://api.cometapi.com/v1', imageRoutes],
+  [
+    'cometapi',
+    'COMETAPI_KEY',
+    'https://api.cometapi.com/v1',
+    [...imageRoutes, ['responses', responses]],
+  ],
 ] as const;
 const vendors = [
   ...imageVendors,
   ['togetherai', 'TOGETHER_API_KEY', 'https://api.together.xyz/v1', aliases],
-  ['aimlapi', 'AIML_API_KEY', 'https://api.aimlapi.com/v1', aliases],
+  ['aimlapi', 'AIML_API_KEY', 'https://api.aimlapi.com/v1', [...aliases, ['responses', responses]]],
 ] as const;
 
 function route(vendor: string, mode: string) {
@@ -104,13 +117,17 @@ async function requestFor(key: string | null) {
 
 describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
   it.each(modes)('routes %s with its scoped credential', async (mode, operation) => {
-    mockProcessEnv({ [vendorKey]: 'host-vendor-secret' });
+    mockProcessEnv({ [vendorKey]: 'host-vendor-secret', OPENAI_ORGANIZATION: 'unrelated-org' });
     send.mockResolvedValueOnce(Response.json(operation.reply));
     const providerKey = family === 'nscale' ? 'NSCALE_API_KEY' : vendorKey;
     const options = ProviderOptionsSchema.parse({
       id: mode === 'default' ? undefined : 'custom-id',
       env: { [providerKey]: 'provider-secret' },
-      config: { useDefaultApiKey: false, ...(mode === 'image' && { response_format: 'url' }) },
+      config: {
+        useDefaultApiKey: false,
+        ...(mode === 'responses' && { store: false }),
+        ...(mode === 'image' && { response_format: 'url' }),
+      },
     });
     const provider = await cliState.withEnv({ [vendorKey]: 'suite-vendor-secret' }, () =>
       loadApiProvider(route(family, mode), { options }),
@@ -118,42 +135,102 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(provider.id()).toBe(mode === 'default' ? model : 'custom-id');
     expect(JSON.stringify(provider.config)).not.toContain('-secret');
     expect(await invoke(provider, operation.endpoint)).toMatchObject(operation.result);
-    const { url, body } = await requestFor('provider-secret');
+    const { url, headers, body } = await requestFor('provider-secret');
+    if (family === 'aimlapi' || family === 'cometapi') {
+      expect(headers.has('openai-organization')).toBe(false);
+    }
     expect(url).toBe(`${base}/${operation.endpoint}`);
     expect(body).toMatchObject({ model, ...operation.input });
   });
 });
 
+it.each(['aimlapi', 'cometapi'])('%s Responses requires the selected key', async (gateway) => {
+  const path = route(gateway, 'responses');
+  const provider = await loadApiProvider(path, {
+    options: { config: { apiKeyEnvar: 'MISSING_VENDOR_KEY' } },
+  });
+  expect(provider.id()).toBe(path);
+  await expect(provider.callApi('hello')).rejects.toThrow('MISSING_VENDOR_KEY');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each(['aimlapi', 'cometapi'])('%s keeps ambient keys off custom endpoints', async (gateway) => {
+  mockProcessEnv({ COMETAPI_KEY: 'comet-secret', AIML_API_KEY: 'aiml-secret' });
+  const path = route(gateway, 'responses');
+  const config = { apiBaseUrl: `https://api.${gateway}.com/v1`, apiHost: 'proxy.example' };
+  for (const endpoint of [
+    config,
+    { apiBaseUrl: `http://api.${gateway}.com/v1` },
+    { apiBaseUrl: `blob:https://api.${gateway}.com/id`, apiKeyRequired: false },
+    { apiBaseUrl: `https://user:secret@api.${gateway}.com/v1`, apiKey: 'supplied' },
+  ]) {
+    await expect(loadApiProvider(path, { options: { config: endpoint } })).rejects.toThrow(
+      'apiKeyEnvar',
+    );
+  }
+  const provider = await loadApiProvider(path, {
+    options: { config: { ...config, apiKeyRequired: false } },
+  });
+  send.mockResolvedValueOnce(Response.json(responses.reply));
+  expect(await provider.callApi('hello')).toMatchObject(responses.result);
+  expect((await requestFor(null)).url).toBe('https://proxy.example/v1/responses');
+});
+
+it.each(['aimlapi', 'cometapi'])(
+  '%s sends a proxy credential to the selected URL',
+  async (gateway) => {
+    const model = gateway === 'aimlapi' ? 'openai/gpt-6.3-astra' : 'gpt-6.3-astra';
+    const config = { store: false, max_output_tokens: 2048, reasoning: { effort: 'low' } };
+    const provider = await loadApiProvider(`${gateway}:responses:${model}`, {
+      options: {
+        config: {
+          ...config,
+          apiBaseUrl: 'https://proxy.example/v2',
+          apiKeyEnvar: 'SELECTED_VENDOR_KEY',
+        },
+      },
+    });
+    send.mockResolvedValueOnce(Response.json(responses.reply));
+    expect(await provider.callApi('hello')).toMatchObject(responses.result);
+    const { url, body } = await requestFor('host-selected-secret');
+    expect(url).toBe('https://proxy.example/v2/responses');
+    expect(body).toMatchObject({ model, ...config });
+    expect(body).not.toHaveProperty('temperature');
+  },
+);
+
 describe.each([
-  ['Groq chat', GroqProvider, 'GROQ_API_KEY'],
-  ['Groq responses', GroqResponsesProvider, 'GROQ_API_KEY'],
-  ['Abliteration', AbliterationProvider, 'ABLIT_KEY'],
-  ['Comet image', CometApiImageProvider, 'COMETAPI_KEY'],
-] as const)('%s environment precedence', (_name, Provider, nativeKey) => {
+  ['groq', 'GROQ_API_KEY'],
+  ['groq:responses', 'GROQ_API_KEY'],
+  ['abliteration', 'ABLIT_KEY'],
+  ['cometapi:image', 'COMETAPI_KEY'],
+] as const)('%s environment precedence', (prefix, nativeKey) => {
   it.each([undefined, '', 'SELECTED_VENDOR_KEY'])(
     'distinguishes a masked override from a missing one for selector %j',
     async (apiKeyEnvar) => {
       mockProcessEnv({ [nativeKey]: 'host-vendor' });
       const selected = apiKeyEnvar || nativeKey;
-      const config = { apiKeyEnvar };
-      const env = { [selected]: '', OPENAI_API_KEY: 'unrelated' };
-      const masked = new Provider('fixture-model', { config, env });
+      async function load(value: string | undefined, apiKey?: string) {
+        const provider = await loadApiProvider(prefix + ':fixture-model', {
+          options: {
+            config: { apiKeyEnvar, apiKey },
+            env: { [selected]: value, OPENAI_API_KEY: 'unrelated' },
+          },
+        });
+        assert(provider instanceof OpenAiGenericProvider);
+        return provider;
+      }
+
+      const masked = await load('');
       expect(masked.getApiKey()).toBeUndefined();
       await expect(masked.callApi('hello')).rejects.toThrow(
-        `Set the ${selected} environment variable`,
+        'Set the ' + selected + ' environment variable',
       );
       expect(send).not.toHaveBeenCalled();
 
-      const fallback = new Provider('fixture-model', {
-        config,
-        env: { ...env, [selected]: undefined },
-      });
+      const fallback = await load(undefined);
       expect(fallback.getApiKey()).toBe(apiKeyEnvar ? 'host-selected-secret' : 'host-vendor');
-
-      const explicit = new Provider('fixture-model', {
-        config: { ...config, apiKey: 'explicit' },
-        env,
-      });
+      const explicit = await load('', 'explicit');
       expect(explicit.getApiKey()).toBe('explicit');
     },
   );
@@ -162,10 +239,10 @@ describe.each([
 it('keeps the OpenAI organization default off Comet image requests with a custom ID', async () => {
   mockProcessEnv({ OPENAI_ORGANIZATION: 'other-organization' });
   send.mockResolvedValueOnce(Response.json(image.reply));
-  const provider = new CometApiImageProvider(model, {
-    id: 'custom-id',
-    env: { COMETAPI_KEY: 'comet-fixture' },
+  const provider = await loadApiProvider(route('cometapi', 'image'), {
+    options: { id: 'custom-id', env: { COMETAPI_KEY: 'comet-fixture' } },
   });
+  expect(provider.id()).toBe('custom-id');
   expect(await provider.callApi('hello')).toMatchObject(image.result);
   const { headers } = await requestFor('comet-fixture');
   expect(headers.has('openai-organization')).toBe(false);

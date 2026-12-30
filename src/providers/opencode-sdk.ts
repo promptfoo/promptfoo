@@ -7,7 +7,7 @@ import path from 'path';
 import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
 import cliState from '../cliState';
-import { getEnvString, getProcessEnv } from '../envars';
+import { getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
 import {
@@ -19,6 +19,7 @@ import {
 } from './agentic-utils';
 import { AgenticRunQueue } from './agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
+import { startOpenCodeServer } from './opencodeLauncher';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -28,6 +29,7 @@ import type {
   ProviderResponse,
   SkillCallEntry,
 } from '../types/index';
+import type { OpenCodeServer } from './opencodeLauncher';
 
 /**
  * OpenCode SDK Provider
@@ -258,6 +260,8 @@ export interface OpenCodeSDKConfig {
    * Falls back to provider-specific environment variables
    */
   apiKey?: string;
+  /** Require a key visible to Promptfoo before starting the eval. */
+  apiKeyRequired?: boolean;
 
   /**
    * LLM provider ID (e.g., 'anthropic', 'openai', 'google', 'ollama')
@@ -437,25 +441,8 @@ interface OpenCodeClient {
   };
 }
 
-/**
- * OpenCode SDK server interface
- */
-interface OpenCodeServer {
-  url: string;
-  close(): void;
-}
-
-/**
- * OpenCode SDK module interface
- */
+/** The public SDK client entrypoints do not import its CLI launcher. */
 interface OpenCodeSDKModule {
-  createOpencode: (options: {
-    hostname?: string;
-    port?: number;
-    timeout?: number;
-    config?: Record<string, unknown>;
-    env?: Record<string, string>;
-  }) => Promise<{ client: OpenCodeClient; server: OpenCodeServer }>;
   createOpencodeClient: (options: {
     baseUrl: string;
     headers?: Record<string, string>;
@@ -553,7 +540,7 @@ type OpenCodeSdkResult<T> =
  */
 function resolveEsmPackage(
   packageName: string,
-  exportPath: '.' | './v2',
+  exportPath: './client' | './v2/client',
   basePath: string,
 ): string {
   const require = createRequire(path.join(basePath, 'package.json'));
@@ -583,20 +570,13 @@ function resolveEsmPackage(
   let esmEntry: string | undefined;
 
   if (packageJson.exports) {
-    const mainExport =
-      packageJson.exports[exportPath] ||
-      (exportPath === '.' ? packageJson.exports['.'] || packageJson.exports : undefined);
+    const mainExport = packageJson.exports[exportPath];
     if (typeof mainExport === 'string') {
       esmEntry = mainExport;
     } else if (typeof mainExport === 'object') {
       // Prefer "import" condition for ESM
       esmEntry = mainExport.import || mainExport.default;
     }
-  }
-
-  // Fallback to module or main field
-  if (!esmEntry) {
-    esmEntry = packageJson.module || packageJson.main;
   }
 
   if (!esmEntry) {
@@ -821,39 +801,6 @@ function isValidTraceparent(traceparent: string | undefined): traceparent is str
 
 const OPENCODE_TRACEPARENT_ENV = 'OPENCODE_TRACEPARENT';
 
-function setProcessEnvValue(key: string, value: string | undefined): void {
-  if (value === undefined) {
-    Reflect.deleteProperty(process.env, key);
-  } else {
-    Object.assign(process.env, { [key]: value });
-  }
-}
-
-/**
- * The SDK reads process.env synchronously when it starts the server. Apply overrides
- * until the startup function returns its promise, then restore the parent environment.
- * The real-SDK contract test guards this timing assumption across SDK upgrades.
- */
-export function spawnWithServerEnv<T>(
-  serverEnv: Record<string, string | undefined>,
-  spawn: () => Promise<T>,
-): Promise<T> {
-  const restore: [string, string | undefined][] = [];
-  try {
-    for (const [key, value] of Object.entries(serverEnv)) {
-      if (process.env[key] !== value) {
-        restore.push([key, process.env[key]]);
-        setProcessEnvValue(key, value);
-      }
-    }
-    return spawn();
-  } finally {
-    for (const [key, value] of restore) {
-      setProcessEnvValue(key, value);
-    }
-  }
-}
-
 /** Serialize server replacement with the calls using that server. */
 const SERVER_LIFECYCLE_QUEUE_KEY = 'opencode:sdk:server-lifecycle';
 
@@ -866,15 +813,29 @@ const SERVER_LIFECYCLE_QUEUE_KEY = 'opencode:sdk:server-lifecycle';
  */
 async function loadOpenCodeSDK(): Promise<LoadedOpenCodeSDKModule> {
   const directImports = [
-    { specifier: '@opencode-ai/sdk/v2', exportPath: './v2' as const, apiVersion: 'v2' as const },
-    { specifier: '@opencode-ai/sdk', exportPath: '.' as const, apiVersion: 'v1' as const },
+    {
+      specifier: '@opencode-ai/sdk/v2/client',
+      exportPath: './v2/client' as const,
+      apiVersion: 'v2' as const,
+    },
+    {
+      specifier: '@opencode-ai/sdk/client',
+      exportPath: './client' as const,
+      apiVersion: 'v1' as const,
+    },
   ];
 
   for (const candidate of directImports) {
     try {
       logger.debug(`Attempting dynamic import of ${candidate.specifier}`);
       const module = (await import(candidate.specifier)) as unknown as OpenCodeSDKModule;
-      return { ...module, apiVersion: candidate.apiVersion };
+      if (typeof module.createOpencodeClient !== 'function') {
+        throw new Error('OpenCode SDK client entrypoint does not export createOpencodeClient');
+      }
+      return {
+        createOpencodeClient: module.createOpencodeClient,
+        apiVersion: candidate.apiVersion,
+      };
     } catch (error) {
       logger.debug(`Dynamic import failed for ${candidate.specifier}`, { error });
     }
@@ -888,7 +849,13 @@ async function loadOpenCodeSDK(): Promise<LoadedOpenCodeSDKModule> {
       const modulePath = resolveEsmPackage('@opencode-ai/sdk', candidate.exportPath, basePath);
       logger.debug(`Resolved OpenCode SDK path (${candidate.apiVersion}): ${modulePath}`);
       const module = (await importModule(modulePath)) as OpenCodeSDKModule;
-      return { ...module, apiVersion: candidate.apiVersion };
+      if (typeof module.createOpencodeClient !== 'function') {
+        throw new Error('OpenCode SDK client entrypoint does not export createOpencodeClient');
+      }
+      return {
+        createOpencodeClient: module.createOpencodeClient,
+        apiVersion: candidate.apiVersion,
+      };
     } catch (error) {
       logger.debug(`Smart resolution failed for ${candidate.specifier}`, { error });
     }
@@ -921,6 +888,21 @@ function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfi
   }
 }
 
+// Provider config templates render as strings. Never silently drop a requested key check.
+function resolveApiKeyRequired(value: unknown = false): boolean {
+  if (typeof value === 'boolean' || value === 'true' || value === 'false') {
+    return value === true || value === 'true';
+  }
+  throw new Error('OpenCode apiKeyRequired must be true or false');
+}
+
+function credentialNames({ provider_id }: OpenCodeSDKConfig) {
+  const provider = provider_id?.toLowerCase();
+  return provider === 'anthropic' || provider === 'openai' || provider === 'google'
+    ? [`${provider.toUpperCase()}_API_KEY`]
+    : ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
+}
+
 export class OpenCodeSDKProvider implements ApiProvider {
   config: OpenCodeSDKConfig;
   env?: EnvOverrides;
@@ -947,8 +929,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       env?: EnvOverrides;
     } = {},
   ) {
-    const { config, env, id } = options;
-    this.config = config ?? {};
+    const { config = {}, env, id } = options;
+    const apiKeyRequired = resolveApiKeyRequired(config.apiKeyRequired);
+    // OpenCode can use stored credentials. When preflight is requested, name a
+    // credential we actually check instead of suggesting OPENCODE_API_KEY.
+    this.config = {
+      ...config,
+      apiKeyRequired,
+      ...(apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
+    };
     this.env = env;
     this.providerId = id ?? this.providerId;
   }
@@ -961,42 +950,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
    * Get API key based on provider_id or common environment variables
    */
   getApiKey(config: OpenCodeSDKConfig = this.config): string | undefined {
-    if (config?.apiKey) {
-      return config.apiKey;
+    if (config.apiKey) {
+      return config.apiKey.trim() ? config.apiKey : undefined;
     }
 
-    let env = this.env;
-    if (os.platform() === 'win32' && env) {
-      // Match the alias ordering used when building the spawned server environment.
-      // Preflight must recognize the winning credential before the server starts.
-      const configuredEnv = env;
-      env = {};
-      for (const key of Object.keys(configuredEnv).sort()) {
-        if (configuredEnv[key] !== undefined) {
-          env[key.toUpperCase()] = configuredEnv[key];
-        }
-      }
-    }
-
-    // Check provider-specific env vars based on provider_id
-    const providerId = config?.provider_id?.toLowerCase();
-    if (providerId === 'anthropic') {
-      return env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
-    }
-    if (providerId === 'openai') {
-      return env?.OPENAI_API_KEY || getEnvString('OPENAI_API_KEY');
-    }
-    if (providerId === 'google') {
-      return env?.GOOGLE_API_KEY || getEnvString('GOOGLE_API_KEY');
-    }
-
-    // Fall back to common env vars
-    return (
-      env?.ANTHROPIC_API_KEY ||
-      getEnvString('ANTHROPIC_API_KEY') ||
-      env?.OPENAI_API_KEY ||
-      getEnvString('OPENAI_API_KEY')
-    );
+    const { serverEnv, envKey } = this.getServerEnvironment();
+    return credentialNames(config)
+      .map((name) => serverEnv[envKey(name)])
+      .find((value) => value?.trim());
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {
@@ -1032,7 +993,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     // Close server if we started one
     if (this.server) {
       try {
-        this.server.close();
+        await this.server.close();
       } catch (err) {
         logger.debug(`Failed to close OpenCode server: ${err}`);
       }
@@ -1173,43 +1134,35 @@ export class OpenCodeSDKProvider implements ApiProvider {
     });
   }
 
+  // Use the same overrides, empty values and Windows aliases for preflight and launch.
+  private getServerEnvironment() {
+    const serverEnv: Record<string, string | undefined> = Object.create(null);
+    const aliases = os.platform() === 'win32' ? new Map<string, string>() : undefined;
+    const envKey = (key: string) => aliases?.get(key.toUpperCase()) ?? key;
+    for (const source of [getProcessEnv(), this.env]) {
+      if (!source) {
+        continue;
+      }
+      const keys = Object.keys(source);
+      // On Windows preserve the first spelling and resolve provider aliases deterministically.
+      for (const key of aliases && source === this.env ? keys.sort() : keys) {
+        const value = source[key];
+        if (value !== undefined) {
+          const name = envKey(key);
+          aliases?.set(key.toUpperCase(), name);
+          serverEnv[name] = value;
+        }
+      }
+    }
+    return { serverEnv, envKey };
+  }
+
   /** An undefined value removes a variable while the server starts. */
   private buildServerEnv(
     config: OpenCodeSDKConfig,
     traceparent?: string,
   ): Record<string, string | undefined> {
-    const serverEnv: Record<string, string | undefined> = {};
-    const processEnv = getProcessEnv();
-    const isWindows = os.platform() === 'win32';
-    const canonicalKeys = new Map<string, string>();
-    const envKey = (key: string): string => {
-      if (!isWindows) {
-        return key;
-      }
-      const normalized = key.toUpperCase();
-      const existing = canonicalKeys.get(normalized);
-      if (existing) {
-        return existing;
-      }
-      canonicalKeys.set(normalized, key);
-      return key;
-    };
-
-    for (const [key, value] of Object.entries(processEnv)) {
-      if (value !== undefined) {
-        serverEnv[envKey(key)] = value;
-      }
-    }
-
-    if (this.env) {
-      for (const key of Object.keys(this.env).sort()) {
-        const value = this.env[key];
-        if (value !== undefined) {
-          serverEnv[envKey(key)] = value;
-        }
-      }
-    }
-
+    const { serverEnv, envKey } = this.getServerEnvironment();
     if (config.log_level?.toUpperCase() === 'DEBUG' || isDebugMode()) {
       const debugKey = envKey('DEBUG');
       serverEnv[debugKey] = serverEnv[debugKey] || 'opencode:*';
@@ -1542,7 +1495,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return this.clientInitialization;
     }
 
-    const { createOpencode, createOpencodeClient } = opencodeModule;
+    const { createOpencodeClient } = opencodeModule;
     let initialization: Promise<void>;
     initialization = (async () => {
       if (config.baseUrl) {
@@ -1553,34 +1506,20 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
 
       const serverEnv = this.buildServerEnv(config, desiredTraceparent);
-      const passThroughEnv: Record<string, string> = {};
-      for (const [key, value] of Object.entries(serverEnv)) {
-        if (value !== undefined) {
-          passThroughEnv[key] = value;
-        }
-      }
-
-      const serverOptions: {
-        hostname: string;
-        port: number;
-        timeout: number;
-        config?: Record<string, unknown>;
-        env?: Record<string, string>;
-      } = {
+      const serverOptions = {
         hostname: config.hostname ?? '127.0.0.1',
         port: config.port ?? 0,
         timeout: config.timeout ?? 30000,
-        env: passThroughEnv,
+        env: serverEnv,
+        config: this.buildServerConfig(config),
+        onCleanupError: (error: unknown) =>
+          logger.debug('[OpenCode] Failed to clean up the server after a process error', { error }),
       };
 
-      const serverConfig = this.buildServerConfig(config);
-      if (Object.keys(serverConfig).length > 0) {
-        serverOptions.config = serverConfig;
-      }
-
       this.serverHasRepositoryEnv = hasRepositoryEnv(serverEnv);
-      const opencode = await spawnWithServerEnv(serverEnv, () => createOpencode(serverOptions));
-      this.server = opencode.server;
+      const server = await startOpenCodeServer(serverOptions);
+      // Own the server before client construction, which can fail independently.
+      this.server = server;
       const authEnv =
         os.platform() === 'win32'
           ? Object.fromEntries(
@@ -1588,18 +1527,18 @@ export class OpenCodeSDKProvider implements ApiProvider {
             )
           : serverEnv;
       const password = authEnv.OPENCODE_SERVER_PASSWORD;
-      // createOpencode does not authenticate its client when the spawned server
-      // enables Basic auth. Use the same effective credentials as that server.
-      this.client = password
-        ? createOpencodeClient({
-            baseUrl: opencode.server.url,
-            headers: {
-              Authorization: `Basic ${Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`,
-            },
-          })
-        : opencode.client;
+      this.client = createOpencodeClient({
+        baseUrl: server.url,
+        ...(password
+          ? {
+              headers: {
+                Authorization: `Basic ${Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`,
+              },
+            }
+          : {}),
+      });
       this.activeTraceparent = desiredTraceparent;
-      logger.debug(`OpenCode server started at ${opencode.server.url}`);
+      logger.debug(`OpenCode server started at ${server.url}`);
     })();
     this.clientInitialization = initialization;
     try {

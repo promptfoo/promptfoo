@@ -19,6 +19,7 @@ const { http, grant, file, body, request, expectRequestTimeout } = mockGoogleMed
 const model = 'gemini-3.1-flash-image';
 const classic = 'gemini-2.5-flash-image';
 const banana = 'gemini-nano-banana-2.1';
+const banana3 = 'gemini-nano-banana-3';
 const lite = 'gemini-3.1-flash-lite-image';
 const nativeUrl = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const expressUrl = 'https://aiplatform.googleapis.com/v1/publishers/google/models/';
@@ -180,6 +181,27 @@ describe('image endpoints and credentials', () => {
     });
     expect(grant).not.toHaveBeenCalled();
   });
+  it('prefers scoped Nano Banana 3 credentials over evaluation aliases', async () => {
+    const studio = await load({ vertexai: false }, banana3, {
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'studio' },
+      evalEnv: { GOOGLE_API_KEY: 'eval' },
+    });
+    const express = await load({ vertexai: true }, banana3, {
+      env: { GOOGLE_API_KEY: 'express' },
+      evalEnv: { VERTEX_API_KEY: 'eval' },
+    });
+    const oauth = await load({}, banana3, {
+      env: { GOOGLE_CLOUD_PROJECT: 'scoped' },
+      evalEnv: { VERTEX_PROJECT_ID: 'eval' },
+    });
+    await studio.callApi('Draw');
+    await express.callApi('Draw');
+    await oauth.callApi('Draw');
+    expect(request(0).headers['x-goog-api-key']).toBe('studio');
+    expect(request(1).headers['x-goog-api-key']).toBe('express');
+    expect(request(2).url).toContain('/projects/scoped/locations/global/');
+  });
+
   it('rejects conflicting credentials under strict validation', async () => {
     await expect(
       load({ apiKey: 'explicit', projectId: 'project', strictMutualExclusivity: true }),
@@ -384,6 +406,7 @@ describe('Vertex OAuth', () => {
     ['gemini-3.1-flash-image-preview', '512px', 0.04482],
     [lite, '1K', 0.0336],
     [banana, '2K', 0.0504],
+    [banana3, '8K', 0.3402],
   ] as const)(
     'uses the global endpoint and sends image controls for %s',
     async (name, imageSize, cost) => {
@@ -450,6 +473,11 @@ describe('image configuration and pricing', () => {
   it.each([
     ['gemini-3.1-flash-image-preview', undefined, 0.0672],
     [lite, undefined, 0.0336],
+    [banana3, undefined, 0.0336],
+    [banana3, '1K', 0.0336],
+    [banana3, '2K', 0.0504],
+    [banana3, '4K', 0.1134],
+    [banana3, '8K', 0.3402],
     [model, '512px', 0.04482],
     [model, undefined, 0.0672],
     [model, '2K', 0.1008],
@@ -460,6 +488,45 @@ describe('image configuration and pricing', () => {
   ] as const)('bills the requested resolution for %s (%s)', async (name, imageSize, price) => {
     expect((await draw(name, { imageSize, imageAspectRatio: '8:1' })).cost).toBe(price);
     expect((await body()).generationConfig.imageConfig).toEqual({ imageSize, aspectRatio: '8:1' });
+  });
+
+  it('merges Nano Banana 3 transparency with shorthand controls and prompt overrides', async () => {
+    const provider = await load({ imageSize: '1K', imageAspectRatio: '1:1' }, banana3);
+    const result = await provider.callApi(
+      'Draw',
+      context({
+        generationConfig: { imageConfig: { imageSize: '8K', background: 'TRANSPARENT' } },
+      }),
+    );
+    expect(result.cost).toBe(0.3402);
+    expect(request().url).toBe(nativeUrl + banana3 + ':generateContent');
+    expect((await body()).generationConfig).toEqual({
+      responseModalities: ['TEXT', 'IMAGE'],
+      imageConfig: { aspectRatio: '1:1', background: 'TRANSPARENT', imageSize: '8K' },
+    });
+  });
+
+  it.each([
+    ['512x512', 0.0336],
+    ['2048x512', 0.0336],
+    ['1920x1080', 0.0504],
+    ['2048x2048', 0.0504],
+  ] as const)('bills a custom %s Vertex image by pixel area', async (imageSize, expected) => {
+    const result = await draw(banana3, { projectId: 'project', imageSize });
+    expect(result.cost).toBe(expected);
+    expect((await body()).generationConfig.imageConfig).toEqual({ imageSize });
+  });
+
+  it('prices the raw Nano Banana resolution sent over REST instead of the shorthand default', async () => {
+    const generation = { image_config: { image_size: '8K' }, response_modalities: ['IMAGE'] };
+    const result = await draw(banana3, {
+      imageSize: '1K',
+      passthrough: { generation_config: generation },
+    });
+    expect(result.cost).toBe(0.3402);
+    const requestBody = await body();
+    expect(requestBody.generationConfig).toEqual(generation);
+    expect(requestBody).not.toHaveProperty('generation_config');
   });
 
   it('preserves nested resolution when overriding the aspect ratio', async () => {
@@ -487,6 +554,32 @@ describe('image configuration and pricing', () => {
       'only supports imageSize 1K',
     ],
     [banana, { imageSize: '512px' }, 'only supports imageSize'],
+    [banana, { imageSize: '8K' }, 'only supports imageSize 1K, 2K, 4K'],
+    [banana3, { imageSize: '512px' }, 'only supports imageSize 1K, 2K, 4K, 8K'],
+    [
+      banana3,
+      { passthrough: { generationConfig: { imageConfig: { imageSize: 1024 } } } },
+      'imageSize must be a string',
+    ],
+    [banana3, { imageSize: '64x64' }, 'Custom imageSize'],
+    [banana3, { imageSize: '4096x2048' }, 'Custom imageSize'],
+    [banana3, { imageSize: '4096x256' }, 'Custom imageSize'],
+    [banana3, { imageSize: '1920x1080', imageAspectRatio: '16:9' }, 'aspectRatio'],
+    [banana3, { temperature: 0 }, 'does not support temperature'],
+    [banana3, { generationConfig: { topP: 1 } }, 'does not support topP'],
+    [banana3, { passthrough: { generation_config: { top_p: 0 } } }, 'does not support top_p'],
+    [
+      banana3,
+      { passthrough: { generationConfig: { response_logprobs: false } } },
+      'does not support response_logprobs',
+    ],
+    [
+      banana3,
+      { passthrough: { generation_config: { image_config: { image_size: '512px' } } } },
+      'only supports imageSize',
+    ],
+    [banana3, { passthrough: { generationConfig: {}, generation_config: {} } }, 'Specify only one'],
+    [banana3, { passthrough: { generationConfig: { seed: 0 } } }, 'does not support seed'],
     [banana, { temperature: 0 }, 'does not support temperature'],
     [banana, { generationConfig: { topK: 1 } }, 'does not support topK'],
     [banana, { seed: 0 }, 'does not support seed'],
@@ -760,6 +853,7 @@ it.each([
 it.each([
   [model, 'us-central1', 'global, us, or eu'],
   [banana, 'eu', 'global'],
+  [banana3, 'us', 'global'],
   ['gemini-3-pro-image', 'eu', 'global'],
   [lite, 'eu', 'global'],
 ])('rejects unsupported %s location %s before authentication', async (name, region, allowed) => {

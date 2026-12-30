@@ -34,7 +34,7 @@ prompts:
   - 'Write a well-documented function to {{task}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests:
   - vars:
@@ -50,6 +50,8 @@ tests:
       # Max-score selects the output with highest average score
       - type: max-score
 ```
+
+To create [named metrics](../index.md#defining-named-metrics), set `metric` on the assertions that supply the scores. Named-metric aggregation skips `max-score`. For each scored output, `max-score` records `maxScore`, `assertionCount`, and `totalWeight` in the row's `gradingResult.namedScores`.
 
 ## Configuration options
 
@@ -129,7 +131,7 @@ prompts:
   - 'Write a documented Python function to {{task}}'
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:

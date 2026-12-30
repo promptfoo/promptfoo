@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -13,6 +12,7 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
+import { fetchProviderApi } from '../fetch';
 import { getChatFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
@@ -351,7 +351,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   static OPENAI_CHAT_MODEL_NAMES = OPENAI_CHAT_MODELS.map((model) => model.id);
 
   config: OpenAiChatConfig;
-  private readonly bridgesGpt62ChatTools: boolean;
+  private readonly bridgesGptChatTools: boolean;
   private readonly shorthand: boolean;
   private mcpClient: MCPClient | null = null;
   private initializationPromise: Promise<void> | null = null;
@@ -363,7 +363,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {
-      bridgesGpt62ChatTools?: boolean;
+      bridgesGptChatTools?: boolean;
       shorthand?: boolean;
     } = {},
   ) {
@@ -371,7 +371,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       logger.debug(`Using unknown chat model: ${modelName}`);
     }
     super(modelName, options);
-    this.bridgesGpt62ChatTools = options.bridgesGpt62ChatTools ?? false;
+    this.bridgesGptChatTools = options.bridgesGptChatTools ?? false;
     this.shorthand = options.shorthand ?? false;
     this.config = options.config ? { ...options.config } : {};
 
@@ -640,7 +640,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...((isGPT5Model || isGPT6Model) && config.verbosity ? { verbosity: config.verbosity } : {}),
     };
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
-    assertOpenAiApiModel(body.model, this.getApiUrl());
+    assertOpenAiApiModel(body.model, this.getApiUrl(), { endpoint: 'chat' });
 
     Object.assign(body, getChatRequestAttributes(config));
 
@@ -697,7 +697,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       isOpenRouter: isOpenRouterGpt6,
       isAzure:
         isGPT6Model && usesAzureOpenAiBilling(config, this.getApiUrl(), this.getGenAISystem()),
-      bridgesGpt62ChatTools: this.bridgesGpt62ChatTools,
+      bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
     omitDeprecatedClaudeSamplingParams(body);
@@ -990,7 +990,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           latencyMs,
           deleteFromCache,
           headers: responseHeaders,
-        } = await fetchWithCache<OpenAIChatCompletionResponse>(
+        } = await fetchProviderApi<OpenAIChatCompletionResponse>(
           appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
           {
             method: 'POST',
@@ -1274,6 +1274,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
       // check tool routing and arguments without wrapping the provider.
       const mcpToolCalls: McpToolCallEntry[] = [];
+      const responseFields = (extraMetadata?: ProviderResponse['metadata']) => ({
+        ...completedModelAccounting,
+        logProbs,
+        ...(finishReason && { finishReason }),
+        guardrails: { flagged: contentFiltered },
+        metadata: {
+          ...providerMetadata,
+          http: { status, statusText, headers: responseHeaders ?? {} },
+          ...extraMetadata,
+          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+        },
+      });
 
       // Handle function tool callbacks
       const functionCalls: any = message.function_call
@@ -1323,23 +1335,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   if (callApiOptions?.abortSignal?.aborted) {
                     return {
                       error: `MCP Tool Error (${functionName}): ${errorMessage}`,
-                      tokenUsage: getTokenUsage(data, cached),
-                      cached,
-                      latencyMs,
-                      logProbs,
-                      ...(finishReason && { finishReason }),
-                      cost,
-                      guardrails: { flagged: contentFiltered },
-                      metadata: {
-                        ...providerMetadata,
-                        errorOrigin: 'tool',
-                        http: {
-                          status,
-                          statusText,
-                          headers: responseHeaders ?? {},
-                        },
-                        toolCalls: mcpToolCalls,
-                      },
+                      ...responseFields({ errorOrigin: 'tool' }),
                     };
                   }
                 } else {
@@ -1424,22 +1420,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         if (hasSuccessfulCallback && results.length > 0) {
           return {
             output: results.join('\n'),
-            tokenUsage: getTokenUsage(data, cached),
-            cached,
-            latencyMs,
-            logProbs,
-            ...(finishReason && { finishReason }),
-            cost,
-            guardrails: { flagged: contentFiltered },
-            metadata: {
-              ...providerMetadata,
-              http: {
-                status,
-                statusText,
-                headers: responseHeaders ?? {},
-              },
-              ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-            },
+            ...responseFields(),
           };
         }
       }
@@ -1463,22 +1444,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             transcript: message.audio.transcript,
             format: message.audio.format || body.audio?.format || 'wav',
           },
-          tokenUsage: getTokenUsage(data, cached),
-          cached,
-          latencyMs,
-          logProbs,
-          ...(finishReason && { finishReason }),
-          cost,
-          guardrails: { flagged: contentFiltered },
-          metadata: {
-            ...providerMetadata,
-            http: {
-              status,
-              statusText,
-              headers: responseHeaders ?? {},
-            },
-            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-          },
+          ...responseFields(),
         };
       }
 
@@ -1486,27 +1452,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
       return {
         output,
-        tokenUsage: getTokenUsage(data, cached),
-        cached,
-        latencyMs,
-        logProbs,
-        ...finishFields,
-        cost,
-        guardrails: { flagged: contentFiltered },
-        metadata: {
-          ...providerMetadata,
-          http: {
-            status,
-            statusText,
-            headers: responseHeaders ?? {},
-          },
-          // Include all choices for multi-response requests (n > 1)
+        ...responseFields({
           ...(data.choices.length > 1 && { choices: data.choices }),
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),
           ...(citations.length > 0 && { citations }),
-          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-        },
+        }),
+        ...finishFields,
       };
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {

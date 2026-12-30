@@ -1,4 +1,5 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
+import { deferred } from '@app/tests/apiMocks';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -50,18 +51,10 @@ it('rejects malformed work emails before sending and lets the user cancel', asyn
   expect(close).toHaveBeenCalled();
 });
 
-function hold() {
-  let resolve!: (response: Response) => void;
-  const promise = new Promise<Response>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
 it('blocks cancellation and duplicate submits until saving and validation both finish', async () => {
   const { user, send, input, success, close } = dialog();
-  const save = hold(),
-    status = hold();
+  const save = deferred<Response>(),
+    status = deferred<Response>();
   send.mockReturnValueOnce(save.promise).mockReturnValueOnce(status.promise);
   await user.type(input, email + '{Enter}');
   const [[url, req]] = send.mock.calls;

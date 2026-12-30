@@ -58,6 +58,7 @@ interface ScanOptions {
   maxSize?: string;
   verbose?: boolean;
   sbom?: string;
+  sarifBaseline?: string;
   strict?: boolean;
   dryRun?: boolean;
   cache?: boolean;
@@ -815,6 +816,10 @@ export function modelScanCommand(program: Command): void {
     // Output configuration
     .option('-o, --output <path>', 'Output file path (prints to stdout if not specified)')
     .option('-f, --format <format>', 'Output format (text, json, sarif)', 'text')
+    .option(
+      '--sarif-baseline <path>',
+      'Compare with a previous ModelAudit SARIF report (requires --no-write --format sarif)',
+    )
     .option('--sbom <path>', 'Write CycloneDX SBOM to the specified file')
     .option('--no-write', 'Do not write results to database')
     .option('--name <name>', 'Name for the audit (when saving to database)')
@@ -861,6 +866,19 @@ export function modelScanCommand(program: Command): void {
         return;
       }
 
+      // Persisted scans always request JSON, even when the user selects SARIF.
+      const saveToDatabase = options.write !== false;
+      if (
+        options.sarifBaseline !== undefined &&
+        (saveToDatabase || options.format !== 'sarif' || options.dryRun || options.listScanners)
+      ) {
+        logger.error(
+          '--sarif-baseline requires --no-write --format sarif and cannot be used with --dry-run or --list-scanners.',
+        );
+        process.exitCode = 2;
+        return;
+      }
+
       // Check modelaudit installation
       const { installed, version: currentScannerVersion } = await checkModelAuditInstalled();
       if (!installed) {
@@ -892,9 +910,6 @@ export function modelScanCommand(program: Command): void {
         await runPassthroughModelAudit(args, delegationEnv);
         return;
       }
-
-      // Determine if we should save to database
-      const saveToDatabase = options.write === undefined || options.write === true;
 
       // Look up the audit to update and its pre-scan revision.
       const { existingAudit: existingAuditToUpdate, huggingFaceRevision } = saveToDatabase

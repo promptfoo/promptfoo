@@ -10,7 +10,7 @@ import Link from '@docusaurus/Link';
 
 Use Promptfoo to compare OpenAI models, test prompts, and check your application's outputs. Start with the Responses API for new text and image-input evals, following [OpenAI's recommendation](https://developers.openai.com/api/docs/guides/migrate-to-responses). Use Chat Completions when that is the API your application calls.
 
-For OpenAI models hosted on Google Cloud, use a provider ID such as `vertex:gpt-6-luna` with Google Application Default Credentials (ADC). See the [Vertex guide for supported model IDs and preview access](./vertex.md#openai-models-private-preview).
+For OpenAI models hosted on Google Cloud, use the [Vertex provider](./vertex.md#openai-models-private-preview) with Google Application Default Credentials (ADC).
 
 ## Quickstart
 
@@ -79,7 +79,11 @@ Each config schema also exports a matching `*InputJsonSchema` for JSON Schema co
 
 ## Models
 
-On OpenAI's API, `openai:<model>` defaults to Responses for text generation, including GPT-4o, GPT-4.1, o-series, GPT-5, and GPT-6 models. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
+On OpenAI's API, `openai:<model>` defaults to Responses for text generation. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
+
+`openai:chat:chat-latest` and `openai:responses:chat-latest` use [OpenAI's current ChatGPT Instant alias](https://developers.openai.com/api/docs/models/chat-latest). Its underlying snapshot can change; use a dated model for stable eval baselines.
+
+[Published Standard pricing](https://developers.openai.com/api/docs/pricing) is $5 input, $0.50 cached input, and $30 output per million tokens, including image-input tokens. Other service tiers remain unpriced unless you configure explicit costs.
 
 | Task                                   | Provider ID                                | Guide                                                                    |
 | -------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
@@ -98,7 +102,7 @@ For file transcription, see [audio transcription](#audio-transcription). For Age
 
 OpenAI has deprecated the Daybreak Blue and Red model aliases. Select a model your project can access and set the [Daybreak access program](#daybreak-access-programs) on a Responses request. The Daybreak shorthand IDs continue to select Responses on native OpenAI endpoints. See the [Blue](https://developers.openai.com/api/docs/models/gpt-daybreak-blue-latest) and [Red](https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest) model cards.
 
-Projects with trusted access can use `openai:gpt-rosalind-research` or `openai:gpt-5.6-cyber` on the native Responses endpoint. For Rosalind Research and Discovery, Standard input, cached input, and output cost $5, $0.50, and $25 per million tokens respectively. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
+Projects with trusted access can use `openai:gpt-rosalind-research`, `openai:gpt-5.6-cyber`, `openai:gpt-6-cyber`, or `openai:gpt-6.2-cyber` on the native Responses endpoint.
 
 Promptfoo requires an explicit endpoint for Rosalind Discovery on native OpenAI hosts. Select `openai:responses:gpt-rosalind-discovery` or `openai:chat:gpt-rosalind-discovery` for an endpoint your project supports.
 
@@ -142,7 +146,8 @@ Choose a model you can access, then test it with representative inputs. [OpenAI'
 | `gpt-6.1-sol`   | Complex coding, computer use, and professional work |
 | `gpt-6-astra`   | Complex reasoning and coding                        |
 | `gpt-6.2-sol`   | Everyday coding and agent workflows                 |
-| `gpt-6.2-astra` | The most demanding reasoning and coding tasks       |
+| `gpt-6.2-astra` | Complex reasoning and coding with Pro or Ultrafast  |
+| `gpt-6.3-astra` | Coding, visual design, research, and audio analysis |
 
 Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before a large run. Model access and API billing belong to your OpenAI account.
 
@@ -218,6 +223,25 @@ For hosted deployments, configure the deployment or model ID from [Azure Foundry
 
 Both models can also power an [Agents SDK evaluation](./openai-agents.md), a [hosted Agents API session](./openai-agents-api.md), a [Codex SDK thread](./openai-codex-sdk.md), or a [Codex App Server turn](./openai-codex-app-server.md).
 
+### GPT-6.3 Astra
+
+Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort.
+
+If your project has access to the [Healthcare configuration](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations), use `openai:gpt-6.3-astra-healthcare`.
+
+When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
+
+```yaml
+providers:
+  - id: openai:gpt-6.3-astra
+    config:
+      reasoning:
+        effort: high
+      max_output_tokens: 8192
+```
+
+For [persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning), omit fixed effort, set `reasoning.experimental.persistent.deadline` to `24h`, and include `{ type: clock }` in `config.tools`. For [video analysis](https://developers.openai.com/api/docs/guides/tools-video-understanding), pair the hosted `{ type: video_read, execution: server }` tool with an `input_video_reference` content block that specifies `execution: server` and the uploaded video's `file_id`.
+
 ### Fine-tuned models {#fine-tuned-and-legacy-completion-models}
 
 Use the full fine-tuned model ID with an endpoint supported by the base model.
@@ -227,7 +251,7 @@ providers:
   - openai:responses:ft:gpt-4.1-mini-2025-04-14:company-name:ticket-classifier:MODEL_ID
 ```
 
-Replace the example ID with your model's ID. Inference availability follows the base model's lifecycle; training access has separate restrictions. See [OpenAI's fine-tuning lifecycle](https://developers.openai.com/api/docs/deprecations#update-to-openais-self-serve-fine-tuning).
+Replace the example ID with your model's ID. The example base model retires January 14, 2027. OpenAI ended self-serve training on December 15, 2026. Existing fine-tunes follow the base model’s inference lifecycle. See [OpenAI's fine-tuning lifecycle](https://developers.openai.com/api/docs/deprecations#update-to-openais-self-serve-fine-tuning).
 
 ## Chat messages {#formatting-chat-messages}
 
@@ -299,7 +323,7 @@ Set `config.safety_identifier` to send a stable end-user ID with Chat Completion
 
 ```yaml
 providers:
-  - id: openai:responses:gpt-4.1-mini
+  - id: openai:responses:gpt-6-luna
     config:
       safety_identifier: hashed-user-id
 ```
@@ -320,11 +344,11 @@ providers:
 
 GPT-6.2 Astra and Sol support US data residency on Ultrafast. GPT-6.1 Sol Ultrafast supports US and EU data residency and global processing. GPT-6 Astra Ultrafast supports US data residency and global processing. Access and rate limits depend on the project. See the [Ultrafast guide](https://developers.openai.com/api/docs/guides/ultrafast-mode).
 
-GPT-6.2 Astra and Sol Ultrafast cost three times their Standard token rates through February 28, 2027, and six times starting March 1, 2027 (Pacific time). GPT-6 Astra and GPT-6.1 Sol Ultrafast cost six times their Standard token rates. Promptfoo uses the returned service tier to estimate cost when available. For models without published Ultrafast rates, estimates require explicit `inputCost` and `outputCost`. See [Ultrafast pricing](https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast).
-
 ### Connection settings
 
 <Link id="using-with-azure" />
+
+For Promptfoo Enterprise On-Prem, see [tracking OpenAI spend by team](/docs/enterprise/teams/#track-openai-spend-by-team-on-prem) for team credentials, generation and grading overrides, and project alerts.
 
 The default base URL is `https://api.openai.com/v1`. On a third-party gateway, shorthand IDs such as `openai:gpt-4.1-mini` and unknown model names select Chat Completions. GPT-5.6 and newer GPT models default to Responses there. Use `openai:responses:<model>` or `openai:chat:<model>` to match your gateway's endpoint. Set `apiBaseUrl` for the gateway and `apiKeyEnvar` to select its credential.
 
@@ -338,6 +362,16 @@ providers:
 ```
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
+
+Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
+
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+
+For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
 
 For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
 
@@ -368,6 +402,8 @@ Provider `env` overrides take precedence over the corresponding process environm
 
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
 
+For [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serving/quickstart/), set `apiBaseUrl: https://serving.thinkingmachines.dev/prod/oai/api/v1` and `apiKeyEnvar: TINKER_API_KEY`. Copy the entire [serving ID](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/#serving-beta) after `openai:chat:`, including any colons. For example, Inkling 2 Small uses `openai:chat:thinkingmachines/Inkling-2-Small:peft:262144:serving`.
+
 <details>
 <summary>Base URL precedence and attribution headers</summary>
 
@@ -379,37 +415,17 @@ Built-in OpenAI API requests include `X-OpenAI-Originator: promptfoo`. Override 
 
 ### Cost estimates
 
-Promptfoo uses returned token usage and its model pricing catalog to estimate costs. Estimates can be incomplete for new models, tools, or gateways that omit usage. Check [OpenAI's usage dashboard](https://platform.openai.com/usage) for billed usage.
+Promptfoo estimates costs from reported usage, model, service tier, and region. Missing usage or pricing can leave an estimate incomplete. Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) for current rates and [your usage dashboard](https://platform.openai.com/usage) for billed usage.
 
-Current standard rates in USD per million tokens, for requests with up to 272,000 input tokens:
-
-| Model         | Input | Cached input | Cache writes | Output |
-| ------------- | ----- | ------------ | ------------ | ------ |
-| GPT-6 Luna    | $0.10 | $0.01        | $0.125       | $0.50  |
-| GPT-6 Sol     | $2    | $0.20        | $2.50        | $10    |
-| GPT-6.1 Terra | $1    | $0.05        | $1.25        | $5     |
-| GPT-6.1 Sol   | $2    | $0.10        | $2.50        | $10    |
-| GPT-6 Astra   | $10   | $1           | $12.50       | $50    |
-| GPT-6.2 Sol   | $2    | $0.10        | $2.50        | $10    |
-| GPT-6.2 Astra | $8    | $0.40        | $10          | $40    |
-
-Above 272,000 input tokens, input, cached-input, and cache-write rates double and output rates increase by 50%. Batch costs half the standard rates, as does Flex for models with published Flex pricing. Fast mode (`fast` or `priority`) costs twice the standard rates. Regional processing adds 10%. Fast mode supports EU data residency on GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna. Cache-write prices in this table assume 30-minute retention. For 12-hour retention the write price doubles. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
-
-For Responses API evals that can wait, see [discounted background completion windows](#discounted-background-completion-windows).
-
-For Chat Completions and Responses, set `inputCost` and `outputCost` to override rates in **dollars per token**, not per million tokens. For audio, use `audioInputCost` and `audioOutputCost`. The older `cost` and `audioCost` options are shared input/output fallbacks. These settings affect Promptfoo's estimates, not API billing.
-
-Cost estimates follow the published rates for the selected model, service tier, and region. GPT-5.6 costs remain unset when cache-write usage is missing. GPT-5.5 Pro Batch and Flex costs above 272,000 input tokens also remain unset because OpenAI has not published those rates. Fine-tuned models use their published fine-tuned inference rates; Promptfoo does not infer Flex or Fast discounts for them.
-
-For Daybreak on `api.openai.com`, standard estimates follow the [current alias pricing](https://developers.openai.com/api/docs/pricing): Blue uses Sol's rates above; Red uses $12.50 input, $1.25 cached input, $15.625 cache writes, and $75 output per million tokens. Red's model card limits input to 272,000 tokens; its pricing table has no long-context rates. Estimates require cache-write usage and remain unset for other tiers, regional endpoints, gateways, or unsupported usage unless complete explicit rates apply. These alias relationships were verified September 11, 2026 and may change as the aliases move.
+For Chat Completions and Responses, set `inputCost` and `outputCost` in dollars per token to override the estimate. For audio, use `audioInputCost` and `audioOutputCost`. The older `cost` and `audioCost` options are shared input and output fallbacks.
 
 ### Generating multiple responses
 
-For Chat Completions models that support `n`, pass it through to the API:
+To request multiple choices in one call, replace `MODEL_ID` with a Chat Completions model that supports `n`.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:MODEL_ID
     config:
       passthrough:
         n: 3
@@ -459,17 +475,21 @@ providers:
 
 ### Daybreak access programs
 
-Set `config.access_programs.cyber` to select `standard`, `daybreak_blue`, or `daybreak_red` for a Responses request:
+Use credentials from a project with access to the selected model and program. Daybreak Red includes [GPT-6 Cyber](https://developers.openai.com/api/docs/models/gpt-6-cyber). [GPT-6.2 Cyber](https://developers.openai.com/api/docs/models/gpt-6.2-cyber) requires separate approval. Both use Responses and default to `daybreak_red` if you omit `config.access_programs.cyber`.
 
 ```yaml
 providers:
-  - id: openai:responses:gpt-6-sol
+  - id: openai:gpt-6.2-cyber
+    config:
+      access_programs:
+        cyber: daybreak_red
+  - id: openai:gpt-6.3-astra
     config:
       access_programs:
         cyber: daybreak_blue
 ```
 
-Your OpenAI project needs access to the selected model and program. Use `daybreak_blue` with supported mainline models and `daybreak_red` with cyber models such as `gpt-5.6-cyber`. Use `standard` to explicitly request standard safeguards. If omitted, OpenAI chooses based on the model and your access. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for model eligibility. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-aws-govcloud).
+For reduced refusals on general-purpose models, explicitly request `daybreak_blue`. OpenAI lists Red approval as a requirement for `gpt-6.3-astra` and `gpt-6.1-sol`. Either Blue or Red approval is sufficient for `gpt-6-sol`. Use `standard` to request standard safeguards on general-purpose models. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for eligibility and project setup. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-commercial-aws).
 
 The selected program is available in the provider response's `raw.access_programs.cyber` when OpenAI returns it. Existing `config.passthrough.access_programs` settings continue to work and override the named option.
 
@@ -489,7 +509,6 @@ The selected program is available in the provider response's `raw.access_program
 | `metadata`             | Attach string key/value metadata.                                                                             |
 | `truncation`           | Use `disabled` to fail on excess context, or `auto` to let OpenAI truncate it.                                |
 | `background`           | Create a background response. Promptfoo polls its ID until it finishes or times out.                          |
-| `background_options`   | Set a [completion window](#discounted-background-completion-windows) and optional continuation ID.            |
 | `stream`               | Request streaming; Promptfoo collects the stream into the eval result.                                        |
 
 The provider response's `raw` field contains the Responses object, including `id` and `output` items. Its `metadata` includes extracted annotations and HTTP metadata. Use these fields when you need to inspect tool results or continue a conversation.
@@ -500,23 +519,9 @@ A failed foreground generation returned with HTTP 200 retains reported token usa
 
 </details>
 
-### Discounted background completion windows
+<a id="discounted-background-completion-windows"></a>
 
-Set `background_options.completion_window` to `2h` for 30% off Standard model token rates or `8h` for 40% off. OpenAI aims to finish the initial response within the selected window after accepting the request. The public beta supports GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna. [OpenAI background mode](https://developers.openai.com/api/docs/guides/background#use-discounted-completion-windows)
-
-```yaml
-providers:
-  - id: openai:responses:gpt-6.2-sol
-    config:
-      background: true
-      service_tier: default
-      background_options:
-        completion_window: 8h
-```
-
-Use `background: true` with streaming disabled. Set `service_tier: default` to select the required Standard processing. With `auto`, the request qualifies only if OpenAI selects Standard. Omit `completion_window` or use `soonest` for regular background processing. Keep the eval running while Promptfoo polls for the result. [Timeouts](#timeout-configuration)
-
-Choose a unique `background_options.continuation_id` for each multi-step workflow. You can supply the ID from a test variable with `continuation_id: '{{workflow}}'`. Reuse it with the same project, model, and window to make follow-ups eligible for higher queue priority. [Follow-up requests](https://developers.openai.com/api/docs/guides/background#run-a-workflow-with-follow-up-requests)
+Set `background_options.completion_window` to use [OpenAI background mode](https://developers.openai.com/api/docs/guides/background#use-discounted-completion-windows).
 
 In a two-test eval with one prompt and one provider, set `previous_response_id: '{{prior}}'` in the provider config to carry conversation history forward. On the first test, set `options.transform: context.metadata.responseId` and `options.storeOutputAs: prior`. This makes the response ID the first test's output and the second test's `prior` variable. [Storing outputs between tests](/docs/configuration/chat#using-storeoutputas)
 
@@ -964,6 +969,8 @@ Choose the route for your task: `openai:chat:gpt-audio-1.5` for audio input or o
 
 ### Using audio inputs
 
+With `openai:gpt-6.3-astra`, add `{ "type": "input_audio", "file_id": "file-abc123" }` to the user message’s `content` array. The Responses API also accepts an `audio_url` containing a base64 data URL. See [OpenAI’s audio guide](https://developers.openai.com/api/docs/guides/audio-understanding).
+
 Chat audio inputs use base64-encoded WAV or MP3 data:
 
 ```json title="audio-input.json"
@@ -1192,11 +1199,7 @@ Set `PROMPTFOO_RETRY_5XX=true` to retry HTTP server errors. Check the error and 
 
 <Link id="gpt-5-pro-timeout-configuration" />
 
-For a `2h` or `8h` background completion window, Promptfoo waits up to the requested window plus 10 minutes after OpenAI accepts the job. The default timeout for other background responses, deep research models, and GPT-5 Pro variants is 10 minutes. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override these defaults and include submission time in the timeout. This command allows up to nine hours per eval step.
-
-```sh
-PROMPTFOO_EVAL_TIMEOUT_MS=32400000 npx promptfoo@latest eval --no-cache
-```
+Background responses, deep research models, and GPT-5 Pro variants default to a 10-minute timeout. A specified completion window extends that timeout by the window's duration. Set `PROMPTFOO_EVAL_TIMEOUT_MS` to override the timeout and include submission time.
 
 For regular requests, `REQUEST_TIMEOUT_MS` sets the timeout, which defaults to 5 minutes. See [background caching and cancellation](#prompt-caching-and-included-tool-results) before relying on an interrupted run to cancel upstream work.
 
@@ -1217,7 +1220,7 @@ For regular requests, `REQUEST_TIMEOUT_MS` sets the timeout, which defaults to 5
 <Link id="deep-research-models-responses-api-only" />
 <Link id="gpt-51-codex-max" />
 
-`openai:gpt-4.1-mini` now sends requests to `/v1/responses` on OpenAI. To keep an eval on `/v1/chat/completions`, change its ID to `openai:chat:gpt-4.1-mini`.
+Use `openai:gpt-6-luna` for Responses or `openai:chat:gpt-6-luna` to select Chat Completions explicitly.
 
 The default OpenAI grader uses Responses even if you pin the target to Chat Completions. If your key only permits Chat Completions, [set the grader separately](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) with `--grader openai:chat:gpt-6-sol` or set `defaultTest.options.provider` to a Chat model your key supports.
 
@@ -1231,7 +1234,17 @@ Migrated shorthand IDs, built-in OpenAI graders, and the suggestions provider de
 
 To continue a stored response, set `previous_response_id` to its ID. To append turns to a conversation, set `passthrough.conversation` to the conversation ID. Each request to that conversation bypasses Promptfoo's local cache so OpenAI records the new turn. On native shorthand, combining either history setting with a Chat-only option such as `seed` produces an error before submission. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
-Use [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) as the source for shutdown dates and replacements. These migrations require more than changing a model name:
+Promptfoo rejects retired model IDs on OpenAI's API. See [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) for shutdown dates and recommended replacements.
+
+On January 14, 2027, OpenAI retires `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini` and their listed snapshots. Try `openai:gpt-6-luna`. On Chat Completions, set `reasoning_effort: none` for function tools. Recheck token budgets and grading thresholds. For `gpt-image-2`, scheduled to retire February 10, 2027, try `openai:image:gpt-image-2.6-flare`.
+
+OpenAI retired the following text models and their dated snapshots on December 11, 2026.
+
+- For `gpt-5` and `o3`, use `openai:gpt-6.2-sol`.
+- For `gpt-5-mini`, use `openai:gpt-6.1-terra`. For `gpt-5-nano`, use `openai:gpt-6-luna`.
+- For `gpt-5-pro` and `o3-pro`, use `openai:responses:gpt-6.2-sol` with `config.reasoning.mode` set to `pro`.
+
+Check these additional settings when migrating older configurations.
 
 | Existing configuration                                      | Migration                                                                                                                                                                                                                             |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1239,11 +1252,11 @@ Use [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/depre
 | `openai:completion:*`                                       | Native Babbage, Davinci, and GPT-3.5 Turbo Instruct models retired on September 28, 2026. Use Chat Completions or Responses with compatible prompts and options.                                                                      |
 | `openai:video:*`                                            | The native Videos API and Sora 2 models retired on September 24, 2026. OpenAI lists no replacement API.                                                                                                                               |
 | `dall-e-2`, `dall-e-3`, `gpt-image-1`                       | Choose a supported model with `openai:image:<model>`. When migrating from DALL·E, describe the style in the prompt and use `output_format` to choose the file type. See [generating images](#generating-images).                      |
-| `gpt-image-1.5`, `gpt-image-1-mini`, `chatgpt-image-latest` | Check the replacement model's supported sizes, quality levels, and background options before reusing your generation settings.                                                                                                        |
+| `gpt-image-1.5`, `gpt-image-1-mini`, `chatgpt-image-latest` | These models and the dated GPT Image 1.5 snapshot retired on December 1, 2026. Try `openai:image:gpt-image-2.6-flare` and check the supported sizes, quality levels, and background options.                                          |
 | `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`                      | These speech models retire on January 6, 2027. Migrate new voice workflows to the Realtime endpoint using `gpt-realtime-2.1-mini`.                                                                                                    |
 | Original `gpt-audio` and `gpt-realtime` families            | These native families retire on January 20, 2027. Use `gpt-audio-1.5` or `gpt-realtime-2.1` for new evals.                                                                                                                            |
 | `functions` and `function_call`                             | Replace them with `tools` and `tool_choice`, using the selected endpoint's schema.                                                                                                                                                    |
-| Retired deep-research, Codex, or chat snapshots             | Select an available model and re-run representative evals. Built-in research tools require the Responses endpoint.                                                                                                                    |
+| Retired deep-research, Codex, or chat snapshots             | For snapshots such as `gpt-4.5-preview-2025-02-27`, select an available model and re-run representative evals. Built-in research tools require the Responses endpoint.                                                                |
 
 OpenAI-compatible services have their own lifecycle and API contracts. A provider implementation remaining in Promptfoo does not mean its model is still available from OpenAI.
 

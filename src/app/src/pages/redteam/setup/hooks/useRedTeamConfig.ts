@@ -10,6 +10,7 @@ import { persist } from 'zustand/middleware';
 import { getProviderType, withLocalProviderType } from '../components/Targets/helpers';
 import { getProviderEditorType } from '../components/Targets/providerCatalog';
 import { applicationDefinitionToPurpose, mergeWithDefaults } from '../utils/purposeParser';
+import { wizardDraft } from '../utils/wizardDraft';
 import {
   getCurrentTargetConfigInvalidMarker,
   registerTargetConfigReconciler,
@@ -874,7 +875,7 @@ const containsRemoteToolEndpoint = (value: unknown): boolean => {
   }
   return (
     (typeof value.type === 'string' &&
-      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation)$/i.test(
+      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation|clock|video_read)$/i.test(
         value.type,
       )) ||
     Object.keys(value).some((name) =>
@@ -1500,8 +1501,14 @@ export const EXAMPLE_CONFIG: Config = {
   applicationDefinition: CUSTOMER_SERVICE_BOT_EXAMPLE_APPLICATION_DEFINITION,
 };
 
+type WizardDraft = Pick<RedTeamConfigState, 'config' | 'providerType'>;
+
+function persistDraft({ config, providerType }: WizardDraft): WizardDraft {
+  return { config: wizardDraft(config) ?? defaultConfig, providerType };
+}
+
 export const useRedTeamConfig = create<RedTeamConfigState>()(
-  persist(
+  persist<RedTeamConfigState, [], [], WizardDraft>(
     (set, get) => ({
       config: defaultConfig,
       providerType: undefined,
@@ -1526,9 +1533,10 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
       updatePlugins: (plugins) => {
         const finishNonObjectTargetRecovery = prepareNonObjectTargetRecovery(get().config.target);
         set((state) => {
-          // First compute the merged plugins
+          const existingPlugins = new Set(state.config.plugins);
           const newPlugins = plugins.map((plugin) => {
-            if (typeof plugin === 'string' || !plugin.config) {
+            // An unchanged entry already has its own overrides, even when IDs repeat.
+            if (typeof plugin === 'string' || !plugin.config || existingPlugins.has(plugin)) {
               return plugin;
             }
 
@@ -1665,6 +1673,9 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
     }),
     {
       name: 'redTeamConfig',
+      version: 3,
+      partialize: persistDraft,
+      migrate: (stored) => persistDraft(stored as WizardDraft),
       onRehydrateStorage: () => (state) => {
         if (state && !isPlainObject(state.config.target?.config)) {
           state.setFullConfig(state.config);

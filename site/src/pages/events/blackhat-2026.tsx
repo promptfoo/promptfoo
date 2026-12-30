@@ -1,8 +1,8 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
@@ -18,10 +18,7 @@ const DESCRIPTION =
  * diff). Real output beats a stock icon tile: it is the thing we are actually
  * selling, and it is the thing nobody else on the floor can fake.
  */
-interface ArtifactLine {
-  text: string;
-  tone?: 'dim' | 'fail';
-}
+type ArtifactLine = { text: string; tone?: 'dim' | 'fail' };
 
 const ARTIFACT_TONE_CLASS: Record<NonNullable<ArtifactLine['tone']>, string> = {
   dim: styles.artifactDim,
@@ -71,11 +68,7 @@ const DEMOS: Demo[] = [
   },
 ];
 
-interface PipelineStep {
-  num: string;
-  title: string;
-  body: string;
-}
+type PipelineStep = { num: string; title: string; body: string };
 
 const PIPELINE: PipelineStep[] = [
   {
@@ -88,11 +81,7 @@ const PIPELINE: PipelineStep[] = [
     title: 'Generate',
     body: 'Target-specific attacks find failures that static lists miss.',
   },
-  {
-    num: '03',
-    title: 'Attack',
-    body: 'Run them at scale: single-turn, multi-turn, and agentic.',
-  },
+  { num: '03', title: 'Attack', body: 'Run them at scale: single-turn, multi-turn, and agentic.' },
   {
     num: '04',
     title: 'Grade',
@@ -105,11 +94,7 @@ const PIPELINE: PipelineStep[] = [
   },
 ];
 
-interface LineupEntry {
-  input: string;
-  title: string;
-  body: string;
-}
+type LineupEntry = { input: string; title: string; body: string };
 
 /**
  * Describe each security product by what it tests. Daybreak includes Codex Security,
@@ -128,10 +113,7 @@ const LINEUP: LineupEntry[] = [
   },
 ];
 
-interface Stat {
-  value: string;
-  label: string;
-}
+type Stat = { value: string; label: string };
 
 const STATS: Stat[] = [
   { value: `${SITE_CONSTANTS.USER_COUNT_DISPLAY}+`, label: 'Developers' },
@@ -141,37 +123,11 @@ const STATS: Stat[] = [
 ];
 
 const BoothIcon = () => (
-  <svg
-    className={styles.detailIcon}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M3 9h18M5 9V6a1 1 0 011-1h12a1 1 0 011 1v3M5 9v10a1 1 0 001 1h12a1 1 0 001-1V9"
-    />
-  </svg>
+  <DetailIcon name="booth" className={styles.detailIcon} aria-hidden="true" />
 );
 
 const FloorPlanIcon = () => (
-  <svg
-    className={styles.detailIcon}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth={2}
-      d="M4 4h16v16H4zM4 10h16M10 10v10"
-    />
-  </svg>
+  <DetailIcon name="floorPlan" className={styles.detailIcon} aria-hidden="true" />
 );
 
 export default function BlackHat2026(): React.ReactElement {
@@ -179,34 +135,12 @@ export default function BlackHat2026(): React.ReactElement {
 
   return (
     <Layout title="Promptfoo at Black Hat USA 2026" description={DESCRIPTION}>
-      <Head>
-        <meta property="og:title" content="Promptfoo at Black Hat USA 2026 | AI Security" />
-        <meta property="og:description" content={DESCRIPTION} />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2026.jpg"
-        />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/blackhat-2026" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo at Black Hat USA 2026 | AI Security" />
-        <meta name="twitter:description" content={DESCRIPTION} />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2026.jpg"
-        />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="Black Hat USA 2026, AI security, LLM security, prompt injection, jailbreaking, red teaming, agent security, AI vulnerability testing, OWASP LLM Top 10"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/blackhat-2026" />
-      </Head>
+      <VegasEventHead
+        slug="blackhat-2026"
+        title="Promptfoo at Black Hat USA 2026 | AI Security"
+        description={DESCRIPTION}
+        keywords="Black Hat USA 2026, AI security, LLM security, prompt injection, jailbreaking, red teaming, agent security, AI vulnerability testing, OWASP LLM Top 10"
+      />
 
       <main className={styles.page}>
         <div className={styles.gridOverlay} aria-hidden="true" />
@@ -474,20 +408,7 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.footerNav}>
           <div className={styles.container}>
             <Link to="/events/" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
+              <DetailIcon name="back" className={styles.backIcon} aria-hidden="true" />
               Back to all events
             </Link>
           </div>
