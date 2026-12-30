@@ -8,6 +8,10 @@ import type { AssertionSet, GradingResult, ScoringFunction } from '../types/inde
 
 export const GUARDRAIL_BLOCKED_REASON = 'Content failed guardrail safety checks';
 
+export function shouldStripResponseOutput() {
+  return getEnvBool('PROMPTFOO_STRIP_RESPONSE_OUTPUT');
+}
+
 export const DEFAULT_TOKENS_USED = {
   total: 0,
   prompt: 0,

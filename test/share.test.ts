@@ -379,6 +379,10 @@ describe('privacy of the shared snapshot and result rows', () => {
       const metadata = {
         audio: { data: outputUri },
         blobUris: [outputUri],
+        functionToolCalls: ['private-arguments'],
+        completedTargetResponses: [
+          { response: { metadata: { functionToolCalls: ['private-arguments'], note: 'keep' } } },
+        ],
         preview,
         note: 'keep metadata',
       };
@@ -416,6 +420,7 @@ describe('privacy of the shared snapshot and result rows', () => {
         output: '[output stripped]',
         metadata: {
           note: 'keep metadata',
+          completedTargetResponses: [{ response: { metadata: { note: 'keep' } } }],
           preview: {
             samples: ['[output stripped]', '[output stripped]', '[output stripped]'],
             caption: 'data:ready',
@@ -429,6 +434,7 @@ describe('privacy of the shared snapshot and result rows', () => {
   it('preserves user media metadata except fields overwritten by the provider', async () => {
     const kept = {
       blobUris: ['ordinary user value'],
+      functionToolCalls: ['ordinary user value'],
       preview: 'data:image/png;base64,dXNlciBpbnB1dA==',
     };
     const metadata = { ...kept, audio: { language: 'English' } };

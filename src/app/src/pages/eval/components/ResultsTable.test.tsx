@@ -449,6 +449,24 @@ describe('row navigation', () => {
     expect(location.search).toBe('?keep=yes');
   });
 
+  it.each([
+    ['next', '?search=next&rowId=51', '50'],
+    ['', '', '50'],
+    ['next', '?search=next', '0'],
+    ['next', '?search=next&rowId=invalid', '0'],
+  ])(
+    'preserves the incoming details link for search %s and query %s',
+    async (search, query, offset) => {
+      visit('/?search=old&rowId=51');
+      const view = renderTable(table, { debouncedSearchText: 'old' });
+      await waitFor(() => expect(offsets().pop()).toBe('50'));
+      visit('/' + query + hash);
+      view.rerender(ui({ debouncedSearchText: search }));
+      await waitFor(() => expect(offsets().pop()).toBe(offset));
+      expect(location.search + location.hash).toBe(query + hash);
+    },
+  );
+
   it('labels full-run totals when filtered metrics are unavailable', () => {
     renderTable(header({}), { filterMode: 'passes' });
     expect(screen.getByText(/Filtered metrics are unavailable/)).toBeVisible();

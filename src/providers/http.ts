@@ -18,7 +18,7 @@ import {
 import { HttpAuthSchema } from '../contracts/providerConfig/httpAuth';
 import { HttpSignatureAuthSchema } from '../contracts/providerConfig/httpSignature';
 import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
-import { getEnvString } from '../envars';
+import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
@@ -239,35 +239,23 @@ function renderJsonTemplate(template: string, vars: Record<string, any>): any {
   }
 }
 
-/**
- * Safely render raw HTTP templates with Nunjucks by wrapping the entire
- * template in raw blocks and selectively allowing only {{...}} variables.
- */
+// Render each variable tag once. Never parse literal bytes (including Nunjucks
+// block syntax), or re-interpret a value as template source.
 function renderRawRequestWithNunjucks(template: string, vars: Record<string, any>): string {
-  // Protect literal Nunjucks syntax in the source by raw-wrapping
-  // and then re-enabling only variable tags.
-  const VAR_TOKEN = '__PF_VAR__';
-  let working = template;
+  if (!template.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return normalizeMultipartRequestTemplate([{ text: template, interpolated: false }]);
+  }
 
-  // 1) Temporarily replace all {{...}} occurrences with placeholders
-  const placeholders: string[] = [];
-  working = working.replace(/\{\{[\s\S]*?\}\}/g, (m) => {
-    const idx = placeholders.push(m) - 1;
-    return `${VAR_TOKEN}${idx}__`;
-  });
-
-  // 2) Wrap everything in raw so Nunjucks ignores any {%...%} found in headers/cookies
-  working = `{% raw %}${working}{% endraw %}`;
-
-  // 3) Re-enable variables by inserting endraw/raw around each placeholder
-  working = working.replace(new RegExp(`${VAR_TOKEN}(\\d+)__`, 'g'), (_m, g1) => {
-    const original = placeholders[Number(g1)];
-    return `{% endraw %}${original}{% raw %}`;
-  });
-
-  // 4) Render with Nunjucks normally
   const nunjucks = getNunjucksEngine();
-  return nunjucks.renderString(working, vars);
+  const fragments: { text: string; interpolated: boolean }[] = [];
+  let offset = 0;
+  for (const match of template.matchAll(/\{\{[\s\S]*?\}\}/g)) {
+    fragments.push({ text: template.slice(offset, match.index), interpolated: false });
+    fragments.push({ text: nunjucks.renderString(match[0], vars), interpolated: true });
+    offset = match.index + match[0].length;
+  }
+  fragments.push({ text: template.slice(offset), interpolated: false });
+  return normalizeMultipartRequestTemplate(fragments);
 }
 
 // This function is used to encode the URL in the first line of a raw request
@@ -1161,20 +1149,20 @@ function parseRawRequest(input: string) {
 }
 
 /**
- * Extract the raw body from an HTTP request string.
- * Used when http-z parses the body into params (e.g., multipart/form-data, application/x-www-form-urlencoded)
- * instead of preserving the raw text.
+ * Extract the raw body without changing its whitespace or line endings.
+ * Parsing normalizes text bodies and converts form bodies into params, so the rendered
+ * request is the source of the bytes sent on the wire.
  */
 export function extractBodyFromRawRequest(rawRequest: string): string | undefined {
-  const adjusted = normalizeHttpLineEndings(rawRequest);
-
-  // Find header/body separator (blank line)
-  const separatorIndex = adjusted.indexOf('\r\n\r\n');
-  if (separatorIndex === -1) {
+  // Ignore padding before the request line, as the request parser does.
+  const request = rawRequest.trimStart();
+  // Accept CRLF, LF, and mixed header line endings without normalizing the body.
+  const separator = /\r?\n\r?\n/.exec(request);
+  if (!separator) {
     return undefined;
   }
 
-  const body = adjusted.slice(separatorIndex + 4).trim();
+  const body = request.slice(separator.index + separator[0].length);
   return body.length > 0 ? body : undefined;
 }
 
@@ -1190,9 +1178,333 @@ function getHeaderValue(
   return entry?.[1];
 }
 
-function getMultipartBoundary(contentType: string): string | undefined {
-  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
-  return boundaryMatch?.[1] ?? boundaryMatch?.[2]?.trim();
+const unfoldHeaders = (headers: string) => headers.replace(/\r?\n[ \t]+/g, ' ');
+
+// Split only outside quoted parameters. Share this grammar between request
+// framing and redaction so a quoted decoy cannot change the selected boundary.
+function mimeParameter(header: string, name: 'boundary' | 'name'): string | undefined {
+  for (const [parameter] of header.matchAll(/(?:[^;"]|"(?:\\.|[^"\\])*")+/g)) {
+    const equals = parameter.indexOf('=');
+    if (equals >= 0 && parameter.slice(0, equals).trim().toLowerCase() === name) {
+      return parameter
+        .slice(equals + 1)
+        .trim()
+        .replace(/^"(.*)"$/, '$1');
+    }
+  }
+}
+
+function normalizeMultipartRequestTemplate(
+  fragments: { text: string; interpolated: boolean }[],
+): string {
+  const state: {
+    section: 'requestHeaders' | 'beforePart' | 'partHeaders' | 'payload' | 'epilogue';
+  } = { section: 'requestHeaders' };
+  let requestHeaders = '';
+  let boundary: string | undefined;
+  const boundaries: { value: string; opened: boolean }[] = [];
+  let partHeaders = '';
+  let line = '';
+  let lineHasSource = false;
+  let structuralTail = false;
+  let opaqueLine = false;
+  const output: { content: string; newline: string; preserveNewline?: boolean }[] = [];
+
+  const sourceAfter = (
+    index: number,
+    offset = 0,
+    includeHeaders = false,
+    skipDelimiterNewline = false,
+  ) => {
+    let source = '';
+    for (const [relativeIndex, fragment] of fragments.slice(index).entries()) {
+      const text = relativeIndex === 0 ? fragment.text.slice(offset) : fragment.text;
+      source += !includeHeaders && fragment.interpolated && /[\r\n]/.test(text) ? '\0' : text;
+      if (includeHeaders) {
+        // A separator may be followed by captured headers, but their payload
+        // suffix cannot establish framing or a later source closing delimiter.
+        const headers = skipDelimiterNewline ? source.replace(/^\r?\n/, '') : source;
+        const separator = /(?:^|\r?\n)\r?\n/.exec(headers);
+        if (separator) {
+          // Retain the blank line as evidence of an empty header block. An
+          // absent suffix must not grant framing authority to captured data.
+          return headers.slice(0, separator.index + separator[0].length);
+        }
+      }
+    }
+    return skipDelimiterNewline ? source.replace(/^\r?\n/, '') : source;
+  };
+
+  const matchDelimiter = (delimiter: string) => {
+    // An ancestor delimiter also ends an unconsumed or opaque nested body.
+    for (let index = boundaries.length - 1; index >= 0; index--) {
+      const opening = `--${boundaries[index].value}`;
+      if (delimiter === opening || delimiter === `${opening}--`) {
+        return { index, closing: delimiter !== opening };
+      }
+    }
+    return undefined;
+  };
+
+  // Unfold only inspection text, preserving emitted physical lines and payloads.
+
+  const sourceConfirmsBoundary = (delimiter: string, followingSource: string) => {
+    const matched = matchDelimiter(delimiter);
+    if (matched?.closing) {
+      // A declaration alone cannot promote a whole captured empty child body.
+      if (matched.index > 0 && !boundaries[matched.index].opened && !lineHasSource) {
+        return false;
+      }
+      // A sibling may reuse this boundary. Only a later closer in the
+      // current container establishes an earlier lookalike as payload.
+      for (const sourceLine of followingSource.split(/\r?\n/)) {
+        const candidate = sourceLine.replace(/[ \t]+$/, '');
+        if (candidate === delimiter) {
+          return false;
+        }
+        const next = matchDelimiter(candidate);
+        if (next && next.index < matched.index) {
+          break;
+        }
+      }
+      return true;
+    }
+    const headerLines = unfoldHeaders(followingSource.split(/\r?\n\r?\n/, 1)[0]).split(/\r?\n/);
+    const nested = matched !== undefined && matched.index > 0;
+    if (headerLines[0] === '') {
+      return nested && /^\r?\n/.test(followingSource);
+    }
+    if (!headerLines.every((header) => /^[^:\s]+:/.test(header))) {
+      return false;
+    }
+    return (
+      nested ||
+      headerLines.some((header) =>
+        /^content-disposition:.*\b(?:form-data|inline|attachment)\b/i.test(header),
+      )
+    );
+  };
+
+  const declaredBoundary = (headers: string) => {
+    const contentType = unfoldHeaders(headers).match(/^content-type:[ \t]*([^\r\n]*)/im)?.[1];
+    // Match the multipart subtypes supported by the raw request parser.
+    if (
+      !contentType ||
+      !/^multipart\/(?:form-data|mixed|related|alternative)(?:\s*;|\s*$)/i.test(contentType)
+    ) {
+      return undefined;
+    }
+    return mimeParameter(contentType, 'boundary');
+  };
+
+  const finishRequestHeader = (content: string, newline: string) => {
+    // Match the raw request parser's trimStart contract, including interpolated padding.
+    if (!requestHeaders && !content.trim()) {
+      return newline;
+    }
+    requestHeaders += content + newline;
+    if (!content && newline) {
+      boundary = declaredBoundary(requestHeaders);
+      if (boundary) {
+        boundaries.push({ value: boundary, opened: false });
+      }
+      state.section = 'beforePart';
+    }
+    return newline ? '\r\n' : '';
+  };
+
+  const finishPartLine = (
+    content: string,
+    newline: string,
+    followingSource: (includeHeaders?: boolean) => string,
+  ) => {
+    if (!boundary || state.section === 'epilogue') {
+      return newline;
+    }
+    const delimiter = content.replace(/[ \t]+$/, '');
+    const matched = matchDelimiter(delimiter);
+    if (
+      matched &&
+      (!opaqueLine || sourceConfirmsBoundary(delimiter, followingSource(!matched.closing)))
+    ) {
+      const previous = output[output.length - 1];
+      if (previous?.newline && !previous.preserveNewline) {
+        previous.newline = '\r\n';
+      }
+      boundaries.length = matched.index + 1;
+      partHeaders = '';
+      if (matched.closing && matched.index > 0) {
+        boundaries.pop();
+        state.section = 'payload';
+      } else {
+        if (!matched.closing) {
+          boundaries[matched.index].opened = true;
+        }
+        state.section = matched.closing ? 'epilogue' : 'partHeaders';
+      }
+      return newline ? '\r\n' : '';
+    }
+    if (state.section === 'partHeaders') {
+      partHeaders += content + newline;
+      if (!content && newline) {
+        const nestedBoundary = declaredBoundary(partHeaders);
+        if (nestedBoundary) {
+          boundaries.push({ value: nestedBoundary, opened: false });
+        }
+        // A MIME declaration does not give an inserted body source provenance.
+        state.section = 'payload';
+      }
+      return newline ? '\r\n' : '';
+    }
+    return newline;
+  };
+
+  const finishLine = (newline: string, followingSource: (includeHeaders?: boolean) => string) => {
+    let content = line;
+    line = '';
+    if (newline && structuralTail && content.endsWith('\r')) {
+      content = content.slice(0, -1);
+      newline = '\r\n';
+    }
+    newline =
+      state.section === 'requestHeaders'
+        ? finishRequestHeader(content, newline)
+        : finishPartLine(content, newline, followingSource);
+    output.push({ content, newline });
+    structuralTail = false;
+    opaqueLine = false;
+    lineHasSource = false;
+  };
+
+  const appendOpaque = (text: string, headerSuffix = false) => {
+    line += text;
+    if (text) {
+      if (text.includes('\n')) {
+        lineHasSource = false;
+      }
+      const terminalNewline = /\r?\n$/.exec(line)?.[0];
+      if (terminalNewline) {
+        // Complete the physical line without interpreting any payload lines.
+        // A capture supplying headers can also supply a framing newline;
+        // independently inserted payload newlines remain byte-identical.
+        output.push({
+          content: line.slice(0, -terminalNewline.length),
+          newline: terminalNewline,
+          preserveNewline: !headerSuffix,
+        });
+        line = '';
+      }
+      structuralTail = false;
+      opaqueLine = Boolean(line);
+    }
+  };
+
+  const isBoundaryFragment = (text: string, index: number) => {
+    if (!boundary) {
+      return false;
+    }
+    const newlineIndex = text.indexOf('\n');
+    if (line && newlineIndex >= 0 && (lineHasSource || /^\r?\n/.test(text))) {
+      // Source token text can continue across captured chunks. A previously
+      // admitted complete delimiter also allows a captured terminator. Inspect
+      // only this first line and keep an opaque trailing CR as finishLine does.
+      const buffered = line + text.slice(0, newlineIndex);
+      const delimiter = (
+        structuralTail || newlineIndex > 0 ? buffered.replace(/\r$/, '') : buffered
+      ).replace(/[ \t]+$/, '');
+      const matched = matchDelimiter(delimiter);
+      if (matched?.closing) {
+        return sourceConfirmsBoundary(delimiter, sourceAfter(index + 1));
+      }
+      if (matched) {
+        return sourceConfirmsBoundary(delimiter, sourceAfter(index, newlineIndex + 1, true));
+      }
+    }
+    const leadingNewlines = text.match(/^(?:\r?\n)*/)?.[0] ?? '';
+    const candidate = leadingNewlines ? text.slice(leadingNewlines.length) : line + text;
+    const end = candidate.indexOf('\n');
+    const delimiter = (end < 0 ? candidate : candidate.slice(0, end))
+      .replace(/\r$/, '')
+      .replace(/[ \t]+$/, '');
+    // Only original source and single-line substitutions can establish a later
+    // closer. Do not inspect embedded delimiter text in another payload value.
+    const matched = matchDelimiter(delimiter);
+    if (matched?.closing) {
+      return sourceConfirmsBoundary(delimiter, sourceAfter(index + 1));
+    }
+    if (!matched || (end >= 0 && !/^(?:\r?\n)*\r?$/.test(candidate.slice(end + 1)))) {
+      return false;
+    }
+    // Header framing may start in this capture, including half of a CRLF.
+    // Account for a buffered prefix or leading newlines when mapping back to it.
+    const followingSource =
+      end < 0
+        ? sourceAfter(index + 1, 0, true, true)
+        : sourceAfter(index, text.length - candidate.length + end + 1, true);
+    return sourceConfirmsBoundary(delimiter, followingSource);
+  };
+
+  for (const [index, fragment] of fragments.entries()) {
+    const initialState = state.section;
+    let captureContainsHeaders = initialState === 'partHeaders';
+    let captureClosedChild = false;
+    if (
+      fragment.interpolated &&
+      (state.section === 'epilogue' ||
+        (state.section === 'payload' && !isBoundaryFragment(fragment.text, index)))
+    ) {
+      appendOpaque(fragment.text);
+      continue;
+    }
+    let offset = 0;
+    for (const match of fragment.text.matchAll(/\n/g)) {
+      line += fragment.text.slice(offset, match.index);
+      if (match.index > offset) {
+        structuralTail = true;
+        lineHasSource ||= !fragment.interpolated;
+      }
+      const depth = boundaries.length;
+      finishLine('\n', (includeHeaders) => sourceAfter(index, match.index + 1, includeHeaders));
+      if (state.section === 'beforePart' && !boundary) {
+        return fragments.map(({ text }) => text).join('');
+      }
+      offset = match.index + 1;
+      if (initialState === 'payload' && state.section === 'partHeaders') {
+        captureContainsHeaders = true;
+      }
+      captureClosedChild = initialState === 'payload' && boundaries.length < depth;
+      // Stop admitted captures at the field value or a child closer's epilogue.
+      // Whole containers supplied before the first part retain their traversal.
+      if (
+        fragment.interpolated &&
+        (captureContainsHeaders || captureClosedChild) &&
+        state.section === 'payload'
+      ) {
+        break;
+      }
+    }
+    const remainder = fragment.text.slice(offset);
+    if (
+      fragment.interpolated &&
+      (captureContainsHeaders || captureClosedChild) &&
+      state.section === 'payload'
+    ) {
+      appendOpaque(remainder, !captureClosedChild);
+    } else {
+      line += remainder;
+      if (remainder) {
+        structuralTail = true;
+        lineHasSource ||= !fragment.interpolated;
+      }
+    }
+  }
+  if (line) {
+    finishLine('', () => '');
+  }
+  // Other content types retain the original bytes, including request whitespace.
+  return boundary
+    ? output.map(({ content, newline }) => content + newline).join('')
+    : fragments.map(({ text }) => text).join('');
 }
 
 function sanitizeMultipartFallbackBody(body: string): string {
@@ -1207,25 +1519,17 @@ function sanitizeMultipartFallbackBody(body: string): string {
     : body.replace(trimmedBody, sanitizedTrimmedBody);
 }
 
-function getMultipartPartFieldName(headerBlock: string): string | undefined {
-  const fieldNameMatch = headerBlock.match(
-    /content-disposition:[^\r\n]*\bname=(?:"([^"]*)"|([^;\r\n]+))/i,
-  );
-  const fieldName = fieldNameMatch?.[1] ?? fieldNameMatch?.[2]?.trim();
-  return fieldName || undefined;
-}
-
 function sanitizeMultipartPartBody(part: string): string {
-  const separator = part.includes('\r\n\r\n') ? '\r\n\r\n' : '\n\n';
-  const separatorIndex = part.indexOf(separator);
-  if (separatorIndex === -1) {
+  const separator = /\r?\n\r?\n/.exec(part);
+  if (!separator) {
     return sanitizeMultipartFallbackBody(part);
   }
 
-  const headerBlock = part.slice(0, separatorIndex);
-  const bodyStartIndex = separatorIndex + separator.length;
+  const headerBlock = part.slice(0, separator.index);
+  const bodyStartIndex = separator.index + separator[0].length;
   const body = part.slice(bodyStartIndex);
-  const fieldName = getMultipartPartFieldName(headerBlock);
+  const disposition = unfoldHeaders(headerBlock).match(/^content-disposition:([^\r\n]*)/im)?.[1];
+  const fieldName = disposition && mimeParameter(disposition, 'name');
   const trailingNewline = body.match(/(\r?\n)$/)?.[1] ?? '';
   const bodyWithoutTerminator = trailingNewline ? body.slice(0, -trailingNewline.length) : body;
   const shouldRedact =
@@ -1238,15 +1542,15 @@ function sanitizeMultipartPartBody(part: string): string {
 }
 
 function sanitizeMultipartBody(body: string, contentType: string): string {
-  const boundary = getMultipartBoundary(contentType);
+  const boundary = mimeParameter(contentType, 'boundary');
   if (!boundary) {
     return sanitizeMultipartFallbackBody(body);
   }
 
-  return body
-    .split(`--${boundary}`)
-    .map((part) => sanitizeMultipartPartBody(part))
-    .join(`--${boundary}`);
+  // Payload can contain the boundary string. Only delimiter lines divide parts.
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const delimiter = new RegExp(`(?<=^|\\n)--${escaped}(?=(?:--)?[ \\t]*\\r?(?:\\n|$))`, 'g');
+  return body.split(delimiter).map(sanitizeMultipartPartBody).join(`--${boundary}`);
 }
 
 function sanitizeRequestBodyForMetadata(body: unknown, headers?: Record<string, string>): unknown {
@@ -1264,7 +1568,12 @@ function sanitizeRequestBodyForMetadata(body: unknown, headers?: Record<string, 
     return sanitizeUrlEncodedString(sanitizedBody);
   }
 
-  return sanitizedBody;
+  const rawRequest = sanitizeRawRequestStringForMetadata(sanitizedBody);
+  if (rawRequest) {
+    return rawRequest;
+  }
+  const decoded = decodeEscapedStringLiteral(sanitizedBody);
+  return (decoded && sanitizeRawRequestStringForMetadata(decoded)) || sanitizedBody;
 }
 
 function looksLikeRawHttpRequest(value: string): boolean {
@@ -1291,13 +1600,12 @@ function sanitizeRawRequestStringForMetadata(value: string): string | undefined 
   }
 
   try {
-    const parsedRequest = parseRawRequest(value);
-    return formatRawRequestForDebugMetadata(
-      parsedRequest,
-      extractBodyFromRawRequest(value) ?? parsedRequest.body?.text,
-    );
+    // Only headers need parsing. http-z can reject a body that contains a
+    // boundary-like substring. Never expose an unparsed request in metadata.
+    const parsedRequest = parseRawRequest(value.split(/\r?\n\r?\n/, 1)[0]);
+    return formatRawRequestForDebugMetadata(parsedRequest, extractBodyFromRawRequest(value));
   } catch {
-    return undefined;
+    return REDACTED;
   }
 }
 
@@ -1308,19 +1616,6 @@ function sanitizeTransformedRequestForMetadata(
   const sanitizedValue = sanitizeRequestBodyForMetadata(value, headers);
   if (typeof sanitizedValue !== 'string') {
     return sanitizedValue;
-  }
-
-  const sanitizedRawRequest = sanitizeRawRequestStringForMetadata(sanitizedValue);
-  if (sanitizedRawRequest) {
-    return sanitizedRawRequest;
-  }
-
-  const decodedValue = decodeEscapedStringLiteral(sanitizedValue);
-  if (decodedValue) {
-    const sanitizedDecodedRawRequest = sanitizeRawRequestStringForMetadata(decodedValue);
-    if (sanitizedDecodedRawRequest) {
-      return sanitizedDecodedRawRequest;
-    }
   }
 
   return sanitizedValue
@@ -2765,18 +3060,8 @@ export class HttpProvider implements ApiProvider {
         const urlObj = new URL(url);
         urlObj.searchParams.append(renderedKeyName, renderedValue);
         url = urlObj.toString();
-        // Extract the path and query from the full URL
-        const urlPath = urlObj.pathname + urlObj.search;
-        // Update the request line with the new URL path
-        const requestLines = renderedRequest.split('\n');
-        const firstLine = requestLines[0];
-        const method = firstLine.split(' ')[0];
-        const protocol = firstLine.split(' ').slice(-1)[0];
-        requestLines[0] = `${method} ${urlPath} ${protocol}`;
-        // Re-parse with updated URL
-        const updatedRequest = requestLines.join('\n');
-        const reParsed = parseRawRequest(updatedRequest.trim());
-        Object.assign(parsedRequest, reParsed);
+        // Keep the parsed target in sync without replacing the augmented headers.
+        parsedRequest.url = urlObj.pathname + urlObj.search;
       } catch (err) {
         logger.warn(
           `[HTTP Provider]: Failed to add API key to query params in raw request: ${String(err)}`,
@@ -2784,16 +3069,13 @@ export class HttpProvider implements ApiProvider {
       }
     }
 
-    // Determine body content:
-    // - For JSON/text bodies, http-z provides body.text
-    // - For multipart/form-data and x-www-form-urlencoded, http-z parses into body.params
-    //   but we need the raw body text, so extract it from the rendered request
-    let bodyContent: string | undefined;
-    if (parsedRequest.body?.text) {
-      bodyContent = parsedRequest.body.text.trim();
-    } else if (parsedRequest.body?.params) {
-      bodyContent = extractBodyFromRawRequest(renderedRequest);
-    }
+    // Preserve actual body bytes, while allowing trailing padding on bodyless raw requests.
+    // The request-line method controls transport even when config.method differs.
+    const rawBodyContent = extractBodyFromRawRequest(renderedRequest);
+    const bodyContent =
+      ['GET', 'HEAD'].includes(parsedRequest.method.toUpperCase()) && !rawBodyContent?.trim()
+        ? undefined
+        : rawBodyContent;
 
     logger.debug(
       `[HTTP Provider]: Calling ${sanitizeUrl(url)} with raw request: ${parsedRequest.method}`,

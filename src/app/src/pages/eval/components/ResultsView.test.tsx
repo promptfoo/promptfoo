@@ -3,6 +3,7 @@ import EvalCreatorPage from '@app/pages/eval-creator/page';
 import { useStore as useEditorStore } from '@app/stores/evalConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
+import { useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -461,7 +462,14 @@ describe('delete', () => {
   );
 });
 
-it('preserves the deep link and history until a search changes the visible rows', async () => {
+it('preserves the deep link and history until a search changes the visible rows', async ({
+  onTestFinished,
+}) => {
+  const timers = useTestTimers({
+    shouldAdvanceTime: true,
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+  });
+  onTestFinished(() => timers.restore());
   const router = renderView(
     [],
     '/eval/current?mode=failures&search=old&rowId=7#details-row-1-prompt-2',
@@ -469,17 +477,26 @@ it('preserves the deep link and history until a search changes the visible rows'
   expect(router.state.historyAction).toBe('POP');
   expect(router.state.location.hash).toBe('#details-row-1-prompt-2');
   const search = screen.getByDisplayValue('old');
-  await userEvent.clear(search);
-  await userEvent.type(search, 'new');
-  await screen.findByText('Search: new');
+  const user = userEvent.setup({ advanceTimers: timers.advanceBy });
+  await user.click(search);
+  await user.keyboard('{Control>}a{/Control}');
+  await user.paste('new');
+  expect(search).toHaveValue('new');
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(screen.getByText('Search: new')).toBeVisible();
   expect(router.state.historyAction).toBe('REPLACE');
   expect(router.state.location).toMatchObject({
     pathname: '/eval/current',
     search: '?mode=failures&search=new',
     hash: '',
   });
-  await userEvent.clear(search);
-  await waitFor(() => expect(router.state.location.search).toBe('?mode=failures'));
+  await user.clear(search);
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(router.state.location.search).toBe('?mode=failures');
 });
 
 it('omits an incomplete plugin badge and labels an exclusion', () => {
@@ -636,4 +653,37 @@ describe('details', () => {
     expect(within(details()).getByText('new@example.com')).toBeVisible();
     expect(useTableStore.getState().author).toBe('new@example.com');
   });
+});
+
+it('follows search history and ignores pending input from the previous evaluation', async ({
+  onTestFinished,
+}) => {
+  const timers = useTestTimers({
+    shouldAdvanceTime: true,
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+  });
+  onTestFinished(() => timers.restore());
+  const router = renderView(['current', 'other'], '/eval/current?search=first');
+  const search = screen.getByDisplayValue('first');
+  await act(() => router.navigate('?search=next'));
+  expect(search).toHaveValue('next');
+  expect(screen.getByText('Search: next')).toBeVisible();
+  await act(() => router.navigate(-1));
+  expect(search).toHaveValue('first');
+  await act(() => router.navigate(1));
+  expect(search).toHaveValue('next');
+  const user = userEvent.setup({ advanceTimers: timers.advanceBy });
+  await user.click(search);
+  await user.paste('stale');
+  await act(() => router.navigate('/eval/other?search=next'));
+  expect(search).toHaveValue('next');
+  await act(() => router.navigate('/eval/other'));
+  expect(search).toHaveValue('');
+  await user.click(search);
+  await user.paste('typed');
+  await act(() => router.navigate('?mode=failures'));
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(router.state.location.search).toBe('?mode=failures&search=typed');
 });

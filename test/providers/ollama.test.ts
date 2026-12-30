@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import * as cache from '../../src/cache';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
@@ -439,7 +440,10 @@ describe('Ollama chat', () => {
     expect(tokenUsage).toEqual({ prompt: 10, completion: 20, total: 30, numRequests: 1 });
     expect(output).toEqual({
       content: 'Checking weather.',
-      tool_calls: [{ function: { name: 'weather', arguments: '{"city":"Amsterdam"}' } }, paris],
+      tool_calls: [
+        { type: 'function', function: { name: 'weather', arguments: '{"city":"Amsterdam"}' } },
+        { type: 'function', ...paris },
+      ],
     });
 
     const tool = { role: 'tool', tool_name: 'forecast', content: 'Rain in Paris.' };
@@ -456,7 +460,10 @@ describe('Ollama chat', () => {
       {
         role: 'assistant',
         content: 'Checking weather.',
-        tool_calls: [amsterdam, { function: { name: 'forecast', arguments: { city: 'Paris' } } }],
+        tool_calls: [
+          amsterdam,
+          { type: 'function', function: { name: 'forecast', arguments: { city: 'Paris' } } },
+        ],
       },
       tool,
     ]);
@@ -476,8 +483,8 @@ describe('Ollama chat', () => {
     const provider = new OllamaChatProvider('qwen3', { config: { tools } });
     const result = await provider.callApi('Check the time and date');
     expect(result.output).toEqual([
-      { function: { name: 'clock', arguments: '{}' } },
-      { function: { name: 'date', arguments: '{}' } },
+      { type: 'function', function: { name: 'clock', arguments: '{}' } },
+      { type: 'function', function: { name: 'date', arguments: '{}' } },
     ]);
     expect(result.finishReason).toBe('stop');
     expect(result.tokenUsage).toEqual({ prompt: 10, completion: 20, total: 30, numRequests: 1 });
@@ -499,6 +506,7 @@ describe('Ollama chat', () => {
     );
     expect(await new OllamaChatProvider('qwen3').callApi('hi')).toEqual({
       output: 'hello',
+      metadata: { functionToolCalls: [null] },
       cached: false,
     });
   });
@@ -579,5 +587,81 @@ describe('Ollama embeddings', () => {
     reply({});
     const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
     expect(result.error).toContain('No embedding found');
+  });
+});
+
+const createWeatherToolsOptions = () => ({
+  config: {
+    tools: [
+      {
+        type: 'function',
+        function: {
+          name: 'get_weather',
+          description: 'Get current weather for a location',
+          parameters: {
+            type: 'object',
+            properties: {
+              location: {
+                type: 'string',
+                description: 'City and state, e.g. San Francisco, CA',
+              },
+              unit: {
+                type: 'string',
+                enum: ['celsius', 'fahrenheit'],
+              },
+            },
+            required: ['location'],
+          },
+        },
+      },
+    ],
+  },
+});
+
+describe('normalized tool-call assertions', () => {
+  it.each([
+    { type: undefined, arguments: { location: 'Paris' }, pass: true },
+    { type: 'function', arguments: { location: 'Paris' }, pass: true },
+    { type: 'custom', arguments: { location: 'Paris' }, pass: false },
+    { type: null, arguments: { location: 'Paris' }, pass: false },
+    { type: undefined, arguments: '{"location":"Paris"}', pass: true },
+    { type: undefined, arguments: { location: 42 }, pass: false },
+    { type: undefined, arguments: '{"unit":"celsius"}', pass: false },
+    { type: undefined, arguments: { location: 'Paris' }, sibling: [null], pass: false },
+    { type: undefined, arguments: { location: 'Paris' }, sibling: {}, pass: false },
+  ])('validates native function calls against configured tools: %j', async (testCase) => {
+    for (const withContent of [false, true]) {
+      const chunks = [
+        {
+          message: {
+            role: 'assistant',
+            content: withContent ? 'Checking the weather.' : '',
+            tool_calls: [
+              {
+                type: testCase.type,
+                function: { name: 'get_weather', arguments: testCase.arguments },
+              },
+            ],
+          },
+          done: false,
+        },
+        {
+          message: { role: 'assistant', content: '', tool_calls: testCase.sibling },
+          done: true,
+        },
+      ];
+      stream(...chunks);
+      const provider = new OllamaChatProvider('llama3.3', createWeatherToolsOptions());
+      const providerResponse = await provider.callApi('Weather ' + withContent);
+      expect(providerResponse.error).toBeUndefined();
+      const grade = await runAssertion({
+        prompt: 'What is the weather?',
+        provider,
+        providerResponse,
+        assertion: { type: 'is-valid-openai-tools-call' },
+        test: {},
+      });
+      expect(grade).toMatchObject({ pass: testCase.pass, score: testCase.pass ? 1 : 0 });
+    }
   });
 });

@@ -17,6 +17,7 @@ import { getChatFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
+  trackFunctionToolCalls,
 } from '../functionCallbackUtils';
 import { MCPClient } from '../mcp/client';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
@@ -78,6 +79,7 @@ import {
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
   omitDeprecatedClaudeSamplingParams,
+  validateChatCompletionMessage,
   validateFunctionCall,
 } from './util';
 import type OpenAI from 'openai';
@@ -1218,7 +1220,22 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         };
       }
       throwIfAborted(callApiOptions?.abortSignal);
-      const message = data.choices[0].message;
+      const rawMessage = data.choices[0].message;
+      // OpenRouter may omit the type on complete function calls. Normalize the
+      // local message before execution and validation, without changing cached data.
+      const message =
+        this.usesOpenRouter() && Array.isArray(rawMessage.tool_calls)
+          ? {
+              ...rawMessage,
+              tool_calls: rawMessage.tool_calls.map((call: unknown) => {
+                const validated = validateChatCompletionMessage({ tool_calls: [call] })
+                  ?.toolCalls?.[0];
+                return validated && validated.type === undefined
+                  ? { ...validated, type: 'function' }
+                  : call;
+              }),
+            }
+          : rawMessage;
       const { emptyLengthError } = this.getResponseProcessingOptions(body.model, data);
       const finishFields = getChatFinishFields(data.choices[0], emptyLengthError);
       const { finishReason } = finishFields;
@@ -1283,6 +1300,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           ...providerMetadata,
           http: { status, statusText, headers: responseHeaders ?? {} },
           ...extraMetadata,
+          ...tracked?.metadata(),
           ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
         },
       });
@@ -1291,6 +1309,23 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       const functionCalls: any = message.function_call
         ? [message.function_call]
         : message.tool_calls;
+      // Callback output replaces the model's calls with text. Retain the original
+      // ordinary calls for schema assertions, including unknown/unprocessed calls.
+      // Legacy stays first so execution indexes still identify the routed calls,
+      // while modern calls emitted alongside it remain available for validation.
+      const emittedCalls = [
+        ...(message.function_call ? [message.function_call] : []),
+        ...(Array.isArray(message.tool_calls)
+          ? message.tool_calls
+          : message.tool_calls == null
+            ? []
+            : [undefined]), // A malformed container must not become a valid singleton call.
+      ];
+      // Empty native arrays leave text intact and must not override assertion transforms.
+      const tracked =
+        emittedCalls.length && (config.functionToolCallbacks || this.mcpClient)
+          ? trackFunctionToolCalls(emittedCalls, message.function_call ? 0 : -1)
+          : undefined;
       if (
         functionCalls &&
         finishReason !== FINISH_REASON_MAP.length &&
@@ -1298,7 +1333,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ) {
         const results = [];
         let hasSuccessfulCallback = false;
-        for (const functionCall of functionCalls) {
+        for (const [functionCallIndex, functionCall] of functionCalls.entries()) {
           throwIfAborted(callApiOptions?.abortSignal);
           const functionName = functionCall.name || functionCall.function?.name;
 
@@ -1308,6 +1343,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             const mcpTool = mcpTools.find((tool) => tool.name === functionName);
             if (mcpTool) {
               const rawArgs = functionCall.arguments || functionCall.function?.arguments || '{}';
+              tracked?.record(functionCallIndex, { name: functionName, arguments: rawArgs }, true);
               const toolCallId = functionCall.id ?? functionCall.call_id;
               // Declared outside the try so the catch below can still report the
               // arguments; parsing stays inside it, so malformed JSON keeps failing
@@ -1385,9 +1421,11 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           if (config.functionToolCallbacks && config.functionToolCallbacks[functionName]) {
             try {
               throwIfAborted(callApiOptions?.abortSignal);
+              const args = functionCall.arguments || functionCall.function?.arguments;
+              tracked?.record(functionCallIndex, { name: functionName, arguments: args }, false);
               const functionResult = await this.executeFunctionCallback(
                 functionName,
-                functionCall.arguments || functionCall.function?.arguments,
+                args,
                 config,
                 functionCall.call_id ?? functionCall.id,
                 callApiOptions?.abortSignal,

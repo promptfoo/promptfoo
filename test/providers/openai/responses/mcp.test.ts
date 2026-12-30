@@ -64,7 +64,7 @@ describe('Responses MCP tools', () => {
       outcome: { output: null, error: 'Repository missing' },
       rendered: 'MCP Tool Error (lookup): Repository missing',
       pass: false,
-      reason: 'MCP tool call failed for lookup: Repository missing',
+      reason: 'MCP tool call failed for lookup',
     },
   ])(
     'grades the rendered $outcome with accompanying assistant text',
