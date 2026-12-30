@@ -336,7 +336,16 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
       !(typeof body.voice === 'object' && body.voice !== null && !hasTenantDiscriminator) &&
       !this.shouldBustCache(context);
     const cacheKey = useCache
-      ? `openai:tts:${sha256(JSON.stringify(canonicalizeCacheValue({ url: sanitizeUrl(url), body, headers: cacheHeaders })))}`
+      ? `openai:tts:${sha256(
+          JSON.stringify(
+            canonicalizeCacheValue({
+              restrictAuthRedirects: 'provider',
+              url: sanitizeUrl(url),
+              body,
+              headers: cacheHeaders,
+            }),
+          ),
+        )}`
       : undefined;
     if (cacheKey) {
       const cachedResponse = await getCachedResponse(cacheKey, startedAt);
@@ -351,6 +360,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
         url,
         {
           method: 'POST',
+          restrictAuthRedirects: 'provider',
           headers: requestHeaders,
           body: JSON.stringify(body),
           ...(abortSignal ? { signal: abortSignal } : {}),

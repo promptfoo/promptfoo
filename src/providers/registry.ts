@@ -351,6 +351,66 @@ function configuredProviderFactory(
   };
 }
 
+const gatewayRoutes = new Map(
+  Object.entries({
+    chat: OpenAiChatCompletionProvider,
+    responses: OpenAiResponsesProvider,
+    completion: OpenAiCompletionProvider,
+    embedding: OpenAiEmbeddingProvider,
+    embeddings: OpenAiEmbeddingProvider,
+  }),
+);
+
+function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): ProviderFactory {
+  const origin = `https://api.${gateway}.com`;
+  return {
+    test: (path) => path.startsWith(`${gateway}:`),
+    create: async (path, { config = {}, env, id }, context) => {
+      const [, type, ...parts] = path.split(':');
+      const Provider =
+        gateway === 'cometapi' && type === 'image' ? OpenAiImageProvider : gatewayRoutes.get(type);
+      const model = Provider ? parts.join(':') : path.slice(gateway.length + 1);
+      if (!model.trim() || model.startsWith(':')) {
+        throw new Error(`Use a model ID from the ${gateway} catalog.`);
+      }
+      const apiBaseUrl = resolveOpenAiApiUrl({
+        apiHost: config.apiHost,
+        apiBaseUrl: config.apiBaseUrl || `${origin}/v1`,
+      });
+      // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
+      const endpoint = URL.parse(apiBaseUrl);
+      if (
+        !endpoint ||
+        !['https:', 'http:'].includes(endpoint.protocol) ||
+        endpoint.username ||
+        endpoint.password
+      ) {
+        throw new Error(
+          `Use an HTTP(S) ${gateway} endpoint without credentials in the URL. Set apiKeyEnvar separately.`,
+        );
+      }
+      const apiKeyEnvar = config.apiKeyEnvar || (endpoint.origin === origin ? key : undefined);
+      if (!apiKeyEnvar && !config.apiKey && config.apiKeyRequired !== false) {
+        throw new Error(
+          `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,
+        );
+      }
+      return new (Provider ?? OpenAiChatCompletionProvider)(model, {
+        id: id ?? (type === 'responses' ? path : undefined),
+        env: env ?? context.env,
+        config: {
+          ...config,
+          apiBaseUrl,
+          apiKeyEnvar,
+          useDefaultApiKey: false,
+          // Do not send an unrelated OPENAI_ORGANIZATION to a gateway.
+          organization: config.organization ?? '',
+        },
+      });
+    },
+  };
+}
+
 const LEGACY_OPENAI_COMPLETION_DEFAULT = 'gpt-3.5-turbo-instruct';
 const OPENAI_EMBEDDING_MODEL_IDS = new Set([
   'text-embedding-3-large',
@@ -1008,12 +1068,12 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      // Parse helicone:model format (e.g., helicone:openai/gpt-4o)
+      // Parse helicone:model format (e.g., helicone:openai/gpt-6-luna)
       const model = providerPath.substring('helicone:'.length);
 
       if (!model) {
         throw new Error(
-          'Helicone provider requires a model in format helicone:<provider/model> (e.g., helicone:openai/gpt-4o, helicone:anthropic/claude-sonnet-5)',
+          'Helicone provider requires a model in format helicone:<provider/model> (e.g., helicone:openai/gpt-6-luna, helicone:anthropic/claude-sonnet-5)',
         );
       }
 
@@ -1573,27 +1633,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   configuredProviderFactory('llamaapi:', () => createLlamaApiProvider),
-  {
-    test: (providerPath: string) => providerPath.startsWith('aimlapi:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
-      const { createAimlApiProvider } = await import('./aimlapi');
-      return createAimlApiProvider(providerPath, {
-        ...providerOptions,
-        env: context.env,
-      });
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath.startsWith('cometapi:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
-      const { createCometApiProvider } = await import('./cometapi');
-      return createCometApiProvider(providerPath, providerOptions);
-    },
-  },
+  openAiGatewayFactory('aimlapi', 'AIML_API_KEY'),
+  openAiGatewayFactory('cometapi', 'COMETAPI_KEY'),
   {
     test: (providerPath: string) => providerPath.startsWith('docker:'),
     create: async (
