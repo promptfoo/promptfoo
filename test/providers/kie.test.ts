@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, disableCache, withCacheEnabled } from '../../src/cache';
+import { clearCache, disableCache, getCache, withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
 import {
   createKieProvider,
@@ -127,31 +127,42 @@ describe('Kie AI provider', () => {
     });
   });
 
-  describe('OpenAI & xAI Responses transport', () => {
-    it.each(['kie:gpt-5.4', 'kie:grok-4-3'])(
-      'caches the default JSON response for %s',
-      async (route) => {
-        const provider = await loadApiProvider(route, { env: { KIE_API_KEY: 'kie-test' } });
-        http.mockResolvedValueOnce(
-          Response.json({
-            id: 'resp_kie_cache',
-            status: 'completed',
-            output: [createResponseMessage('Cached reply')],
-            usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
-          }),
-        );
-        await withCacheEnabled(true, async () => {
-          expect(await provider.callApi('Hello')).toMatchObject({ output: 'Cached reply' });
-          expect(await provider.callApi('Hello')).toMatchObject({
-            cached: true,
-            output: 'Cached reply',
-          });
-        });
-        expect(http).toHaveBeenCalledTimes(1);
+  it.each(['kie:gpt-5.4', 'kie:grok-4-3', 'kie:chat:gemini-2.5-pro'])(
+    'keeps authenticated %s requests out of the shared fetch cache',
+    async (route) => {
+      const provider = await loadApiProvider(route, { env: { KIE_API_KEY: 'kie-test' } });
+      const chat = route.startsWith('kie:chat:');
+      http.mockImplementation(async () =>
+        Response.json(
+          chat
+            ? createChatCompletion('Reply', 20, 12, 8)
+            : {
+                id: 'resp_kie',
+                status: 'completed',
+                output: [createResponseMessage('Reply')],
+              },
+        ),
+      );
+      await withCacheEnabled(true, async () => {
+        const cache = getCache();
+        const read = vi.spyOn(cache, 'get');
+        const write = vi.spyOn(cache, 'set');
+        for (const _ of [1, 2]) {
+          const result = await provider.callApi('Hello');
+          expect(result.output).toBe('Reply');
+          expect(result.cached).not.toBe(true);
+        }
+        expect(read).not.toHaveBeenCalled();
+        expect(write).not.toHaveBeenCalled();
+      });
+      expect(http).toHaveBeenCalledTimes(2);
+      if (!chat) {
         expect(await http.mock.lastCall![0].json()).toMatchObject({ stream: false });
-      },
-    );
+      }
+    },
+  );
 
+  describe('OpenAI & xAI Responses transport', () => {
     it('supports explicit SSE streaming and isolates OPENAI_* env vars', async () => {
       const restoreEnv = mockProcessEnv({
         KIE_API_KEY: 'kie-live-key',
@@ -221,7 +232,7 @@ describe('Kie AI provider', () => {
     });
 
     it.each(['kie:grok-4-3', 'kie:xai:grok-4.3'])(
-      'sends rendered reasoning and caches each effort separately for %s',
+      'sends each rendered reasoning effort for %s',
       async (route) => {
         const provider = await loadApiProvider(route, {
           options: { config: { apiKey: 'kie-test', reasoning: { effort: '{{effort}}' } } },
@@ -243,7 +254,6 @@ describe('Kie AI provider', () => {
         await withCacheEnabled(true, async () => {
           expect(await ask('low')).toMatchObject({ output: 'low' });
           expect(await ask('high')).toMatchObject({ output: 'high' });
-          expect(await ask('low')).toMatchObject({ output: 'low', cached: true });
         });
         expect(http).toHaveBeenCalledTimes(2);
       },
@@ -395,6 +405,44 @@ describe('Kie AI provider', () => {
         restoreEnv();
       }
     });
+
+    it.each([undefined, 'shared-label'])(
+      'isolates Messages replies across credentials with label %s',
+      async (label) => {
+        const makeProvider = (apiKey: string) =>
+          new KieMessagesProvider('claude-sonnet-4-6', {
+            label,
+            config: { apiKey, stream: false },
+          });
+        const first = makeProvider('account-a');
+        const second = makeProvider('account-b');
+        for (const text of ['First', 'Second']) {
+          http.mockResolvedValueOnce(
+            Response.json({
+              id: 'msg_cache',
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'text', text }],
+              stop_reason: 'end_turn',
+              usage: { input_tokens: 3, output_tokens: 1 },
+            }),
+          );
+        }
+        await withCacheEnabled(true, async () => {
+          const cache = getCache();
+          const write = vi.spyOn(cache, 'set');
+          expect(await first.callApi('Hello')).toMatchObject({ output: 'First' });
+          expect(await first.callApi('Hello')).toMatchObject({ output: 'First', cached: true });
+          expect(await second.callApi('Hello')).toMatchObject({ output: 'Second' });
+          expect(await second.callApi('Hello')).toMatchObject({ output: 'Second', cached: true });
+          expect(write).not.toHaveBeenCalled();
+        });
+        expect(http.mock.calls.map(([req]) => req.headers.get('authorization'))).toEqual([
+          'Bearer account-a',
+          'Bearer account-b',
+        ]);
+      },
+    );
 
     it('parses headerless Messages JSON when a tool input contains stream: true', async () => {
       const provider = await loadApiProvider('kie:messages:claude-sonnet-4-6', {

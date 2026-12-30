@@ -129,7 +129,7 @@ export class KieResponsesProvider extends OpenAiResponsesProvider {
       ...rawConfig,
       apiKeyEnvar: rawConfig.apiKeyEnvar || KIE_API_KEY_ENVAR,
       apiBaseUrl: trimTrailingSlashes(rawConfig.apiBaseUrl || defaultBaseUrl),
-      // Kie streams when omitted. Explicit JSON mode keeps ordinary calls cacheable.
+      // Kie streams when omitted. Request JSON unless the caller opts into SSE.
       stream: rawConfig.stream ?? false,
     };
     super(modelName, {
@@ -142,6 +142,11 @@ export class KieResponsesProvider extends OpenAiResponsesProvider {
 
   override getApiKey(): string | undefined {
     return resolveKieApiKey(this.config, this.env);
+  }
+
+  protected override shouldBustCache(): boolean {
+    // The fetch cache fingerprints Authorization. Kie has no separate account ID.
+    return true;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {
@@ -274,6 +279,11 @@ export class KieMessagesProvider extends AnthropicMessagesProvider {
       : { ...headers, 'anthropic-version': '2023-06-01' };
   }
 
+  protected override getPersistentCacheLabel(): undefined {
+    // A display label can be shared across Kie accounts. Reuse this instance's replies only.
+    return undefined;
+  }
+
   protected override hasCustomHeaders(): boolean {
     return Object.keys(this.config.headers ?? {}).length > 0;
   }
@@ -323,6 +333,11 @@ export class KieChatProvider extends OpenAiChatCompletionProvider {
 
   override getApiKey(): string | undefined {
     return resolveKieApiKey(this.config, this.env);
+  }
+
+  protected override shouldBustCache(): boolean {
+    // The fetch cache fingerprints Authorization. Kie has no separate account ID.
+    return true;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {

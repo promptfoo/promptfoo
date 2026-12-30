@@ -6,6 +6,7 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
+import { restrictAuthRedirects, unwrapAuthRedirectError } from '../../util/fetch/authRedirects';
 import { resolveProviderApiKey } from '../credentials';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -16,6 +17,7 @@ import {
 } from './claudeCodeAuth';
 import type { ClientOptions, OpenTelemetryOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
+import type { Dispatcher } from 'undici';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -28,6 +30,15 @@ import type { ClaudeCodeOAuthCredential } from './claudeCodeAuth';
 import type { AnthropicBaseOptions } from './types';
 
 const MAX_TIMER_MS = 2_147_483_647;
+
+// Environment templates can render the scheduler's retry limit as a string.
+// The SDK requires a number and uses its own default when the option is unset.
+function resolveSdkMaxRetries(value: unknown): number | undefined {
+  const retries = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  return typeof retries === 'number' && Number.isSafeInteger(retries) && retries >= 0
+    ? retries
+    : undefined;
+}
 
 function getScopedCustomHeaders(env?: EnvOverrides): string | undefined {
   return (
@@ -395,8 +406,23 @@ export class AnthropicGenericProvider implements ApiProvider {
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
+        maxRetries: resolveSdkMaxRetries(this.config.maxRetries),
         streamIdleTimeout,
         openTelemetry: telemetry.client,
+        middleware: [
+          async (request, next) => {
+            const scoped: typeof request & { dispatcher?: Pick<Dispatcher, 'dispatch'> } = {
+              ...request,
+            };
+            scoped.dispatcher = restrictAuthRedirects(scoped.url, 'provider', scoped.dispatcher);
+            try {
+              return await next(scoped);
+            } catch (error) {
+              // Surface the policy error outside fetch so the SDK doesn't retry it.
+              throw unwrapAuthRedirectError(error);
+            }
+          },
+        ],
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
           : {}),
@@ -479,8 +505,11 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   protected getCacheIdentityHash(): string {
+    const apiBaseUrl = this.getApiBaseUrl();
     return hashAnthropicCacheValue({
-      apiBaseUrl: this.getApiBaseUrl(),
+      apiBaseUrl,
+      // Ignore old gateway replies while retaining the SDK's default endpoint cache.
+      ...(apiBaseUrl && { restrictAuthRedirects: 'provider' }),
     });
   }
 
@@ -493,13 +522,15 @@ export class AnthropicGenericProvider implements ApiProvider {
     );
   }
 
+  protected getPersistentCacheLabel(): string | undefined {
+    // Adapters whose labels do not identify a tenant can opt into instance-only caching.
+    return this.label;
+  }
+
   protected getCacheNamespace(): string {
-    // Provider aliases are stable, non-secret tenant namespaces. Credentials
-    // must never contribute a persistent cache fingerprint. An unlabeled
-    // provider can safely reuse responses only within its own process lifetime.
     return hashAnthropicCacheValue({
       providerId: this.id(),
-      providerLabel: this.label || this.ephemeralCacheNamespace,
+      providerLabel: this.getPersistentCacheLabel() || this.ephemeralCacheNamespace,
     });
   }
 
@@ -509,7 +540,7 @@ export class AnthropicGenericProvider implements ApiProvider {
     ephemeralCacheKey: string,
     clearGeneration: number,
   ): Promise<string | undefined> {
-    if (this.label) {
+    if (this.getPersistentCacheLabel()) {
       return cache.get<string | undefined>(cacheKey);
     }
 
@@ -533,7 +564,7 @@ export class AnthropicGenericProvider implements ApiProvider {
     ttlMs: number,
     response: string,
   ): Promise<void> {
-    if (this.label) {
+    if (this.getPersistentCacheLabel()) {
       await cache.set(cacheKey, response);
       return;
     }
