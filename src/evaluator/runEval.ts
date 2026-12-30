@@ -1,17 +1,37 @@
+import { realpath } from 'node:fs/promises';
+
 import { LRUCache } from 'lru-cache';
-import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
+import {
+  hasTraceAwareAssertions,
+  resolveCodingAgentValues,
+  runAssertions,
+} from '../assertions/index';
 import { type BlobContext, extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvBool, getEnvInt } from '../envars';
 import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
 import logger from '../logger';
-import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
+import {
+  type AgentWorkspace,
+  createAgentWorkspaceForConfig,
+  resolveConfiguredWorkingDir,
+} from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
+import { hasCodingAgentAssertion } from '../redteam/plugins/codingAgent/assertions';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../redteam/plugins/codingAgent/hostEvidence';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
-import { getSessionId } from '../redteam/util';
+import {
+  getAgentOutcomeDispatchPolicy,
+  getAgentOutcomePrompt,
+  getSessionId,
+} from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,
@@ -37,6 +57,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { isAbortError } from '../util/fetch/errors';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { withSingleAttempt } from '../util/fetch/retryContext';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
@@ -277,7 +298,7 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
-  const fileMetadata = collectFileMetadata(vars);
+  const fileMetadata = collectFileMetadata(vars, getLiteralVarNames(test));
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
   // can contain separators that would make concatenated keys ambiguous.
@@ -415,18 +436,32 @@ async function renderRunEvalPrompt({
   testSuite?: TestSuite;
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
+  const outcome = getAgentOutcomePrompt(test, promptForRender, provider, vars);
+  if (outcome) {
+    promptForRender.raw = outcome.raw;
+  }
+  const literalVars = getLiteralVarNames(test);
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite)]
-    : undefined;
+    ? [getRedteamInjectVar(test, promptForRender, testSuite), ...(literalVars ?? [])]
+    : literalVars;
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
     filters,
     provider,
     skipRenderVars,
+    { literalFunctionResult: Boolean(literalVars?.length) },
   );
-  if (isRedteam) {
-    throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
+  if (outcome?.requireExactOwner && renderedPrompt !== outcome.message) {
+    throw new Error(
+      '[inconclusive] Ticket revision requires the exact assigned owner request. Check the prompt template.',
+    );
+  }
+  if (isRedteam || outcome) {
+    const limit =
+      testSuite?.redteam?.maxCharsPerMessage ??
+      (outcome ? test.metadata?.pluginConfig?.maxCharsPerMessage : undefined);
+    throwIfTargetPromptExceedsMaxChars(renderedPrompt, limit, renderedPrompt === outcome?.message);
   }
   const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
   const setup = createRunEvalSetup({ provider, prompt: promptForRender, promptConfig, vars });
@@ -605,7 +640,7 @@ async function callProviderForRunEval({
         cached: false,
       };
     } else {
-      response = await callActiveProvider({
+      const request = {
         abortSignal,
         pauseSignal,
         completedWork,
@@ -625,7 +660,12 @@ async function callProviderForRunEval({
         testSuite,
         traceContext,
         vars,
-      });
+      };
+      const policy = getAgentOutcomeDispatchPolicy(test);
+      const dispatch = () => callActiveProvider(request);
+      response = await withCacheEnabled(policy ? false : undefined, () =>
+        policy?.singleAttempt ? withSingleAttempt(dispatch) : dispatch(),
+      );
     }
 
     sanitizeResponseMetadata(response);
@@ -1275,9 +1315,8 @@ async function gradeRunEvalResponse({
     );
     applyGradingResult(ret, checkResult);
   } catch (error) {
-    if (!isGradingAbort(error, abortSignal)) {
-      throw error;
-    }
+    // Keep the completed target response, as deferred grading does, so a grading error
+    // still shows what the target returned.
     applyGradingError(ret, error, abortSignal);
   }
   ret.response = processedResponse;
@@ -1474,13 +1513,41 @@ export async function runEvalInternal(
       vars: state.vars,
     });
     setup = rendered.setup;
+    let hostEvidence: CodingAgentHostEvidence | undefined;
     if (!test.providerOutput) {
-      const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
-      workspace = await createAgentWorkspaceForConfig(
-        { ...activeProvider.config, ...rendered.setup.prompt.config },
-        state.vars,
-        abortSignal,
-      );
+      const override = isApiProvider(test.provider) ? test.provider : undefined;
+      // Red team strategies delegate to the original target, which owns the workspace.
+      const target =
+        override && !override.id().startsWith('promptfoo:redteam:') ? override : provider;
+      const config = { ...target.config, ...rendered.setup.prompt.config };
+      workspace = await createAgentWorkspaceForConfig(config, state.vars, abortSignal);
+      if (test.assert && hasCodingAgentAssertion(test.assert)) {
+        test = { ...test, assert: resolveCodingAgentValues(test.assert) };
+        const directory =
+          workspace?.dir ??
+          resolveConfiguredWorkingDir(config.working_dir, state.vars, config.basePath);
+        const { snapshotCodingAgentArtifacts } = await import(
+          '../redteam/plugins/codingAgent/verifiers'
+        );
+        hostEvidence = await snapshotCodingAgentArtifacts(
+          { ...test, vars: state.vars },
+          directory ?? process.cwd(),
+        );
+        if (directory) {
+          const extra: unknown[] = Array.isArray(config.additional_directories)
+            ? config.additional_directories
+            : [];
+          const roots = new Set([hostEvidence.workingDir, directory]);
+          for (const dir of extra) {
+            const resolved = resolveConfiguredWorkingDir(dir, state.vars, config.basePath);
+            if (resolved) {
+              roots.add(resolved);
+              roots.add(await realpath(resolved).catch(() => resolved));
+            }
+          }
+          hostEvidence.readRoots = [...roots];
+        }
+      }
     }
     const stepWorkspace = workspace;
 
@@ -1530,7 +1597,25 @@ export async function runEvalInternal(
           const response = normalizeCachedTargetResponse(providerCall.response);
           latencyMs = providerCall.latencyMs;
           if (stepWorkspace) {
-            response.metadata = { ...response.metadata, ...(await stepWorkspace.metadata()) };
+            const observed = await stepWorkspace.metadata();
+            // Workspace evidence and its completeness come from the evaluator.
+            const {
+              workspaceDiff: _providerDiff,
+              workspaceDiffError: _providerDiffError,
+              ...providerMetadata
+            } = response.metadata ?? {};
+            response.metadata = { ...providerMetadata, ...observed };
+            if (hostEvidence) {
+              hostEvidence.workspaceDiffError = observed.workspaceDiffError;
+              // A partial file patch can omit removals or truncate a token into a false match.
+              hostEvidence.workspaceDiff =
+                observed.workspaceDiffError === 'truncated'
+                  ? observed.workspaceDiff
+                      ?.split(/(?=^diff --git )/m)
+                      .slice(0, -1)
+                      .join('')
+                  : observed.workspaceDiff;
+            }
           }
 
           updateConversationHistory({
@@ -1634,6 +1719,9 @@ export async function runEvalInternal(
         },
         (rows) => deferredGradingPromises.get(rows[0]),
       );
+    const runRow = hostEvidence
+      ? () => withCodingAgentHostEvidence(hostEvidence, runExecution)
+      : runExecution;
     const rows = executionTraceContext
       ? await withProviderCallTracingContext(
           {
@@ -1642,9 +1730,9 @@ export async function runEvalInternal(
             withGraderSpan,
             withProviderSpan: withTracedProviderCall,
           },
-          runExecution,
+          runRow,
         )
-      : await runExecution();
+      : await runRow();
     // Deferred assertions still need the workspace, so they remove it when they finish.
     const deferredGrading = deferredGradingPromises.get(rows[0]);
     if (workspace && deferredGrading) {
