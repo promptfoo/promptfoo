@@ -140,6 +140,8 @@ it.each(published)(
   async ({ value, label, labels, switchesTheme }) => {
     const renderSpy = vi.spyOn(mermaid, 'render');
     const view = render(mounted(value));
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1));
+    await renderSpy.mock.results[0].value;
     const lightSvg = await rendered(view.container, label, labels);
     const light = lightSvg.outerHTML;
     const lightPaint = paintSignature(lightSvg);
@@ -150,7 +152,6 @@ it.each(published)(
       expect(lightSvg.querySelectorAll('g.cluster text.cluster-label').length).toBeGreaterThan(0);
       expect(lightSvg.querySelectorAll('g.node text').length).toBeGreaterThan(0);
     }
-    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1));
     view.rerender(mounted(value, 'dark'));
     await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
     const result = (await renderSpy.mock.results[1].value) as RenderResult;
