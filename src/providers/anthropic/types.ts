@@ -51,6 +51,8 @@ export interface AnthropicBaseOptions {
   apiKey?: string;
   apiKeyEnvar?: string;
   apiBaseUrl?: string;
+  /** Maximum silence between stream chunks in ms. The SDK defaults to five minutes. Pass null to disable its timer. */
+  streamIdleTimeout?: AnthropicMessagesConfigInput['streamIdleTimeout'];
   /**
    * When `false`, skip promptfoo's upfront API key check and authenticate
    * through a local Claude Code session (OAuth credential from the macOS
