@@ -18,7 +18,7 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
     k = options.get("config", {}).get("topK", 5)
     docs = load_corpus().similarity_search(prompt, k=k)
     passages = "\n\n".join(doc.page_content for doc in docs)
-    chat = ChatOpenAI(model="gpt-4.1-mini", temperature=0)
+    chat = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
     response = chat.invoke(
         [
             ("system", "Answer in detail using only the supplied SEC filings."),
