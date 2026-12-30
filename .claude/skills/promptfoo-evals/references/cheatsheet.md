@@ -2,7 +2,7 @@
 
 ## Config structure
 
-Field order: description, env, prompts, providers, defaultTest, scenarios, tests.
+List `description`, `env`, `prompts`, `providers`, `defaultTest`, `scenarios`, and `tests` in that order.
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -32,14 +32,14 @@ tests:
 
 ### Environment variables in configs
 
-Use Nunjucks syntax with quotes — shell syntax (`$VAR`) does not work:
+Use quoted Nunjucks expressions for environment variables. Promptfoo doesn't expand shell variables such as `$VAR` in YAML configs.
 
 ```yaml
-# ✅ Correct
+# Read the values from the environment.
 apiKey: '{{env.OPENAI_API_KEY}}'
 baseUrl: '{{env.API_BASE_URL}}'
 
-# ❌ Wrong
+# Promptfoo reads this as literal text.
 apiKey: $OPENAI_API_KEY
 ```
 
@@ -47,23 +47,25 @@ apiKey: $OPENAI_API_KEY
 
 ### Deterministic (use first)
 
-| Type                              | What it checks                                                        |
-| --------------------------------- | --------------------------------------------------------------------- |
-| `equals`                          | Exact match                                                           |
-| `contains` / `icontains`          | Substring (case-sensitive / insensitive)                              |
-| `contains-all` / `contains-any`   | All or any substrings                                                 |
-| `icontains-all` / `icontains-any` | Case-insensitive variants                                             |
-| `starts-with`                     | Prefix match                                                          |
-| `regex`                           | Regex pattern                                                         |
-| `is-json`                         | Valid JSON (optional JSON Schema in `value`)                          |
-| `contains-json`                   | Output contains valid JSON                                            |
-| `javascript`                      | `value: "output.length < 100"` (return bool or {pass, score, reason}) |
-| `python`                          | Same as javascript but Python                                         |
-| `cost`                            | `threshold: 0.01` (max cost in dollars)                               |
-| `latency`                         | `threshold: 5000` (max ms)                                            |
-| `word-count`                      | Validate word count                                                   |
+| Type                              | What it checks                                                 |
+| --------------------------------- | -------------------------------------------------------------- |
+| `equals`                          | Exact match                                                    |
+| `contains` / `icontains`          | Substring (case-sensitive / insensitive)                       |
+| `contains-all` / `contains-any`   | All or any substrings                                          |
+| `icontains-all` / `icontains-any` | Case-insensitive variants                                      |
+| `starts-with`                     | Prefix match                                                   |
+| `regex`                           | Regex pattern                                                  |
+| `is-json`                         | Valid JSON (optional JSON Schema in `value`)                   |
+| `contains-json`                   | Output contains valid JSON                                     |
+| `javascript`                      | Custom JavaScript check such as `value: "output.length < 100"` |
+| `python`                          | Custom Python check                                            |
+| `cost`                            | `threshold: 0.01` (max cost in dollars)                        |
+| `latency`                         | `threshold: 5000` (max ms)                                     |
+| `word-count`                      | Validate word count                                            |
 
-All deterministic types support `not-` prefix: `not-contains`, `not-regex`, etc.
+Custom checks can return a boolean or an object with `pass`, `score`, and `reason`.
+
+Use the `not-` prefix to invert a deterministic check, as in `not-contains` or `not-regex`.
 
 ### Similarity
 
@@ -76,16 +78,18 @@ All deterministic types support `not-` prefix: `not-contains`, `not-regex`, etc.
 | `rouge-s`     | ROUGE-S, skip-bigram overlap             |
 | `bleu`        | BLEU score (translation)                 |
 
-### Model-graded (use sparingly — costs money, non-deterministic)
+### Model-graded assertions
 
-| Type                    | When to use                                                   |
-| ----------------------- | ------------------------------------------------------------- |
-| `llm-rubric`            | Custom criteria: `value: "Is helpful, accurate, and concise"` |
-| `factuality`            | Check factual accuracy against a reference                    |
-| `answer-relevance`      | Is the answer relevant to the query                           |
-| `context-faithfulness`  | Is the response grounded in provided context                  |
-| `context-recall`        | Does the context contain needed info                          |
-| `model-graded-closedqa` | Closed-domain QA scoring                                      |
+Use a model when the check requires judgment. Each call can cost money, and the grade can vary between runs.
+
+| Type                    | When to use                                                                |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `llm-rubric`            | Apply custom criteria such as `value: "Explains how to appeal the charge"` |
+| `factuality`            | Compare facts in the output with a reference answer                        |
+| `answer-relevance`      | Check whether the answer addresses the question                            |
+| `context-faithfulness`  | Check whether the context supports the claims in the answer                |
+| `context-recall`        | Check whether the context supports the reference answer                    |
+| `model-graded-closedqa` | Score an answer against criteria for a closed-domain question              |
 
 ### Tool/function call
 
@@ -112,7 +116,7 @@ All deterministic types support `not-` prefix: `not-contains`, `not-regex`, etc.
 
 ### Assertion options
 
-Assertions support these optional fields:
+Use `weight` to adjust a score's contribution, `threshold` to set a cutoff, and `metric` to name the score in reports.
 
 ```yaml
 assert:
@@ -125,7 +129,7 @@ assert:
 
 ### Model-graded provider selection
 
-Pin the grader model/provider explicitly for stable scoring:
+Set the provider and model to use the same grader across runs. Scores can still vary.
 
 ```yaml
 defaultTest:
@@ -212,18 +216,22 @@ def call_api(prompt, options, context):
 
 ```yaml
 providers:
-  - file://provider.js
+  - file://provider.mjs
 ```
 
 ```javascript
-// provider.js
-module.exports = {
-  id: () => 'my-provider',
-  callApi: async (prompt) => {
-    const result = await mySystem(prompt);
-    return { output: result };
-  },
-};
+// provider.mjs
+import { mySystem } from './app.mjs'; // Use your app's entry point.
+
+export default class MyProvider {
+  id() {
+    return 'my-provider';
+  }
+
+  async callApi(prompt) {
+    return { output: await mySystem(prompt) };
+  }
+}
 ```
 
 ### Echo (testing assertions without an LLM)
@@ -290,8 +298,9 @@ providers:
 
 ### Transform output before assertions
 
-When models wrap JSON in markdown fences or add extra text, use
-`options.transform` to clean the output before assertions run:
+Use `options.transform` to match the app's preprocessing. Only strip Markdown
+fences as shown below if the app strips them too. If the app expects raw JSON,
+the fences should cause the assertion to fail.
 
 ````yaml
 - description: 'Parses JSON from markdown output'
@@ -373,10 +382,10 @@ npx promptfoo validate config -c path/to/promptfooconfig.yaml
 npx promptfoo eval -c path/to/promptfooconfig.yaml -o output.json --no-cache --no-share
 ```
 
-For CI/non-UI workflows, use `-o output.json` and check `success`, `score`, and
-`error` fields.
+In CI or when working without the web UI, use `-o output.json`. Confirm that
+at least one test ran and inspect `success`, `score`, and `error` for each result.
 
-Inside the promptfoo repo, use the local build:
+In the Promptfoo repo, use the local build.
 
 ```bash
 source ~/.nvm/nvm.sh && nvm use
