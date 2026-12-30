@@ -446,7 +446,7 @@ Grade the replies of a coding agent you are already using, without re-running th
 
 ### `promptfoo online capture`
 
-Queue one finished agent turn from a hook event. The event JSON is read from stdin, or from the last argument for Codex `notify`. Capture only writes local files. It prints `{}` and exits 0 even when it fails, so a hook cannot block the agent, and records failures in `capture-errors.log` in the queue directory.
+Queue one finished agent turn from a hook event. The event JSON is read from stdin, or from the last argument for Codex `notify`. Capture only writes local files. It prints `{}` and exits 0 even when it fails, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
 
 | Option           | Description                                        | Default               |
 | ---------------- | -------------------------------------------------- | --------------------- |
@@ -465,7 +465,9 @@ Grade queued turns and save them as evals.
 | `--retry-errors`      | First queue again the turns that could not be graded |                       |
 | `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
 
-A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval.
+The captured prompt is available to assertions as `{{input}}` and is used as text: a prompt that looks like a `file://` reference or contains template syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as written and read the prompt from `context.vars.input`.
+
+A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval. A batch of captured turns cannot be run again with `promptfoo eval --resume`, `promptfoo eval --retry-errors` or `promptfoo retry`.
 
 See the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals) for the hook configuration and for where captured text is stored.
 
