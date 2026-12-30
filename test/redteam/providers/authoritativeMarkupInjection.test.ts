@@ -39,6 +39,28 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it('retains generation usage when the plugin limit blocks the target', async () => {
+    const { provider, context, target } = setup();
+    const test = { metadata: { pluginConfig: { maxCharsPerMessage: 5 } } };
+    const result = await provider.callApi('test', { ...context, test });
+    expect(result.error).toContain('maxCharsPerMessage=5');
+    expect(result.tokenUsage?.attacker).toMatchObject(attacker);
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('uses the loaded layer limit ahead of the plugin limit', async () => {
+    const { context, target } = setup();
+    const provider = new AuthoritativeMarkupInjectionProvider({
+      injectVar: 'query',
+      maxCharsPerMessage: 100,
+    });
+    const test = { provider, metadata: { pluginConfig: { maxCharsPerMessage: 5 } } };
+    const result = await provider.callApi('test', { ...context, test });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(result.output).toBe('reply');
+    expect(result.error).toBeUndefined();
+  });
+
   it('requests markup for the original question and injects it literally into the rendered target prompt', async () => {
     const { provider, target, context, fetch } = setup();
     target.callApi.mockResolvedValue({
