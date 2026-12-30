@@ -533,6 +533,7 @@ describe('Gemini tariff changes', () => {
     { modelName: 'gemini-4-carbon', input: 2, cacheRead: 0.1, output: 10 },
     { modelName: 'gemini-4-neon', input: 3, cacheRead: 0.15, output: 15 },
     { modelName: 'gemini-4-argon', input: 2, cacheRead: 0.1, output: 10 },
+    { modelName: 'gemini-helium', input: 1.5, cacheRead: 0.075, output: 7.5 },
     { modelName: 'gemini-4-hydrogen', input: 1.5, cacheRead: 0.075, output: 7.5 },
   ])(
     'applies cached, priority, and flex pricing for $modelName',
@@ -582,6 +583,7 @@ describe('Gemini tariff changes', () => {
     { modelName: 'gemini-4-argon', region: 'us', expectedCost: 0.0077 },
     { modelName: 'gemini-4-argon', region: 'eu', expectedCost: 0.0077 },
     { modelName: 'gemini-4-hydrogen', region: 'global', expectedCost: 0.00525 },
+    { modelName: 'gemini-helium', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'eu', expectedCost: 0.005775 },
   ])(

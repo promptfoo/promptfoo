@@ -3,7 +3,6 @@ import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
 import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
-import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import {
   isNonCredentialHeader,
   isSecretField,
@@ -11,7 +10,7 @@ import {
   sanitizeUrl,
 } from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
-import { calculateCost } from '../shared';
+import { calculateCost, isSafeCost, isSafeTokenCount } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { prepareOpenAiFunctions } from './prepare';
 import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
@@ -20,6 +19,19 @@ import type { TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
 
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
+
+// Healthcare configurations share their base models' Standard text rates.
+export const HEALTHCARE_BASE_MODELS = new Map(
+  [
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6-astra',
+    'gpt-6.1-sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+  ].map((model) => [`${model}-healthcare`, model]),
+);
 
 // Billing relationships verified September 11, 2026. Keep the alias on the wire.
 export const OPENAI_DAYBREAK_ALIASES = new Map([
@@ -658,7 +670,7 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.75 / 1e6,
     output: 14 / 1e6,
   }),
-  ...modelsWithCost(['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare'], {
+  ...modelsWithCost(['gpt-6.2-astra', 'gpt-6.3-astra'], {
     input: 8 / 1e6,
     output: 40 / 1e6,
     longContext: {
@@ -953,7 +965,7 @@ export function assertOpenAiApiModel(
   }
   if (OPENAI_CODEX_ONLY_MODELS.some((candidate) => candidate.id === normalizedModel)) {
     throw new Error(
-      `OpenAI model ${model} is only available through openai:codex-sdk with eligible Codex authentication.`,
+      `OpenAI model ${model} was only available through openai:codex-sdk and has been retired. Choose a current Codex model.`,
     );
   }
 }
@@ -966,6 +978,10 @@ const GPT6_CYBER_PRICES = {
 export const OPENAI_GPT6_CYBER_MODELS: readonly string[] = Object.keys(GPT6_CYBER_PRICES);
 
 const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
+  ...Array.from(HEALTHCARE_BASE_MODELS, ([id, baseModel]) => ({
+    id,
+    cost: OPENAI_CHAT_AND_RETIRED_MODELS.find((model) => model.id === baseModel)?.cost,
+  })),
   ...modelsWithCost(['computer-use-preview', 'computer-use-preview-2025-03-11'], {
     input: 3 / 1e6,
     output: 12 / 1e6,
