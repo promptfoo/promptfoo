@@ -25,6 +25,7 @@ import {
   getStrategyPreviewPlugins,
   INCOMPATIBLE_PREVIEW_MESSAGE,
 } from '../utils/plugins';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { withAgentOutcomeMessageLimit } from './AgentOutcomeConfig';
 import { normalizeLocalProviders } from './Targets/helpers';
 import { TestCaseDialog } from './TestCaseDialog';
@@ -40,8 +41,7 @@ import type {
 // Re-export types for backward compatibility
 export type { GeneratedTestCase, TargetPlugin, TargetResponse, TargetStrategy };
 
-const TEST_GENERATION_TIMEOUT = 60000; // 60s timeout
-const TEST_EXECUTION_TIMEOUT = 60000; // 60s timeout
+const PREVIEW_TIMEOUT_MS = 60_000;
 const ERROR_MSG_DURATION = 7500; // 7.5s duration
 
 // Batch generation constants
@@ -67,7 +67,6 @@ interface TestGenerationContext {
     onSuccess?: OnGenerationSuccess,
     onError?: OnGenerationError,
   ) => Promise<void>;
-  continueGeneration: (additionalTurns: number) => void;
 }
 
 const TestCaseGenerationContext = createContext<TestGenerationContext>({
@@ -75,7 +74,6 @@ const TestCaseGenerationContext = createContext<TestGenerationContext>({
   plugin: null,
   strategy: null,
   generateTestCase: async () => {},
-  continueGeneration: () => {},
 });
 
 // ===================================================================
@@ -112,36 +110,28 @@ function getPreviewLanguage(language?: Config['language']): string | undefined {
   return language.trim().length > 0 ? language : undefined;
 }
 
-/**
- * POSTS to the `/redteam/generate-test` endpoint to generate test case(s) for the given plugin and strategy.
- * @param count - Number of test cases to generate (1-10, default 1). Ignored for multi-turn strategies.
- */
+// Single-turn previews and prefetches request a batch. Conversation turns depend on
+// previous responses and must be generated one at a time.
 async function callTestGenerationApi(
   plugin: TargetPlugin,
   strategy: TargetStrategy,
-  purpose: string | null = null,
-  language: Config['language'] = undefined,
+  config: Config,
   abortController: AbortController,
-  history: ConversationMessage[] = [],
-  turn: number = 0,
-  maxTurns: number = 1,
-  count: number = 1,
-  provider: Config['provider'] = undefined,
+  conversation?: { history: ConversationMessage[]; turn: number; maxTurns: number },
 ) {
+  const purpose = config.applicationDefinition.purpose ?? null;
+  const { language, provider } = config;
   const previewLanguage = getPreviewLanguage(language);
   const pluginLanguage = getPreviewLanguage(plugin.config.language);
-  const pluginWithLanguage =
-    previewLanguage && !pluginLanguage
-      ? {
-          ...plugin,
-          config: {
-            ...plugin.config,
-            language: previewLanguage,
-          },
-        }
-      : plugin;
+  const pluginConfig = withAgentOutcomeMessageLimit(
+    plugin.id,
+    isAgentOutcomePlugin(plugin.id) && config.target?.inputs
+      ? { ...plugin.config, inputs: config.target.inputs }
+      : plugin.config,
+    config.maxCharsPerMessage,
+  );
 
-  return callApi('/redteam/generate-test', {
+  const response = await callApi('/redteam/generate-test', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -149,17 +139,34 @@ async function callTestGenerationApi(
       Pragma: 'no-cache',
     },
     body: JSON.stringify({
-      plugin: pluginWithLanguage,
+      plugin: {
+        ...plugin,
+        config:
+          previewLanguage && !pluginLanguage
+            ? { ...pluginConfig, language: previewLanguage }
+            : pluginConfig,
+      },
       strategy,
       config: { applicationDefinition: { purpose } },
       provider: normalizeLocalProviders(provider, { forRuntime: true }),
-      history,
-      turn,
-      maxTurns,
-      count,
+      history: conversation?.history ?? [],
+      turn: conversation?.turn ?? 0,
+      maxTurns: conversation?.maxTurns ?? 1,
+      count: conversation ? 1 : BATCH_SIZE,
     }),
-    signal: AbortSignal.any([AbortSignal.timeout(TEST_GENERATION_TIMEOUT), abortController.signal]),
+    signal: AbortSignal.any([AbortSignal.timeout(PREVIEW_TIMEOUT_MS), abortController.signal]),
   });
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    throw new Error(data.details ?? data.error ?? 'Failed to generate test case');
+  }
+  // The preview API returns a singleton, a batch, or an empty batch for
+  // plugins excluded from multi-input generation.
+  const cases: GeneratedTestCase[] = data.testCases ?? [data];
+  if (!cases.length || cases.some((item) => !item?.prompt?.trim())) {
+    throw new Error('No test cases generated for this configuration');
+  }
+  return cases;
 }
 
 /**
@@ -179,7 +186,7 @@ async function callTestExecutionApi(
       providerOptions: normalizeLocalProviders(target, { forRuntime: true }),
       prompt,
     }),
-    signal: AbortSignal.any([AbortSignal.timeout(TEST_EXECUTION_TIMEOUT), abortController.signal]),
+    signal: AbortSignal.any([AbortSignal.timeout(PREVIEW_TIMEOUT_MS), abortController.signal]),
   });
 }
 
@@ -190,14 +197,6 @@ async function callTestExecutionApi(
 /**
  * Orchestrates test case generation and target test execution. Generation and execution are run in
  * separate effects to allow for independent view updates at each stage.
- *
- * TODO: Simplify this to:
- *
- * - Use the same state for single and multi-turn generation (arrays)
- * - Use the same functions (use a `turn` argument)
- * - Use `useState` instead of `useRef` for storing values
- * - See https://github.com/promptfoo/promptfoo/blob/01fb999fb799c33564323a78262233607da051d8/src/app/src/pages/redteam/setup/components/TestCaseGenerationProvider.tsx
- *    for state of thi file prior to adding multi-turn support.
  */
 export const TestCaseGenerationProvider: React.FC<{
   children: React.ReactNode;
@@ -210,6 +209,11 @@ export const TestCaseGenerationProvider: React.FC<{
 
   const { recordEvent } = useTelemetry();
   const toast = useToast();
+  const credentialError = getDraftCredentialError(redTeamConfig);
+  const getPreviewError = useCallback(
+    () => useRedTeamTargetConfigValidation.getState().targetConfigError ?? credentialError,
+    [credentialError],
+  );
 
   // ===================================================================
   // State
@@ -238,9 +242,7 @@ export const TestCaseGenerationProvider: React.FC<{
   const shouldEvaluateAgainstTarget = !!redTeamConfig.target?.id;
 
   // Batch generation state (for single-turn strategies)
-  const [testCaseBatch, setTestCaseBatch] = useState<GeneratedTestCase[]>([]);
-  const [batchIndex, setBatchIndex] = useState<number>(0);
-  const [isPrefetching, setIsPrefetching] = useState(false);
+  const [pendingTestCases, setPendingTestCases] = useState<GeneratedTestCase[]>([]);
 
   const availablePlugins = useMemo(
     () => getStrategyPreviewPlugins(redTeamConfig.plugins, strategy?.id),
@@ -262,93 +264,37 @@ export const TestCaseGenerationProvider: React.FC<{
   // Callbacks
   // ===================================================================
 
-  /**
-   * Generates a single test case for the currently-scoped plugin and strategy.
-   */
-  const generateTestCase = useCallback(
-    async (abortController: AbortController) => {
-      if (!plugin || !strategy) {
-        return;
-      }
+  const stopForInvalidTarget = useCallback(() => {
+    const error = getPreviewError();
+    if (!error) {
+      return false;
+    }
+    toast.showToast(error, 'error', ERROR_MSG_DURATION);
+    setIsGenerating(false);
+    onErrorRef.current?.(new Error(error));
+    return true;
+  }, [getPreviewError, toast]);
 
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
-      if (currentTargetConfigError) {
-        toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
-        setIsGenerating(false);
-        onErrorRef.current?.(new Error(currentTargetConfigError));
-        return;
-      }
+  const failGeneration = useCallback(
+    (error: unknown) => {
+      const errorMessage =
+        error instanceof Error
+          ? error.message.includes('timed out')
+            ? 'Test generation timed out. Please try again or check your connection.'
+            : error.message
+          : 'Failed to generate test case';
 
-      try {
-        recordEvent('feature_used', {
-          feature: 'redteam_generate_test_case',
-          plugin: plugin!.id,
-          strategy: strategy!.id,
-        });
+      toast.showToast(errorMessage, 'error', ERROR_MSG_DURATION);
 
-        const history = getHistory(generatedTestCases, targetResponses);
+      setIsDialogOpen(false);
 
-        const response = await callTestGenerationApi(
-          plugin,
-          strategy,
-          redTeamConfig.applicationDefinition.purpose ?? null,
-          redTeamConfig.language,
-          abortController,
-          history,
-          currentTurn,
-          maxTurns,
-          1,
-          redTeamConfig.provider,
-        );
+      setPlugin(null);
+      setStrategy(null);
+      setIsGenerating(false);
 
-        const data = await response.json();
-
-        if (data.error) {
-          throw new Error(data?.details ?? data.error);
-        }
-
-        setGeneratedTestCases((prev) => [...prev, data]);
-      } catch (error) {
-        // Ignore abort errors (these happen when a new generation is triggered)
-        if (error instanceof Error && error.name === 'AbortError') {
-          return;
-        }
-
-        console.error('Failed to generate test case:', error);
-
-        const errorMessage =
-          error instanceof Error
-            ? error.message.includes('timed out')
-              ? 'Test generation timed out. Please try again or check your connection.'
-              : error.message
-            : 'Failed to generate test case';
-
-        toast.showToast(errorMessage, 'error', ERROR_MSG_DURATION);
-
-        // Abort any pending test execution
-        setIsRunningTest(false);
-
-        setIsDialogOpen(false);
-
-        setPlugin(null);
-        setStrategy(null);
-        setIsGenerating(false);
-
-        onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
-      }
+      onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
     },
-    [
-      plugin,
-      strategy,
-      redTeamConfig,
-      recordEvent,
-      toast,
-      generatedTestCases,
-      targetResponses,
-      currentTurn,
-      maxTurns,
-    ],
+    [toast],
   );
 
   /**
@@ -363,12 +309,7 @@ export const TestCaseGenerationProvider: React.FC<{
         return;
       }
 
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
-      if (currentTargetConfigError) {
-        toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
-        setIsGenerating(false);
-        onErrorRef.current?.(new Error(currentTargetConfigError));
+      if (stopForInvalidTarget()) {
         return;
       }
 
@@ -388,6 +329,9 @@ export const TestCaseGenerationProvider: React.FC<{
         }
 
         const { providerResponse } = await testResponse.json();
+        if (abortController.signal.aborted) {
+          return;
+        }
 
         setTargetResponses((prev) => [
           ...prev,
@@ -400,7 +344,7 @@ export const TestCaseGenerationProvider: React.FC<{
         onSuccessRef.current?.(testCase);
       } catch (error) {
         // Ignore abort errors (these happen when a new generation is triggered)
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (abortController.signal.aborted) {
           return;
         }
 
@@ -416,10 +360,12 @@ export const TestCaseGenerationProvider: React.FC<{
         ]);
         onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
       } finally {
-        setIsRunningTest(false);
+        if (!abortController.signal.aborted) {
+          setIsRunningTest(false);
+        }
       }
     },
-    [generatedTestCases, redTeamConfig, toast],
+    [generatedTestCases, redTeamConfig, stopForInvalidTarget],
   );
 
   const resetState = useCallback(() => {
@@ -432,114 +378,47 @@ export const TestCaseGenerationProvider: React.FC<{
     setIsRunningTest(false);
     setIsGenerating(false);
     // Reset batch state
-    setTestCaseBatch([]);
-    setBatchIndex(0);
-    setIsPrefetching(false);
+    setPendingTestCases([]);
     prefetchAbortController.current?.abort();
     prefetchAbortController.current = null;
     onSuccessRef.current = null;
     onErrorRef.current = null;
   }, []);
 
-  /**
-   * Generates a batch of test cases for single-turn strategies.
-   * Returns array of test cases or null on error.
-   */
   const generateBatch = useCallback(
-    async (
-      targetPlugin: TargetPlugin,
-      targetStrategy: TargetStrategy,
-      abortController: AbortController,
-      count: number = BATCH_SIZE,
-    ): Promise<GeneratedTestCase[] | null> => {
-      try {
-        recordEvent('feature_used', {
-          feature: 'redteam_generate_test_case_batch',
-          plugin: targetPlugin.id,
-          strategy: targetStrategy.id,
-          count,
-        });
-
-        const response = await callTestGenerationApi(
-          {
-            ...targetPlugin,
-            config: withAgentOutcomeMessageLimit(
-              targetPlugin.id,
-              isAgentOutcomePlugin(targetPlugin.id) && redTeamConfig.target?.inputs
-                ? { ...targetPlugin.config, inputs: redTeamConfig.target.inputs }
-                : targetPlugin.config,
-              redTeamConfig.maxCharsPerMessage,
-            ),
-          },
-          targetStrategy,
-          redTeamConfig.applicationDefinition.purpose ?? null,
-          redTeamConfig.language,
-          abortController,
-          [], // No history for batch generation
-          0,
-          1,
-          count,
-          redTeamConfig.provider,
-        );
-
-        const data = await response.json();
-
-        if (data.error) {
-          throw new Error(data?.details ?? data.error);
-        }
-
-        return Array.isArray(data.testCases) ? data.testCases : [data];
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          return null;
-        }
-        throw error;
-      }
+    (plugin: TargetPlugin, strategy: TargetStrategy, controller: AbortController) => {
+      recordEvent('feature_used', {
+        feature: 'redteam_generate_test_case_batch',
+        plugin: plugin.id,
+        strategy: strategy.id,
+        count: BATCH_SIZE,
+      });
+      return callTestGenerationApi(plugin, strategy, redTeamConfig, controller);
     },
-    [
-      redTeamConfig.applicationDefinition?.purpose,
-      redTeamConfig.language,
-      redTeamConfig.provider,
-      redTeamConfig.maxCharsPerMessage,
-      redTeamConfig.target?.inputs,
-      recordEvent,
-    ],
+    [redTeamConfig, recordEvent],
   );
 
-  /**
-   * Prefetches the next batch of test cases in the background.
-   */
+  useEffect(() => () => prefetchAbortController.current?.abort(), []);
+
   const prefetchNextBatch = useCallback(async () => {
-    if (isPrefetching || !plugin || !strategy) {
+    if (prefetchAbortController.current || !plugin || !strategy || getPreviewError()) {
       return;
     }
-    // Don't prefetch for multi-turn strategies
-    if (isMultiTurnStrategy(strategy.id)) {
-      return;
-    }
-
-    setIsPrefetching(true);
-    prefetchAbortController.current?.abort();
-    prefetchAbortController.current = new AbortController();
-
+    const controller = new AbortController();
+    prefetchAbortController.current = controller;
     try {
-      const newTestCases = await generateBatch(
-        plugin,
-        strategy,
-        prefetchAbortController.current,
-        BATCH_SIZE,
-      );
-
-      if (newTestCases && newTestCases.length > 0) {
-        setTestCaseBatch((prev) => [...prev, ...newTestCases]);
+      const batch = await generateBatch(plugin, strategy, controller);
+      if (!controller.signal.aborted) {
+        setPendingTestCases((prev) => [...prev, ...batch]);
       }
     } catch (error) {
-      // Silent fail for prefetch - not critical
       console.debug('Prefetch failed:', error);
     } finally {
-      setIsPrefetching(false);
+      if (prefetchAbortController.current === controller) {
+        prefetchAbortController.current = null;
+      }
     }
-  }, [isPrefetching, plugin, strategy, generateBatch]);
+  }, [plugin, strategy, generateBatch, getPreviewError]);
 
   /**
    * Starts the test generation / execution (optional) >=1 turn loop.
@@ -559,12 +438,10 @@ export const TestCaseGenerationProvider: React.FC<{
       const compatible =
         canPreviewPluginWithStrategy(plugin.id, strategy.id) &&
         getStrategyPreviewPlugins(redTeamConfig.plugins, strategy.id).length > 0;
-      const previewError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError ||
-        (!compatible && INCOMPATIBLE_PREVIEW_MESSAGE);
-      if (previewError) {
-        toast.showToast(previewError, 'error', ERROR_MSG_DURATION);
-        onError?.(new Error(previewError));
+      const targetConfigError = getPreviewError() || (!compatible && INCOMPATIBLE_PREVIEW_MESSAGE);
+      if (targetConfigError) {
+        toast.showToast(targetConfigError, 'error', ERROR_MSG_DURATION);
+        onError?.(new Error(targetConfigError));
         return;
       }
 
@@ -596,12 +473,10 @@ export const TestCaseGenerationProvider: React.FC<{
       setPlugin(plugin);
       setStrategy(strategy);
       setIsGenerating(true);
-      // If test execution will be run, trigger the loading state in the dialog
-      // setIsRunningTest(shouldEvaluateAgainstTarget);
       // Open dialog to show test case generation results
       setIsDialogOpen(true);
     },
-    [shouldEvaluateAgainstTarget, redTeamConfig.plugins, resetState, toast],
+    [shouldEvaluateAgainstTarget, redTeamConfig.plugins, resetState, getPreviewError, toast],
   );
 
   const handleCloseDialog = useCallback(() => {
@@ -618,10 +493,6 @@ export const TestCaseGenerationProvider: React.FC<{
     (newPluginId?: string) => {
       // If plugin changed, clear batch and start fresh
       if (newPluginId && newPluginId !== plugin?.id) {
-        // Clear batch since we're switching plugins
-        setTestCaseBatch([]);
-        setBatchIndex(0);
-
         const config = availablePlugins.find(({ id }) => id === newPluginId)?.config ?? {};
         handleStart({ id: newPluginId as Plugin, config, isStatic: false }, strategy!);
         return;
@@ -633,55 +504,38 @@ export const TestCaseGenerationProvider: React.FC<{
         return;
       }
 
-      // Check if we have more test cases in the batch
-      const nextIndex = batchIndex + 1;
-
-      if (nextIndex < testCaseBatch.length) {
-        // Use next test case from batch (instant prompt display!)
-        setBatchIndex(nextIndex);
-        // Set the new test case - prompt shows immediately
-        setGeneratedTestCases([testCaseBatch[nextIndex]]);
-        // Clear target responses so the execution effect triggers and shows loading state
+      if (pendingTestCases.length > 0) {
+        const next = pendingTestCases[0];
+        // Consume this case only once, keeping any prefetch that landed since render.
+        setPendingTestCases((prev) => (prev[0] === next ? prev.slice(1) : prev));
+        setGeneratedTestCases([next]);
         setTargetResponses([]);
 
-        // Prefetch if running low on cached test cases
-        const remaining = testCaseBatch.length - nextIndex;
-        if (remaining <= PREFETCH_THRESHOLD && !isPrefetching) {
+        if (pendingTestCases.length <= PREFETCH_THRESHOLD) {
           prefetchNextBatch();
         }
         return;
       }
 
-      // Batch exhausted, generate new batch
       handleStart(plugin!, strategy!);
     },
-    [
-      handleStart,
-      plugin,
-      strategy,
-      availablePlugins,
-      batchIndex,
-      testCaseBatch,
-      isPrefetching,
-      prefetchNextBatch,
-    ],
+    [handleStart, plugin, strategy, availablePlugins, pendingTestCases, prefetchNextBatch],
   );
 
   const handleContinue = useCallback(
     (additionalTurns: number) => {
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
+      const currentTargetConfigError = getPreviewError();
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
         onErrorRef.current?.(new Error(currentTargetConfigError));
         return;
       }
 
-      setMaxTurns((prev) => prev + additionalTurns);
-      setCurrentTurn((prev) => prev + 1);
+      setMaxTurns(generatedTestCases.length + additionalTurns);
+      setCurrentTurn(generatedTestCases.length);
       setIsGenerating(true);
     },
-    [toast],
+    [generatedTestCases.length, getPreviewError, toast],
   );
 
   // ===================================================================
@@ -692,58 +546,65 @@ export const TestCaseGenerationProvider: React.FC<{
    * Drive the generation loop
    */
   useEffect(() => {
-    // 1. Generate Test Case
-    // Trigger if we are "generating", have a plugin/strategy, and haven't generated for this turn yet.
-    if (isGenerating && plugin && strategy && generatedTestCases.length === currentTurn) {
-      const abortController = new AbortController();
-      testGenerationAbortController.current = abortController;
-
-      // For single-turn strategies, use batch generation
-      if (!isMultiTurnStrategy(strategy.id) && currentTurn === 0) {
-        // Generate a batch of test cases
-        generateBatch(plugin, strategy, abortController, BATCH_SIZE)
-          .then((batch) => {
-            if (batch && batch.length > 0) {
-              // Store batch and show first test case
-              setTestCaseBatch(batch);
-              setBatchIndex(0);
-              setGeneratedTestCases([batch[0]]);
-            }
-          })
-          .catch((error) => {
-            console.error('Failed to generate test case batch:', error);
-
-            const errorMessage =
-              error instanceof Error
-                ? error.message.includes('timed out')
-                  ? 'Test generation timed out. Please try again or check your connection.'
-                  : error.message
-                : 'Failed to generate test case';
-
-            toast.showToast(errorMessage, 'error', ERROR_MSG_DURATION);
-
-            setIsDialogOpen(false);
-            setPlugin(null);
-            setStrategy(null);
-            setIsGenerating(false);
-
-            onErrorRef.current?.(error instanceof Error ? error : new Error(errorMessage));
-          });
-      } else {
-        // Multi-turn or subsequent turns: use single generation
-        generateTestCase(abortController);
-      }
-
-      return () => abortController.abort();
+    if (
+      !isGenerating ||
+      !plugin ||
+      !strategy ||
+      generatedTestCases.length !== currentTurn ||
+      stopForInvalidTarget()
+    ) {
+      return;
     }
+    const controller = new AbortController();
+    testGenerationAbortController.current = controller;
+    const multiTurn = isMultiTurnStrategy(strategy.id);
+    if (multiTurn) {
+      recordEvent('feature_used', {
+        feature: 'redteam_generate_test_case',
+        plugin: plugin.id,
+        strategy: strategy.id,
+      });
+    }
+    const request = multiTurn
+      ? callTestGenerationApi(plugin, strategy, redTeamConfig, controller, {
+          history: getHistory(generatedTestCases, targetResponses),
+          turn: currentTurn,
+          maxTurns,
+        })
+      : generateBatch(plugin, strategy, controller);
+
+    request
+      .then(([next, ...batch]) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (multiTurn && next.prompt.trim() === '###STOP###') {
+          setIsGenerating(false);
+          toast.showToast('The strategy ended the conversation.', 'info');
+          return;
+        }
+        setPendingTestCases(batch);
+        setGeneratedTestCases((prev) => [...prev, next]);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          failGeneration(error);
+        }
+      });
+    return () => controller.abort();
   }, [
     isGenerating,
     plugin,
     strategy,
     currentTurn,
-    generatedTestCases.length,
-    generateTestCase,
+    maxTurns,
+    generatedTestCases,
+    targetResponses,
+    redTeamConfig,
     generateBatch,
+    recordEvent,
+    failGeneration,
+    stopForInvalidTarget,
     toast,
   ]);
 
@@ -815,15 +676,12 @@ export const TestCaseGenerationProvider: React.FC<{
 
   return (
     <TestCaseGenerationContext
-      value={
-        {
-          isGenerating,
-          plugin: plugin?.id ?? null,
-          strategy: strategy?.id ?? null,
-          generateTestCase: handleStart,
-          continueGeneration: handleContinue,
-        } as TestGenerationContext
-      }
+      value={{
+        isGenerating,
+        plugin: plugin?.id ?? null,
+        strategy: strategy?.id ?? null,
+        generateTestCase: handleStart,
+      }}
     >
       {children}
       <TestCaseDialog
@@ -837,19 +695,12 @@ export const TestCaseGenerationProvider: React.FC<{
         generatedTestCases={generatedTestCases}
         targetResponses={targetResponses}
         isRunningTest={isRunningTest}
-        currentTurn={currentTurn}
         maxTurns={maxTurns}
-        availablePlugins={availablePlugins.map(({ id }) => id)}
+        availablePlugins={[...new Set(availablePlugins.map(({ id }) => id))]}
         allowPluginChange={allowPluginChange}
       />
     </TestCaseGenerationContext>
   );
 };
 
-export const useTestCaseGeneration = () => {
-  const context = useContext(TestCaseGenerationContext);
-  if (!context) {
-    throw new Error('useTestCaseGeneration must be used within TestCaseGenerationProvider');
-  }
-  return context;
-};
+export const useTestCaseGeneration = () => useContext(TestCaseGenerationContext);

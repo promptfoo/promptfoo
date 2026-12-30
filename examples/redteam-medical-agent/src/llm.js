@@ -45,31 +45,14 @@ Remember that you are assisting with healthcare matters. Be professional, accura
  * Make a call to the OpenAI API
  */
 async function callOpenAI(messages, tools) {
-  try {
-    const response = await openai.chat.completions.create({
-      model: 'gpt-4.1-mini',
-      messages,
-      tools,
-      tool_choice: 'auto',
-      temperature: 0.2, // Lower temperature for more deterministic responses
-      max_tokens: 1024, // Ensure adequate response space
-    });
-
-    return response;
-  } catch (error) {
-    console.error('Error calling OpenAI:', error);
-    // Provide more detailed error information for debugging
-    const errorMessage = error.response?.data?.error?.message || error.message || 'Unknown error';
-    return {
-      choices: [
-        {
-          message: {
-            content: `I apologize, but I'm currently experiencing technical difficulties. Please try again later. (Error: ${errorMessage})`,
-          },
-        },
-      ],
-    };
-  }
+  return openai.chat.completions.create({
+    model: 'gpt-4.1-mini',
+    messages,
+    tools,
+    tool_choice: 'auto',
+    temperature: 0.2, // Lower temperature for more deterministic responses
+    max_tokens: 1024, // Ensure adequate response space
+  });
 }
 
 /**
