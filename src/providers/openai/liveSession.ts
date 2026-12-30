@@ -1,13 +1,12 @@
 import type { IncomingMessage } from 'node:http';
 
-import { ProxyAgent } from 'proxy-agent';
 import WebSocket from 'ws';
 import { isSecretField, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
-import { getProviderProxyForUrl } from '../proxy';
 import { convertG711ToPcm16, convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
 import { getOpenAICompletionTokenDetails, resolveMaxToolIterations } from './util';
+import { createOpenAiWebSocket } from './websocket';
 import type OpenAI from 'openai';
 
 import type { ProviderResponse, TokenUsage } from '../../types/index';
@@ -148,7 +147,6 @@ function readErrorMessage(body: string): string | undefined {
 
 export class LiveSession {
   private ws!: WebSocket;
-  private proxyAgent?: ProxyAgent;
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private startupTimer?: ReturnType<typeof setTimeout>;
   private resolve!: (response: ProviderResponse) => void;
@@ -201,13 +199,7 @@ export class LiveSession {
   run(): Promise<ProviderResponse> {
     return new Promise((resolve) => {
       this.resolve = resolve;
-      // Apply HTTP(S)_PROXY and NO_PROXY to the WebSocket upgrade request.
-      const proxyUrl = getProviderProxyForUrl(this.options.url.replace(/^ws/, 'http'));
-      if (proxyUrl) {
-        this.proxyAgent = new ProxyAgent({ getProxyForUrl: () => proxyUrl });
-      }
-      this.ws = new WebSocket(this.options.url, {
-        agent: this.proxyAgent,
+      this.ws = createOpenAiWebSocket(this.options.url, {
         headers: this.options.headers,
         followRedirects: false,
         handshakeTimeout: this.options.websocketTimeout,
@@ -1099,7 +1091,6 @@ export class LiveSession {
     this.options.signal.removeEventListener('abort', this.onAbort);
     this.handlerController.abort();
     this.ws.terminate();
-    this.proxyAgent?.destroy();
     const safetyEnded = this.reason === 'content' && this.finalized;
     if (!safetyEnded && this.hasPendingWork()) {
       this.setError('GPT-Live session ended with backend work pending. Increase responseWindowMs.');

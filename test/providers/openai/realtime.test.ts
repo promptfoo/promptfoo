@@ -163,18 +163,42 @@ describe('native Realtime speech generation', () => {
     p.cleanup();
   });
 
-  it('terminates the single-turn socket when speech is cancelled', async () => {
-    const p = await loadApiProvider('openai:speech', { env: { OPENAI_API_KEY: 'test' } });
-    const controller = new AbortController();
-    const pending = p.callApi(
-      'hello',
-      { ...conversation, bustCache: true },
-      { abortSignal: controller.signal },
-    );
-    const ws = await connect();
-    controller.abort();
-    await expect(pending).rejects.toThrow();
-    expect(ws.readyState).toBe(3);
+  it.each(['', 'api.openai.com'])(
+    'applies HTTPS_PROXY to speech with NO_PROXY=%s',
+    async (noProxy) => {
+      const proxy = 'http://proxy.example:8080';
+      mockProcessEnv({ HTTPS_PROXY: proxy, NO_PROXY: noProxy });
+      const p = await loadApiProvider('openai:speech', { env: { OPENAI_API_KEY: 'test' } });
+      const controller = new AbortController();
+      const pending = p.callApi(
+        'hello',
+        { ...conversation, bustCache: true },
+        { abortSignal: controller.signal },
+      );
+      const ws = await connect();
+      const agent = ws.options.agent;
+      const destroy = agent && vi.spyOn(agent, 'destroy');
+      controller.abort();
+      await expect(pending).rejects.toThrow();
+      expect(ws.readyState).toBe(3);
+      expect(agent?.getProxyForUrl(ws.url)).toBe(noProxy ? undefined : proxy);
+      if (!noProxy) {
+        expect(destroy).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each(modes)('releases the %s proxy when its socket closes', async (mode) => {
+    const proxy = 'http://proxy.example:8080';
+    mockProcessEnv({ HTTPS_PROXY: proxy });
+    const { pending, ws } = await startResponse(provider(), mode);
+    const agent = ws.options.agent;
+    expect(agent?.getProxyForUrl(ws.url)).toBe(proxy);
+    const destroy = vi.spyOn(agent!, 'destroy');
+    finish(ws);
+    await expect(pending).resolves.toMatchObject({ output: 'ok' });
+    ws.disconnect(1000, 'done');
+    expect(destroy).toHaveBeenCalledOnce();
   });
 });
 

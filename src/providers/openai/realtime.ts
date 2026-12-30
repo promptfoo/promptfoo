@@ -16,6 +16,7 @@ import {
   OPENAI_REALTIME_MODELS,
   resolveMaxToolIterations,
 } from './util';
+import { createOpenAiWebSocket } from './websocket';
 import type OpenAI from 'openai';
 
 import type { EnvOverrides } from '../../types/env';
@@ -26,6 +27,10 @@ import type {
   TokenUsage,
 } from '../../types/index';
 import type { OpenAiCompletionOptions } from './types';
+
+function openRealtimeSocket(url: string, headers: Record<string, string>) {
+  return createOpenAiWebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
+}
 
 function getRealtimeResponseError(response?: OpenAI.Realtime.RealtimeResponse) {
   if (
@@ -1016,11 +1021,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       throwIfAborted(signal);
       const getCachedToolConfig = this.makeRequestToolConfigCache();
       logger.debug(`Connecting to WebSocket URL: ${sanitizeUrlForLogging(wsUrl)}`);
-      const ws = new WebSocket(wsUrl, {
-        headers,
-        handshakeTimeout: 10000,
-        perMessageDeflate: false,
-      });
+      const ws = openRealtimeSocket(wsUrl, headers);
 
       // Inactivity-based request timeout. Held in a closure variable so the
       // tool-round site can pause it (clearTimeout) before awaiting user code
@@ -1597,13 +1598,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
     logger.debug(`Opening persistent WebSocket: ${sanitizeUrlForLogging(wsUrl)}`);
 
-    const wsOptions = {
-      headers,
-      handshakeTimeout: 10000,
-      perMessageDeflate: false,
-    };
-
-    const ws = new WebSocket(wsUrl, wsOptions);
+    const ws = openRealtimeSocket(wsUrl, headers);
     this.persistentConnection = ws;
     this.connectionConfig = connectionConfig;
 
