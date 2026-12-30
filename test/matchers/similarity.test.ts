@@ -120,7 +120,7 @@ it('reports the closest of several misses, including negative scores (#9721)', a
   });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
 });
-it('names a value that could not be compared but keeps the closest score', async () => {
+it('looks for a match past a value that cannot be compared', async () => {
   const refs = ['east', 'broken', 'zero'];
   vectors.broken = [];
   try {
@@ -131,10 +131,18 @@ it('names a value that could not be compared but keeps the closest score', async
     };
     const tokensUsed = { total: 30 };
     expect(await grade('similar', refs)).toMatchObject({ ...undecided, score: 0.6, tokensUsed });
-    expect(await grade('not-similar', refs)).toMatchObject({ ...undecided, score: 0 });
-    const matched = await grade('similar', [...refs, 'large']);
-    expect(matched).toMatchObject({ pass: true, score: 1, tokensUsed: { total: 40 } });
-    expect(matched.metadata?.graderError).toBeUndefined();
+    expect(await grade('not-similar', refs)).toMatchObject({ ...undecided, score: 0, tokensUsed });
+    // The dissimilar value scores -2 here.
+    const dot = await grade('not-similar:dot', ['east', 'broken'], 'small', 50);
+    expect(dot).toMatchObject({ ...undecided, score: 0 });
+    // A match decides, wherever it is in the list.
+    for (const type of ['similar', 'not-similar'] as const) {
+      const matched = await grade(type, [...refs, 'large']);
+      const pass = type === 'similar';
+      expect(matched).toMatchObject({ pass, score: Number(pass), tokensUsed: { total: 40 } });
+      expect(matched.reason).toContain('Similarity 1.00');
+      expect(matched.metadata?.graderError).toBeUndefined();
+    }
   } finally {
     delete vectors.broken;
   }

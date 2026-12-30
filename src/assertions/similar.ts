@@ -1,3 +1,4 @@
+import { isGraderFailure } from '../matchers/llmGrading';
 import { normalizeMatcherTokenUsage } from '../matchers/shared';
 import { matchesSimilarity } from '../matchers/similarity';
 import invariant from '../util/invariant';
@@ -58,28 +59,28 @@ export const handleSimilar = async ({
 
   const tokensUsed = normalizeMatcherTokenUsage(undefined);
   let closest: Omit<GradingResult, 'assertion'> | undefined;
-  let unavailable: Pick<GradingResult, 'reason' | 'metadata'> | undefined;
+  let unavailable: Omit<GradingResult, 'assertion'> | undefined;
   for (const value of renderedValue) {
     const result = await compare(value);
     accumulateTokenUsage(tokensUsed, result.tokensUsed);
-    // A single match decides both "similar to any" and "not similar to any".
-    if (result.pass !== inverse) {
+    if (isGraderFailure(result)) {
+      unavailable = result; // This value might have matched.
+    } else if (result.pass !== inverse) {
+      // A single match decides both "similar to any" and "not similar to any".
       return { assertion, ...result, tokensUsed };
-    }
-    if (result.metadata?.graderError) {
-      // This value might have matched.
-      unavailable = { reason: result.reason, metadata: result.metadata };
     }
     if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
       closest = result;
     }
   }
   invariant(closest, 'Similarity result missing');
+  if (unavailable) {
+    return { assertion, ...unavailable, score: inverse ? 0 : closest.score, tokensUsed };
+  }
   return {
     assertion,
     ...closest,
     tokensUsed,
     reason: inverse ? closest.reason : 'None of the provided values met the similarity threshold',
-    ...unavailable,
   };
 };
