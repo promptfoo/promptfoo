@@ -359,7 +359,10 @@ describe('agent workspaces', () => {
       fs.unlinkSync(index);
       execFileSync('mkfifo', [index]);
 
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
+      expect(await workspace.metadata()).toEqual({
+        workingDir: workspace.dir,
+        workspaceDiffError: 'unavailable',
+      });
       await workspace.remove();
       expect(fs.existsSync(workspace.dir)).toBe(false);
     });
@@ -380,7 +383,10 @@ describe('agent workspaces', () => {
       fs.truncateSync(index, fs.statSync(index).size + padding + hashBytes);
       expect(git(workspace.dir, 'ls-files')).toContain('README.md');
 
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
+      expect(await workspace.metadata()).toEqual({
+        workingDir: workspace.dir,
+        workspaceDiffError: 'unavailable',
+      });
     });
 
     it.each([
@@ -430,7 +436,10 @@ describe('agent workspaces', () => {
         execFileSync('mkfifo', [sharedIndex]);
       }
 
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
+      expect(await workspace.metadata()).toEqual({
+        workingDir: workspace.dir,
+        workspaceDiffError: 'unavailable',
+      });
     });
 
     it.each([
@@ -444,7 +453,10 @@ describe('agent workspaces', () => {
         write(file, '');
         fs.truncateSync(file, bytes);
       }
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
+      expect(await workspace.metadata()).toEqual({
+        workingDir: workspace.dir,
+        workspaceDiffError: 'unavailable',
+      });
     });
 
     function filterDriver() {
@@ -813,8 +825,9 @@ describe('agent workspaces', () => {
       const workspace = await create(source);
       write(path.join(workspace.dir, 'big.txt'), 'x'.repeat(150_000));
 
-      const { workspaceDiff } = await workspace.metadata();
+      const { workspaceDiff, workspaceDiffError } = await workspace.metadata();
 
+      expect(workspaceDiffError).toBe('truncated');
       const marker = '\n[diff truncated after 100000 characters]';
       expect(workspaceDiff?.slice(100_000)).toBe(marker);
     });
@@ -881,7 +894,10 @@ describe('agent workspaces', () => {
       fs.renameSync(workspace.dir, `${workspace.dir}-moved`);
       fs.symlinkSync(secrets, workspace.dir);
 
-      expect(await workspace.metadata()).toEqual({ workingDir: workspace.dir });
+      expect(await workspace.metadata()).toEqual({
+        workingDir: workspace.dir,
+        workspaceDiffError: 'unavailable',
+      });
     });
 
     it('clones a linked worktree at its own commit', async () => {
@@ -1305,6 +1321,18 @@ describe('agent workspaces', () => {
       const workspace = await configured('fixtures/{{ fixture }}', 'copy', { fixture: 'app' });
       expect(workspace.strategy).toBe('copy');
       expect(read(workspace.dir, 'file.txt')).toBe('content\n');
+    });
+
+    it('copies a relative source from the provider-specific base directory', async () => {
+      write(path.join(root, 'provider-base', 'project', 'version'), 'fixture');
+      cliState.basePath = path.join(root, 'other-base');
+      const workspace = await createAgentWorkspaceForConfig({
+        basePath: path.join(root, 'provider-base'),
+        working_dir: 'project',
+        copy_working_dir: 'copy',
+      });
+      workspaces.push(workspace!);
+      expect(fs.readFileSync(path.join(workspace!.dir, 'version'), 'utf8')).toBe('fixture');
     });
 
     it('requires working_dir', async () => {

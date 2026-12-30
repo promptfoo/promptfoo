@@ -1,6 +1,10 @@
 import { isGpt6Model } from './gpt6';
 import { resolveShorthandOutputLimit } from './outputLimit';
 
+export function isKnownOpenAiLiveModel(modelName: string): boolean {
+  return /^gpt-live-1(?:\.[12])?(?:-\d{4}-\d{2}-\d{2})?$/.test(modelName);
+}
+
 // These groups occupy their original positions in the Responses catalog. Unlike
 // the shared Chat/Responses models, their implicit provider IDs select Responses.
 export const OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS = {

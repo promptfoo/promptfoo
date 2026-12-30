@@ -1,6 +1,6 @@
 import { renderVarsInObject } from '../util/index';
 import { resolveConfiguredApiKey } from './credentials';
-import { OpenAiChatCompletionProvider } from './openai/chat';
+import { applyExplicitChatParameters, OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 import { clampCachedTokens } from './shared';
 
@@ -159,55 +159,7 @@ class MoonshotProvider extends OpenAiChatCompletionProvider {
       );
     }
 
-    const { body, config } = result;
-    // Moonshot's canonical field is max_completion_tokens (max_tokens is a
-    // deprecated alias). Honor an explicit value on either field — prompt-level
-    // config beats provider-level regardless of which alias each layer used —
-    // and drop the base provider's injected max_tokens: 1024 default so
-    // reasoning can use Moonshot's server budget (32k for K2.x, 131k for K3).
-    const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
-    const promptPassthrough = promptConfig.passthrough as
-      | { max_completion_tokens?: unknown; max_tokens?: unknown }
-      | undefined;
-    const maxTokens =
-      promptPassthrough?.max_completion_tokens ??
-      promptPassthrough?.max_tokens ??
-      promptConfig.max_completion_tokens ??
-      promptConfig.max_tokens ??
-      config.passthrough?.max_completion_tokens ??
-      config.passthrough?.max_tokens ??
-      config.max_completion_tokens ??
-      config.max_tokens;
-    if (maxTokens !== undefined || pinsSamplingParams(modelName)) {
-      delete body.max_tokens;
-      if (maxTokens === undefined) {
-        delete body.max_completion_tokens;
-      } else {
-        body.max_completion_tokens = maxTokens;
-      }
-    }
-
-    if (!pinsSamplingParams(modelName)) {
-      return result;
-    }
-    if (config.temperature === undefined && config.passthrough?.temperature === undefined) {
-      delete body.temperature;
-    }
-    if (config.top_p === undefined && config.passthrough?.top_p === undefined) {
-      delete body.top_p;
-    }
-    if (
-      config.presence_penalty === undefined &&
-      config.passthrough?.presence_penalty === undefined
-    ) {
-      delete body.presence_penalty;
-    }
-    if (
-      config.frequency_penalty === undefined &&
-      config.passthrough?.frequency_penalty === undefined
-    ) {
-      delete body.frequency_penalty;
-    }
+    applyExplicitChatParameters(result, context?.prompt?.config, pinsSamplingParams(modelName));
     return result;
   }
 

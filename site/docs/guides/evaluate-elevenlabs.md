@@ -1,11 +1,11 @@
 ---
 title: 'Evaluating ElevenLabs Voice AI'
-description: 'Step-by-step guide for testing ElevenLabs voice AI with Promptfoo - from TTS quality testing to conversational agent evaluation'
+description: 'Compare ElevenLabs speech models, adjust voice settings, and measure transcription accuracy with Promptfoo. Learn why legacy agent tests need a different API.'
 ---
 
 # Evaluating ElevenLabs voice AI
 
-Use Promptfoo to compare ElevenLabs text-to-speech models and test conversational agents.
+Use Promptfoo to compare ElevenLabs text-to-speech models and measure transcription accuracy.
 
 ## Part 1: Text-to-Speech Quality Testing
 
@@ -225,184 +225,19 @@ promptfoo eval -c stt-accuracy.yaml
 
 ## Part 4: Conversational Agent Testing
 
-Test a complete voice agent with evaluation criteria.
-
 ### Step 7: Create Agent Config
 
-Create `agent-test.yaml`:
-
-```yaml
-description: 'Test customer support agent performance'
-
-prompts:
-  - |
-    User: Hi, I'm having trouble with my account
-    User: I can't log in with my password
-    User: My email is user@example.com
-    User: I already tried resetting it twice
-
-providers:
-  - id: elevenlabs:agents
-    config:
-      # Create an ephemeral agent for testing
-      agentConfig:
-        name: Support Agent
-        prompt: |
-          You are a helpful customer support agent for TechCorp.
-          Your job is to:
-          1. Greet customers warmly
-          2. Understand their issue
-          3. Collect necessary information (email, account number)
-          4. Provide clear next steps
-          5. Maintain a professional, empathetic tone
-
-          Never make promises you can't keep. Always set clear expectations.
-        voiceId: 21m00Tcm4TlvDq8ikWAM # Rachel
-        llmModel: gpt-5-mini
-
-      # Define evaluation criteria
-      evaluationCriteria:
-        - id: greeting
-          name: greeting
-          description: Agent greets the user warmly
-          weight: 0.8
-          passingThreshold: 0.8
-
-        - id: information_gathering
-          name: information_gathering
-          description: Agent asks for email or account details
-          weight: 1.0
-          passingThreshold: 0.9
-
-        - id: empathy
-          name: empathy
-          description: Agent acknowledges user frustration
-          weight: 0.9
-          passingThreshold: 0.7
-
-        - id: next_steps
-          name: next_steps
-          description: Agent provides clear next steps
-          weight: 1.0
-          passingThreshold: 0.9
-
-        - id: professionalism
-          name: professionalism
-          description: Agent maintains professional tone
-          weight: 0.8
-          passingThreshold: 0.8
-
-      # Limit newly simulated turns, excluding the supplied conversation history
-      maxTurns: 8
-      timeout: 60000
-
-tests:
-  - description: Agent passes all critical evaluation criteria
-    assert:
-      - type: javascript
-        value: |
-          const results = context.providerResponse.metadata?.evaluationResults;
-          const required = ['information_gathering', 'next_steps', 'professionalism'];
-          return Array.isArray(results) && required.every(id =>
-            results.some(result => result.criterion === id && result.passed === true)
-          );
-
-  - description: Agent returns a conversation history
-    assert:
-      - type: javascript
-        value: |
-          const history = context.providerResponse.metadata?.conversationHistory;
-          return Array.isArray(history) && history.length > 0;
-
-  - description: Agent responds within reasonable time
-    assert:
-      - type: latency
-        threshold: 60000
-```
-
-`maxTurns` limits newly simulated turns. The returned conversation history can also include the supplied turns.
-
-Run the agent eval:
-
-```sh
-promptfoo eval -c agent-test.yaml
-```
+The `elevenlabs:agents` provider uses a [deprecated endpoint](/docs/providers/elevenlabs/#conversational-agents). For agent testing, create and run simulations through ElevenLabs directly.
 
 ### Step 8: Review Agent Performance
 
-View detailed results:
-
-```sh
-promptfoo view
-```
-
-In the web UI, you'll see:
-
-- Full conversation transcript
-- Evaluation criteria scores
-- Pass/fail for each criterion
-- Conversation duration and cost
-- Audio playback for each turn
+Review each transcript and the criteria used to grade it. Verify tool execution against the actual call records.
 
 ## Part 5: Tool Mocking
 
 ### Step 9: Add Tool Mocking
 
-Use an existing ElevenLabs agent configured with an `order_lookup` tool that accepts an `order_number` string. Set its ID in `agentId` below; this example mocks that tool's response.
-
-Create `agent-with-tools.yaml`:
-
-```yaml
-description: 'Test agent with order lookup tool'
-
-prompts:
-  - |
-    User: What's the status of my order?
-    User: Order number ORDER-12345
-
-providers:
-  - id: elevenlabs:agents
-    config:
-      agentId: your-agent-id-with-order-lookup
-
-      # Mock tool responses for testing
-      toolMockConfig:
-        order_lookup:
-          returnValue:
-            order_number: 'ORDER-12345'
-            status: 'Shipped'
-            tracking_number: '1Z999AA10123456784'
-
-      evaluationCriteria:
-        - id: uses_tool
-          name: uses_tool
-          description: Agent calls order_lookup for ORDER-12345.
-          weight: 1.0
-          passingThreshold: 0.9
-
-        - id: provides_tracking
-          name: provides_tracking
-          description: Agent tells the user that tracking number is 1Z999AA10123456784.
-          weight: 1.0
-          passingThreshold: 0.9
-
-tests:
-  - description: Agent successfully looks up order
-    assert:
-      - type: javascript
-        value: |
-          const results = context.providerResponse.metadata?.evaluationResults;
-          const required = ['uses_tool', 'provides_tracking'];
-          return Array.isArray(results) && required.every(id =>
-            results.some(result => result.criterion === id && result.passed === true)
-          );
-```
-
-Run with tool mocking:
-
-```sh
-promptfoo eval -c agent-with-tools.yaml
-```
+Set up test tools and mock responses in the simulation. A mocked response does not verify that the live tool works.
 
 ## Next Steps
 
@@ -411,13 +246,10 @@ You've learned to:
 - ✅ Compare TTS models and voices
 - ✅ Customize voice settings for different scenarios
 - ✅ Test STT accuracy with WER calculation
-- ✅ Evaluate conversational agents with criteria
-- ✅ Mock tools for agent testing
 
 ### Explore More
 
 - **Audio processing**: Use isolation for noise removal
-- **Regression testing**: Track agent performance over time
 - **Production monitoring**: Set up continuous testing
 
 ### Example Projects
@@ -425,7 +257,6 @@ You've learned to:
 Check out complete examples:
 
 - [examples/provider-elevenlabs/tts-advanced](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/tts-advanced)
-- [examples/provider-elevenlabs/agents](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/agents)
 
 ### Resources
 
@@ -437,24 +268,15 @@ Check out complete examples:
 
 ### Common Issues
 
-**Agent conversations timeout:**
-
-- Increase `maxTurns` and `timeout` in config
-- Simplify evaluation criteria
-- Use faster LLM models
-
 **High costs during testing:**
 
-- Use `gpt-5-mini` instead of `gpt-5`
 - Enable caching for repeated tests
-- Implement LLM cascading
 - Test with shorter prompts first
 
 **Evaluation criteria always failing:**
 
 - Start with simple, objective criteria
 - Lower passing thresholds during development
-- Review agent transcript to understand behavior
 - Add more specific criteria descriptions
 
 **Audio quality issues:**

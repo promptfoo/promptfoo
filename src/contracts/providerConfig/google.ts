@@ -30,7 +30,7 @@ const Sampling = z.strictObject({
   topP: z.number().optional(),
   topK: z.number().optional(),
 });
-// Model support varies (XHIGH is available on Gemini 4 Hydrogen and Neon); the Gemini API accepts either case.
+// Model support varies (XHIGH is available on Gemini Helium, Hydrogen and Neon); the Gemini API accepts either case.
 const ThinkingLevel = z.enum([
   'MINIMAL',
   'LOW',
@@ -243,7 +243,7 @@ export const VertexGeminiConfigInputSchema = GeminiSharedConfigInputSchema.exten
 });
 
 const Model =
-  'gemini-(?!(?:omni-flash-preview|omni-1\\.2-flash|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-(?:2\\.1|3)$)[^:]+';
+  'gemini-(?!(?:omni-flash-preview|omni-1\\.2-flash|decision-[12]|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-(?:2\\.1|3)$)[^:]+';
 const Options = z.strictObject({
   inputs: InputsInputSchema.optional(),
   label: z.string().optional(),
@@ -253,7 +253,7 @@ const Options = z.strictObject({
   env: ProviderEnvOverridesSchema.catchall(z.string()).optional(),
 });
 // Live models use a separate WebSocket setup instead of GenerateContent options.
-const GenerateContentModel = `(?!gemini-(?:transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
+const GenerateContentModel = `(?!gemini-(?:live-(?:duplex-)?1|transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
 export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   // These IDs route to Interactions here but stay on GenerateContent for Vertex.
   id: z
