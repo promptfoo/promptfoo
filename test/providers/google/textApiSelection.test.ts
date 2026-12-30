@@ -295,6 +295,53 @@ describe('Gemini text API selection', () => {
         vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async () => Response.json(body));
       }
 
+      it.each([false, true])(
+        'separates thoughts from binary answers with streaming %s',
+        async (streaming) => {
+          enableCache();
+          const thought = { thought: true, text: 'Checking' };
+          const answer = { text: verdict };
+          respond(
+            streaming
+              ? [
+                  { candidates: [{ content: { parts: [thought] } }] },
+                  {
+                    candidates: [{ finishReason: 'STOP', content: { parts: [answer] } }],
+                    usageMetadata: data.usageMetadata,
+                  },
+                ]
+              : {
+                  ...data,
+                  candidates: [{ finishReason: 'STOP', content: { parts: [thought, answer] } }],
+                },
+          );
+          const provider = await load(id, {
+            streaming,
+            generationConfig: { thinkingConfig: { includeThoughts: true } },
+          });
+          expect((await provider.callApi('hello')).output).toBe('Checking' + verdict);
+          const { runAssertion } = await import('../../../src/assertions/index');
+          for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+            const result = await runAssertion({
+              assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+              test: { options: { provider } },
+              providerResponse: { output: 'robin' },
+            });
+            expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'partial' });
+          }
+        },
+      );
+
+      it('never grades a thought as the final answer', async () => {
+        respond({
+          ...data,
+          candidates: [
+            { finishReason: 'STOP', content: { parts: [{ thought: true, text: verdict }] } },
+          ],
+        });
+        await check(await load(id));
+      });
+
       it('accepts a completed negative verdict for inverse grading', async () => {
         respond({
           ...data,

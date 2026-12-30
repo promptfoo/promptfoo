@@ -1507,7 +1507,7 @@ export function collectGroundingMetadata(data: GeminiResponseData[]): CollectedG
   };
 }
 
-export function formatCandidateContents(candidate: Candidate) {
+export function formatCandidateContents(candidate: Candidate, binaryRubric = false) {
   // Check if the candidate was blocked or stopped for safety reasons
   if (
     candidate.finishReason &&
@@ -1541,9 +1541,12 @@ export function formatCandidateContents(candidate: Candidate) {
   }
 
   if (candidate.content?.parts) {
+    const parts = binaryRubric
+      ? candidate.content.parts.filter((part) => part.thought !== true)
+      : candidate.content.parts;
     let output = '';
     let is_text = true;
-    for (const part of candidate.content.parts) {
+    for (const part of parts) {
       if ('text' in part) {
         output += part.text;
       } else {
@@ -1553,7 +1556,7 @@ export function formatCandidateContents(candidate: Candidate) {
     if (is_text) {
       return output;
     } else {
-      return candidate.content.parts;
+      return parts;
     }
   } else {
     throw new Error(`No output found in response: ${JSON.stringify(candidate)}`);

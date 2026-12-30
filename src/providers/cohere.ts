@@ -372,7 +372,7 @@ function getV2TextContent(data: any): string | undefined {
     .join('');
 }
 
-function getV2FinishReason(raw: unknown): string | undefined {
+function getChatFinishReason(raw: unknown): string | undefined {
   if (typeof raw !== 'string') {
     return undefined;
   }
@@ -782,10 +782,12 @@ export class CohereChatCompletionProvider implements ApiProvider {
             .map((doc: { id: string; additionalProp: string }) => JSON.stringify(doc))
             .join('\n');
       }
+      const finishReason = getChatFinishReason(data.finish_reason);
       return {
         cached,
         output,
         tokenUsage,
+        ...(finishReason && { finishReason }),
       };
     } catch (error) {
       rethrowCallerAbort(error, signal);
@@ -915,7 +917,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         completion: completionTokens,
         numRequests: 1,
       };
-      const finishReason = getV2FinishReason(data?.finish_reason);
+      const finishReason = getChatFinishReason(data?.finish_reason);
       const output = getV2Output(data);
       if (finishReason === 'error' || finishReason === 'timeout') {
         // A 200 response can contain a failed generation. Partial text is diagnostic only.

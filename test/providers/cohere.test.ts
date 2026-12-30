@@ -105,6 +105,29 @@ describe('Cohere chat', () => {
     vi.stubEnv('COHERE_API_BASE_URL', undefined);
   });
 
+  it.each(['COMPLETE', 'MAX_TOKENS', 'ERROR', 'TIMEOUT'])(
+    'handles v1 %s in binary grading',
+    async (finish_reason) => {
+      const { runAssertion } = await import('../../src/assertions/index');
+      const provider = chat({}, command);
+      fetch.mockImplementation(async () =>
+        Response.json({ ...v1, text: '{"pass":false,"reason":"partial"}', finish_reason }),
+      );
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider, rubricPrompt: '{"message":"Names a bird?"}' } },
+          providerResponse: { output: 'robin' },
+        });
+        if (finish_reason === 'COMPLETE') {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'partial' });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        }
+      }
+    },
+  );
+
   const diagnostic = 'private response fixture';
   async function callWithFinishReason(raw: unknown, model = commandPlus, withText = true) {
     const content = withText ? [{ type: 'text', text: diagnostic }] : [];
