@@ -11,7 +11,7 @@ import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './
 import { getConfigDirectoryPath } from './util/config/manage';
 import { sha256 } from './util/createHash';
 import { isAbortError, isTransientConnectionError } from './util/fetch/errors';
-import { fetchWithRetries, getFetchWithProxyHeaders } from './util/fetch/index';
+import { fetchWithRetries, getFetchWithProxyHeaders, resolveTlsOptions } from './util/fetch/index';
 import {
   getCloudAuthHeaderName,
   getCloudBearerToken,
@@ -24,6 +24,8 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
+import { assertFipsDispatcher } from './util/fetch/tls';
+import { isFipsEnabled } from './util/fips';
 import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
@@ -591,6 +593,7 @@ function getFetchCacheKey(
   method: string,
   format: 'json' | 'text',
   repeatIndex?: number,
+  cacheVersion = 'v3',
 ) {
   const bodyForCacheKey = getBodyForFetchCacheKey(
     options.body ?? (url instanceof Request ? url.body : undefined),
@@ -606,7 +609,7 @@ function getFetchCacheKey(
 
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   return getScopedCacheKey(
-    `fetch:v3:${hashFetchCacheKey({
+    `fetch:${cacheVersion}:${hashFetchCacheKey({
       format,
       headers: getHeadersForCacheKey(url, options),
       method,
@@ -958,7 +961,7 @@ export async function fetchWithCache<T = unknown>(
   onResponsePrepared?: (response: FetchWithCacheResult<T>) => void,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<FetchWithCacheResult<T>> {
-  const timeoutMs = Number(timeout);
+  let timeoutMs = Number(timeout);
   const signal = getEffectiveRequestSignal(url, options);
   throwIfAborted(signal);
   // fetchWithTimeout composes RequestInit.signal with its timeout signal.
@@ -967,11 +970,28 @@ export async function fetchWithCache<T = unknown>(
     url,
     signal === options.signal ? options : { ...options, signal },
   );
+  const logEnabled =
+    new Headers(getFetchWithProxyHeaders(url, fetchOptions)).get('x-promptfoo-silent') !== 'true';
+  const fipsEnabled = isFipsEnabled();
+  if (fipsEnabled) {
+    // A warm cache must not hide invalid hardened-runtime configuration.
+    assertFipsDispatcher(fetchOptions.dispatcher);
+    const started = performance.now();
+    const preflight = resolveTlsOptions(logEnabled, signal, timeoutMs);
+    if (preflight instanceof Promise) {
+      await preflight;
+      throwIfAborted(signal);
+      timeoutMs -= Math.floor(performance.now() - started);
+      if (timeoutMs <= 0) {
+        throw new Error(`Request timed out after ${timeout} ms`);
+      }
+    }
+  }
+  // Never reuse a response cached by a runtime without the FIPS policy.
+  const cacheVersion = fipsEnabled ? 'fips:v1' : 'v3';
   const cacheOptions: CacheOptions =
     typeof bustOrOptions === 'boolean' ? { bust: bustOrOptions } : (bustOrOptions ?? {});
   const { bust = false, repeatIndex, cacheKey: providedCacheKey, sanitizeResponse } = cacheOptions;
-  const logEnabled =
-    new Headers(getFetchWithProxyHeaders(url, fetchOptions)).get('x-promptfoo-silent') !== 'true';
 
   // Only retry body-read for idempotent methods to avoid double-submitting
   // POST/PATCH requests (the server already processed the request once
@@ -995,13 +1015,13 @@ export async function fetchWithCache<T = unknown>(
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
   const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
-    : 'fetch:v3';
+    ? `fetch:cloud-auth:${cacheVersion}`
+    : `fetch:${cacheVersion}`;
   const cacheKey =
     cacheEnabled && !bust
       ? providedCacheKey
         ? getScopedCacheKey(`${providedKeyPrefix}:${providedCacheKey}${repeatSuffix}`)
-        : getFetchCacheKey(url, fetchOptions, method, format, repeatIndex)
+        : getFetchCacheKey(url, fetchOptions, method, format, repeatIndex, cacheVersion)
       : null;
 
   let notifyRateLimitBackoff: typeof onRateLimitBackoff;

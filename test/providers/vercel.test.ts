@@ -21,6 +21,7 @@ import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envO
 import { loadApiProvider } from '../../src/providers/index';
 import { VercelAiEmbeddingProvider, VercelAiProvider } from '../../src/providers/vercel';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import * as fips from '../../src/util/fips';
 import * as peers from '../../src/util/optionalPackage';
 import { scheduledCalls } from '../scheduler/scheduledCalls';
 import { createDeferred } from '../util/utils';
@@ -211,6 +212,18 @@ describe('Vercel requests', () => {
     });
     await expectPrivateSpans('vercel:' + model);
   });
+
+  it.each([true, false])(
+    'accepts short and empty headers in FIPS mode with cache=%s',
+    async (enabled) => {
+      vi.spyOn(fips, 'isFipsEnabled').mockReturnValue(true);
+      send.mockResolvedValueOnce(reply('fixture response'));
+      const p = provider({ headers: { 'x-region': 'us', 'x-empty': '' } });
+      expect(await withCacheEnabled(enabled, () => p.callApi(prompt))).toMatchObject({
+        output: 'fixture response',
+      });
+    },
+  );
 
   it('prefers a strict schema to streaming and reads normalized Anthropic tool output', async () => {
     send.mockResolvedValueOnce(reply('{"answer":"private-answer"}', 'stop', 'tool_use'));

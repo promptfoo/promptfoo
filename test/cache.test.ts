@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { Readable } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,9 @@ import {
 import { cloudConfig } from '../src/globalConfig/cloud';
 import logger from '../src/logger';
 import { clearAgentCache } from '../src/util/fetch/index';
+import * as fips from '../src/util/fips';
+import { mockProcessEnv } from './util/utils';
+import type { Dispatcher } from 'undici';
 
 import type { CacheOptions } from '../src/types/cache';
 import type { FetchOptions } from '../src/util/fetch/types';
@@ -483,5 +488,86 @@ describe('cache diagnostics', () => {
     await fetchWithCache(input, { headers: [] });
     expect(JSON.stringify(debug.mock.calls)).toContain('Storing');
     expect(input.headers.get('x-promptfoo-silent')).toBe('true');
+  });
+});
+
+describe('FIPS policy', () => {
+  let restoreEnv: () => void;
+  beforeEach(() => {
+    restoreEnv = mockProcessEnv({
+      PROMPTFOO_INSECURE_SSL: undefined,
+      NODE_TLS_REJECT_UNAUTHORIZED: undefined,
+      PROMPTFOO_CA_CERT_PATH: undefined,
+    });
+    vi.spyOn(fips, 'isFipsEnabled').mockReturnValue(true);
+    vi.spyOn(fs.promises, 'readFile');
+    syncBuiltinESMExports();
+  });
+  afterEach(() => {
+    restoreEnv();
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  });
+
+  it.each([
+    { PROMPTFOO_INSECURE_SSL: 'true' },
+    { NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    { PROMPTFOO_CA_CERT_PATH: '/missing-ca.pem' },
+  ])('validates TLS configuration even for cached responses: %j', async (env) => {
+    await fetchWithCache(url);
+    expect((await fetchWithCache(url)).cached).toBe(true);
+    mockProcessEnv(env);
+    vi.mocked(fs.promises.readFile).mockRejectedValue(new Error('fixture missing CA'));
+    await expect(fetchWithCache(url)).rejects.toThrow('FIPS mode');
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'isolates standard and FIPS cache entries with explicit key=%s',
+    async (explicit) => {
+      const options = explicit ? { cacheKey: 'fixture-principal' } : false;
+      vi.mocked(fips.isFipsEnabled).mockReturnValue(false);
+      await fetchWithCache(url, {}, 1000, 'json', options);
+      vi.mocked(fips.isFipsEnabled).mockReturnValue(true);
+      expect((await fetchWithCache(url, {}, 1000, 'json', options)).cached).toBe(false);
+      expect((await fetchWithCache(url, {}, 1000, 'json', options)).cached).toBe(true);
+      expect(transport).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('rejects an opaque dispatcher before looking up an explicit cache key', async () => {
+    const cacheOptions = { cacheKey: 'fixture-principal' };
+    await fetchWithCache(url, {}, 1000, 'json', cacheOptions);
+    const dispatcher = { dispatch: vi.fn() } as unknown as Dispatcher;
+    await expect(fetchWithCache(url, { dispatcher }, 1000, 'json', cacheOptions)).rejects.toThrow(
+      'FIPS mode requires a Promptfoo-managed HTTP dispatcher',
+    );
+    expect(dispatcher.dispatch).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('bounds a stalled CA preflight by the request deadline and caller cancellation', async () => {
+    mockProcessEnv({ PROMPTFOO_CA_CERT_PATH: '/fixture-ca.pem' });
+    vi.mocked(fs.promises.readFile).mockImplementation(() => new Promise<never>(() => {}));
+    vi.useFakeTimers();
+    const timeout = expect(fetchWithCache(url, {}, 20)).rejects.toThrow(
+      'Request timed out after 20 ms',
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    await timeout;
+    const controller = new AbortController();
+    const pending = fetchWithCache(url, { signal: controller.signal }, 1000);
+    controller.abort(new Error('cancelled'));
+    await expect(pending).rejects.toThrow('cancelled');
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('rereads a configured CA file before returning a cached response', async () => {
+    mockProcessEnv({ PROMPTFOO_CA_CERT_PATH: '/fixture-ca.pem' });
+    vi.mocked(fs.promises.readFile).mockResolvedValue('CA fixture');
+    await fetchWithCache(url);
+    expect((await fetchWithCache(url)).cached).toBe(true);
+    expect(fs.promises.readFile).toHaveBeenCalledTimes(3);
+    expect(transport).toHaveBeenCalledOnce();
   });
 });

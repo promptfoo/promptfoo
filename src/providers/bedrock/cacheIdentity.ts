@@ -1,5 +1,6 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
+import { fingerprintCacheIdentity } from '../cacheFingerprint';
 import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
 import type { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity } from '@smithy/types';
@@ -31,9 +32,7 @@ const SDK_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 
 /** In-memory fingerprint for comparing client settings and credential snapshots. */
 export function fingerprintBedrockIdentity(...values: (string | undefined)[]): string {
-  return createHmac('sha256', JSON.stringify(values))
-    .update('promptfoo:bedrock:cache-identity:v2')
-    .digest('hex');
+  return fingerprintCacheIdentity(JSON.stringify(values), 'promptfoo:bedrock:cache-identity:v2');
 }
 
 /**
