@@ -821,8 +821,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           result.functionCallResults.length > 0,
       );
 
-      logger.debug(`Final output from API: "${finalOutput}" (length: ${finalOutput.length})`);
-
       // An empty response with no audio and no function-call results is a real
       // failure (wire-shape regression, unhandled tool call, etc.) — surface it
       // as a ProviderResponse error so assertions fail with a useful message
@@ -1062,7 +1060,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         if (!event.event_id) {
           event.event_id = this.generateEventId();
         }
-        logger.debug(`Sending event: ${JSON.stringify(event)}`);
+        logger.debug(`Sending WebSocket event: ${event.type}`);
         ws.send(JSON.stringify(event));
       };
 
@@ -1106,13 +1104,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           const message = JSON.parse(data.toString()) as WebSocketMessage;
           logger.debug(`Received WebSocket message: ${message.type}`);
 
-          // For better debugging, log the full message structure (without potentially large audio data)
-          const debugMessage = { ...message };
-          if (debugMessage.audio) {
-            debugMessage.audio = '[AUDIO_DATA]';
-          }
-          logger.debug(`Message data: ${JSON.stringify(debugMessage, null, 2)}`);
-
           // Handle different event types
           switch (message.type) {
             case 'session.ready':
@@ -1147,18 +1138,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             case 'response.output_text.delta':
               // Accumulate text deltas
               responseText += message.delta;
-              logger.debug(
-                `Added text delta: "${message.delta}", current length: ${responseText.length}`,
-              );
               break;
 
             case 'response.text.done':
             case 'response.output_text.done':
               // Final text content
               if (message.text && message.text.length > 0) {
-                logger.debug(
-                  `Setting final text content from response.text.done: "${message.text}" (length: ${message.text.length})`,
-                );
                 responseText = message.text;
               } else {
                 logger.debug('Received empty text in response.text.done');
@@ -1167,9 +1152,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
             // Handle content part events
             case 'response.content_part.added':
-              // Log that we received a content part
-              logger.debug(`Received content part: ${JSON.stringify(message.content_part)}`);
-
               // Track content part ID if needed for later reference
               if (message.content_part && message.content_part.id) {
                 logger.debug(`Content part added with ID: ${message.content_part.id}`);
@@ -1185,9 +1167,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             case 'response.output_audio_transcript.delta':
               // Accumulate audio transcript deltas - this is the text content
               responseText += message.delta;
-              logger.debug(
-                `Added audio transcript delta: "${message.delta}", current length: ${responseText.length}`,
-              );
               break;
 
             case 'response.audio_transcript.done':
@@ -1251,9 +1230,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 // Handle text output item - also add to responseText
                 if (message.item.text) {
                   responseText += message.item.text;
-                  logger.debug(
-                    `Added text output item: "${message.item.text}", current length: ${responseText.length}`,
-                  );
                 } else {
                   logger.debug('Received text output item with empty text');
                 }
@@ -1339,7 +1315,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                 logger.debug(
                   'Empty response detected before resolving. Checking response message details',
                 );
-                logger.debug('Response message details: ' + JSON.stringify(message, null, 2));
 
                 // Try to extract any text content from the message as a fallback
                 if (
@@ -1352,9 +1327,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
                   );
 
                   if (textContent) {
-                    logger.debug(
-                      `Found text in response content, using as fallback: "${textContent.text}"`,
-                    );
                     responseText = textContent.text;
                   } else {
                     logger.debug('No fallback text content found in response message');

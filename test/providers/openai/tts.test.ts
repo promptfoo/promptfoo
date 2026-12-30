@@ -404,6 +404,26 @@ describe('speech cancellation and failures', () => {
     expect(fetchSpeech).not.toHaveBeenCalled();
   });
 
+  it('discards a Realtime result when cancelled before it reaches the cache', async () => {
+    const controller = new AbortController();
+    const audio = { format: 'wav', data: 'AQ==', transcript: prompt };
+    const turn = vi
+      .spyOn(OpenAiRealtimeProvider.prototype, 'callApi')
+      .mockImplementationOnce(async () => {
+        controller.abort(new Error('caller cancelled'));
+        return { audio };
+      })
+      .mockResolvedValue({ audio });
+    const provider = create({}, 'gpt-realtime-2.1-mini');
+    await withCacheEnabled(true, async () => {
+      await expect(
+        provider.callApi(prompt, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'caller cancelled' });
+      expect(await provider.callApi(prompt)).toMatchObject({ cached: false });
+      expect(turn).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('keeps independently cancellable calls separate during a concurrent body read', async () => {
     const provider = create();
     const first = new AbortController();

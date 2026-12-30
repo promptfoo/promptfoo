@@ -3,13 +3,12 @@ import logger from '../../logger';
 import { sha256 } from '../../util/createHash';
 import {
   formatRateLimitErrorMessage,
-  getAbortError,
   HttpRateLimitError,
   isAbortError,
 } from '../../util/fetch/errors';
 import { fetchWithRetries } from '../../util/fetch/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from '../shared';
+import { getRequestTimeoutMs, throwIfAborted, withResponseCacheMetadata } from '../shared';
 import { OpenAiGenericProvider } from './';
 import { convertPcm16ToWav } from './audio';
 import { OpenAiRealtimeProvider } from './realtime';
@@ -256,9 +255,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const abortSignal = callApiOptions?.abortSignal;
-    if (abortSignal?.aborted) {
-      throw getAbortError(abortSignal);
-    }
+    throwIfAborted(abortSignal);
     const config = { ...this.config, ...context?.prompt?.config } as OpenAiTtsOptions;
     const customHeaders = this.getOpenAiRequestHeaders(config.headers);
     const apiKey = this.getApiKey();
@@ -343,6 +340,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
       : undefined;
     if (cacheKey) {
       const cachedResponse = await getCachedResponse(cacheKey, startedAt);
+      throwIfAborted(abortSignal);
       if (cachedResponse) {
         return cachedResponse;
       }
@@ -402,6 +400,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
               callApiOptions,
             )
           : await requestHttpSpeech();
+        throwIfAborted(abortSignal);
         if (result.error) {
           return result;
         }
@@ -413,9 +412,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
 
         return result;
       } catch (error) {
-        if (abortSignal?.aborted) {
-          throw getAbortError(abortSignal);
-        }
+        throwIfAborted(abortSignal);
         if (isAbortError(error)) {
           throw error;
         }

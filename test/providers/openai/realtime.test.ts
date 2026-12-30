@@ -2,6 +2,7 @@ import { once } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
 import * as util from '../../../src/util/index';
@@ -117,6 +118,7 @@ afterEach(() => {
 
 describe('native Realtime speech generation', () => {
   it('sends literal text in an isolated audio turn and returns the generated transcript', async () => {
+    const debug = vi.spyOn(logger, 'debug');
     const p = await loadApiProvider('openai:tts', {
       env: { OPENAI_API_KEY: 'test' },
       options: { config: { voice: 'coral', speed: 1.2, instructions: 'Speak softly.' } },
@@ -150,6 +152,7 @@ describe('native Realtime speech generation', () => {
       tokenUsage: { total: 11 },
     });
     expect(ws.readyState).toBe(2);
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/hello|Speak softly|AQACAA==|spoken/);
   });
 
   it('applies playback speed only at session level for persistent connections', async () => {
