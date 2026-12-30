@@ -1,18 +1,14 @@
 ---
 sidebar_position: 50
-description: 'Assess RAG retrieval quality by evaluating context relevance, precision, and usefulness for answering queries.'
+description: 'Estimate how much retrieved context a text judge selects as necessary to answer a query, and inspect the selected text before interpreting the resulting score.'
 ---
 
 # Context relevance
 
-Measures what fraction of retrieved context is minimally needed to answer the query.
-
-**Use when**: You want to check if your retrieval is returning too much irrelevant content.
-
-**How it works**: Extracts only the sentences absolutely required to answer the query. Score = required sentences / total sentences.
+`context-relevance` sends the query and retrieved context to a judge, which selects text it considers necessary to answer the question. Promptfoo compares those selections with the supplied context units and divides by the number of units. The result reflects the judge's selection, not a verified minimum.
 
 :::warning
-This metric finds the MINIMUM needed, not all relevant content. A low score might mean good retrieval (found answer plus supporting context) or bad retrieval (lots of irrelevant content).
+A low score can reflect useful supporting context or irrelevant retrieval. Inspect the selected text and the input segmentation before treating it as a retrieval-quality verdict.
 :::
 
 **Example**:
@@ -20,7 +16,7 @@ This metric finds the MINIMUM needed, not all relevant content. A low score migh
 ```text
 Query: "What is the capital of France?"
 Context: "Paris is the capital. France has great wine. The Eiffel Tower is in Paris."
-Score: 0.33 (only first sentence required)
+Illustrative score: 0.33 if the judge selects only the first of three context units.
 ```
 
 ## Configuration
@@ -90,9 +86,9 @@ assert:
 
 ## Score interpretation
 
-- **0.8-1.0**: Almost all content is essential (very focused or minimal retrieval)
-- **0.3-0.7**: Mixed essential and supporting content (often ideal)
-- **0.0-0.3**: Mostly non-essential content (may indicate poor retrieval)
+- A higher score means the judge selected a larger fraction of the supplied context units.
+- A lower score does not distinguish useful supporting material from irrelevant material.
+- The current matcher can count duplicate or partial selections unexpectedly; inspect the raw selected text when calibrating a threshold.
 
 ## Limitations
 
