@@ -1640,6 +1640,16 @@ providers:
 
 Kimi K3 is available on Bedrock Runtime, not Mantle.
 
+[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
+requires an eligible account. Use `bedrock:us.zai.glm-5.4` from a US Region or
+`bedrock:global.zai.glm-5.4` from any supported Region for InvokeModel.
+Both profiles also work with `bedrock:converse:`, `bedrock:runtime:chat:` and `bedrock:runtime:responses:`.
+
+Reasoning is always on. Choose `low`, `high` or `max` (default) with `reasoning_effort` for InvokeModel
+and Chat, `additionalModelRequestFields.reasoning_effort` for Converse or `reasoning.effort` for Responses.
+Responses accepts `auto`, `concise` or `detailed` (default) for `reasoning.summary`. Chat returns no summary.
+Cost estimates for Standard, Priority and Flex include cache reads and 30-minute writes at [AWS rates](https://aws.amazon.com/bedrock/pricing/).
+
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Z.AI GLM        | `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash`                                                                           |
