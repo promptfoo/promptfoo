@@ -597,7 +597,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         latencyMs,
         logProbs,
         finishReason,
-        ...(isToolCallbackOutput && { metadata: { isToolCallbackOutput } }),
+        ...(isToolCallbackOutput ? { metadata: { isToolCallbackOutput } } : {}),
         ...(isRefusal ? { isRefusal: true } : {}),
         cost: calculateAzureCost(
           config.modelName ?? this.deploymentName,
