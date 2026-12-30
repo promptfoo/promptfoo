@@ -700,7 +700,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
-    omitDeprecatedClaudeSamplingParams(body);
+    omitDeprecatedClaudeSamplingParams(
+      body,
+      typeof body.model === 'string' ? this.normalizeCapabilityModelName(body.model) : body.model,
+    );
 
     return {
       body,

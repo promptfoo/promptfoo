@@ -671,6 +671,31 @@ describe('Provider Registry', () => {
       },
     );
 
+    it('should handle popnow providers correctly', async () => {
+      const providerPath = 'popnow:google/gemini-3.7-flash/chat';
+      const factories = await getProviderFactories(providerPath);
+      expect(factories.filter((factory) => factory.test(providerPath))).toHaveLength(1);
+
+      const provider = await loadApiProvider(providerPath, {
+        options: {
+          config: { temperature: 0.42 },
+          env: { POPNOW_API_KEY: 'scoped-key' },
+        },
+        env: { POPNOW_API_KEY: 'suite-key' },
+      });
+      expect(provider).toBeDefined();
+      expect(provider.id()).toBe(providerPath);
+      expect(provider.config).toMatchObject({
+        temperature: 0.42,
+        apiBaseUrl: 'https://api.popnow.ai/v1',
+        apiKeyEnvar: 'POPNOW_API_KEY',
+      });
+      expect((provider as OpenAiChatCompletionProvider).getApiKey()).toBe('scoped-key');
+      await expect(loadApiProvider('popnow:google/nano-banana-2.1/text-to-image')).rejects.toThrow(
+        /only chat models/,
+      );
+    });
+
     it.each(['llamaapi:vendor:model', 'llamaapi:chat:vendor:model'])(
       'routes %s uniquely to the Llama API provider',
       async (providerPath) => {
