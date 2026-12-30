@@ -77,8 +77,7 @@ interface TransformTestDialogProps {
 }
 
 type TestResult =
-  | { success: true; result: unknown; code: string }
-  | { success: false; error: string };
+  { success: true; result: unknown; code: string } | { success: false; error: string };
 
 const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
   kind,

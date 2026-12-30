@@ -522,7 +522,7 @@ forwarded via `passthrough`:
 ```yaml
 config:
   passthrough:
-    webhook_url: 'https://your-webhook.com/callback'
+    webhook_url: 'https://webhook.example.invalid/callback'
 ```
 
 ### Responses API Limitations
@@ -824,6 +824,8 @@ providers:
               key: ''
 ```
 
+If you supply an Azure AI Search API key here, it is included in the request to the Azure model service so that service can access the configured Search endpoint. Verify the endpoint and index, and use a narrowly scoped read credential. The empty sample key does not authenticate a request.
+
 :::note
 
 For legacy Azure OpenAI API versions before 2024-02-15-preview, you can also specify `deployment_id` and `dataSources`, used to integrate with the [Azure AI Search API](https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/use-your-data#conversation-history-for-better-results).
@@ -1043,14 +1045,17 @@ effort controls, and automatic handling of unsupported sampling parameters. Set
 
 ```yaml
 providers:
-  - id: anthropic:messages:claude-opus-5
+  - id: anthropic:messages:claude-sonnet-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
-      max_tokens: 1024
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
+      max_tokens: 4096
+      effort: low
 ```
 
-Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
+Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the verified Foundry resource's `https://…/anthropic` prefix. The named selector prevents a missing Foundry key from falling back to an ambient Anthropic Console key.
+
+Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1071,9 +1076,7 @@ providers:
       max_tokens: 4096
 ```
 
-For Claude 5 and Opus 4.7/4.8 deployments with recognizable model names, promptfoo
-omits unsupported `temperature`, `top_p`, and `top_k` values. Fable/Mythos 5.1 and 5.2,
-Opus 5.5, and Sonnet 5.5 also omit forced `tool_choice` values; use `auto` or `none` instead.
+For recognized Claude models, Promptfoo omits sampling controls and forced tool choices when the model rejects them.
 
 If your Azure deployment uses a custom alias, set `modelName` to the underlying Claude model ID. Promptfoo uses it for request compatibility and cost estimates while continuing to send the deployment name to Azure:
 
@@ -1091,9 +1094,7 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-Azure AI Foundry model IDs include `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`. Anthropic hosts `claude-fable-5-2` and requires approval for `claude-mythos-5-2`.
-
-Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` when migrating from Sonnet 4.5.
+See the [Foundry model catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) for availability by region and deployment type. Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` for deployments migrating from Sonnet 4.5.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,
@@ -1111,11 +1112,10 @@ command has no flag for it yet, so create the deployment via the REST API
 description: Azure Claude evaluation
 
 providers:
-  - id: anthropic:messages:claude-opus-5
-    label: claude-opus-5
+  - id: anthropic:messages:claude-opus-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 4096
       effort: medium
 
@@ -1385,8 +1385,7 @@ Use `azure:foundry-agent:<agent-name>` to eval an existing Foundry agent through
 
 Standard npm installs include the Azure packages for your Promptfoo version. If you omitted optional dependencies, check which client package the error names and install it alongside `@azure/identity` in the project that contains Promptfoo. Add `-g` for a global npm installation.
 
-- If discovery loads `@azure/ai-projects`, as in Promptfoo 0.125.1, run `npm install @azure/ai-projects @azure/identity`.
-- If discovery loads `@azure-rest/core-client`, run `npm install @azure-rest/core-client @azure/identity`.
+- Run `npm install @azure-rest/core-client @azure/identity` if those optional packages are missing.
 
 For local development with Azure CLI credentials, sign in with `az login`.
 
@@ -1395,7 +1394,7 @@ The provider uses `DefaultAzureCredential`, which also supports service principa
 Copy the project endpoint from your Foundry project overview:
 
 ```bash
-export AZURE_AI_PROJECT_URL="https://your-resource.services.ai.azure.com/api/projects/your-project"
+export AZURE_AI_PROJECT_URL="<verified project endpoint from Foundry>"
 ```
 
 ### Basic Configuration
@@ -1587,7 +1586,7 @@ providers:
     config:
       apiBaseUrl: https://your-resource.cognitiveservices.azure.com
       # Authentication (choose one):
-      apiKey: ${AZURE_API_KEY} # Or use AZURE_API_KEY env var
+      # Set AZURE_API_KEY in the environment; do not use shell ${...} syntax in YAML.
       # Or use Entra ID (DefaultAzureCredential)
 
       # Video parameters

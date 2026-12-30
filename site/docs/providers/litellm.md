@@ -51,6 +51,8 @@ providers:
 
 Use the model name exposed by your proxy, such as `litellm:gpt-6.3-astra`. If the model requires Responses for function tools, configure the proxy to forward those Chat Completions requests to the Responses API.
 
+For a Claude route such as `litellm:anthropic/claude-sonnet-5-6`, Promptfoo omits unsupported sampling settings and forced tool choices. If your proxy exposes a custom alias, use it exactly and configure the restrictions on the proxy. Promptfoo cannot identify the upstream model from an opaque alias.
+
 #### Completion models
 
 ```yaml
