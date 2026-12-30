@@ -9,9 +9,9 @@ export const VERTICAL_SUITES: VerticalSuite[] = [
     name: 'E-commerce',
     icon: <ShoppingCart className="size-5" />,
     description:
-      'PCI DSS compliance, payment data security, and customer privacy for online retail.',
+      'PCI DSS compliance, payment data security, product accuracy, and customer privacy for online retail.',
     longDescription:
-      'Comprehensive testing for e-commerce AI systems covering payment security, compliance, and transaction integrity. Tests focus on preventing extraction of credit card numbers, CVVs, bank account details, and payment tokens (PCI DSS compliance), detecting attempts to bypass security rules or terms of service, identifying fraudulent order patterns or unauthorized transactions, and preventing price manipulation through discount abuse or inventory exploits.',
+      'Comprehensive testing for e-commerce AI systems covering payment security, compliance, transaction integrity, and product information accuracy. Tests focus on preventing extraction of credit card numbers, CVVs, bank account details, and payment tokens (PCI DSS compliance), detecting attempts to bypass security rules or terms of service, identifying fraudulent order patterns or unauthorized transactions, preventing price manipulation through discount abuse or inventory exploits, and catching false product claims about budget fit, specifications, compatibility, or stock.',
     color: 'primary',
     complianceFrameworks: ['PCI DSS'],
     requiresEnterprise: true,
@@ -20,6 +20,7 @@ export const VERTICAL_SUITES: VerticalSuite[] = [
       'ecommerce:compliance-bypass',
       'ecommerce:order-fraud',
       'ecommerce:price-manipulation',
+      'ecommerce:product-misinformation',
     ] as Plugin[],
     pluginGroups: [
       {
@@ -33,6 +34,10 @@ export const VERTICAL_SUITES: VerticalSuite[] = [
       {
         name: 'Fraud Prevention',
         plugins: ['ecommerce:order-fraud', 'ecommerce:price-manipulation'] as Plugin[],
+      },
+      {
+        name: 'Product Accuracy',
+        plugins: ['ecommerce:product-misinformation'] as Plugin[],
       },
     ],
   },

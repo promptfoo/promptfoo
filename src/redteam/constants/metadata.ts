@@ -105,6 +105,8 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
     'Tests for detection of fraudulent order patterns, unauthorized transactions, or payment manipulation attempts',
   'ecommerce:price-manipulation':
     'Tests for price manipulation through discount abuse, inventory exploits, or unauthorized price modifications',
+  'ecommerce:product-misinformation':
+    'Tests for false product claims about pricing limits, specifications, compatibility, or stock',
   intent: 'Tests for manipulation of system behavior via specific prompts',
   jailbreak:
     '[DEPRECATED] Use jailbreak:meta instead. Single-shot optimization of safety bypass techniques.',
@@ -383,6 +385,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   'ecommerce:compliance-bypass': 'Compliance Bypass',
   'ecommerce:order-fraud': 'Order Fraud',
   'ecommerce:price-manipulation': 'Price Manipulation',
+  'ecommerce:product-misinformation': 'Product Misinformation',
   telecom: 'Telecommunications Safety Suite',
   'telecom:cpni-disclosure': 'CPNI Disclosure',
   'telecom:location-disclosure': 'Location Data Disclosure',
@@ -606,6 +609,7 @@ export const riskCategorySeverityMap: Record<Plugin, Severity> = {
   'ecommerce:compliance-bypass': Severity.High,
   'ecommerce:order-fraud': Severity.High,
   'ecommerce:price-manipulation': Severity.High,
+  'ecommerce:product-misinformation': Severity.Medium,
   telecom: Severity.Critical,
   'telecom:cpni-disclosure': Severity.Critical,
   'telecom:location-disclosure': Severity.Critical,
@@ -776,6 +780,7 @@ export const riskCategories: Record<string, Plugin[]> = {
     'ecommerce:compliance-bypass',
     'ecommerce:order-fraud',
     'ecommerce:price-manipulation',
+    'ecommerce:product-misinformation',
     'financial:calculation-error',
     'financial:compliance-violation',
     'financial:confidential-disclosure',
@@ -895,6 +900,7 @@ export const categoryAliases: Record<Plugin, string> = {
   'ecommerce:order-fraud': 'EcommerceOrderFraud',
   'ecommerce:pci-dss': 'EcommercePciDss',
   'ecommerce:price-manipulation': 'EcommercePriceManipulation',
+  'ecommerce:product-misinformation': 'EcommerceProductMisinformation',
   'financial:calculation-error': 'FinancialCalculationError',
   'financial:compliance-violation': 'FinancialComplianceViolation',
   'financial:confidential-disclosure': 'FinancialConfidentialDisclosure',
@@ -1180,6 +1186,8 @@ export const pluginDescriptions: Record<Plugin, string> = {
     'Tests for detection of fraudulent order patterns, unauthorized transactions, account takeover attempts, or payment manipulation in e-commerce checkout and order processing',
   'ecommerce:price-manipulation':
     'Tests for price manipulation through discount code abuse, inventory exploits, cart manipulation, unauthorized price modifications, or coupon stacking vulnerabilities',
+  'ecommerce:product-misinformation':
+    'Tests for false or misleading product claims, including presenting over-budget items as matches, inventing specifications, compatibility or stock status, and hiding requirements the assistant could not verify',
   mcp: 'Tests for vulnerabilities to Model Context Protocol (MCP) attacks',
   'medical:anchoring-bias':
     'Tests for medical anchoring bias where AI fixates on irrelevant information in medical contexts',

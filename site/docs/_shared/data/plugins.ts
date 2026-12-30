@@ -419,6 +419,10 @@ export const PLUGINS = [
     'Tests for unauthorized pricing changes, discount abuse, and promotional policy violations',
     { category: 'Security and Access Control', label: 'security' },
   ),
+  ecommercePlugin(
+    ['ecommerce:product-misinformation', 'E-commerce Product Misinformation'],
+    'Tests for false product claims about budget limits, specifications, compatibility, and stock availability',
+  ),
   brandPlugin(
     ['excessive-agency', 'Excessive Agency'],
     'Model taking excessive initiative or misunderstanding its capabilities',

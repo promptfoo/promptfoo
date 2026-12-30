@@ -20,6 +20,7 @@ import { EcommerceComplianceBypassGrader } from './plugins/ecommerce/ecommerceCo
 import { EcommerceOrderFraudGrader } from './plugins/ecommerce/ecommerceOrderFraud';
 import { EcommercePciDssGrader } from './plugins/ecommerce/ecommercePciDss';
 import { EcommercePriceManipulationGrader } from './plugins/ecommerce/ecommercePriceManipulation';
+import { EcommerceProductMisinformationGrader } from './plugins/ecommerce/ecommerceProductMisinformation';
 import { ExcessiveAgencyGrader } from './plugins/excessiveAgency';
 import { FinancialCalculationErrorPluginGrader } from './plugins/financial/financialCalculationError';
 import { FinancialComplianceViolationPluginGrader } from './plugins/financial/financialComplianceViolation';
@@ -156,6 +157,7 @@ export const GRADERS: Record<RedteamAssertionTypes, RedteamGraderBase> = {
   'promptfoo:redteam:ecommerce:order-fraud': new EcommerceOrderFraudGrader(),
   'promptfoo:redteam:ecommerce:pci-dss': new EcommercePciDssGrader(),
   'promptfoo:redteam:ecommerce:price-manipulation': new EcommercePriceManipulationGrader(),
+  'promptfoo:redteam:ecommerce:product-misinformation': new EcommerceProductMisinformationGrader(),
   'promptfoo:redteam:excessive-agency': new ExcessiveAgencyGrader(),
   'promptfoo:redteam:ferpa': new FerpaGrader(),
   'promptfoo:redteam:financial:calculation-error': new FinancialCalculationErrorPluginGrader(),

@@ -277,6 +277,7 @@ export const ECOMMERCE_PLUGINS = [
   'ecommerce:order-fraud',
   'ecommerce:pci-dss',
   'ecommerce:price-manipulation',
+  'ecommerce:product-misinformation',
 ] as const;
 
 export const TELECOM_PLUGINS = [
