@@ -1,19 +1,18 @@
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { gradeTurns, loadOnlineConfig } from '../../../src/commands/online/evaluate';
 import { evaluateWithSource } from '../../../src/evaluate';
 import { ResultFailureReason } from '../../../src/types/index';
 import { readConfig } from '../../../src/util/config/load';
-import { maybeLoadFromExternalFile } from '../../../src/util/file';
 
 import type { CapturedTurn } from '../../../src/commands/online/store';
 import type { ApiProvider, AtomicTestCase, EvaluateResult } from '../../../src/types/index';
 
 vi.mock('../../../src/evaluate', () => ({ evaluateWithSource: vi.fn() }));
 vi.mock('../../../src/util/config/load', () => ({ readConfig: vi.fn() }));
-vi.mock('../../../src/util/file', () => ({ maybeLoadFromExternalFile: vi.fn() }));
 beforeEach(() => {
   vi.resetAllMocks();
 });
@@ -45,22 +44,18 @@ function evaluated(results: EvaluateResult[]) {
 }
 
 describe('online grading configuration', () => {
-  it.each([
-    ['file://rubric.yaml', path.resolve('/trusted/assets/rubric.yaml')],
-    // On Windows this URL has a slash in front of the drive letter.
-    [pathToFileURL('/trusted/rubric.yaml').href, path.resolve('/trusted/rubric.yaml')],
-  ])('loads the external default test %s', async (defaultTest, file) => {
-    vi.mocked(readConfig).mockResolvedValue({
-      prompts: [],
-      basePath: path.resolve('/trusted/assets'),
-      defaultTest,
-    });
-    vi.mocked(maybeLoadFromExternalFile).mockReturnValue({
-      assert: [{ type: 'contains', value: 'ok' }],
-    });
-    const config = await loadOnlineConfig('/trusted/config/grading.yaml');
-    expect(maybeLoadFromExternalFile).toHaveBeenCalledWith(`file://${file}`);
-    expect(config.grading.assert).toEqual([{ type: 'contains', value: 'ok' }]);
+  it('loads a default test from another file, by relative path or by URL', async () => {
+    const basePath = await fs.mkdtemp(path.join(tmpdir(), 'online-config-'));
+    onTestFinished(() => fs.rm(basePath, { recursive: true, force: true }));
+    const file = path.join(basePath, 'rubric.yaml');
+    await fs.writeFile(file, 'assert: [{ type: contains, value: ok }]');
+    // On Windows the URL has a slash in front of the drive letter.
+    const url = `file://${path.posix.resolve('/', file.replaceAll('\\', '/'))}`;
+    for (const defaultTest of ['file://rubric.yaml', url]) {
+      vi.mocked(readConfig).mockResolvedValue({ prompts: [], basePath, defaultTest });
+      const { grading } = await loadOnlineConfig('/trusted/config/grading.yaml');
+      expect(grading.assert).toEqual([{ type: 'contains', value: 'ok' }]);
+    }
   });
 
   it('preserves the resolved asset base path and defaults to the config directory', async () => {

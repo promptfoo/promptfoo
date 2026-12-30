@@ -4,8 +4,7 @@ import { z } from 'zod';
 import { evaluateWithSource } from '../../evaluate';
 import { type GradingResult, ResultFailureReason, TestCaseSchema } from '../../types/index';
 import { readConfig } from '../../util/config/load';
-import { maybeLoadFromExternalFile } from '../../util/file';
-import { localFilePath } from '../../util/functions/loadFunction';
+import { maybeLoadConfigFromExternalFile } from '../../util/file';
 
 import type { CapturedTurn } from './store';
 
@@ -21,10 +20,8 @@ export async function loadOnlineConfig(configPath: string) {
   const config = await readConfig(path.resolve(configPath));
   const basePath = config.basePath ?? path.dirname(path.resolve(configPath));
   const defaultTest =
-    typeof config.defaultTest === 'string' && config.defaultTest.startsWith('file://')
-      ? await maybeLoadFromExternalFile(
-          `file://${path.resolve(basePath, localFilePath(config.defaultTest))}`,
-        )
+    typeof config.defaultTest === 'string'
+      ? maybeLoadConfigFromExternalFile(config.defaultTest, undefined, basePath)
       : config.defaultTest;
   const grading = GradingSchema.safeParse(defaultTest ?? {});
   if (!grading.success) {
