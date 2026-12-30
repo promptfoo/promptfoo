@@ -228,21 +228,16 @@ describe('SQL in Markdown', () => {
   });
 });
 
-it.each(['missing package', 'missing constructor'])(
-  'explains how to install the optional SQL parser (%s)',
-  async (problem) => {
-    vi.doMock('node-sql-parser', () => {
-      if (problem === 'missing package') {
-        throw new Error('module unavailable');
-      }
-      return { Parser: undefined, default: {} };
-    });
-    onTestFinished(() => vi.doUnmock('node-sql-parser'));
-    await expect(grade('not-is-sql', 'SELECT 1')).rejects.toThrow(
-      'node-sql-parser is not installed. Please install it first',
-    );
-  },
-);
+it('fails closed on inverse SQL assertions if the installed parser is broken', async () => {
+  const parser = await import('node-sql-parser');
+  vi.spyOn(parser.default, 'Parser').mockImplementation(() => {
+    throw new Error('Broken parser');
+  });
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  await expect(grade('not-is-sql', 'SELECT 1')).rejects.toThrow('Broken parser');
+});
 
 it.each([
   {

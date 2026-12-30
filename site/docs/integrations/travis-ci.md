@@ -143,7 +143,7 @@ jobs:
     - stage: evaluate
       script: npx promptfoo eval --providers "$PROVIDER"
       env:
-        - PROVIDER=openai:gpt-4
+        - PROVIDER=openai:gpt-5.5
     - stage: evaluate
       script: npx promptfoo eval --providers "$PROVIDER"
       env:
