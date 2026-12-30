@@ -1069,9 +1069,10 @@ async function doEvalWithEnv(
       sharePromise = createShareableUrl(evalRecord, { silent: true });
     }
 
-    const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
-    const totalTests = successes + failures + errors;
-    const passRate = (successes / totalTests) * 100;
+    const { successes, failures, errors, skipped, cacheHits, tokenUsage } = evalRecord.getStats();
+    const gradedTests = successes + failures + errors;
+    const totalTests = gradedTests + (skipped ?? 0);
+    const passRate = skipped && !gradedTests ? 0 : (successes / gradedTests) * 100;
 
     // Output results table immediately (before share completes)
     if (cmdObj.table && getLogLevel() !== 'debug' && totalTests < 500) {
@@ -1129,6 +1130,7 @@ async function doEvalWithEnv(
       activelySharing: willShare,
       tokenUsage,
       successes,
+      ...(skipped && { skipped }),
       failures,
       errors,
       cacheHits,

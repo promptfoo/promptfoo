@@ -6,7 +6,11 @@ import { loadDefaultConfig } from '../../../util/config/default';
 import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
 import { escapeRegExp } from '../../../util/text';
-import { formatEvaluationResults, formatPromptsSummary } from '../lib/resultFormatter';
+import {
+  formatEvaluationResults,
+  formatPromptsSummary,
+  formatSuccessRate,
+} from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Command } from 'commander';
@@ -386,10 +390,7 @@ export function registerRunEvaluationTool(server: McpServer) {
             results: {
               stats: summary.stats,
               totalEvals: summary.results.length,
-              successRate:
-                summary.results.length > 0
-                  ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                  : '0%',
+              successRate: formatSuccessRate(summary),
               pagination,
               results: formattedResults,
             },
@@ -470,10 +471,7 @@ export function registerRunEvaluationTool(server: McpServer) {
             results: {
               stats: summary.stats,
               totalEvals: summary.results.length,
-              successRate:
-                summary.results.length > 0
-                  ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                  : '0%',
+              successRate: formatSuccessRate(summary),
               pagination,
               results: formattedResults,
             },

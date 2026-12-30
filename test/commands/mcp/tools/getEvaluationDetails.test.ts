@@ -122,6 +122,28 @@ describe('Saved evaluations over MCP', () => {
     expect(data.summary).toMatchObject({ totalTests: 0, passedTests: 0, failedTests: 0 });
   });
 
+  it('keeps skipped rows out of the saved failures list and count', async () => {
+    const prompt = createCompletedPrompt('hello');
+    const evaluation = await Eval.create({}, [prompt], { id, completedPrompts: [prompt] });
+    await evaluation.addResult(
+      createEvaluateResult({
+        prompt,
+        success: false,
+        failureReason: 3,
+        score: 0,
+        gradingResult: { skipped: true, pass: false, score: 0, reason: 'No reference' },
+      }),
+    );
+    const data = await session.call(details, { id, filter: 'failures' });
+    expect(data.summary).toMatchObject({
+      totalTests: 1,
+      failedTests: 0,
+      passedTests: 0,
+      skippedTests: 1,
+    });
+    expect(data.evaluation.results.results).toEqual([]);
+  });
+
   it.each([3, 4])('filters v%i rows, counting the entire eval', async (version) => {
     const prompt = createCompletedPrompt('hello');
     const rows = [

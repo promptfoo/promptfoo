@@ -1,7 +1,6 @@
-import { type GradingResult, isGradingResult } from '../types/index';
+import { type AssertionParams, type GradingResult, isGradingResult } from '../types/index';
+import { BaseTokenUsageSchema } from '../types/shared';
 import { mapSnakeCaseToCamelCase } from '../util/caseMapping';
-
-import type { AssertionParams } from '../types/index';
 
 export type ScriptAssertionResult = string | number | boolean | object | GradingResult | undefined;
 
@@ -24,6 +23,33 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   }
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+export function skippedScriptResult(value: unknown): GradingResult | undefined {
+  if (!isPlainObject(value) || !Object.hasOwn(value, 'skipped') || value.skipped === false) {
+    return undefined;
+  }
+  if (value.skipped !== true) {
+    throw new Error('The skipped flag must be a boolean');
+  }
+  if ('pass' in value || 'pass_' in value || 'score' in value) {
+    throw new Error('A skipped assertion cannot also return a verdict or score');
+  }
+  if (typeof value.reason !== 'string' || !value.reason.trim()) {
+    throw new Error('A skipped assertion requires a non-empty reason');
+  }
+  const usage = value.tokensUsed ?? value.tokens_used;
+  return {
+    skipped: true,
+    pass: false,
+    score: 0,
+    reason: value.reason,
+    ...(usage !== undefined && { tokensUsed: BaseTokenUsageSchema.parse(usage) }),
+    ...(isPlainObject(value.metadata) &&
+      value.metadata.cachedResponse === true && {
+        metadata: { cachedResponse: true },
+      }),
+  };
 }
 
 /** The number earlier releases recorded for a named score, when their arithmetic produced one. */
@@ -171,6 +197,9 @@ export function normalizeScriptAssertionResult(
     };
   }
 
+  if (result.skipped) {
+    return { ...result, assertion };
+  }
   const pass = result.pass !== inverse;
   return {
     ...result,
@@ -197,6 +226,10 @@ export function normalizeScriptObjectResult(
   labels: ScriptLabels,
   reasonSuffix?: AssertionParams['assertion']['value'],
 ): GradingResult {
+  const skipped = skippedScriptResult(result);
+  if (skipped) {
+    return { ...skipped, assertion };
+  }
   const gradingResult: Omit<GradingResult, 'assertion'> | undefined = asGradingResult(
     mapSnakeCaseToCamelCase(result),
   );

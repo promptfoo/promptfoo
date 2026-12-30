@@ -140,6 +140,42 @@ const header = (...columns: Partial<PromptMetrics>[]): EvaluateTable => ({
 });
 
 describe('prompt summaries', () => {
+  it('averages performance over completed calls but grades only scored rows', async () => {
+    renderTable(
+      header({
+        testPassCount: 1,
+        testFailCount: 0,
+        testSkipCount: 1,
+        totalLatencyMs: 800,
+        cost: 2,
+      }),
+    );
+    const summary = screen.getByText('100.00% passing').closest('th')!;
+    expect(summary).toHaveTextContent('1/1 cases');
+    expect(summary).toHaveTextContent('Avg Tokens: 500');
+    expect(summary).toHaveTextContent('Avg Latency: 400ms');
+    await userEvent.hover(within(summary).getByText('$2.00'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Average: $1.0 per test');
+    act(() =>
+      store.setState({
+        filteredMetrics: [
+          {
+            ...metrics,
+            testPassCount: 0,
+            testFailCount: 0,
+            testSkipCount: 1,
+            totalLatencyMs: 350,
+            tokenUsage: { total: 300 },
+            cost: 0.75,
+          },
+        ],
+      }),
+    );
+    expect(summary).toHaveTextContent('Avg Tokens: 500(300 filtered)');
+    expect(summary).toHaveTextContent('Avg Latency: 400ms(350ms filtered)');
+    expect(summary).toHaveTextContent('$0.75 filtered');
+  });
+
   it('renders a stored provider object by id and calculates statistics from the entire run', () => {
     const data = header({});
     // Older summaries can include the provider config in place of its id.
@@ -592,6 +628,110 @@ describe('local and persisted grades', () => {
 
   const renderGrade = (gradingResult?: GradingResult, initial: Partial<EvaluateTableOutput> = {}) =>
     renderTable({ head, body: [{ ...row, outputs: [{ ...output, ...initial, gradingResult }] }] });
+
+  it('refreshes failure membership after rating a skipped sibling in a matching row', async () => {
+    const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+    const zero = { ...metrics, testPassCount: 0, testFailCount: 0, testSkipCount: 0, score: 0 };
+    const failed = { ...zero, testFailCount: 1 };
+    const data = header({ ...zero, testSkipCount: 1 }, failed);
+    data.body = [
+      {
+        ...row,
+        outputs: [
+          {
+            ...output,
+            pass: false,
+            score: 0,
+            failureReason: 3,
+            gradingResult: { ...skip, componentResults: [skip] },
+          },
+          {
+            ...output,
+            id: 'second',
+            text: 'Wrong answer',
+            pass: false,
+            score: 0,
+            failureReason: 1,
+            gradingResult: low,
+          },
+        ],
+      },
+    ];
+    const fetchEvalData = vi.fn().mockResolvedValue(null);
+    const options = {
+      pageIndex: 0,
+      pageSize: 50,
+      filterMode: 'failures' as const,
+      searchText: '',
+      filters: [],
+    };
+    store.setState({
+      fetchEvalData,
+      activeEvalQuery: { evalId: 'sample', options },
+      filteredMetrics: [zero, failed],
+    });
+    renderTable(data, { filterMode: 'failures' });
+    fetchEvalData.mockClear();
+    await userEvent.click(screen.getAllByRole('button', { name: good })[0]);
+    expect(store.getState().filteredMetrics).toEqual([zero, failed]);
+    expect(store.getState().table!.head.prompts[0].metrics).toMatchObject({
+      testSkipCount: 0,
+      testPassCount: 1,
+    });
+    await waitFor(() =>
+      expect(fetchEvalData).toHaveBeenCalledWith('sample', {
+        ...options,
+        skipLoadingState: true,
+        skipSettingEvalId: true,
+      }),
+    );
+  });
+
+  it('clears the skipped status on a manual pass and restores it when the rating is removed', async () => {
+    const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+    const skippedMetrics = {
+      ...metrics,
+      testPassCount: 0,
+      testFailCount: 0,
+      testSkipCount: 1,
+      score: 0,
+    };
+    renderTable({
+      head: { ...head, prompts: [{ ...prompt, metrics: skippedMetrics }] },
+      body: [
+        {
+          ...row,
+          outputs: [
+            {
+              ...output,
+              pass: false,
+              score: 0,
+              failureReason: 3,
+              gradingResult: { ...skip, componentResults: [skip] },
+            },
+          ],
+        },
+      ],
+    });
+    const counts = () => store.getState().table!.head.prompts[0].metrics;
+    await userEvent.click(button(good));
+    const current = () => store.getState().table!.body[0].outputs[0];
+    expect(current()).toMatchObject({ pass: true, score: 1, failureReason: 0 });
+    expect(counts()).toMatchObject({ testPassCount: 1, testFailCount: 0, testSkipCount: 0 });
+    expect(writes().pop()?.body).not.toHaveProperty('skipped');
+    await userEvent.click(button(bad));
+    expect(current()).toMatchObject({ pass: false, score: 0, failureReason: 1 });
+    expect(counts()).toMatchObject({ testPassCount: 0, testFailCount: 1, testSkipCount: 0 });
+    await userEvent.click(button(bad));
+    expect(current()).toMatchObject({
+      pass: false,
+      score: 0,
+      failureReason: 3,
+      gradingResult: skip,
+    });
+    expect(counts()).toEqual(skippedMetrics);
+    expect(writes().pop()?.body).toMatchObject(skip);
+  });
 
   it('adds and replaces one human grade on the chosen sparse result, preserving the other rows and assertions', async () => {
     store.setState({ config: { redteam } });

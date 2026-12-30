@@ -8,6 +8,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { createApp } from '../../src/server/server';
+import { ResultFailureReason } from '../../src/types/results';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { clearStandaloneEvalCache } from '../../src/util/database';
 import { STRIPPED_TABLE_CELL_PROMPT } from '../../src/util/eval/evalTableUtils';
@@ -16,6 +17,7 @@ import {
   createCompletedPrompt,
   createEvaluateResult,
   createEvaluateSummaryV2,
+  createPromptMetrics,
 } from '../factories/eval';
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
@@ -199,6 +201,71 @@ it('returns a JSON error and redacts provider credentials when the initial promp
 describe('manual ratings', () => {
   const rating = (record: Eval, row: EvalResult) =>
     endpoint(record) + '/results/' + row.id + '/rating';
+
+  it.each([true, false])(
+    'moves a skip to a manual verdict (%s) and back without negative counts',
+    async (pass) => {
+      const record = await Eval.create({}, []);
+      await record.addPrompts([
+        createCompletedPrompt('Prompt', {
+          metrics: createPromptMetrics({ score: 0, testPassCount: 0, testSkipCount: 1 }),
+        }),
+      ]);
+      const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+      const original = { ...skip, componentResults: [skip] };
+      await record.addResult(
+        createEvaluateResult({
+          success: false,
+          score: 0,
+          failureReason: ResultFailureReason.SKIPPED,
+          gradingResult: original,
+        }),
+      );
+      const [row] = await EvalResult.findManyByEvalId(record.id);
+      const metrics = async () => (await Eval.findById(record.id))!.prompts[0].metrics;
+      await api
+        .post(rating(record, row))
+        .send({ ...original, comment: 'Review' })
+        .expect(200);
+      expect(await metrics()).toMatchObject({
+        testSkipCount: 1,
+        testFailCount: 0,
+        assertFailCount: 0,
+      });
+      const human = { pass, score: Number(pass), reason: 'Manual', assertion: { type: 'human' } };
+      await api
+        .post(rating(record, row))
+        .send({ ...human, skipped: true, componentResults: [skip, human] })
+        .expect(200);
+      const saved = await EvalResult.findById(row.id);
+      expect(saved?.gradingResult?.skipped).toBeUndefined();
+      expect(saved).toMatchObject({
+        success: pass,
+        failureReason: pass ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
+      });
+      expect(await metrics()).toMatchObject({
+        testPassCount: Number(pass),
+        testFailCount: Number(!pass),
+        testSkipCount: 0,
+        assertPassCount: Number(pass),
+        assertFailCount: Number(!pass),
+        score: Number(pass),
+      });
+      await api.post(rating(record, row)).send(original).expect(200);
+      expect(await EvalResult.findById(row.id)).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.SKIPPED,
+      });
+      expect(await metrics()).toMatchObject({
+        testPassCount: 0,
+        testFailCount: 0,
+        testSkipCount: 1,
+        assertPassCount: 0,
+        assertFailCount: 0,
+        score: 0,
+      });
+    },
+  );
 
   it('rejects a rating for a row owned by another eval before updating either record', async () => {
     const first = await EvalFactory.create();

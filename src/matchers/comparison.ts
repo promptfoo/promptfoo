@@ -143,9 +143,22 @@ export async function selectMaxScore(
     // Filter out max-score and select-best assertions
     const relevantResults = componentResults.filter(
       (r: GradingResult) =>
-        r.assertion && r.assertion.type !== 'max-score' && r.assertion.type !== 'select-best',
+        !r.skipped &&
+        r.assertion &&
+        r.assertion.type !== 'max-score' &&
+        r.assertion.type !== 'select-best',
     );
 
+    if (relevantResults.length === 0 && componentResults.some((component) => component.skipped)) {
+      return {
+        index,
+        score: 0,
+        componentCount: 0,
+        totalWeight: 0,
+        unavailable: true,
+        skipped: true,
+      };
+    }
     if (relevantResults.length === 0) {
       throw new Error(
         'max-score requires at least one other assertion (besides max-score or select-best) to aggregate scores from',
@@ -198,7 +211,10 @@ export async function selectMaxScore(
   const meetsThreshold = options.threshold === undefined || maxScore >= options.threshold;
 
   // Return results for each output
-  return scores.map(({ index, score, componentCount, totalWeight, unavailable }) => {
+  return scores.map(({ index, score, componentCount, totalWeight, unavailable, skipped }) => {
+    if (skipped) {
+      return { skipped: true, pass: false, score: 0, reason: 'No graded assertions to compare' };
+    }
     if (unavailable) {
       return { pass: false, score: 0, reason: 'Target response unavailable for comparison' };
     }

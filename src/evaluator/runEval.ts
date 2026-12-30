@@ -165,12 +165,17 @@ function getRedteamInjectVar(test: AtomicTestCase, prompt: Prompt, testSuite?: T
 export const deferredGradingPromises = new WeakMap<EvaluateResult, Promise<void>>();
 
 function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
-  if (!checkResult.pass) {
+  if (checkResult.skipped) {
+    row.failureReason = ResultFailureReason.SKIPPED;
+  } else if (!checkResult.pass) {
     row.error = checkResult.reason;
     // Failed children already appear alongside their assertion set. Keep the
     // set itself when its threshold fails despite all children passing.
     const failures = checkResult.componentResults?.filter(
-      (result) => !result.pass && !result.componentResults?.some((child) => !child.pass),
+      (result) =>
+        !result.skipped &&
+        !result.pass &&
+        !result.componentResults?.some((child) => !child.skipped && !child.pass),
     );
     const redteamGraderError =
       failures?.some(({ assertion }) => assertion && isGeneratedRedteamAssertion(assertion)) &&

@@ -984,7 +984,9 @@ export default class Eval {
     if (mode === 'errors') {
       conditions.push(sql`failure_reason = ${ResultFailureReason.ERROR}`);
     } else if (mode === 'failures') {
-      conditions.push(sql`success = 0 AND failure_reason != ${ResultFailureReason.ERROR}`);
+      conditions.push(
+        sql`success = 0 AND failure_reason NOT IN (${ResultFailureReason.ERROR}, ${ResultFailureReason.SKIPPED})`,
+      );
     } else if (mode === 'passes') {
       conditions.push(sql`success = 1`);
     } else if (mode === 'highlights') {
@@ -1503,6 +1505,9 @@ export default class Eval {
     };
 
     for (const prompt of this.prompts) {
+      if (prompt.metrics?.testSkipCount) {
+        stats.skipped = (stats.skipped ?? 0) + prompt.metrics.testSkipCount;
+      }
       stats.successes += prompt.metrics?.testPassCount ?? 0;
       stats.failures += prompt.metrics?.testFailCount ?? 0;
       stats.errors += prompt.metrics?.testErrorCount ?? 0;
@@ -1836,7 +1841,7 @@ export async function getEvalSummaries(
   return results.map((result) => {
     let passCount = 0;
     let failCount = 0;
-    let testRunCount = 0;
+    let gradedRunCount = 0;
     let testCount = distinctCounts.get(result.evalId) ?? 0;
 
     // Provider selection can give each column a different number of runs.
@@ -1846,10 +1851,11 @@ export async function getEvalSummaries(
       const passes = normalizeSummaryCount(prompt.metrics?.testPassCount);
       const failures = normalizeSummaryCount(prompt.metrics?.testFailCount);
       const errors = normalizeSummaryCount(prompt.metrics?.testErrorCount);
-      const runs = passes + failures + errors;
+      const runs =
+        passes + failures + errors + normalizeSummaryCount(prompt.metrics?.testSkipCount);
       passCount += passes;
       failCount += failures;
-      testRunCount += runs;
+      gradedRunCount += passes + failures + errors;
       testCount = Math.max(testCount, runs);
     }
 
@@ -1904,11 +1910,11 @@ export async function getEvalSummaries(
       numTests: testCount,
       datasetId: result.datasetId,
       isRedteam: Boolean(result.isRedteam),
-      passRate: testRunCount > 0 ? (passCount / testRunCount) * 100 : 0,
+      passRate: gradedRunCount > 0 ? (passCount / gradedRunCount) * 100 : 0,
       label: result.description ? `${result.description} (${result.evalId})` : result.evalId,
       providers: deserializedProviders,
       attackSuccessRate:
-        type === 'redteam' ? calculateAttackSuccessRate(testRunCount, failCount) : undefined,
+        type === 'redteam' ? calculateAttackSuccessRate(gradedRunCount, failCount) : undefined,
     };
   });
 }

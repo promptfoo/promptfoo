@@ -4,6 +4,7 @@ import { Button } from '@app/components/ui/button';
 import { Card, CardContent } from '@app/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@app/components/ui/dialog';
 import { DropdownMenuItem, DropdownMenuItemIcon } from '@app/components/ui/dropdown-menu';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { removeEmpty } from '@promptfoo/util/objectUtils';
 import * as yaml from 'js-yaml';
@@ -75,8 +76,12 @@ interface DownloadDialogProps {
   onClose: () => void;
 }
 
+function isFailedOutput(output: EvaluateTableRow['outputs'][number]): boolean {
+  return output?.pass === false && output.failureReason !== ResultFailureReason.SKIPPED;
+}
+
 function hasFailedOutput(row: EvaluateTableRow): boolean {
-  return row.outputs.some((output) => output?.pass === false);
+  return row.outputs.some(isFailedOutput);
 }
 
 /**
@@ -205,7 +210,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
     const formattedData = table.body.map((row) => ({
       chosen: row.outputs.filter((output) => output?.pass).map((output) => output!.text),
-      rejected: row.outputs.filter((output) => output && !output.pass).map((output) => output.text),
+      rejected: row.outputs.filter(isFailedOutput).map((output) => output.text),
       vars: row.test.vars,
       providers: table.head.prompts.map((prompt) => prompt.provider),
       prompts: table.head.prompts.map((prompt) => prompt.label || prompt.display || prompt.raw),
@@ -238,7 +243,11 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
 
     const humanEvalCases = table.body
-      .filter((row) => row.outputs.some((output) => output != null))
+      .filter(
+        (row) =>
+          row.outputs[0]?.failureReason !== ResultFailureReason.SKIPPED &&
+          row.outputs.some((output) => output != null),
+      )
       .map((row) => ({
         vars: {
           ...row.test.vars,

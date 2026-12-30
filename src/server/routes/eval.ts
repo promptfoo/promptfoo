@@ -6,7 +6,18 @@ import logger from '../../logger';
 import Eval, { EvalQueries } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
-import { EvalSchemas } from '../../types/api/eval';
+import { EvalSchemas, getSkipRatingTransition } from '../../types/api/eval';
+import {
+  type EvalTableDTO,
+  type EvaluateSummaryV2,
+  type EvaluateTable,
+  type EvaluateTestSuite,
+  type GradingResult,
+  type PromptMetrics,
+  ResultFailureReason,
+  type ResultsFile,
+  type Vars,
+} from '../../types/index';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
 import {
   ComparisonEvalNotFoundError,
@@ -28,17 +39,6 @@ import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
-
-import type {
-  EvalTableDTO,
-  EvaluateSummaryV2,
-  EvaluateTable,
-  EvaluateTestSuite,
-  GradingResult,
-  PromptMetrics,
-  ResultsFile,
-  Vars,
-} from '../../types/index';
 
 export const evalRouter = Router();
 
@@ -747,6 +747,24 @@ evalRouter.post(
           (r) => r.assertion?.type === HUMAN_ASSERTION_TYPE,
         ),
       );
+      const wasSkipped = result.failureReason === ResultFailureReason.SKIPPED;
+
+      const isSkipped =
+        gradingResult.skipped === true &&
+        !gradingResult.pass &&
+        gradingResult.score === 0 &&
+        (wasSkipped || hasExistingManualOverride) &&
+        Array.isArray(gradingResult.componentResults) &&
+        gradingResult.componentResults.length > 0 &&
+        gradingResult.componentResults.every((component) => component?.skipped === true);
+      if (!isSkipped) {
+        delete gradingResult.skipped;
+      }
+      const transition = getSkipRatingTransition(
+        { pass: result.success, score: result.score, failureReason: result.failureReason },
+        gradingResult,
+        HUMAN_ASSERTION_TYPE,
+      );
       const successChanged = result.success !== gradingResult.pass;
       const scoreChange = gradingResult.score - result.score;
 
@@ -767,7 +785,13 @@ evalRouter.post(
         return;
       }
 
-      if (successChanged) {
+      if (transition) {
+        result.failureReason = transition.failureReason;
+        prompt.metrics = transition.update(prompt.metrics);
+      } else if (successChanged) {
+        result.failureReason = result.success
+          ? ResultFailureReason.NONE
+          : ResultFailureReason.ASSERT;
         if (result.success) {
           // Result changed from fail to pass
           prompt.metrics.testPassCount += 1;
@@ -788,7 +812,7 @@ evalRouter.post(
             prompt.metrics.assertPassCount -= 1;
           }
         }
-      } else if (!hasExistingManualOverride) {
+      } else if (!isSkipped && !hasExistingManualOverride) {
         // Nothing changed, so the user just added an assertion
         if (result.success) {
           prompt.metrics.assertPassCount += 1;

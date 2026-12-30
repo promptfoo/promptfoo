@@ -130,6 +130,26 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
   });
 });
 
+it('excludes skipped assertions when rebuilding saved prompt metrics', async () => {
+  const record = await create();
+  const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+  await record.addResult(
+    createEvaluateResult({
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.SKIPPED,
+      gradingResult: { ...skip, componentResults: [skip] },
+    }),
+  );
+  await recalculatePromptMetrics(record);
+  expect((await Eval.findById(record.id))?.prompts[0].metrics).toMatchObject({
+    testSkipCount: 1,
+    testFailCount: 0,
+    assertPassCount: 0,
+    assertFailCount: 0,
+  });
+});
+
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };

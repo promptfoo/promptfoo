@@ -279,6 +279,41 @@ describe('evaluator metrics and scoring', () => {
     return (await Eval.findById(record.id))?.prompts.map(({ metrics }) => metrics);
   }
 
+  it('keeps ungraded max-score candidates skipped in saved and live counts', async () => {
+    const record = await evaluateSuite(
+      {
+        providers: ['A', 'B'].map((id) => createMockProvider({ id, response: { output: id } })),
+        prompts: [toPrompt('question')],
+        tests: [
+          {
+            assert: [
+              { type: 'max-score' },
+              {
+                type: 'javascript',
+                value: "output === 'A' ? { skipped: true, reason: 'No reference' } : true",
+              },
+            ],
+          },
+        ],
+      },
+      { maxConcurrency: 1 },
+    );
+    const { results, stats } = await record.toEvaluateSummary();
+    expect(results.find((row) => row.promptIdx === 0)).toMatchObject({
+      failureReason: ResultFailureReason.SKIPPED,
+      gradingResult: {
+        skipped: true,
+        tokensUsed: { numRequests: 0 },
+        componentResults: [{ skipped: true }],
+      },
+    });
+    expect(await savedMetrics(record)).toMatchObject([
+      { testSkipCount: 1, testPassCount: 0, testFailCount: 0, assertFailCount: 0 },
+      winner,
+    ]);
+    expect(stats).toMatchObject({ successes: 1, skipped: 1, failures: 0, errors: 0 });
+  });
+
   it('breaks max-score ties in column order and counts the loser as an assertion failure', async () => {
     const record = await evaluateSuite(
       {

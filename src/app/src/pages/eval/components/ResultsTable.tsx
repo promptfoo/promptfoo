@@ -40,6 +40,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { getSkipRatingTransition } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -859,9 +860,9 @@ function getManualRatingUpdate({
     }
 
     if (componentResults.length > 0) {
-      finalPass =
-        componentResults.filter((result) => result.pass).length === componentResults.length;
-      finalScore = averageComponentResultScore(componentResults, finalScore);
+      const graded = componentResults.filter((result) => !result.skipped);
+      finalPass = graded.length > 0 && graded.every((result) => result.pass);
+      finalScore = graded.length ? averageComponentResultScore(graded, finalScore) : 0;
     }
 
     return {
@@ -921,10 +922,17 @@ function buildManualGradingResult({
   };
 
   if (isPass === null) {
+    const remaining = ratingUpdate.componentResults;
+    if (remaining?.length && remaining.every((result) => result.skipped)) {
+      gradingResult.skipped = true;
+    }
     gradingResult.pass = ratingUpdate.pass;
     gradingResult.score = ratingUpdate.score;
     if (gradingResult.reason === 'Manual result (overrides all other grading results)') {
-      gradingResult.reason = ratingUpdate.componentResults?.[0]?.reason || 'Manual rating cleared';
+      gradingResult.reason =
+        remaining?.find((result) => !result.skipped)?.reason ||
+        remaining?.[0]?.reason ||
+        'Manual rating cleared';
     }
     if (gradingResult.assertion?.type === HUMAN_ASSERTION_TYPE) {
       delete gradingResult.assertion;
@@ -932,6 +940,7 @@ function buildManualGradingResult({
   } else if (typeof isPass !== 'undefined' || typeof score !== 'undefined') {
     gradingResult.pass = ratingUpdate.pass;
     gradingResult.score = ratingUpdate.score;
+    delete gradingResult.skipped;
     gradingResult.reason = 'Manual result (overrides all other grading results)';
     if (existingOutput.gradingResult?.assertion) {
       gradingResult.assertion = existingOutput.gradingResult.assertion;
@@ -954,6 +963,7 @@ function buildRatingTableUpdate({
   promptIndex,
   ratingUpdate,
   gradingResult,
+  transition,
 }: {
   head: EvaluateTable['head'];
   body: EvaluateTable['body'];
@@ -961,13 +971,23 @@ function buildRatingTableUpdate({
   promptIndex: number;
   ratingUpdate: ManualRatingUpdate;
   gradingResult: GradingResult;
+  transition: ReturnType<typeof getSkipRatingTransition>;
 }): EvaluateTable {
   const updatedData = [...body];
   const updatedRow = { ...updatedData[rowIndex] };
   const updatedOutputs = [...updatedRow.outputs];
 
+  const previous = updatedOutputs[promptIndex];
+  let updatedHead = head;
+  const prompt = head.prompts[promptIndex];
+  if (transition && prompt.metrics) {
+    const prompts = [...head.prompts];
+    prompts[promptIndex] = { ...prompt, metrics: transition.update(prompt.metrics) };
+    updatedHead = { ...head, prompts };
+  }
   updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
+    ...previous,
+    failureReason: transition?.failureReason ?? previous.failureReason,
     pass: ratingUpdate.pass,
     score: ratingUpdate.score,
     gradingResult,
@@ -976,7 +996,7 @@ function buildRatingTableUpdate({
   updatedData[rowIndex] = updatedRow;
 
   return {
-    head,
+    head: updatedHead,
     body: updatedData,
   };
 }
@@ -1037,6 +1057,15 @@ function renderPromptMetricDetails({
     return null;
   }
 
+  // Skipped responses still consumed time, tokens and money.
+  const graded = testCounts[idx];
+  const runCount = {
+    total: (graded?.total ?? 0) + (metrics?.testSkipCount ?? 0),
+    filtered: filteredMetrics
+      ? (graded?.filtered ?? 0) + (filteredMetrics.testSkipCount ?? 0)
+      : null,
+  };
+
   return (
     <div className="prompt-detail collapse-hidden">
       {renderRequestMetric({ metrics, isRedteam })}
@@ -1044,18 +1073,18 @@ function renderPromptMetricDetails({
       {renderCostMetric({
         metrics,
         filteredMetrics,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderTokenMetrics({
         metrics,
         filteredMetrics,
         isRedteam,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderLatencyMetric({
         metrics,
         filteredMetrics,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderTokensPerSecondMetric(metrics)}
     </div>
@@ -1146,6 +1175,9 @@ function PromptColumnHeader({
             )}
           </div>
         </div>
+        {(filteredMetrics ?? metrics)?.testSkipCount ? (
+          <div className="summary">{(filteredMetrics ?? metrics)?.testSkipCount} skipped</div>
+        ) : null}
         {metrics?.testErrorCount && metrics.testErrorCount > 0 ? (
           <button
             type="button"
@@ -1673,7 +1705,6 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
       rowIndex: number,
@@ -1697,7 +1728,13 @@ function ResultsTable({
         score,
         comment,
       });
+      const transition = getSkipRatingTransition(
+        existingOutput,
+        gradingResult,
+        HUMAN_ASSERTION_TYPE,
+      );
       const newTable = buildRatingTableUpdate({
+        transition,
         head,
         body,
         rowIndex,
@@ -1718,12 +1755,32 @@ function ResultsTable({
             gradingResult,
             table: newTable,
           });
+          // A matching test can include sibling outputs outside the filter. Only the
+          // server can recompute membership after the rating has been persisted.
+          const current = useTableStore.getState();
+          const query = current.activeEvalQuery;
+          if (
+            transition &&
+            current.table === newTable &&
+            query &&
+            query.evalId === evalId &&
+            current.evalId === evalId &&
+            (query.options.filterMode !== 'all' ||
+              query.options.searchText ||
+              query.options.filters.length)
+          ) {
+            await current.fetchEvalData(query.evalId, {
+              ...query.options,
+              skipSettingEvalId: true,
+              skipLoadingState: true,
+            });
+          }
         } catch (error) {
           console.error('Failed to update table:', error);
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, inComparisonMode, showToast, version],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

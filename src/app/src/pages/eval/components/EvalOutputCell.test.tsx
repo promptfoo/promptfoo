@@ -73,6 +73,17 @@ const copy = 'Copy output to clipboard';
 const highlight = 'Toggle test highlight';
 const edit = 'Edit comment';
 
+it('labels a skipped result without counting a failure', () => {
+  const skipped = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+  renderCell({
+    pass: false,
+    failureReason: ResultFailureReason.SKIPPED,
+    gradingResult: { ...skipped, componentResults: [skipped] },
+  });
+  expect(screen.getByText('SKIPPED')).toBeInTheDocument();
+  expect(screen.queryByText('FAIL')).not.toBeInTheDocument();
+});
+
 describe('output details', () => {
   it('opens the complete structured result by keyboard, with its page position and stable identifiers', async () => {
     const user = userEvent.setup();

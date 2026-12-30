@@ -123,3 +123,24 @@ it.each(['average', 'sum'])('retains fractional and zero weights with %s', async
     totalWeight: 0.5,
   });
 });
+
+it('excludes skips from weight and never selects an ungraded candidate', async () => {
+  const skip = { ...grade('javascript', 0), pass: false, skipped: true };
+  expect(
+    await rank([
+      target(grade('contains', 0.8), skip),
+      target(grade('contains', 0.6), grade('javascript', 0.6)),
+    ]),
+  ).toMatchObject([
+    { pass: true, namedScores: { maxScore: 0.8, assertionCount: 1, totalWeight: 1 } },
+    { pass: false },
+  ]);
+  expect(await rank([target(skip), candidate(-1)])).toMatchObject([
+    { skipped: true },
+    { pass: true },
+  ]);
+  expect(await rank([target(skip), target(skip)])).toMatchObject([
+    { skipped: true },
+    { skipped: true },
+  ]);
+});

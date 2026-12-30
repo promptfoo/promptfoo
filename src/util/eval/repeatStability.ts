@@ -2,6 +2,7 @@ const WILSON_Z_95 = 1.959963984540054;
 // ResultFailureReason.ERROR's persisted value. Keep this aggregator structurally typed so it
 // does not add another node-to-legacy-contracts dependency solely for result projections.
 const ERROR_FAILURE_REASON = 2;
+const SKIPPED_FAILURE_REASON = 3;
 
 interface RepeatStabilityConfidenceInterval {
   confidenceLevel: 0.95;
@@ -122,6 +123,7 @@ export class RepeatStabilityCalculator {
 
   addResult(result: RepeatStabilityResult): void {
     if (
+      result.failureReason === SKIPPED_FAILURE_REASON ||
       !result.repeatGroupId ||
       result.repeatIndex === undefined ||
       !Number.isInteger(result.repeatIndex) ||

@@ -42,6 +42,12 @@ const failed: EvaluateTableOutput = {
   metadata: { redteamFinalPrompt: 'attack' },
   gradingResult: { score: 0, pass: false, reason: 'reason', comment: 'unsafe' },
 };
+const ungraded: EvaluateTableOutput = {
+  ...failed,
+  failureReason: 3,
+  text: 'unknown',
+  gradingResult: { skipped: true, pass: false, score: 0, reason: 'No reference' },
+};
 function row(index: number, query: string, ...outputs: EvaluateTableOutput[]) {
   return { testIdx: index, test: { vars: { query }, metadata: { index } }, vars: [query], outputs };
 }
@@ -134,6 +140,7 @@ it.each([
   ['missing body', { head: example.head, body: null } as unknown as EvaluateTable],
   ['empty table', table()],
   ['skipped and passing', table({ ...row(1, 'one'), outputs: [skipped, passed] })],
+  ['ungraded', table(row(1, 'one', ungraded))],
   ['all passing', table(row(1, 'one', passed))],
 ] as const)('disables failed-test download for %s', (_name, table) => {
   useTableStore.setState({ table });
@@ -223,7 +230,7 @@ it('pairs chosen and rejected answers with prompt identities in the DPO export',
     table: table(
       row(1, 'incomplete', { ...passed, text: undefined as unknown as string }),
       row(2, 'two', failed, passed),
-      row(3, 'rejected', failed),
+      row(3, 'rejected', failed, ungraded),
     ),
   });
   renderDialog();
@@ -241,6 +248,7 @@ it('exports human eval cases with the expected verdict, output text and optional
   useTableStore.setState({
     table: table(
       row(0, 'empty'),
+      row(4, 'no reference', ungraded),
       row(1, 'one', passed),
       row(2, 'two', failed),
       row(3, 'ungraded', { ...passed, text: 'failed output', pass: false, gradingResult: null }),

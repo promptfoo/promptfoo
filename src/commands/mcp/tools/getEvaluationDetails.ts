@@ -2,6 +2,7 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import { readResult } from '../../../util/database';
 import { redactAzureBlobSasTokens } from '../../../util/sanitizer';
+import { isSkippedResult } from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -64,13 +65,17 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
         if (Array.isArray(rows)) {
           summary.totalTests = rows.length;
           summary.passedTests = rows.filter((row) => row.success).length;
-          summary.failedTests = rows.length - summary.passedTests;
+          const skippedTests = rows.filter(isSkippedResult).length;
+          if (skippedTests) {
+            summary.skippedTests = skippedTests;
+          }
+          summary.failedTests = rows.length - summary.passedTests - skippedTests;
 
           if (filter && filter !== 'all') {
             evalData.results.results = rows.filter((row) => {
               switch (filter) {
                 case 'failures':
-                  return !row.success;
+                  return !row.success && !isSkippedResult(row);
                 case 'passes':
                   return row.success && !row.error;
                 case 'errors':

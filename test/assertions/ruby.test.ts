@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
 describe('inline Ruby assertions', () => {
+  it('reports usage when a grader returns a skip', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'ruby',
+        value: '({ skipped: true, reason: "No reference", tokens_used: { total: 7 } })',
+      },
+      test: {},
+      providerResponse: { output: 'trail' },
+    });
+    expect(result).toMatchObject({ skipped: true, pass: false, tokensUsed: { total: 7 } });
+  });
+
   it('rejects a partially numeric score', async () => {
     const result = await runAssertion({
       assertion: { type: 'ruby', value: '"0.8 points"' },

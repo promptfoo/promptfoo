@@ -235,7 +235,7 @@ function getFailAndPassReasons(output: EvaluateTableOutput): {
 } {
   const failReasons =
     output.gradingResult?.componentResults
-      ?.filter((result) => (result ? !result.pass : false))
+      ?.filter((result) => (result ? !result.pass && !result.skipped : false))
       .map((result) => result.reason)
       .filter((reason) => reason) ?? [];
 
@@ -609,6 +609,9 @@ function getPassFailCounts(output: EvaluateTableOutput): {
   const componentResults = output.gradingResult?.componentResults;
   if (componentResults?.length) {
     componentResults.forEach((result) => {
+      if (result?.skipped) {
+        return;
+      }
       if (result?.pass) {
         passCount++;
       } else {
@@ -1527,10 +1530,11 @@ function EvalOutputCell({
   });
 
   const counts = getPassFailCounts(output);
-  const passFailText = getPassFailText(counts);
-  const statusClass = getStatusClass(output, counts);
+  const skipped = output.failureReason === ResultFailureReason.SKIPPED;
+  const passFailText = skipped ? 'SKIPPED' : getPassFailText(counts);
+  const statusClass = skipped ? 'skipped' : getStatusClass(output, counts);
 
-  const scoreString = scoreToString(output.score);
+  const scoreString = skipped ? '' : scoreToString(output.score);
   const providerOverride = getProviderOverrideBadge(output);
   const commentTextToDisplay = getCommentTextToDisplay(commentText);
 

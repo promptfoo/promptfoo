@@ -310,6 +310,21 @@ describe('grading usage', () => {
     });
   });
 
+  it('keeps cached skip usage separate from incurred requests', async () => {
+    const usage = await account([
+      {
+        type: 'javascript',
+        value:
+          "({ skipped: true, reason: 'No verdict', tokensUsed: { total: 500, numRequests: 1 }, metadata: { cachedResponse: true } })",
+      },
+    ]);
+    expect(usage).toMatchObject({
+      cached: true,
+      logical: { total: 500, cached: 500, numRequests: 1 },
+      incurred: { total: 0, numRequests: 0 },
+    });
+  });
+
   it('records a cached judge call even when it reports no tokens', async () => {
     expect(await account([rubric(true, noUsage)])).toMatchObject({
       cached: true,
@@ -716,5 +731,108 @@ describe('named metrics', () => {
     expect(result.score).toBeCloseTo(0.8);
     expect(result.namedScores?.quality).toBeCloseTo(0.65);
     expect(result.namedScoreWeights).toStrictEqual({ quality: 4 });
+  });
+});
+
+describe('skipped script assertions', () => {
+  const skip: Assertion = {
+    type: 'javascript',
+    value: "({ skipped: true, reason: 'missing reference' })",
+    weight: 9,
+    metric: 'missing',
+  };
+
+  it.each([true, false])('preserves the graded verdict %s and its weight', async (pass) => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'javascript', value: String(pass) }], threshold: 0.8 },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ pass, score: Number(pass), namedScores: {} });
+    expect(result.componentResults?.[0]).toMatchObject({
+      skipped: true,
+      reason: 'missing reference',
+    });
+  });
+
+  it.each([
+    "{ skipped: true, reason: ' ' }",
+    "{ skipped: true, reason: 'missing', score: 1 }",
+    "{ skipped: true, reason: 'missing', pass: true }",
+  ])('rejects ambiguous skips: %s', async (value) => {
+    const result = await runAssertions({
+      test: { assert: [{ type: 'javascript', value: `(${value})` }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result.pass).toBe(false);
+    expect(result.skipped).toBeFalsy();
+    expect(result.reason).toContain('skipped assertion');
+  });
+
+  it.each([false, true])(
+    'keeps reported grading usage when a script skips (mixed: %s)',
+    async (mixed) => {
+      const result = await runAssertions({
+        test: {
+          assert: [
+            {
+              ...skip,
+              value:
+                "({ skipped: true, reason: 'No reference', tokensUsed: { total: 500, prompt: 400, completion: 100, numRequests: 1 } })",
+            },
+            ...(mixed ? [{ type: 'equals' as const, value: 'answer' }] : []),
+          ],
+        },
+        providerResponse: { output: 'answer' },
+      });
+      expect(result.pass).toBe(mixed);
+      expect(result.tokensUsed).toMatchObject({
+        total: 500,
+        prompt: 400,
+        completion: 100,
+        numRequests: 1,
+      });
+      expect(result.componentResults?.[0]).toMatchObject({
+        skipped: true,
+        tokensUsed: { total: 500 },
+      });
+    },
+  );
+
+  it('preserves the no-verdict placeholder and zero grading requests at weight zero', async () => {
+    const result = await runAssertions({
+      test: { assert: [{ ...skip, weight: 0 }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({
+      skipped: true,
+      tokensUsed: { numRequests: 0 },
+      componentResults: [{ skipped: true, pass: false }],
+    });
+  });
+
+  it('keeps a candidate skipped when max-score has no graded component', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'max-score' }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ skipped: true, reason: 'missing reference' });
+  });
+
+  it('leaves pending comparisons available for grading', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'select-best', value: 'best answer' }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result.skipped).toBeFalsy();
+    expect(result.pass).toBe(true);
+  });
+
+  it('keeps an all-skipped test ungraded even with inversion and a zero threshold', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { ...skip, type: 'not-javascript' }], threshold: 0 },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ skipped: true, pass: false, reason: 'missing reference' });
+    expect(result.componentResults).toHaveLength(2);
   });
 });

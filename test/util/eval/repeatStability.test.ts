@@ -144,3 +144,11 @@ it('bounds Wilson intervals at zero and one and rejects impossible counts', () =
   expect(getWilsonScoreInterval(4, 3)).toBeUndefined();
   expect(getWilsonScoreInterval(-1, 3)).toBeUndefined();
 });
+
+it('does not treat skips as evidence of instability or independent samples', () => {
+  const skip = repeat(1, { success: false, failureReason: ResultFailureReason.SKIPPED });
+  expect(calculateRepeatStability([repeat(0), skip])).toEqual(
+    calculateRepeatStability([repeat(0)]),
+  );
+  expect(calculateRepeatStability([skip])).toBeUndefined();
+});

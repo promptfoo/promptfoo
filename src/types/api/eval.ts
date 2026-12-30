@@ -263,6 +263,8 @@ export const SubmitRatingParamsSchema = z.object({
   id: z.string().min(1),
 });
 
+export { getSkipRatingTransition } from '../results';
+
 /** Permissive grading result schema. */
 export const SubmitRatingRequestSchema = z
   .object({

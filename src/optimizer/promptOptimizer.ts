@@ -10,6 +10,7 @@ import {
   type CompletedPrompt,
   type EvaluateResult,
   type Prompt,
+  ResultFailureReason,
   type TestSuite,
 } from '../types/index';
 import { extractFirstJsonObject, safeJsonStringify } from '../util/json';
@@ -134,7 +135,9 @@ function createOptimizationExamples(results: EvaluateResult[]) {
 function selectPromptFeedback(evalRecord: Eval, promptIndex: number) {
   const rows = evalRecord.results
     .map((row) => asEvaluateResult(row))
-    .filter((row) => row.promptIdx === promptIndex);
+    .filter(
+      (row) => row.promptIdx === promptIndex && row.failureReason !== ResultFailureReason.SKIPPED,
+    );
   return {
     failures: rows.filter((row) => !row.success).slice(0, MAX_FAILURE_EXAMPLES),
     successes: rows.filter((row) => row.success).slice(0, MAX_SUCCESS_EXAMPLES),

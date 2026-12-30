@@ -409,6 +409,30 @@ it('rejects a function-backed seed before executing it', async () => {
   expect(fn).not.toHaveBeenCalled();
 });
 
+it('excludes skipped examples before limiting optimizer feedback', async () => {
+  const tests = [...Array.from({ length: 6 }, () => 'unknown'), 'wrong', 'correct'].map(
+    (answer) => ({ vars: { answer } }),
+  );
+  await optimizePromptTestSuite(
+    {},
+    suite({
+      prompts: [{ raw: '{{answer}}', label: 'A' }],
+      defaultTest: {
+        assert: [
+          {
+            type: 'javascript',
+            value:
+              "output === 'unknown' ? { skipped: true, reason: 'ungraded' } : output === 'correct'",
+          },
+        ],
+      },
+      tests,
+    }),
+  );
+  expect(evidence().failures).toMatchObject([{ output: 'wrong' }]);
+  expect(evidence().successes).toMatchObject([{ output: 'correct' }]);
+});
+
 it('samples ordered examples from the selected prompt', async () => {
   const indices = Array.from({ length: 8 }, (_, index) => index);
   const tests = indices.flatMap((index) => [
