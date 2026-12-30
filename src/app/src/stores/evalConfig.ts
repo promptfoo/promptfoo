@@ -139,7 +139,8 @@ export const looksLikeCredentialHeader = (headerName: string): boolean => {
 export const looksLikeRequestCredentialParameter = (name: string): boolean =>
   BARE_CREDENTIAL_PARAMETER_NAMES.has(normalizeCredentialName(name)) || looksLikeCredential(name);
 
-const URL_USERINFO = /^((?:webhook:)?[a-z][a-z0-9+.-]*:\/\/)([^/?#@\r\n]+)@/i;
+// The last @ in the authority separates credentials from the host, even for email usernames.
+const URL_USERINFO = /^((?:webhook:)?[a-z][a-z0-9+.-]*:\/\/)([^/?#\r\n]+)@/i;
 const URL_QUERY_PARAMETER = /([?&])([^=&#]+)=([^&#]*)/g;
 const URL_PATH_SEGMENT = /\/([^/?#\s]+)/g;
 const URL_PROTOCOL = /^(?:webhook:)?[a-z][a-z0-9+.-]*:\/\//i;

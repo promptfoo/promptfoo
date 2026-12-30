@@ -275,6 +275,20 @@ describe('useRedTeamConfig', () => {
     expect(getDraftCredentialError(saved)).toMatch(/target credential/);
   });
 
+  it('removes the full URL credential when the username contains an unescaped @', () => {
+    const apiBaseUrl = 'https://service@example.net:inline-secret@api.example.test/v1/@model';
+    const target = { id: 'openai:chat:example', config: { apiBaseUrl } };
+    useRedTeamConfig.getState().updateConfig('target', target);
+
+    expect(useRedTeamConfig.getState().config.target).toMatchObject(target);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-secret');
+    const saved = readStoredConfig();
+    expect(saved.target.config?.apiBaseUrl).toBe(
+      'https://PROMPTFOO-REENTER-CREDENTIAL@api.example.test/v1/@model',
+    );
+    expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+  });
+
   const grader = {
     id: 'openai:chat:grader',
     config: { apiBaseUrl: 'https://gateway.example.test/v1' },
