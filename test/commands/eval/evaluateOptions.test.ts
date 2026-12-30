@@ -12,6 +12,7 @@ import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
+import { getErrorResultIds, retryCommand } from '../../../src/node/retry';
 import { EchoProvider } from '../../../src/providers/echo';
 import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
@@ -561,6 +562,109 @@ it('retries the original matching test despite a different --filter-pattern', as
   const replay = await doEval({ retryErrors: true, filterPattern: 'other' }, {}, undefined, {});
   expect(replay.id).toBe(result.id);
   expect(await outputs(replay)).toEqual(['Hello Bob']);
+});
+
+const sampledTests = ['drop', 'keep1', 'keep2', 'keep3'].map((name) => ({
+  description: name,
+  vars: { name },
+}));
+const sample = { filterPattern: 'keep', filterSample: 2, filterSampleSeed: 1, maxConcurrency: 1 };
+
+it.each(['retry', 'retry -c', 'retry-errors'])(
+  'retries the same sampled case with %s',
+  async (command) => {
+    const provider = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello keep1' ? { error: 'offline' } : { output: input },
+      );
+    const result = await run({ tests: sampledTests }, { ...sample, write: true });
+    expect(provider.mock.calls.map(([input]) => input)).toEqual(['Hello keep2', 'Hello keep1']);
+
+    provider.mockClear();
+    if (command === 'retry-errors') {
+      await doEval({ retryErrors: true }, {}, undefined, {});
+    } else {
+      const config = command === 'retry -c' ? path.join(dir, 'config.yaml') : undefined;
+      await retryCommand(result.id, { config, share: false });
+    }
+    expect(provider.mock.calls.map(([input]) => input)).toEqual(['Hello keep1']);
+    expect(await getErrorResultIds(result.id)).toHaveLength(1);
+
+    provider.mockRestore();
+    const recovered = await retryCommand(result.id, { share: false });
+    expect(await outputs(recovered)).toEqual(['Hello keep2', 'Hello keep1']);
+    expect(await getErrorResultIds(result.id)).toHaveLength(0);
+  },
+);
+
+it('resumes an unseeded sample without repeating the range or drawing again', async () => {
+  const selected = await run(
+    { tests: sampledTests, commandLineOptions: { filterSample: 2 } },
+    { filterRange: '1:4', filterFirstN: 3, maxConcurrency: 1 },
+  );
+  const expected = await outputs(selected);
+  expect(expected).toHaveLength(2);
+  expect(expected).not.toContain('Hello drop');
+  const empty = await Eval.create(selected.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: selected.runtimeOptions,
+  });
+  saved.push(empty);
+  expect(await outputs(await resume(empty.id))).toEqual(expected);
+});
+
+it('applies the saved range after combining a plain sample and sampled scenarios', async () => {
+  const original = await run(
+    { tests: sampledTests, scenarios: [{ config: [{}], tests: sampledTests }] },
+    { ...sample, filterRange: '1:3' },
+  );
+  const expected = await outputs(original);
+  expect(expected).toHaveLength(2);
+  const empty = await Eval.create(original.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: original.runtimeOptions,
+  });
+  saved.push(empty);
+  expect(await outputs(await resume(empty.id))).toEqual(expected);
+});
+
+it('restores an unseeded scenario sample when retrying with -c', async () => {
+  const provider = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValue({ error: 'offline' });
+  const result = await run(
+    { scenarios: [{ config: [{}], tests: sampledTests }], commandLineOptions: { filterSample: 2 } },
+    { filterPattern: 'keep', write: true, maxConcurrency: 1 },
+  );
+  const selected = provider.mock.calls.map(([input]) => input);
+  expect(selected).toHaveLength(2);
+  provider.mockRestore();
+  const flags = { share: false, maxConcurrency: 1 };
+  const missing = file(
+    'missing.json',
+    JSON.stringify({ ...base, scenarios: [{ config: [{}], tests }] }),
+  );
+  await expect(retryCommand(result.id, { ...flags, config: missing })).rejects.toThrow(
+    /sampled scenario/,
+  );
+  expect(await getErrorResultIds(result.id)).toHaveLength(2);
+  const replay = await retryCommand(result.id, { ...flags, config: path.join(dir, 'config.yaml') });
+  expect(await outputs(replay)).toEqual(selected);
+});
+
+it('preserves sampled errors when a replacement config reorders the tests', async () => {
+  const provider = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValue({ error: 'offline' });
+  const result = await run({ tests: sampledTests }, { ...sample, write: true });
+  const ids = await getErrorResultIds(result.id);
+  const config = file(
+    'changed.json',
+    JSON.stringify({ ...base, tests: [...sampledTests].reverse() }),
+  );
+  provider.mockClear();
+  await expect(retryCommand(result.id, { config, share: false })).rejects.toThrow(/sample/i);
+  expect(provider).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(result.id)).toEqual(ids);
 });
 
 it('applies the configured first tests per scenario and honors a CLI override', async () => {

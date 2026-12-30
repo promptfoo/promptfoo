@@ -332,6 +332,8 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   filterFirstN?: number;
   /** @internal Test description pattern applied before the range and limit. */
   filterPattern?: string;
+  /** @internal Ordered indices into config.tests, or null if the sample contains generated tests. */
+  sampledTestIndices?: number[] | null;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
   /** @internal Older evaluations selected providers by result ID or label only. */

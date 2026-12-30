@@ -246,6 +246,20 @@ it.each([
   },
 );
 
+it.each([null, [1], [0, 0], [-1], [0.5]].map((sampledTestIndices) => ({ sampledTestIndices })))(
+  'keeps errors when the sample cannot be restored ($sampledTestIndices)',
+  async ({ sampledTestIndices }) => {
+    const record = await create();
+    record.runtimeOptions = { sampledTestIndices };
+    await record.save();
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/saved test sample/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
 it('preserves errors when a replacement config excludes a recorded pair', async () => {
   const record = await create();
   const id = await seed(record);

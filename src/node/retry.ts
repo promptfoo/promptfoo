@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { inArray } from 'drizzle-orm';
+import deepEqual from 'fast-deep-equal';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -15,7 +16,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestPattern } from '../util/eval/filterTests';
+import { restoreTestSelection } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
@@ -73,10 +74,25 @@ async function resolveRetryConfigs(
 
   const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
   const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
+  const sampled = originalEval.runtimeOptions?.sampledTestIndices !== undefined;
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
+    ? await resolveConfigs(
+        { config: [cmdObj.config], ...filters },
+        {},
+        sampled ? { sampledScenarios: originalEval.config.scenarios } : undefined,
+      )
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  if (
+    cmdObj.config &&
+    sampled &&
+    (!deepEqual(originalEval.config.tests, configs.config.tests) ||
+      !deepEqual(originalEval.config.scenarios, configs.config.scenarios))
+  ) {
+    throw new ConfigResolutionError(
+      'The retry config changes the tests or scenarios of a sampled evaluation. Retry without -c to use the saved selection. Existing ERROR results were preserved.',
+    );
+  }
+  await restoreTestSelection(configs.testSuite, originalEval.runtimeOptions);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider

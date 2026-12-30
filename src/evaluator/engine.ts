@@ -3898,8 +3898,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
-    const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    const { filterFirstN: firstN, sampledTestIndices } = this.store.evaluation.runtimeOptions ?? {};
+    const restoredSample = cliState.resume && sampledTestIndices !== undefined;
+    if (cliState.resume && !restoredSample && firstN !== undefined && testSuite.tests) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange
@@ -3963,7 +3964,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     let tests = buildTestsFromSuite(testSuite);
-    tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    // Plain samples already include the range. With scenarios it applies after expansion.
+    if (!restoredSample || testSuite.scenarios?.length) {
+      tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    }
     // Unversioned saved runs predate declared-path matching. Error-only retries
     // have a separate, explicit allowlist of previously attempted pairs.
     const isProviderAllowed = createTestProviderFilter(

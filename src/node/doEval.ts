@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -140,7 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  await restoreTestSelection(configs.testSuite, evalRecord.runtimeOptions);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -729,6 +729,7 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
+    let sampledTestIndices: EvalRuntimeOptions['sampledTestIndices'];
     // Apply filtering only when not resuming, to preserve test indices
     if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
@@ -747,7 +748,15 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
+      const originalTests = testSuite.tests;
       testSuite.tests = await filterTests(testSuite, filterOptions);
+      if (filterSample !== undefined && !shouldApplyFiltersToImplicitDefaultTest) {
+        // Sampling is last. Record the actual draw, including its order, even without a seed.
+        // Result filters can supply tests that have no counterpart in the saved config.
+        const positions = new Map(originalTests?.map((test, index) => [test, index]));
+        const indices = testSuite.tests.map((test) => positions.get(test));
+        sampledTestIndices = indices.every((index) => index !== undefined) ? indices : null;
+      }
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -888,6 +897,7 @@ async function doEvalWithEnv(
       ...options,
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
+      sampledTestIndices,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
