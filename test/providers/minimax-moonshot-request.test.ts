@@ -135,6 +135,10 @@ describe.each([
 
   it.each([
     [{ max_tokens: 7 }, {}],
+    [
+      { max_completion_tokens: 100 },
+      { passthrough: { max_completion_tokens: null, max_tokens: 7 } },
+    ],
     [{ max_completion_tokens: 100, passthrough: { max_tokens: 7 } }, {}],
     [{ max_tokens: 100, passthrough: { max_completion_tokens: 7 } }, {}],
     [{ max_tokens: 100 }, { max_completion_tokens: 7 }],
@@ -258,8 +262,60 @@ describe('Moonshot requests', () => {
 });
 
 describe('MiniMax requests', () => {
+  it.each([
+    ['MiniMax-M4', 0.000205],
+    ['MiniMax-M4-Highspeed', 0.00041],
+    ['MiniMax-M3.1-Flash', 0.0000396],
+    ['DeepSeek-Flash', 0.00007824],
+  ] as const)('forwards thinking depth and prices cached input for %s', async (model, cost) => {
+    const provider = await load('minimax:' + model, { reasoning_effort: '{{effort}}' });
+    const result = await provider.callApi('hello', { ...context({}), vars: { effort: 'low' } });
+    const body = await sent().json();
+    expect(body).toMatchObject({ model, reasoning_effort: 'low' });
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(result.cost).toBeCloseTo(cost, 12);
+  });
+
+  it('uses the requested model and actual endpoint for M4 US hosting rates', async () => {
+    const provider = await load(minimax, {
+      apiBaseUrl: 'https://api-us.minimax.io/v1',
+      reasoning_effort: 'low',
+    });
+    const result = await provider.callApi(
+      'hello',
+      context({ passthrough: { model: 'MiniMax-M4-Highspeed', reasoning_effort: 'high' } }),
+    );
+    expect(sent().url).toBe('https://api-us.minimax.io/v1/chat/completions');
+    expect(await sent().json()).toMatchObject({
+      model: 'MiniMax-M4-Highspeed',
+      reasoning_effort: 'high',
+    });
+    expect(result.cost).toBeCloseTo(0.000615, 12);
+  });
+
+  it('resolves an M4 effort callback against prompt variables', async () => {
+    const provider = await load('minimax:MiniMax-M4', {
+      reasoning_effort: ({ vars }: { vars: { effort: string } }) => vars.effort,
+    });
+    await provider.callApi('hello', { ...context({}), vars: { effort: 'high' } });
+    expect(await sent().json()).toMatchObject({ reasoning_effort: 'high' });
+  });
+
+  it('does not send the M4 effort setting to a legacy model', async () => {
+    const provider = await load('minimax:MiniMax-M4', { reasoning_effort: 'high' });
+    await provider.callApi('hello', context({ passthrough: { model: 'MiniMax-M3' } }));
+    expect(await sent().json()).not.toHaveProperty('reasoning_effort');
+  });
+
   it('lists supported MiniMax chat models', () => {
-    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([m4, flash, 'MiniMax-M3']);
+    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([
+      m4,
+      'MiniMax-M4-Highspeed',
+      flash,
+      'DeepSeek-Flash',
+      'MiniMax-M3',
+    ]);
   });
 
   it.each([
@@ -313,16 +369,20 @@ describe('MiniMax requests', () => {
   );
 
   it.each([
-    [minimax, m4, undefined, 0.000205],
-    ['minimax:' + flash, 'MiniMax-M3', 'priority', 0.0001206],
-  ] as const)('uses the tier and rates for %s overridden to %s', async (id, model, tier, cost) => {
-    const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
-    const result = await provider.callApi('hello', context({ passthrough: { model } }));
-    const body = await sent().json();
-    expect(body).toMatchObject({ model, reasoning_effort: 'high' });
-    expect(body.service_tier).toBe(tier);
-    expect(result.cost).toBeCloseTo(cost, 12);
-  });
+    [minimax, m4, 'high', undefined, 0.000205],
+    ['minimax:' + flash, 'MiniMax-M3', undefined, 'priority', 0.0001206],
+  ] as const)(
+    'uses the options and rates for %s overridden to %s',
+    async (id, model, effort, tier, cost) => {
+      const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
+      const result = await provider.callApi('hello', context({ passthrough: { model } }));
+      const body = await sent().json();
+      expect(body.model).toBe(model);
+      expect(body.reasoning_effort).toBe(effort);
+      expect(body.service_tier).toBe(tier);
+      expect(result.cost).toBeCloseTo(cost, 12);
+    },
+  );
 
   it('sends rendered effort to Flash and prices the cached fraction of a response', async () => {
     send.mockResolvedValueOnce(
@@ -401,6 +461,20 @@ describe('MiniMax requests', () => {
     expect(result.cost).toBeCloseTo(1.2000306, 12);
   });
 
+  it.each(['MiniMax-M2.7', 'MiniMax-M2.7-highspeed'])(
+    'does not use retired rates for %s on direct requests or overrides',
+    async (model) => {
+      reply({ prompt_tokens: 1_000_000, completion_tokens: 1_000_000, cached_tokens: 100_000 });
+      const direct = await load('minimax:' + model);
+      expect((await direct.callApi('hello')).cost).toBeUndefined();
+      const provider = await load(minimax);
+      const result = await provider.callApi('other', context({ passthrough: { model } }));
+      expect(await sent().json()).toMatchObject({ model });
+      expect(result.output).toBe('answer');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
   it('clamps excess cached input to the prompt size', async () => {
     reply({ prompt_tokens: 100, completion_tokens: 0, cached_tokens: 200 });
     const provider = await load(minimax);
@@ -423,7 +497,7 @@ describe('MiniMax requests', () => {
     expect(result.cost).toBeCloseTo(cost, 14);
   });
 
-  it('bills response priority on long-context mixed usage and reports no new cost on replay', async () => {
+  it('bills response priority on long-context mixed usage and preserves the estimate on replay', async () => {
     reply(
       { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, cached_tokens: 500_000 },
       'priority',
@@ -436,7 +510,7 @@ describe('MiniMax requests', () => {
     expect(await provider.callApi('hello')).toMatchObject({
       output: 'answer',
       cached: true,
-      cost: 0,
+      cost: expect.closeTo(4.14, 12),
     });
     expect(send).toHaveBeenCalledOnce();
   });
@@ -450,6 +524,8 @@ describe('MiniMax requests', () => {
   it.each([
     ['MiniMax-M3', { inputCost: 0.01, outputCost: 0.02, cacheReadCost: 0.001 }, 1.64],
     ['MiniMax-M3', { cost: 0.01, cacheReadCost: 0 }, 1.1],
+    ['MiniMax-M3', { cost: 0 }, 0],
+    ['MiniMax-M3', { cost: 0.01 }, 1.5],
     ['private', { inputCost: 0.01, outputCost: 0.02, cacheReadCost: 0.001 }, 1.64],
     ['private', { inputCost: 0.01, outputCost: 0.02 }, 2],
     ['private', { cost: 0.0001, cacheReadCost: 0 }, 0.011],

@@ -28,8 +28,8 @@ providers:
   - id: 'file://agent_provider.py:call_api'
     label: 'Strands Weather Agent'
     config:
-      # Model ID passed to the Strands agent (can be changed to gpt-4o, etc.)
-      model_id: 'gpt-4o-mini'
+      # Model ID passed to the Strands agent
+      model_id: 'gpt-6-luna'
 
 # Default assertions applied to all test cases
 # https://promptfoo.dev/docs/configuration/guide/#default-test-cases

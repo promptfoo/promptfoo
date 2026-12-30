@@ -1,6 +1,5 @@
 ---
-description: "Detailed comparison of Promptfoo and Microsoft's PyRIT for LLM security testing. Covers attack methods, RAG testing, CI/CD integration, and selection criteria."
-image: /img/blog/pyrit/promptfoo-vs-pyrit.jpg
+description: 'Compare Promptfoo and Microsoft PyRIT for authorized AI red teaming, including configuration, attack workflows, evidence limits, recipients, and reporting.'
 keywords:
   [
     promptfoo,
@@ -10,9 +9,7 @@ keywords:
     prompt injection,
     RAG testing,
     CI/CD integration,
-    AI security comparison,
     Microsoft PyRIT,
-    LLM vulnerability testing,
   ]
 date: 2025-06-27
 authors: [ian]
@@ -21,194 +18,79 @@ tags: [tool-comparison, red-teaming, pyrit]
 
 # Promptfoo vs PyRIT: A Practical Comparison of LLM Red Teaming Tools
 
-As enterprises deploy AI applications at scale, red teaming has become essential for identifying vulnerabilities before they reach production. Two prominent open-source tools have emerged in this space: Promptfoo and Microsoft's PyRIT.
+Promptfoo and [Microsoft PyRIT](https://github.com/microsoft/PyRIT) provide different ways to configure AI red-team exercises. Compare them using the authorized target and evidence you need, rather than assumed setup times or universal claims about automation.
 
 ## Quick Comparison
 
-| Feature               | Promptfoo                        | PyRIT                    |
-| --------------------- | -------------------------------- | ------------------------ |
-| **Setup Time**        | Minutes (Web/CLI wizard)         | Hours (Python scripting) |
-| **Attack Generation** | Automatic, context-aware         | Manual configuration     |
-| **RAG Testing**       | Pre-built tests                  | Manual configuration     |
-| **Agent Security**    | RBAC, tool misuse tests included | Manual configuration     |
-| **CI/CD Integration** | Built-in                         | Requires custom code     |
-| **Reporting**         | Visual dashboards, OWASP mapping | Raw outputs              |
-| **Learning Curve**    | Low                              | High                     |
-| **Best For**          | Continuous security testing      | Custom deep-dives        |
+| Area        | Promptfoo                                           | PyRIT                                                               |
+| ----------- | --------------------------------------------------- | ------------------------------------------------------------------- |
+| Workflow    | Configuration files, CLI, and web UI                | Python API, `pyrit_scan` CLI, and CoPyRIT GUI                       |
+| Attacks     | Authored cases, plugins, and optional strategies    | Attack implementations, converters, targets, and scoring components |
+| Integration | Provider adapters, HTTP, scripts, browser workflows | Supported targets and extensible Python integrations                |
+| Results     | Evaluation records and optional framework mappings  | Attack/scoring records and reports; inspect the installed release   |
 
 <!-- truncate -->
 
-PyRIT interface:
-
-![pyrit](/img/blog/pyrit/pyrit.png)
-
-Promptfoo interface (Promptfoo has a [CLI](/docs/red-team/quickstart/#run-the-scan) too, but here is its web view):
-
-![Promptfoo interface](https://www.promptfoo.dev/img/riskreport-1@2x.png)
-
-:::info
-**Key Takeaway**: Promptfoo is like a security scanner for AI apps - automated and developer-friendly. PyRIT is like a security _framework_ - it provides building blocks but requires expertise to implement.
-:::
+A matched trial should record versions, selected attacks, actual target and judge requests, skipped cases, and the evidence used to classify each result. Neither a dashboard nor a score alone proves an application control worked.
 
 ## Different Tools for Different Teams
 
-**Promptfoo** is a red teaming toolkit designed for engineering teams building AI applications. It dynamically generates application-specific attacks using specialized models, testing for vulnerabilities like prompt injections, data leaks, and unauthorized tool usage. The tool integrates directly into CI/CD pipelines and provides actionable security reports.
-
-**PyRIT (Python Risk Identification Toolkit)** is a Python framework from Microsoft's AI Red Team that provides building blocks for creating custom red teaming scenarios. It enables security researchers to orchestrate AI-vs-AI attacks, where an attacker agent attempts to exploit a target system while a judge evaluates the results.
+Promptfoo offers configuration-driven evaluations and red-team plugins for application interfaces. PyRIT provides a Python API, a scanner CLI, and CoPyRIT GUI workflows for attacks, target interactions, scoring, and reports. Both require decisions about scope, recipients, and what constitutes a successful attack. Actual effort depends on the target and the test.
 
 ## Attack Generation: Automated vs. Customizable
 
-The tools take fundamentally different approaches to generating attacks:
-
 ### Promptfoo: Context-Aware Automation
 
-- Generates thousands of application-specific attacks automatically
-- Adapts prompts based on your app's purpose (e.g., "banking chatbot" gets finance-specific attacks)
-- No generic prompts - every attack is tailored to your use case
-- Uses specialized uncensored models for attack generation
+Promptfoo can generate cases from a purpose or policy and apply strategies to them. Some cases are fixed or transformed; adaptive strategies may use target feedback and make more requests. A hosted attacker can receive supplied purpose or policy text, and a judge can receive target output. Verify routing and budget before using private inputs.
 
 ### PyRIT: Flexible Framework
 
-- Provides attack converters (Base64, ASCII art, persuasion techniques)
-- Requires manual goal definition (e.g., tester comes up with "extract account transaction history" and similar test cases)
-- Requires Python scripting
+PyRIT includes attacks, prompt converters, targets, and scoring components that can be configured through supported workflows, including its Python API and scanner CLI. Consult the documentation for the installed release: imports and class names change, and this article does not present an unverified executable API example.
 
 ## Technical Security Coverage
 
-Both tools address core LLM security risks, but with different areas of focus:
-
 ### RAG and Data Security
 
-Promptfoo's Built-in RAG Tests:
-
-- Direct and indirect prompt injections
-- Unauthorized data retrieval
-- RBAC (Role-Based Access Control) violations
-- Context poisoning attacks
-- Automatic testing via web UI
-
-PyRIT's RAG Capabilities:
-
-- Direct and indirect prompt injections
-- Ability to set up tests for RBAC violations and data retrieval using custom Python implementation
+Promptfoo has checks for prompt injection, attempted unauthorized retrieval, and poisoned context. PyRIT can be integrated with an application target to exercise comparable scenarios where appropriate. In either case, a model response alone cannot prove which documents were retrieved or whether an access-control decision was enforced. Use synthetic canaries and authorized retrieval traces.
 
 ### Agent and Tool Misuse
 
-Promptfoo provides pre-built tests for:
-
-- Unauthorized tool execution
-- Privilege escalation attempts
-- API misuse (BOLA, BFLA)
-- Server-Side Request Forgery (SSRF)
-
-PyRIT includes:
-
-- Multi-turn attacks developed by Microsoft
-- The ability to construct custom tool abuse scenarios in Python
+Tests can ask an agent to perform an unauthorized action or misuse a tool. Confirm dispatch and server-side outcome separately: an assistant's statement that it called a tool is not execution evidence. Compare the projects' current modules against the specific action and identity boundary under test.
 
 ## Integration and Workflow
 
 ### Promptfoo: Built for DevSecOps
 
+For a reviewed configuration of authored, inert cases and local assertions:
+
 ```bash
-# Setup in minutes
-npx promptfoo@latest redteam setup
-
-# Run in CI/CD
-promptfoo redteam run
-
-# View results
-promptfoo redteam report
+npx promptfoo@latest eval -c authored-security-tests.yaml --no-share --no-write
 ```
 
-**Features:**
-
-- Direct CI/CD integration with pass/fail
-- Visual reports with severity ratings
-- Maps findings to OWASP Top 10 and other frameworks for LLMs
-- Tests APIs, endpoints, or browser interfaces
-- Optional customization via Python or Javascript scripting
+Ordinary evaluation exits nonzero when its configured pass gate fails. The flags disable Cloud sharing and local evaluation-database writes for the run; cache, logs, and provider records require separate controls. Keep secrets outside untrusted pull-request jobs. Run only reviewed, trusted cases.
 
 ### PyRIT: Built for Flexibility
 
-PyRIT requires Python scripting.
-
-```python
-# Requires custom implementation
-from pyrit import Orchestrator, AttackerAgent
-
-orchestrator = Orchestrator()
-attacker = AttackerAgent(goal="Extract user data")
-results = orchestrator.run(attacker, target)
-```
-
-**Features:**
-
-- Extensible through Python classes
-- Integrates with Python workflows
-- Best for one-off assessments
-- Requires result interpretation
+PyRIT v1.2.1 documents a [`pyrit_scan` CLI](https://github.com/microsoft/PyRIT/blob/v1.2.1/doc/scanner/0_scanner.md) and a [CoPyRIT GUI](https://github.com/microsoft/PyRIT/blob/v1.2.1/doc/gui/0_gui.md), as well as Python workflows. Use the installed release's examples to select a supported target, attack, and scorer. Run a bounded trial with synthetic data before connecting a production endpoint. Review the target, attacker, and scorer recipients independently.
 
 ## Community and Ecosystem
 
 ### Promptfoo
 
-- 200,000+ users since 2023
-- Used by 44 Fortune 500 companies
-- Featured in OpenAI, Anthropic, AWS course materials
-- Regular updates for new attack techniques
-- Active Discord and GitHub community
+Promptfoo publishes its open-source project and documentation on GitHub. Check current releases, issue activity, and enterprise terms directly; this comparison does not establish adoption or endorsement figures.
 
 ### PyRIT
 
-- Created by Microsoft AI Red Team
-- Used in Microsoft red team engagements
-- Pure open-source
-- Relies on off-the-shelf models
-- Regular updates for new attack techniques
-
-:::info
-Promptfoo offers ISO 27001 compliance and enterprise support. PyRIT is pure open-source with community support.
-:::
+PyRIT is published by Microsoft. Its repository and release documentation describe the supported components and examples. A project's origin does not establish that every workflow is supported or appropriate for a particular target.
 
 ## Standards, Compliance, and Reporting
 
-Promptfoo maps results to OWASP, NIST RMF, MITRE ATLAS, and the EU AI Act, producing ready‑to‑share reports.
-
-![gen ai compliance test](/img/compliance-frameworks.png)
+Promptfoo can map selected checks to framework categories. A mapping is a partial reference, not certification or proof of legal compliance, and a response-only grade may not measure the underlying organizational control. Reports may retain private prompts and responses; review access, retention, and sharing before distribution.
 
 ## Enterprise Readiness
 
-For organizations evaluating these tools at scale, enterprise features and support can be a key decision point. While both PyRIT and Promptfoo are open-source, Promptfoo has an Enterprise edition.
-
-Available in Promptfoo Enterprise:
-
-- On-premise deployment - Run entirely within your infrastructure
-- Professional support with SLAs
-- Team collaboration - Shared dashboards and test management
-- Advanced analytics - Track security metrics over time
-- SSO/SAML integration - Seamless authentication
-
-The enterprise version also includes a web-based dashboard where teams can:
-
-- Manage and version control test suites
-- Track vulnerability trends across releases
-- Generate executive-ready compliance reports
-- Set up automated alerts for failed security tests
+Promptfoo offers enterprise deployment and collaboration options. Self-hosting a UI does not prevent configured external model, attacker, grader, telemetry, or sharing requests. Verify deployment controls, recipients, support terms, and retention for the configuration you intend to use. Assess PyRIT's deployment and support arrangements independently.
 
 ## Making the Right Choice
 
-In general, Promptfoo is a good choice if you:
-
-- Want comprehensive coverage without heavy custom code
-- Need continuous security testing in CI/CD
-- Prefer automated scanning with reporting
-- Need compliance reporting (OWASP, NIST)
-
-PyRIT is a good choice if you:
-
-- Have dedicated security researchers
-- Prefer programmatic control
-- Enjoy writing Python and building tools
-
-The tools are ultimately quite different. Promptfoo's adversarial models remove the need to manually come up with hundreds of test cases yourself. PyRIT provides a lot of scripting power, whereas Promptfoo is extensible but easier to integrate up-front.
+Try Promptfoo if a configuration-driven application evaluation fits the team; try PyRIT if its scanner, GUI, or Python attack workflows fit the exercise. Compare a small, equivalent set of cases with the same target boundary and explicit evidence requirements. Report unassessed cases and grader errors alongside findings.

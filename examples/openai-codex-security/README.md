@@ -18,6 +18,8 @@ npx promptfoo eval --no-cache
 
 ## Evaluate scan models and depth
 
+Check [Codex model availability](https://developers.openai.com/codex/models#gpt-56-sol-and-terra-retirement) if you sign in with ChatGPT. If you change models, choose one your installed SDK can price for `max_cost_usd`.
+
 The example compares:
 
 - `security-scan` using `gpt-5.6-terra` with medium reasoning.

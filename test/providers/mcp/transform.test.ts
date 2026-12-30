@@ -47,6 +47,25 @@ describe('Claude Agent SDK MCP validation', () => {
     expect(servers.__proto__).toEqual({ type: 'stdio', command: 'mcp-server', args: [] });
   });
 
+  it.each([true, false, undefined])(
+    'forwards alwaysLoad %s to url, command and path servers',
+    async (alwaysLoad) => {
+      const servers = await transformMCPConfigToClaudeCode({
+        servers: [
+          { name: 'remote', url, alwaysLoad },
+          { name: 'command', command: 'npx', args: ['mcp-server'], alwaysLoad },
+          { name: 'script', path: 'server.js', alwaysLoad },
+        ],
+      });
+      const forwarded = alwaysLoad === undefined ? {} : { alwaysLoad };
+      expect(servers).toStrictEqual({
+        remote: { type: 'http', url, headers: {}, ...forwarded },
+        command: { type: 'stdio', command: 'npx', args: ['mcp-server'], ...forwarded },
+        script: { type: 'stdio', command: process.execPath, args: ['server.js'], ...forwarded },
+      });
+    },
+  );
+
   it.each([{ tools: ['safe'] }, { tools: [] }, { exclude_tools: ['dangerous'] }])(
     'rejects unsupported filters %j instead of exposing unfiltered tools',
     async (filters) => {
@@ -66,6 +85,7 @@ describe('Claude Agent SDK MCP validation', () => {
     { server: { command: 'node', path: 42 } },
     { server: { command: 'node', url: 123 } },
     { server: { command: 'node', env: ['array'] } },
+    { server: { command: 'node', alwaysLoad: 'true' } },
   ])('rejects malformed MCP config %j', async (config) => {
     await expect(transformMCPConfigToClaudeCode(config)).rejects.toThrow(
       /MCP configuration is malformed/,

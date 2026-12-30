@@ -59,3 +59,53 @@ it('applies explicit redactions with generic sanitization off and honors the tru
     expected(full),
   );
 });
+
+it('masks URL credentials before truncating span attributes and preserves safe values', () => {
+  const query = 'token=private&region=us';
+  const safeQuery = 'token=%5BREDACTED%5D&region=us';
+  const url = 'https://user:pass@example.org/path?' + query;
+  const safeUrl = 'https://***:***@example.org/path?' + safeQuery;
+  expect(
+    sanitizeTraceAttributes({
+      'url.full': url,
+      'url.query': query,
+      'url.fragment': query,
+      'url.original': 'https://example.org/%2f?label=a%20b',
+      'http.target': '/path?token=' + 'x'.repeat(500),
+      nested: { 'HTTP.URL': [url] },
+      query: 'unchanged',
+    }),
+  ).toEqual({
+    'url.full': safeUrl,
+    'url.query': safeQuery,
+    'url.fragment': safeQuery,
+    'url.original': 'https://example.org/%2f?label=a%20b',
+    'http.target': '/path?token=%5BREDACTED%5D',
+    nested: { 'HTTP.URL': [safeUrl] },
+    query: 'unchanged',
+  });
+});
+
+it('normalizes non-finite attributes recursively without bypassing redaction', () => {
+  const attributes = {
+    finite: 3.25,
+    values: [NaN, Infinity, -Infinity, 0],
+    nested: { value: NaN, authorization: Infinity },
+    text: 'Infinity',
+    secret: NaN,
+  };
+  expect(sanitizeTraceAttributes(attributes)).toEqual({
+    finite: 3.25,
+    values: ['NaN', 'Infinity', '-Infinity', 0],
+    nested: { value: 'NaN', authorization: '<redacted>' },
+    text: 'Infinity',
+    secret: '<redacted>',
+  });
+  expect(sanitizeTraceAttributes(attributes, { sanitizeSensitiveAttributes: false })).toMatchObject(
+    {
+      nested: { value: 'NaN', authorization: 'Infinity' },
+      secret: 'NaN',
+    },
+  );
+  expect(Number.isNaN(attributes.values[0])).toBe(true);
+});
