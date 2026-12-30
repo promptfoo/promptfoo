@@ -41,7 +41,7 @@ redteam:
 
 ## All Strategies
 
-<StrategyTable showRemoteStatus />
+<StrategyTable />
 
 _🌐 indicates that strategy uses remote inference in Promptfoo Community edition_
 

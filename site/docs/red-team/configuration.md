@@ -4,7 +4,6 @@ sidebar_label: Configuration
 description: Red team your LLM configuration settings using automated vulnerability scanning to detect misconfigurations and prevent unauthorized access to AI system parameters
 ---
 
-import React from 'react';
 import PluginTable from '../\_shared/PluginTable';
 import StrategyTable from '../\_shared/StrategyTable';
 
@@ -681,12 +680,7 @@ See [source code](https://github.com/promptfoo/promptfoo/blob/main/src/redteam/c
 
 #### Available Strategies
 
-<StrategyTable
-  shouldRenderCategory={false}
-  shouldRenderCost={false}
-  shouldRenderDescription={false}
-  shouldRenderAsrIncrease={false}
-/>
+<StrategyTable compact />
 
 See [Strategies](/docs/red-team/strategies/) for descriptions of each strategy.
 
