@@ -1,6 +1,7 @@
 ---
 title: Inference.net
 sidebar_label: Inference.net
+sidebar_position: 60
 description: Configure Inference.net models in promptfoo using the OpenAI-compatible provider, with reasoning effort settings, token limits, and model-graded assertions.
 ---
 
