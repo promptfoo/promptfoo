@@ -1,4 +1,5 @@
 import logger from '../../logger';
+import { CloudAuthRedirectError } from '../../util/fetch/cloudAuthRedirects';
 import { fetchWithRetries, readBoundedText } from '../../util/fetch/index';
 import { renderVarsInObject } from '../../util/render';
 import {
@@ -386,6 +387,11 @@ function referencesVariable(template: string, names: string[]): boolean {
   });
 }
 
+/** Opaque IDs must identify a resource and stay in their own URL path segment. */
+function isResourceId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value !== '.' && value !== '..';
+}
+
 /** Render only strings that reference test vars, preserving literal braces in commands and code. */
 function renderConfigTemplates(
   value: unknown,
@@ -434,25 +440,22 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       options,
     );
     this.modelOverride = modelName;
-    for (const key of ['timeoutMs', 'pollIntervalMs', 'cleanupTimeoutMs'] as const) {
+    for (const key of [
+      'timeoutMs',
+      'pollIntervalMs',
+      'cleanupTimeoutMs',
+      'usageTimeoutMs',
+    ] as const) {
       const value = config[key];
+      const minimum = key === 'usageTimeoutMs' ? 0 : 1;
       if (
         value !== undefined &&
-        (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_MS)
+        (!Number.isSafeInteger(value) || value < minimum || value > MAX_TIMER_MS)
       ) {
         throw new Error(
-          `Agents API ${key} must be a positive integer no greater than ${MAX_TIMER_MS}`,
+          `Agents API ${key} must be a ${minimum ? 'positive' : 'non-negative'} integer no greater than ${MAX_TIMER_MS}`,
         );
       }
-    }
-    const { usageTimeoutMs } = config;
-    if (
-      usageTimeoutMs !== undefined &&
-      (!Number.isSafeInteger(usageTimeoutMs) || usageTimeoutMs < 0 || usageTimeoutMs > MAX_TIMER_MS)
-    ) {
-      throw new Error(
-        `Agents API usageTimeoutMs must be a non-negative integer no greater than ${MAX_TIMER_MS}`,
-      );
     }
     if (config.environment && !['none', 'openai_hosted'].includes(config.environment.type)) {
       throw new Error('Agents API environment.type must be "none" or "openai_hosted"');
@@ -494,11 +497,18 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
           method,
           headers,
           signal,
+          // A redirect must not forward gateway headers or credentials in the session body.
+          restrictCloudAuthRedirects: true,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         },
         30_000,
         idempotent ? this.config.maxRetries : 0,
-      );
+      ).catch((error: unknown) => {
+        if (error instanceof CloudAuthRedirectError) {
+          throw new Error('Agents API cannot follow a redirect to a different origin.');
+        }
+        throw error;
+      });
       // Bodies stay out of debug logs; the status is enough to follow the session lifecycle.
       logger.debug('[OpenAI Agents API] Response', { method, endpoint, status: response.status });
       if (idempotent && TRANSIENT_STATUS_CODES.has(response.status) && attempt < maxRetries) {
@@ -605,7 +615,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
   ): Promise<string[]> {
     const subagents = await this.list<{ id?: unknown }>(`${endpoint}/subagents`, headers, signal);
     return subagents.map(({ id }) => {
-      if (typeof id !== 'string' || !id) {
+      if (!isResourceId(id)) {
         throw new Error('Agents API returned an invalid subagent');
       }
       return id;
@@ -908,7 +918,6 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     headers.set('x-promptfoo-silent', 'true');
 
     const timeoutMs = this.config.timeoutMs ?? 300_000;
-    const deadline = Date.now() + timeoutMs;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const signal = options?.abortSignal
@@ -931,7 +940,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         vault_ids: this.config.vault_ids,
         stream: false,
       });
-      if (!session?.id || typeof session.id !== 'string') {
+      if (!isResourceId(session?.id)) {
         throw new Error('Agents API did not return a session ID');
       }
       endpoint = `agents/sessions/${encodeURIComponent(session.id)}`;
@@ -956,24 +965,20 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         signal,
         options?.abortSignal,
       );
-      const {
-        session: finished,
-        usage,
-        usageMetadata,
-      } = await this.waitForFinalUsage(
+      const { agent, usage, usageMetadata } = await this.waitForFinalUsage(
         completedSession,
         turn,
         endpoint,
         headers,
         signal,
-        deadline,
         hasSubagents,
         options?.abortSignal,
       );
       const subagentUsageMetadata = hasSubagents
         ? await this.getSubagentUsageMetadata(endpoint, headers, signal, options?.abortSignal)
         : {};
-      const model = finished.agent.model;
+      options?.abortSignal?.throwIfAborted();
+      const model = agent?.model ?? completedSession.agent.model;
       result.output = output;
       result.tokenUsage = usage ? toTokenUsage(usage) : undefined;
       // Aggregate session tokens do not identify each subagent's model or service tier.
@@ -981,7 +986,10 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         result.cost = calculateOpenAIUsageCost(model, this.config, usage, {
           apiUrl: this.getApiUrl(),
           createdAt: turn.started_at ?? turn.created_at,
-          serviceTier: finished.agent.service_tier ?? this.config.agent?.service_tier,
+          serviceTier:
+            agent?.service_tier ??
+            completedSession.agent.service_tier ??
+            this.config.agent?.service_tier,
         });
       }
       Object.assign(metadata, {
@@ -994,6 +1002,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         ...usageMetadata,
         ...subagentUsageMetadata,
       });
+      options?.abortSignal?.throwIfAborted();
       completed = true;
     } catch (error) {
       options?.abortSignal?.throwIfAborted();
@@ -1036,6 +1045,9 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const turns = await this.list<Turn>(`${endpoint}/turns`, headers, signal);
       // Subagent completion and an idle session are not proof that the root turn succeeded.
       const turn = turns.find((candidate) => candidate.subagent_id === null);
+      if (turn && !isResourceId(turn.id)) {
+        throw new Error('Agents API returned an invalid root turn ID');
+      }
       if (turn?.status === 'failed' || turn?.status === 'cancelled') {
         const error = this.redact(turn.error?.message ?? turn.id);
         throw new Error(
@@ -1066,58 +1078,77 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     endpoint: string,
     headers: Headers,
     signal: AbortSignal,
-    deadline: number,
     hasSubagents: boolean,
     evalSignal?: AbortSignal,
-  ): Promise<{ session: Session; usage?: Usage; usageMetadata: Record<string, true> }> {
-    const waitUntil = Math.min(Date.now() + (this.config.usageTimeoutMs ?? 15_000), deadline);
+  ): Promise<{ agent?: Session['agent']; usage?: Usage; usageMetadata?: Record<string, true> }> {
+    if (isUsage(session.usage)) {
+      return { usage: session.usage };
+    }
+
+    let agent = session.agent;
+    let usage = isUsage(turn.usage) ? turn.usage : undefined;
+    const rootUsage = (): { usage?: Usage; usageMetadata?: Record<string, true> } =>
+      usage
+        ? { usage, usageMetadata: hasSubagents ? { usageFromRootTurn: true } : undefined }
+        : { usageMetadata: { usageUnavailable: true } };
+    const timeout = this.config.usageTimeoutMs ?? 15_000;
+    if (!timeout) {
+      return rootUsage();
+    }
     const pollIntervalMs = Math.min(this.config.pollIntervalMs ?? 1_000, 1_000);
-    const turnEndpoint = `${endpoint}/turns/${encodeURIComponent(turn.id)}`;
-    const latest = { session, turn };
-    let turnUsageSeenAt: number | undefined;
-    try {
-      while (!isUsage(latest.session.usage) && Date.now() < waitUntil) {
-        if (isUsage(latest.turn.usage) && !hasSubagents) {
-          turnUsageSeenAt ??= Date.now();
-          if (Date.now() - turnUsageSeenAt >= TURN_USAGE_GRACE_MS) {
-            break;
-          }
-        }
-        await sleepWithAbort(Math.min(pollIntervalMs, waitUntil - Date.now()), signal);
-        const [nextSession, nextTurn] = await Promise.all([
-          this.request<Session>(endpoint, 'GET', headers, signal),
-          // Root-turn usage is only a fallback; a failed turn read must not stop session polling.
-          this.request<Turn>(turnEndpoint, 'GET', headers, signal).catch((error: unknown) => {
-            signal.throwIfAborted();
-            logger.debug('[OpenAI Agents API] Root turn usage read failed', {
-              sessionId: session.id,
-              error: this.redact(error instanceof Error ? error.message : String(error)),
-            });
-            return undefined;
-          }),
-        ]);
-        latest.session = nextSession;
-        latest.turn = nextTurn ?? latest.turn;
-      }
-    } catch (error) {
-      evalSignal?.throwIfAborted();
-      // A completed answer stays successful when only its usage cannot be read.
-      logger.debug('[OpenAI Agents API] Final session usage unavailable', {
+    const logReadFailure = (source: string, error: unknown) =>
+      logger.debug(`[OpenAI Agents API] ${source}`, {
         sessionId: session.id,
         error: this.redact(error instanceof Error ? error.message : String(error)),
       });
+    const turnEndpoint = `${endpoint}/turns/${encodeURIComponent(turn.id)}`;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, timeout);
+    const usageSignal = AbortSignal.any([signal, controller.signal]);
+    const read = <T>(url: string) => this.request<T | undefined>(url, 'GET', headers, usageSignal);
+    let graceTimer = usage && !hasSubagents ? setTimeout(stop, TURN_USAGE_GRACE_MS) : undefined;
+    let turnRead: Promise<void> | undefined;
+    try {
+      while (!usageSignal.aborted) {
+        const sessionRead = read<Session>(endpoint);
+        // One outstanding fallback at most. A slow turn must never delay session polls.
+        turnRead ??= read<Turn>(turnEndpoint)
+          .then((next) => {
+            if (isUsage(next?.usage) && !usageSignal.aborted) {
+              usage = next.usage;
+              if (!hasSubagents) {
+                graceTimer ??= setTimeout(stop, TURN_USAGE_GRACE_MS);
+              }
+            }
+          })
+          .catch((error: unknown) => {
+            if (!usageSignal.aborted) {
+              logReadFailure('Root turn usage read failed', error);
+            }
+          })
+          .finally(() => {
+            turnRead = undefined;
+          });
+        const next = await sessionRead;
+        agent = next?.agent ?? agent;
+        if (isUsage(next?.usage)) {
+          return { usage: next.usage, agent };
+        }
+        await sleepWithAbort(pollIntervalMs, usageSignal);
+      }
+    } catch (error) {
+      evalSignal?.throwIfAborted();
+      if (!usageSignal.aborted) {
+        logReadFailure('Final session usage unavailable', error);
+        await turnRead;
+      }
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      stop();
     }
-    const sessionUsage = isUsage(latest.session.usage) ? latest.session.usage : undefined;
-    const usage = sessionUsage ?? (isUsage(latest.turn.usage) ? latest.turn.usage : undefined);
-    if (!usage) {
-      return { session: latest.session, usageMetadata: { usageUnavailable: true } };
-    }
-    return {
-      session: latest.session,
-      usage,
-      // Without session totals, a run with subagents reports its root turn's usage and says so.
-      usageMetadata: hasSubagents && !sessionUsage ? { usageFromRootTurn: true } : {},
-    };
+    return { ...rootUsage(), agent };
   }
 
   /** Cancel unfinished work, then delete the session once the API allows it. */
