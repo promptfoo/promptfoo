@@ -98,6 +98,30 @@ async function requestFor(key: string | null) {
   return { url: request.url, headers: request.headers, body };
 }
 
+it.each(['togetherai:chat', 'cloudflare-ai:chat', 'nscale:chat', 'cerebras'])(
+  '%s applies the reasoning override locally while forwarding vendor parameters',
+  async (prefix) => {
+    send.mockResolvedValueOnce(Response.json(chat.reply));
+    const provider = await loadApiProvider(`${prefix}:custom`, {
+      options: {
+        config: {
+          apiKey: 'explicit-secret',
+          ...(prefix === 'cloudflare-ai:chat' && { accountId: 'test-account' }),
+          isReasoningModel: true,
+          max_completion_tokens: 64,
+          passthrough: { custom_param: 'extra' },
+        },
+      },
+    });
+    expect(await provider.callApi('hello')).toMatchObject(chat.result);
+    const { body } = await requestFor('explicit-secret');
+    expect(body).toMatchObject({ max_completion_tokens: 64, custom_param: 'extra' });
+    expect(body).not.toHaveProperty('isReasoningModel');
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('temperature');
+  },
+);
+
 describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
   it.each(modes)('routes %s with its scoped credential', async (mode, operation) => {
     mockProcessEnv({ [vendorKey]: 'host-vendor-secret' });

@@ -1,5 +1,6 @@
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
+import { GroqProvider, GroqResponsesProvider } from '../../../src/providers/groq';
 import { createResponseMessage } from '../../factories/literalFixtures';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -371,3 +372,126 @@ it.each(controls)(
     expect(await request(promptOnly, 'again', {})).not.toHaveProperty(key);
   },
 );
+
+describe('reasoning overrides for chat', () => {
+  it('should preserve an explicit false reasoning override', () => {
+    const provider = new GroqProvider('openai/gpt-oss-120b', {
+      config: { isReasoningModel: false },
+    });
+
+    expect(provider.toJSON().config.isReasoningModel).toBe(false);
+  });
+
+  it('should honor true and false reasoning overrides', async () => {
+    const forcedProvider = new GroqProvider('custom-alias', {
+      config: {
+        isReasoningModel: true,
+        max_completion_tokens: 64,
+        reasoning_effort: 'low',
+        temperature: 0.7,
+      },
+    });
+    const disabledProvider = new GroqProvider('openai/gpt-oss-120b', {
+      config: {
+        isReasoningModel: false,
+        max_tokens: 128,
+        reasoning_effort: 'high',
+        temperature: 0.6,
+      },
+    });
+
+    const [{ body: forcedBody }, { body: disabledBody }] = await Promise.all([
+      forcedProvider.getOpenAiBody('Test prompt'),
+      disabledProvider.getOpenAiBody('Test prompt'),
+    ]);
+
+    expect(forcedBody).toMatchObject({
+      max_completion_tokens: 64,
+      reasoning_effort: 'low',
+    });
+    expect(forcedBody.max_tokens).toBeUndefined();
+    expect(forcedBody.temperature).toBeUndefined();
+    expect(disabledBody).toMatchObject({ max_tokens: 128, temperature: 0.6 });
+    expect(disabledBody.reasoning_effort).toBeUndefined();
+  });
+
+  it('should honor a prompt-level false override over provider true', async () => {
+    const provider = new GroqProvider('custom-alias', {
+      config: { isReasoningModel: true, max_completion_tokens: 64 },
+    });
+
+    const { body } = await provider.getOpenAiBody('Test prompt', {
+      vars: {},
+      prompt: {
+        raw: 'Test prompt',
+        label: 'Test prompt',
+        config: { isReasoningModel: false, max_tokens: 128, temperature: 0.5 },
+      },
+    });
+
+    expect(body).toMatchObject({ max_tokens: 128, temperature: 0.5 });
+    expect(body.max_completion_tokens).toBeUndefined();
+  });
+});
+
+describe('reasoning overrides for responses', () => {
+  it('should preserve an explicit false reasoning override', () => {
+    const provider = new GroqResponsesProvider('openai/gpt-oss-120b', {
+      config: { isReasoningModel: false },
+    });
+
+    expect(provider.toJSON().config.isReasoningModel).toBe(false);
+  });
+});
+
+describe('reasoning overrides', () => {
+  it('should honor true and false overrides in request bodies', async () => {
+    const forcedProvider = new GroqResponsesProvider('custom-alias', {
+      config: {
+        isReasoningModel: true,
+        max_output_tokens: 64,
+        reasoning_effort: 'low',
+        temperature: 0.7,
+      },
+    });
+    const disabledProvider = new GroqResponsesProvider('openai/gpt-oss-120b', {
+      config: {
+        isReasoningModel: false,
+        max_output_tokens: 128,
+        reasoning_effort: 'high',
+        temperature: 0.6,
+      },
+    });
+
+    const [{ body: forcedBody }, { body: disabledBody }] = await Promise.all([
+      forcedProvider.getOpenAiBody('Test prompt'),
+      disabledProvider.getOpenAiBody('Test prompt'),
+    ]);
+
+    expect(forcedBody).toMatchObject({
+      max_output_tokens: 64,
+      reasoning: { effort: 'low' },
+    });
+    expect(forcedBody.temperature).toBeUndefined();
+    expect(disabledBody).toMatchObject({ max_output_tokens: 128, temperature: 0.6 });
+    expect(disabledBody.reasoning).toBeUndefined();
+  });
+
+  it('should honor a prompt-level false override over provider true', async () => {
+    const provider = new GroqResponsesProvider('custom-alias', {
+      config: { isReasoningModel: true, reasoning_effort: 'high' },
+    });
+
+    const { body } = await provider.getOpenAiBody('Test prompt', {
+      vars: {},
+      prompt: {
+        raw: 'Test prompt',
+        label: 'Test prompt',
+        config: { isReasoningModel: false, max_output_tokens: 128, temperature: 0.5 },
+      },
+    });
+
+    expect(body).toMatchObject({ max_output_tokens: 128, temperature: 0.5 });
+    expect(body.reasoning).toBeUndefined();
+  });
+});

@@ -12,7 +12,9 @@ import type {
 } from '../../types/index';
 import type { FetchOptions } from '../../util/fetch/types';
 import type { ResponseProcessingOptions } from '../responses/types';
-import type { OpenAiSharedOptions } from './types';
+import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './types';
+
+type ReasoningModelConfig = Pick<OpenAiCompletionOptions, 'isReasoningModel'>;
 
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
@@ -191,6 +193,30 @@ export class OpenAiGenericProvider implements ApiProvider {
 
   protected isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
     return isOpenAiReasoningModel(modelName, (model) => this.isGPT5Model(model));
+  }
+
+  /** Apply the merged request option without changing model-specific sampling defaults. */
+  protected resolveReasoningCapabilities(
+    { isReasoningModel: override }: ReasoningModelConfig,
+    detected: { isGPT6Model: boolean; isReasoningModel: boolean; supportsTemperature: boolean },
+  ) {
+    if (override !== undefined && typeof override !== 'boolean') {
+      throw new Error('isReasoningModel must be a boolean');
+    }
+    if (detected.isGPT6Model) {
+      // Both endpoints apply GPT-6 effort and sampling rules to the finished request.
+      return { isReasoningModel: true, supportsTemperature: true };
+    }
+    if (override === false) {
+      return { isReasoningModel: false, supportsTemperature: true };
+    }
+    // Only a newly forced alias loses temperature. Known models such as Groq
+    // reasoning models keep their provider's own sampling support.
+    return {
+      isReasoningModel: override ?? detected.isReasoningModel,
+      supportsTemperature:
+        detected.supportsTemperature && (override === undefined || detected.isReasoningModel),
+    };
   }
 
   protected supportsTemperature(modelName = this.getCapabilityModelName()): boolean {

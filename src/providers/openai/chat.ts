@@ -437,6 +437,20 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     }
   }
 
+  /** For adapters that accept reasoning_effort even without OpenAI model detection. */
+  protected shouldApplyProviderEffort(
+    config: Pick<OpenAiChatConfig, 'isReasoningModel' | 'reasoning_effort'>,
+    bodyEffort: unknown,
+  ): boolean {
+    if (config.isReasoningModel === undefined) {
+      // Keep the adapter's configured effort ahead of passthrough.
+      return config.reasoning_effort !== undefined;
+    }
+    // Forced reasoning already rendered non-null values. Preserve an explicit
+    // null on these adapters without rendering a callback a second time.
+    return config.isReasoningModel && config.reasoning_effort === null && bodyEffort === undefined;
+  }
+
   protected isReasoningCapabilityModel(modelName: string): boolean {
     return super.isReasoningModel(modelName);
   }
@@ -510,22 +524,30 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       capabilityModelName.includes('/o4');
     const isGPT6Model = isGpt6Model(capabilityModelName);
     const isOpenRouterGpt6 = isGPT6Model && this.usesOpenRouter();
-    const isReasoningModel = usesConfiguredCapabilities
-      ? this.isReasoningModel()
-      : this.isReasoningCapabilityModel(capabilityModelName);
+    const { isReasoningModel, supportsTemperature } = this.resolveReasoningCapabilities(config, {
+      isGPT6Model,
+      isReasoningModel: usesConfiguredCapabilities
+        ? this.isReasoningModel()
+        : this.isReasoningCapabilityModel(capabilityModelName),
+      supportsTemperature: usesConfiguredCapabilities
+        ? this.supportsTemperature()
+        : this.supportsTemperatureForCapabilityModel(capabilityModelName),
+    });
+    const usesCompletionLimit =
+      isReasoningModel || (isGPT5Model && config.isReasoningModel !== false);
     const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
     if (nativeShorthand) {
       assertChatHasNoResponseHistory(config, 'openai');
     }
     const translateShorthand = nativeShorthand && !isGPT6Model;
-    const limitField = isReasoningModel || isGPT5Model ? 'max_completion_tokens' : 'max_tokens';
+    const limitField = usesCompletionLimit ? 'max_completion_tokens' : 'max_tokens';
     let outputLimit = translateShorthand
       ? resolveShorthandOutputLimit(this.config, promptConfig)
       : undefined;
     if (outputLimit === undefined) {
       if (isReasoningModel) {
         outputLimit = config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
-      } else if (!isGPT5Model) {
+      } else if (!usesCompletionLimit) {
         outputLimit = config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults);
       }
     }
@@ -535,11 +557,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
 
-    const supportsTemperature =
-      isGPT6Model ||
-      (usesConfiguredCapabilities
-        ? this.supportsTemperature()
-        : this.supportsTemperatureForCapabilityModel(capabilityModelName));
     const temperature = supportsTemperature
       ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;
@@ -556,11 +573,17 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     } else if (
       !isGPT6Model &&
       config.reasoning_effort &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
+      (isReasoningModel ||
+        (config.isReasoningModel !== false && capabilityModelName.includes('gpt-oss')))
     ) {
       overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
     }
-    if (!translateShorthand && config.reasoning && isOSeriesModel) {
+    if (
+      !translateShorthand &&
+      config.reasoning &&
+      isOSeriesModel &&
+      config.isReasoningModel !== false
+    ) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
     }
 
@@ -644,10 +667,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
     Object.assign(body, getChatRequestAttributes(config));
 
-    // Sanitize body for models that reject max_tokens (e.g. GPT-5, reasoning models).
+    // Sanitize body for reasoning models that reject max_tokens.
     // This catches max_tokens introduced via passthrough or YAML anchors that bypass
     // the normal token-limit selection above.
-    if ((isReasoningModel || isGPT5Model) && 'max_tokens' in body) {
+    if (usesCompletionLimit && 'max_tokens' in body) {
       delete body.max_tokens;
     }
 
