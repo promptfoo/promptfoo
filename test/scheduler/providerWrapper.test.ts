@@ -353,6 +353,11 @@ it.each([
   ['milliseconds with a suffix', nested('12ms'), 12],
   ['seconds fallback after malformed milliseconds', nested('12msjunk'), 30000],
   [
+    'numeric legacy seconds after malformed milliseconds',
+    { error: '429', metadata: { headers: { 'Retry-After-MS': '500junk', 'Retry-After': 3 } } },
+    3000,
+  ],
+  [
     'legacy seconds when the millisecond hint is a numeric zero',
     { error: '429', metadata: { headers: { 'Retry-After-MS': 0, 'Retry-After': '3' } } },
     3000,

@@ -81,8 +81,8 @@ export function parseProviderRetryAfter(headers: Record<string, string>): number
 }
 
 function parseRetryHeaders(
-  headers: Record<string, string>,
-  isPresent: (value: string | undefined) => boolean,
+  headers: Record<string, string | number>,
+  isPresent: (value: string | number | undefined) => boolean,
   now = Date.now(),
 ): number | null {
   if (isPresent(headers['retry-after-ms'])) {
@@ -92,7 +92,8 @@ function parseRetryHeaders(
       return ms;
     }
   }
-  return isPresent(headers['retry-after']) ? parseRetryAfter(headers['retry-after'], now) : null;
+  const retryAfter = headers['retry-after'];
+  return isPresent(retryAfter) ? parseRetryAfter(String(retryAfter), now) : null;
 }
 
 /**
