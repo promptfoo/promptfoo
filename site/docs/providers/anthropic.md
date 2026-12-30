@@ -1047,10 +1047,10 @@ The Anthropic SDK retries a failed request. If the call still ends in a 429, the
 `retry-after` says, up to a minute. It does not retry a spend limit or a 429 sent with
 `x-should-retry: false`. `maxRetries` sets the limit for both.
 
-Once a request in an [MCP tool loop](#model-context-protocol-mcp) or a resumed `pause_turn` has
-completed, the scheduler does not run the call again, because that would repeat the completed
-requests and their tool calls. The row reports the error with the usage, cost and tool calls so
-far. Raise `maxRetries` to give the failed request more attempts.
+Once a request in an [MCP tool loop](#model-context-protocol-mcp) has completed, the scheduler
+does not run the call again, because that would repeat the completed requests and their tool
+calls. The row reports the error with the usage, cost and tool calls so far. Raise `maxRetries`
+to give the failed request more attempts.
 
 Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
 Messages response body. If that read times out or the connection drops, the SDK can resend
