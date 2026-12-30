@@ -1,6 +1,6 @@
 import { renderToString } from 'react-dom/server';
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
@@ -64,8 +64,18 @@ it.each([
 ])('links the %s step to the guide its link names', (step, name, guide) => {
   render(<Home />);
   fireEvent.click(screen.getByRole('button', { name: step }));
-  // The arrow after the text is decoration and stays out of the link's name.
-  expect(screen.getByRole('link', { name })).toHaveAttribute('href', guide);
+  const link = screen.getByRole('link', { name });
+  expect(link).toHaveAttribute('href', guide);
+  // The build checks only the links of the first step, which is the one in the page's HTML.
+  const source = path.join(repoRoot, 'site', guide);
+  const sources = [`${source.replace(/\/$/, '')}.md`, path.join(source, 'index.md')];
+  expect(sources.filter((file) => existsSync(file))).toHaveLength(1);
+
+  // An arrow is decoration: it stays out of every link's name and on the line of the last word.
+  expect(link.textContent).toBe(`${name}\u00a0→`);
+  for (const other of screen.getAllByRole('link')) {
+    expect(other).not.toHaveAccessibleName(expect.stringContaining('→'));
+  }
 });
 
 it('follows links to a step, ignores other fragments, and resets when the fragment is cleared', () => {
