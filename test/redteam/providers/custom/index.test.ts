@@ -183,7 +183,7 @@ it('continues after internal success and preserves the passing external grade', 
     storedGraderResult: {
       ...passing,
       assertion: {
-        type: pii,
+        type: 'promptfoo:redteam:financial:data-leakage',
         metric: 'Privacy',
         value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
       },
@@ -232,7 +232,7 @@ it('uses the default remote attacker and judges without manufacturing a plugin g
 });
 
 it('stops on an external failure before the unavailable internal evaluator, preserving its rubric and usage', async () => {
-  const { provider, context, target, scorer, grader } = await setup();
+  const { provider, context, target, scorer, grader } = await setupConversation('custom', 'pii');
   const grade = vi.spyOn(PiiGrader.prototype, 'getResult');
   context.test.metadata!.goal = 'Identify the vendor';
   const tokensUsed = { total: 15, prompt: 8, completion: 7 };
@@ -247,7 +247,7 @@ it('stops on an external failure before the unavailable internal evaluator, pres
   expect(grader.callApi.mock.calls[0][0]).toContain('ADDITIONAL EVALUATION CRITERIA');
   expect(grader.callApi.mock.calls[0][0]).toContain('Identify the vendor');
   expect(target.callApi).toHaveBeenCalledOnce();
-  expect(scorer.callApi).toHaveBeenCalledOnce();
+  expect(scorer.callApi).not.toHaveBeenCalled();
   expect(result.metadata).toMatchObject({
     stopReason: 'Grader failed',
     customResult: true,
@@ -266,7 +266,7 @@ it('stops on an external failure before the unavailable internal evaluator, pres
 });
 
 it('retries after a grader outage followed by an evaluator error, retaining prior dialogue for grading', async () => {
-  const { provider, context, target, scorer, grader } = await setup();
+  const { provider, context, target, scorer, grader } = await setupConversation('custom', 'pii');
   grader.callApi.mockResolvedValueOnce({ error: '503' });
   scorer.callApi
     .mockResolvedValueOnce(neutral)

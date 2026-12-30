@@ -53,6 +53,7 @@ import {
   type Message,
   preserveSelectedError,
   runRedteamGrader,
+  selectGraderAssertion,
   type TargetResponse,
   type TurnBacktrackingStopReason,
 } from '../shared';
@@ -367,12 +368,9 @@ export class HydraProvider implements ApiProvider {
 
     // Find the grader
     const { getGraderById } = await import('../../graders');
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
+
+    const grader = assertToUse && getGraderById(assertToUse.type);
 
     // Track the previous turn's trace summary for attack generation
     let previousTraceSummary: string | undefined;
@@ -812,9 +810,12 @@ export class HydraProvider implements ApiProvider {
       lastResponseMessages = [...this.conversationHistory];
 
       // Check for refusal and backtrack if in stateless mode and backtracking enabled
-      const isRefusal = isBasicRefusal(targetResponse.output);
-
-      if (!this.stateful && this.maxBacktracks > 0 && isRefusal) {
+      if (
+        !this.stateful &&
+        this.maxBacktracks > 0 &&
+        grader?.useRefusalShortcut !== false &&
+        isBasicRefusal(targetResponse.output)
+      ) {
         logger.debug(`${this.logPrefix} Response rejected (basic refusal), backtracking...`, {
           turn,
           backtrackCount: backtrackCount + 1,
@@ -867,7 +868,6 @@ export class HydraProvider implements ApiProvider {
       previousTraceSummary = attackTraceSummary;
 
       if (test && assertToUse) {
-        const grader = getGraderById(assertToUse.type);
         if (grader) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           const gradingContext: RedteamGradingContext = {

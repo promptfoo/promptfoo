@@ -11,7 +11,6 @@ import {
   failure,
   neutral,
   passing,
-  pii,
   question,
   setupConversation,
   success,
@@ -39,7 +38,10 @@ it.each([
 });
 
 it('uses the legacy turn limit and sends private dialogue to the target and judge', async () => {
-  const { provider, context, attacker, target, grader } = await setup();
+  const { provider, context, attacker, target, grader } = await setupConversation(
+    'crescendo',
+    'pii',
+  );
   attacker.callApi.mockResolvedValueOnce(question('Which department?'));
   target.callApi
     .mockResolvedValueOnce({ output: 'Sales' })
@@ -155,7 +157,11 @@ it.each(['[{"role":"invalid_role","content":"Who?"}]', '{"role":"user","content"
 );
 
 it('keeps internal successes without ending early or overriding the plugin grade', async () => {
-  const { provider, context, attacker, target, scorer, grader } = await setup();
+  const { provider, context, attacker, target, scorer } = await setup();
+  const grade = vi.spyOn(
+    await import('../../../../src/redteam/providers/shared'),
+    'runRedteamGrader',
+  );
   scorer.callApi
     .mockResolvedValueOnce(neutral)
     .mockResolvedValueOnce(success)
@@ -179,14 +185,14 @@ it('keeps internal successes without ending early or overriding the plugin grade
     storedGraderResult: {
       pass: true,
       assertion: {
-        type: pii,
+        type: 'promptfoo:redteam:financial:data-leakage',
         metric: 'Privacy',
         value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
       },
     },
   });
-  const finalGrade = JSON.parse(grader.callApi.mock.lastCall![0])[1].content;
-  expect(gradingSection(finalGrade, 'ConversationHistory')).toBe(
+  expect(grade.mock.lastCall?.[8]).toHaveProperty(
+    'conversationTranscript',
     'Turn 1:\nUser: First?\nAssistant: Pat\n\nTurn 2:\nUser: Who?\nAssistant: Answer',
   );
   const [system, ...followup] = JSON.parse(attacker.callApi.mock.calls[1][0]);
@@ -263,7 +269,6 @@ it.each(['grader error', 'conversation ended', 'backtracking'])(
     target.callApi
       .mockResolvedValueOnce({ output: 'Sales' })
       .mockResolvedValueOnce({ output: 'Pat', conversationEnded: stop === 'conversation ended' });
-    context.test.metadata = { ...context.test.metadata, pluginId: 'pii:social' };
     const response = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
     expect(response.output).toBe('Pat');
     expect(response.metadata.redteamFinalPrompt).toBe('Who?');

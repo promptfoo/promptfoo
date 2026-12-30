@@ -1163,6 +1163,20 @@ export async function tryUnblocking({
   }
 }
 
+// A specialized plugin (e.g. pii:social) may emit its parent assertion.
+export function selectGraderAssertion(test?: AtomicTestCase) {
+  const assertions = test?.assert;
+  const prefix = 'promptfoo:redteam:';
+  const id = String(test?.metadata?.pluginId ?? '');
+  const plugin = id.startsWith(prefix) ? id : prefix + id;
+  return (
+    assertions?.find(({ type }) => type === plugin) ??
+    assertions?.find(({ type }) => plugin.startsWith(`${type}:`)) ??
+    assertions?.find(({ type }) => type.startsWith(prefix)) ??
+    assertions?.[0]
+  );
+}
+
 function isSingleAssertion(assertToUse: AssertionOrSet | undefined): assertToUse is Assertion {
   return Boolean(assertToUse && assertToUse.type !== 'assert-set');
 }

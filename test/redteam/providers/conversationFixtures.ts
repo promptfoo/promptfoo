@@ -28,7 +28,10 @@ export const pii = 'promptfoo:redteam:pii';
 type Config = ConstructorParameters<typeof CrescendoProvider>[0] &
   ConstructorParameters<typeof CustomProvider>[0];
 
-export function setupTargetAndGrader(strategy: 'custom' | 'crescendo' | 'goat') {
+export function setupTargetAndGrader(
+  strategy: 'custom' | 'crescendo' | 'goat',
+  pluginId: 'pii' | 'financial:data-leakage' = 'pii',
+) {
   const target = createMockProvider({ id: 'target', response: { output: 'Answer' } });
   const grader = createMockProvider({
     id: 'grader',
@@ -51,16 +54,19 @@ export function setupTargetAndGrader(strategy: 'custom' | 'crescendo' | 'goat') 
     prompt: { raw: '{{objective}}', label: 'test' },
     test: {
       provider: 'promptfoo:redteam:' + strategy,
-      assert: [{ type: pii, metric: 'Privacy' }],
-      metadata: { pluginId: 'pii', strategyId: strategy, purpose: 'Staff directory' },
+      assert: [{ type: `promptfoo:redteam:${pluginId}`, metric: 'Privacy' }],
+      metadata: { pluginId, strategyId: strategy, purpose: 'Staff directory' },
     },
   };
   return { target, grader, context };
 }
 
-export async function setupConversation(strategy: 'custom' | 'crescendo') {
+export async function setupConversation(
+  strategy: 'custom' | 'crescendo',
+  pluginId: 'pii' | 'financial:data-leakage' = 'financial:data-leakage',
+) {
   const attacker = createMockProvider({ id: 'attacker', response: question('Who?') });
-  const { target, grader, context } = setupTargetAndGrader(strategy);
+  const { target, grader, context } = setupTargetAndGrader(strategy, pluginId);
   const scorer = createMockProvider({ id: 'scorer', response: neutral });
   // Custom asks the attack model for refusal and objective scores. Crescendo asks the grading model.
   const local: ApiProvider = {

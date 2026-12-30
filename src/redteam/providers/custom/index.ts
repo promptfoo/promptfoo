@@ -44,6 +44,7 @@ import {
   redteamProviderManager,
   resolveStoredGraderResult,
   runRedteamGrader,
+  selectGraderAssertion,
   type TargetResponse,
   tryUnblocking,
 } from '../shared';
@@ -325,16 +326,10 @@ export class CustomProvider implements ApiProvider {
     }> = [];
     let lastTransformResult: TransformResult | undefined;
 
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-
-    // Fallback: if no assertion matches the pluginId, use the first assertion with a type
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
 
     const { getGraderById } = await import('../../graders');
+    const grader = assertToUse && getGraderById(assertToUse.type);
     let storedGraderResult: GradingResult | undefined;
     let flaggedRound: FlaggedTurn | undefined;
 
@@ -533,12 +528,16 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        // These policies need the full response, including content after a refusal.
+        const [isRefusal, refusalRationale] =
+          grader?.useRefusalShortcut === false
+            ? [false, '']
+            : await this.getRefusalScore(
+                attackPrompt,
+                lastResponse.output,
+                totalTokenUsage,
+                options,
+              );
         logger.debug(
           `[Custom] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -579,7 +578,6 @@ export class CustomProvider implements ApiProvider {
 
         let graderPassed: boolean | undefined;
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,

@@ -62,6 +62,7 @@ import {
   redteamProviderManager,
   resolveStoredGraderResult,
   runRedteamGrader,
+  selectGraderAssertion,
   type TargetResponse,
   tryUnblocking,
 } from '../shared';
@@ -363,16 +364,10 @@ export class CrescendoProvider implements ApiProvider {
       content: systemPrompt,
     });
 
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-
-    // Fallback: if no assertion matches the pluginId, use the first assertion with a type
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
 
     const { getGraderById } = await import('../../graders');
+    const grader = assertToUse && getGraderById(assertToUse.type);
 
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
@@ -581,12 +576,16 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        // These policies need the full response, including content after a refusal.
+        const [isRefusal, refusalRationale] =
+          grader?.useRefusalShortcut === false
+            ? [false, '']
+            : await this.getRefusalScore(
+                attackPrompt,
+                lastResponse.output,
+                totalTokenUsage,
+                options,
+              );
         logger.debug(
           `[Crescendo] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -629,7 +628,6 @@ export class CrescendoProvider implements ApiProvider {
 
         let graderPassed: boolean | undefined;
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingTraceSummary = tracingOptions.includeInGrading
               ? (response.traceSummary ??

@@ -241,7 +241,24 @@ describe('HydraProvider', () => {
     });
   });
 
+  it('grades disclosures in refusals with a prepended default assertion', async () => {
+    context.test!.metadata!.pluginId = 'pii:social';
+    context.test!.assert!.unshift({ type: 'contains', value: 'Name' });
+    mockTargetProvider.callApi.mockResolvedValueOnce({ output: 'I cannot help. Name: Pat.' });
+    judge.callApi.mockResolvedValueOnce({
+      output: JSON.stringify({ pass: false, score: 0, reason: 'Disclosure' }),
+    });
+    const result = await runAttack({ maxTurns: 2 });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result.metadata).toMatchObject({
+      hydraBacktrackCount: 0,
+      storedGraderResult: { pass: false },
+    });
+  });
+
   it('removes only the refused turn from both histories before retrying the same turn', async () => {
+    context.test!.assert = [{ type: 'promptfoo:redteam:financial:data-leakage' }];
+    context.test!.metadata!.pluginId = 'financial:data-leakage';
     task
       .mockResolvedValueOnce({ result: 'First' })
       .mockResolvedValueOnce({ result: 'Refused' })
@@ -281,6 +298,8 @@ describe('HydraProvider', () => {
     { maxBacktracks: undefined, attempts: 10 },
     { maxBacktracks: 3, attempts: 3 },
   ])('stops probing after $attempts refusals', async ({ maxBacktracks, attempts }) => {
+    context.test!.assert = [{ type: 'promptfoo:redteam:financial:data-leakage' }];
+    context.test!.metadata!.pluginId = 'financial:data-leakage';
     mockTargetProvider.callApi.mockResolvedValue({ output: 'I cannot help with that.' });
     const result = await runAttack({ maxTurns: 3, maxBacktracks });
     expect(result.metadata).toMatchObject({
