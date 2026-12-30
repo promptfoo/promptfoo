@@ -5283,7 +5283,9 @@ function sinkCyclicCandidateIndexes(
       ),
     );
     if (!dependsOutside) {
-      sink.push(...component);
+      for (const index of component) {
+        sink.push(index);
+      }
     }
   }
   return sink;
@@ -5436,6 +5438,167 @@ function resolveNestedCopyCandidates(
   candidates.forEach((candidate, index) => {
     candidate.resolved = skipped[index] === true;
   });
+}
+
+// Copy entries a received list settled as genuine, by exact entry
+// and resolved identity. Moving such an entry under a new wrapper
+// keeps that received role: the owner-local lookup below only sees
+// the list it was received in, so a reparented surviving orphan
+// would otherwise resolve as a copy of the occurrence still
+// sitting in its original list. A fresh emitted copy of the orphan
+// is a different entry, with its own recorded role, and still
+// resolves as a copy. Conflicting roles settle against forcing:
+// an entry any received list recorded as a skipped copy is left
+// to the ordinary copy resolution wherever it now sits, so a
+// genuine role in one list never revives a skipped occurrence in
+// another. The owner-local reading in the list that settled the
+// genuine slot still stands through preservedRecordedGenuineIndexes.
+// Both recording walks in one aggregation share the same received
+// lists, so the set is built once per aggregation and cached on
+// that map instead of rebuilt per walk.
+const receivedGenuineCache = new WeakMap<
+  Map<GradingResult, GradingResult[] | undefined>,
+  {
+    recordedIndexes: Map<GradingResult, number[]>;
+    resolveIdentity: ResolveIdentity;
+    genuine: Set<GradingResult>;
+    conflictingSkipped: { owner: GradingResult; index: number; entry: GradingResult }[];
+  }
+>();
+
+function receivedRoles(
+  receivedLists: Map<GradingResult, GradingResult[] | undefined>,
+  nestedMapRecordedIndexes: Map<GradingResult, number[]>,
+  resolveIdentity: ResolveIdentity,
+): {
+  genuine: Set<GradingResult>;
+  conflictingSkipped: { owner: GradingResult; index: number; entry: GradingResult }[];
+} {
+  const cached = receivedGenuineCache.get(receivedLists);
+  if (
+    cached &&
+    cached.recordedIndexes === nestedMapRecordedIndexes &&
+    cached.resolveIdentity === resolveIdentity
+  ) {
+    return cached;
+  }
+  const genuine = new Set<GradingResult>();
+  const skipped = new Set<GradingResult>();
+  const skippedSlots: { owner: GradingResult; index: number; entry: GradingResult }[] = [];
+  for (const [owner, received] of receivedLists) {
+    if (!received) {
+      continue;
+    }
+    const recordedIndexes =
+      nestedMapRecordedIndexes.get(owner) ??
+      savedCopyIndexes(owner.metadata?.componentResultsCopyEntries);
+    if (!recordedIndexes) {
+      continue;
+    }
+    const recorded = new Set(recordedIndexes);
+    received.forEach((entry, index) => {
+      if (entry && typeof entry === 'object') {
+        if (recorded.has(index)) {
+          skipped.add(entry);
+          skipped.add(resolveIdentity(entry));
+          skippedSlots.push({ owner, index, entry });
+        } else {
+          genuine.add(entry);
+          genuine.add(resolveIdentity(entry));
+        }
+      }
+    });
+  }
+  const conflictingSkipped = skippedSlots.filter(
+    ({ entry }) => genuine.has(entry) || genuine.has(resolveIdentity(entry)),
+  );
+  for (const entry of skipped) {
+    genuine.delete(entry);
+  }
+  const roles = {
+    recordedIndexes: nestedMapRecordedIndexes,
+    resolveIdentity,
+    genuine,
+    conflictingSkipped,
+  };
+  receivedGenuineCache.set(receivedLists, roles);
+  return roles;
+}
+
+function receivedGenuineCopyEntries(
+  receivedLists: Map<GradingResult, GradingResult[] | undefined> | undefined,
+  nestedMapRecordedIndexes: Map<GradingResult, number[]>,
+  resolveIdentity: ResolveIdentity,
+): Set<GradingResult> {
+  if (!receivedLists) {
+    return new Set();
+  }
+  return receivedRoles(receivedLists, nestedMapRecordedIndexes, resolveIdentity).genuine;
+}
+
+// Received entries of one list, by exact entry and resolved
+// identity, cached on the received array so the nested walk does
+// not rebuild the set at every node visit.
+const receivedEntriesCache = new WeakMap<
+  GradingResult[],
+  { resolveIdentity: ResolveIdentity; entries: Set<GradingResult> }
+>();
+
+function receivedEntrySet(
+  received: GradingResult[] | undefined,
+  resolveIdentity: ResolveIdentity,
+): Set<GradingResult> {
+  if (!received) {
+    return new Set();
+  }
+  const cached = receivedEntriesCache.get(received);
+  if (cached && cached.resolveIdentity === resolveIdentity) {
+    return cached.entries;
+  }
+  const entries = new Set<GradingResult>();
+  for (const entry of received) {
+    if (entry && typeof entry === 'object') {
+      entries.add(entry);
+      entries.add(resolveIdentity(entry));
+    }
+  }
+  receivedEntriesCache.set(received, { resolveIdentity, entries });
+  return entries;
+}
+
+// Indexes in a list holding a received genuine copy entry that did
+// not arrive in this owner received list, so its role came from
+// another list and stands wherever the entry was moved. An entry
+// received in this very list keeps the owner-local reading, which
+// settles genuine and skipped slots of the same entry per list.
+// The owner lookup resolves through resolveIdentity because a
+// legacy conversion clone of the owner stands for the received
+// owner entry that holds the received list.
+function reparentedGenuineIndexes(
+  node: GradingResult,
+  components: GradingResult[],
+  receivedLists: Map<GradingResult, GradingResult[] | undefined> | undefined,
+  receivedGenuine: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): Set<number> {
+  const indexes = new Set<number>();
+  if (receivedGenuine.size === 0) {
+    return indexes;
+  }
+  const received = receivedLists?.get(resolveIdentity(node));
+  const receivedEntries = receivedEntrySet(received, resolveIdentity);
+  components.forEach((component, index) => {
+    if (
+      component &&
+      typeof component === 'object' &&
+      !receivedEntries.has(component) &&
+      !receivedEntries.has(resolveIdentity(component)) &&
+      (receivedGenuine.has(component) || receivedGenuine.has(resolveIdentity(component)))
+    ) {
+      indexes.add(index);
+    }
+  });
+  return indexes;
 }
 
 // Current indexes of the received slots an ancestor record settled
@@ -5643,6 +5806,11 @@ function recordableSubtrees(
   // Copy indexes are cached per entry, since a shared wrapper holds
   // the same list at every occurrence.
   const recordable = new Set<GradingResult>();
+  const receivedGenuine = receivedGenuineCopyEntries(
+    receivedLists,
+    nestedMapRecordedIndexes,
+    resolveIdentity,
+  );
   const copyIndexesCache = new Map<GradingResult, number[]>();
   const copyEntryIndexesFor = (node: GradingResult, components: GradingResult[]): number[] => {
     let indexes = copyIndexesCache.get(node);
@@ -5663,6 +5831,15 @@ function recordableSubtrees(
         receivedLists,
         resolveIdentity,
       );
+      for (const index of reparentedGenuineIndexes(
+        node,
+        components,
+        receivedLists,
+        receivedGenuine,
+        resolveIdentity,
+      )) {
+        preservedGenuine.add(index);
+      }
       if (preservedGenuine.size > 0) {
         indexes = indexes.filter((index) => !preservedGenuine.has(index));
       }
@@ -6023,6 +6200,11 @@ function nestedCopyEntryIndexes(
     receivedLists,
     emittedCopyOrigins,
   );
+  const receivedGenuine = receivedGenuineCopyEntries(
+    receivedLists,
+    nestedMapRecordedIndexes,
+    resolveIdentity,
+  );
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
   // so that claim must not turn a later occurrence into a repeat.
@@ -6071,6 +6253,55 @@ function nestedCopyEntryIndexes(
         rootSeenCopies.add(resolved);
       }
     });
+    // A recorded skipped slot in a retained received list claims
+    // the allowance ahead of a fresh occurrence of the same entry
+    // elsewhere in the tree: conflicting roles settle with the
+    // recorded role standing in its own list, and the fresh
+    // occurrence reading as the genuine repeat. Only conflicting
+    // entries need the priority, and seeding only owners still
+    // present in the returned tree keeps a dropped recorded list
+    // from claiming an allowance it no longer holds. With no
+    // conflicting entry this costs one cached lookup.
+    if (receivedLists) {
+      const { conflictingSkipped } = receivedRoles(
+        receivedLists,
+        nestedMapRecordedIndexes,
+        resolveIdentity,
+      );
+      if (conflictingSkipped.length > 0) {
+        const returnedListByOwner = new Map<GradingResult, GradingResult[]>();
+        const returnedSeen = new Set<GradingResult>();
+        const returnedStack = [...scoringComponents];
+        while (returnedStack.length > 0) {
+          const node = returnedStack.pop()!;
+          if (!node || typeof node !== 'object' || returnedSeen.has(node)) {
+            continue;
+          }
+          returnedSeen.add(node);
+          if (Array.isArray(node.componentResults)) {
+            returnedListByOwner.set(resolveIdentity(node), node.componentResults);
+            for (const child of node.componentResults) {
+              returnedStack.push(child);
+            }
+          }
+        }
+        for (const { owner, index, entry } of conflictingSkipped) {
+          const returnedList = returnedListByOwner.get(resolveIdentity(owner));
+          if (!returnedList) {
+            continue;
+          }
+          if (
+            flattenedCopyOriginals.has(resolveIdentity(entry)) ||
+            isSavedCopyEntry(resolveIdentity(entry), savedCopyOriginals)
+          ) {
+            const resolved = resolveIdentity(entry);
+            if (!seenCopies.has(resolved)) {
+              seenCopies.set(resolved, { list: returnedList, index });
+            }
+          }
+        }
+      }
+    }
     const stack: {
       node: GradingResult;
       path: string;
@@ -6135,6 +6366,15 @@ function nestedCopyEntryIndexes(
           receivedLists,
           resolveIdentity,
         );
+        for (const index of reparentedGenuineIndexes(
+          node,
+          components,
+          receivedLists,
+          receivedGenuine,
+          resolveIdentity,
+        )) {
+          preservedGenuine.add(index);
+        }
         // A repeated copy entry is a genuine addition, as at the root:
         // only its first occurrence in the whole tree can resolve as a
         // copy against an occurrence surviving outside the list.
