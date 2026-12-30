@@ -149,20 +149,18 @@ it('initializes direct instances eagerly and supports a deferred identity', asyn
   ]);
 });
 
-it('sends only the one-time disabled notification on opt-out', async () => {
+it('does not send any event on opt-out', async () => {
   const load = vi.spyOn(Module.prototype, 'require');
   vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', '1');
   const { default: telemetry } = await import('../src/telemetry');
+  telemetry.initialize();
+  await telemetry.identify();
   telemetry.record('eval_ran', { value: 'private-marker' });
   telemetry.record('command_used', { name: 'private-marker' });
   await telemetry.shutdown();
   expect(load).not.toHaveBeenCalledWith('posthog-node');
-  expect(request).toHaveBeenCalledOnce();
-  const payloads = jsonPosts(report);
-  expect(payloads).toMatchObject([
-    { event: 'feature_used', meta: { feature: 'telemetry disabled' } },
-  ]);
-  expect(JSON.stringify(payloads)).not.toContain('private-marker');
+  expect(request).not.toHaveBeenCalled();
+  expect(fs.existsSync(configFile)).toBe(false);
 });
 
 it('keeps the SDK unloaded during testing and unused shutdown, allowing later use', async () => {
@@ -353,4 +351,12 @@ it('exposes telemetry event validation and version defaults to deep imports', as
   const event = { event: 'webui_api', properties: { ok: true, count: 0, tags: ['api'] } };
   expect(TELEMETRY_EVENTS).toContain('webui_api');
   expect(TelemetryEventSchema.parse(event)).toEqual({ ...event, packageVersion: '1.2.3' });
+});
+
+it.each(['0', '1'])('honors the telemetry flag %s', async (flag) => {
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', flag);
+  const { default: telemetry, isTelemetryEnabled } = await import('../src/telemetry');
+  expect(isTelemetryEnabled()).toBe(flag === '0');
+  expect(telemetry.isTelemetryEnabled()).toBe(flag === '0');
+  expect(telemetry.disabled).toBe(flag === '1');
 });
