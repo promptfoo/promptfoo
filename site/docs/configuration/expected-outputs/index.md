@@ -181,6 +181,8 @@ Python and Ruby assertions that return a score must return a finite number or a 
 :::tip
 Every test type can be negated by prepending `not-`. For example, `not-equals` or `not-regex`.
 
+For `word-count` and `not-word-count`, a blank exact count is a configuration error. Set `value: 0` explicitly to make zero words the comparison value.
+
 For `not-bleu`, `not-meteor`, and `not-tool-call-f1`, the metric must be strictly below the threshold. For example, a BLEU score of 0.5 passes `bleu` and fails `not-bleu` at a threshold of 0.5.
 
 For tool-call validity assertions, `not-` inverts a validation verdict. Tool configuration errors and unexpected validator failures remain failures.
