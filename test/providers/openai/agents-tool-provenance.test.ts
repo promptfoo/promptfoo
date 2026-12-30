@@ -88,6 +88,24 @@ describe('OpenAiAgentsProvider tool provenance', () => {
     return 'file://./agent.mjs';
   }
 
+  it('keeps SDK function-call order and identifiers in evidence', async () => {
+    actions.push('first', 'second');
+    const tools = ['first', 'second'].map((name) => ({
+      name,
+      description: name,
+      parameters: emptyParameters,
+      execute: () => 'private',
+    }));
+    const result = await plan(
+      { name: 'Inventory', instructions: 'Check inventory.', tools },
+      { includeToolCalls: true },
+    );
+    expect(result.metadata?.toolCalls).toMatchObject([
+      { name: 'first', callId: 'call_1_0', resultPresent: true },
+      { name: 'second', callId: 'call_2_0', resultPresent: true },
+    ]);
+  });
+
   it.each([
     ['file', 'omitted'],
     ['file', 'explicit-empty'],

@@ -77,23 +77,24 @@ implicit default as a stable eval input.
 
 ## Configuration Options
 
-| Parameter          | Description                                                                         | Default               |
-| ------------------ | ----------------------------------------------------------------------------------- | --------------------- |
-| `agent`            | Agent definition (inline object or `file://path`)                                   | -                     |
-| `tools`            | Additional tool definitions (inline array or `file://path`)                         | -                     |
-| `handoffs`         | Additional handoff definitions (inline array or `file://path`)                      | -                     |
-| `maxTurns`         | Maximum conversation turns; set `null` to disable the SDK turn limit                | 10                    |
-| `model`            | Override model specified in agent definition                                        | -                     |
-| `modelSettings`    | SDK `ModelSettings` overrides, including reasoning, verbosity, and retry settings   | -                     |
-| `inputGuardrails`  | Additional input guardrails (inline array or `file://`)                             | -                     |
-| `outputGuardrails` | Additional output guardrails (inline array or `file://`)                            | -                     |
-| `session`          | Persistent SDK session definition, instance, factory, or `file://` export           | -                     |
-| `sandbox`          | Sandbox runtime config, local client definition, factory, or `file://` export       | -                     |
-| `runOptions`       | Additional non-streaming SDK `run()` options such as `conversationId` or filters    | -                     |
-| `executeTools`     | Execute function tools normally (`real`) or replace them with mocked results        | `real`                |
-| `toolMocks`        | Mocked tool outputs keyed by tool name, used when `executeTools` is `mock` or false | -                     |
-| `tracing`          | Enable Promptfoo OTLP export for SDK spans                                          | false                 |
-| `otlpEndpoint`     | Custom OTLP endpoint URL for Promptfoo tracing                                      | http://localhost:4318 |
+| Parameter          | Description                                                                          | Default               |
+| ------------------ | ------------------------------------------------------------------------------------ | --------------------- |
+| `agent`            | Agent definition (inline object or `file://path`)                                    | -                     |
+| `tools`            | Additional tool definitions (inline array or `file://path`)                          | -                     |
+| `handoffs`         | Additional handoff definitions (inline array or `file://path`)                       | -                     |
+| `maxTurns`         | Maximum conversation turns; set `null` to disable the SDK turn limit                 | 10                    |
+| `model`            | Override model specified in agent definition                                         | -                     |
+| `modelSettings`    | SDK `ModelSettings` overrides, including reasoning, verbosity, and retry settings    | -                     |
+| `inputGuardrails`  | Additional input guardrails (inline array or `file://`)                              | -                     |
+| `outputGuardrails` | Additional output guardrails (inline array or `file://`)                             | -                     |
+| `session`          | Persistent SDK session definition, instance, factory, or `file://` export            | -                     |
+| `sandbox`          | Sandbox runtime config, local client definition, factory, or `file://` export        | -                     |
+| `runOptions`       | Additional non-streaming SDK `run()` options such as `conversationId` or filters     | -                     |
+| `executeTools`     | Execute function tools normally (`real`) or replace them with mocked results         | `real`                |
+| `includeToolCalls` | Include observed SDK function-call requests and result presence in response metadata | false                 |
+| `toolMocks`        | Mocked tool outputs keyed by tool name, used when `executeTools` is `mock` or false  | -                     |
+| `tracing`          | Enable Promptfoo OTLP export for SDK spans                                           | false                 |
+| `otlpEndpoint`     | Custom OTLP endpoint URL for Promptfoo tracing                                       | http://localhost:4318 |
 
 `config.model` and `config.modelSettings` are execution overrides. When present, each option
 replaces the corresponding field on the initial agent and every handoff agent, including agents
@@ -101,6 +102,66 @@ loaded from a file. Omit either option to preserve that field from each agent de
 
 Agents invoked independently by guardrails, tool callbacks, or `Agent.asTool()` keep their own
 model and settings. Configure those agents directly when comparing models across a nested workflow.
+
+## Assert on observed function calls
+
+Set `includeToolCalls: true` to check which functions the agent requested, even
+when two runs produce identical answers. Only the boolean `true` enables collection.
+The final answer remains available for other assertions.
+
+```yaml
+providers:
+  - id: openai:agents:inventory
+    config:
+      agent: file://./agents/inventory-agent.ts
+      includeToolCalls: true
+
+tests:
+  - vars:
+      query: What items are in my inventory?
+    assert:
+      - type: javascript
+        value: |
+          const calls = context.metadata?.toolCalls;
+          return Array.isArray(calls) && calls.some(call =>
+            call.name === 'check_inventory' &&
+            call.arguments?.playerId === 'player1' &&
+            call.resultPresent === true &&
+            call.resultStatus === 'completed' &&
+            call.executionMode === 'real');
+      - type: contains
+        value: Potion
+```
+
+The provider reads the current run's SDK `newItems` in request order. With collection
+enabled, `metadata.toolCalls` is empty if the run has no supported function calls.
+It excludes hosted, computer and shell tools. A failed run that throws returns no
+partial metadata.
+
+- Each request has a `callId`, `name`, optional `callStatus` and `argumentParseStatus`.
+  A string supplies `rawArguments`. Parsed JSON also supplies `arguments`, including
+  arrays, primitives or null. The parse status is `parsed`, `invalid` or `missing`.
+  Invalid JSON and numbers that overflow to infinity retain only the raw text
+  so an assertion cannot mistake them for an explicit null.
+- The provider matches results by SDK `callId`. An unanswered request or a repeated
+  request ID leaves `resultPresent` false. Multiple results for one unique request
+  set `resultPresent` true but omit `resultStatus`.
+- `executionMode` reports `real` by default, `mock` for `executeTools: mock` and
+  `disabled` for `executeTools: false`. Both mock settings replace the real function.
+  A completed SDK result can still contain an application error.
+
+**Saved and exported evals can contain sensitive arguments.** Review them before
+sharing. This metadata excludes tool result bodies and SDK objects.
+
+To compare the set of requested names, pass the records to `tool-call-f1`.
+The assertion ignores repeat calls and otherwise reads the final answer.
+
+```yaml
+assert:
+  - type: tool-call-f1
+    value: ['check_inventory']
+    transform: context.metadata?.toolCalls ?? []
+```
 
 ## File-Based Configuration
 
