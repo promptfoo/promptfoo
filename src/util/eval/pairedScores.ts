@@ -1,4 +1,3 @@
-import { ResultFailureReason } from '../../types/results';
 import { createSeededRandom } from '../seededRandom';
 
 interface ScoreRow {
@@ -9,6 +8,8 @@ interface ScoreRow {
   repeatGroupId?: string;
 }
 
+// Persisted ResultFailureReason.ERROR, as in repeatStability.ts.
+const ERROR_FAILURE_REASON = 2;
 const DRAWS = 2000;
 const SEED = 42;
 
@@ -51,7 +52,7 @@ function bootstrap(differences: number[]) {
 }
 
 async function collectPairs(
-  batches: AsyncIterable<readonly ScoreRow[]>,
+  batches: Iterable<readonly ScoreRow[]> | AsyncIterable<readonly ScoreRow[]>,
   left: number,
   right: number,
 ) {
@@ -80,7 +81,7 @@ async function collectPairs(
         throw new Error(`Duplicate result for test ${row.testIdx}, column ${row.promptIdx}.`);
       }
       pair[side] =
-        row.failureReason === ResultFailureReason.ERROR || !Number.isFinite(row.score)
+        row.failureReason === ERROR_FAILURE_REASON || !Number.isFinite(row.score)
           ? null
           : row.score;
       pairs.set(row.testIdx, pair);
@@ -91,7 +92,7 @@ async function collectPairs(
 }
 
 export async function comparePairedScores(
-  batches: AsyncIterable<readonly ScoreRow[]>,
+  batches: Iterable<readonly ScoreRow[]> | AsyncIterable<readonly ScoreRow[]>,
   left: number,
   right: number,
 ) {
