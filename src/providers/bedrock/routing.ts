@@ -4,13 +4,7 @@ import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
 export type BedrockApiMode =
-  | 'invoke'
-  | 'converse'
-  | 'responses'
-  | 'chat'
-  | 'messages'
-  | 'runtime-chat'
-  | 'runtime-responses';
+  'invoke' | 'converse' | 'responses' | 'chat' | 'messages' | 'runtime-chat' | 'runtime-responses';
 
 const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
 const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
@@ -146,6 +140,8 @@ export function isRejectedPrefixedGrokId(
 // Runtime Messages uses the inference profile IDs in each AWS model card. Mantle
 // takes a bare model ID, which can differ from the Runtime ID (for example Haiku 4.5).
 const RUNTIME_MESSAGES_PROFILES = new Map<string, readonly string[]>([
+  ['anthropic.claude-opus-5-6', ['us', 'us-gov', 'global']],
+  ['anthropic.claude-sonnet-5-6', ['us', 'in', 'us-gov', 'global']],
   ['anthropic.claude-fable-5', ['us', 'global']],
   ['anthropic.claude-fable-5-1', ['us', 'global']],
   ['anthropic.claude-mythos-5-1', ['us', 'global']],
