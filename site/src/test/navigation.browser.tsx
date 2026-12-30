@@ -86,13 +86,13 @@ it('keeps Cookie settings clickable when the docs back-to-top button overlaps th
   const open = vi.fn();
   vi.stubGlobal('__pf_manage_cookies', open);
   render(
-    <>
+    <div className="docs-wrapper">
       <button
+        className="theme-back-to-top-button"
         type="button"
         style={{
           position: 'fixed',
           right: '1.3rem',
-          bottom: '1.3rem',
           width: '3rem',
           height: '3rem',
           zIndex: 'calc(var(--ifm-z-index-fixed) - 1)',
@@ -107,7 +107,7 @@ it('keeps Cookie settings clickable when the docs back-to-top button overlaps th
         links={<FooterLinks columns={__FOOTER_CONFIG__.links} />}
         copyright="Promptfoo"
       />
-    </>,
+    </div>,
   );
 
   const footer = page.getByRole('contentinfo');
@@ -119,6 +119,10 @@ it('keeps Cookie settings clickable when the docs back-to-top button overlaps th
   });
   await commands.tap(settings.selector);
   expect(open).toHaveBeenCalledOnce();
+
+  document.documentElement.style.setProperty('--pf-consent-height', '125px');
+  const backToTop = page.getByRole('button', { name: 'Top' });
+  expect(backToTop.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight - 125);
 
   document.documentElement.style.fontSize = '200%';
   await page.viewport(320, 568);

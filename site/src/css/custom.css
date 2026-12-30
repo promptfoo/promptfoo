@@ -96,10 +96,13 @@ code p {
   font-family: var(--ifm-font-family-monospace);
 }
 
+.docs-wrapper .theme-back-to-top-button {
+  bottom: calc(1.3rem + var(--pf-consent-height, 0px));
+}
+
 /* Give the keyboard focus indicator priority even when the footer is in view. */
 .theme-back-to-top-button:focus-visible {
   z-index: var(--ifm-z-index-fixed);
-  bottom: calc(1.3rem + var(--pf-consent-height, 0px));
 }
 
 /* Keep the wordmark and controls in the same row when text is enlarged. */
