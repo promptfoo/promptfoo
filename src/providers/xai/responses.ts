@@ -17,15 +17,20 @@ import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
 import {
   assertXAIServiceTier,
+  type XAICollectionsSearchTool as ChatCollectionsSearchTool,
+  type XAIMCPTool as ChatMCPTool,
   calculateXAIUsageCost,
   getXAIRequestOption,
   getXAIRequestSettings,
   omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
+  type XAICodeExecutionTool,
   type XAICostConfig,
   XAIRequestConfigError,
   type XAIServiceTier,
+  type XAIWebSearchTool,
+  type XAIXSearchTool,
 } from './chat';
 
 import type { EnvOverrides } from '../../types/env';
@@ -38,40 +43,9 @@ import type {
   TokenUsage,
 } from '../../types/index';
 
-/**
- * xAI Agent Tools - Server-side tools for autonomous agent workflows
- * These tools run on xAI's infrastructure and enable the model to:
- * - Search the web (web_search) and X (x_search) in real-time
- * - Execute Python code (code_interpreter)
- * - Search uploaded collections (collections_search)
- * - Connect to MCP servers (mcp)
- */
-export interface XAIWebSearchTool {
-  type: 'web_search';
-  /** Domain filters for web search */
-  filters?: {
-    allowed_domains?: string[];
-    excluded_domains?: string[];
-  };
-  /** Enable image understanding during web browsing */
-  enable_image_understanding?: boolean;
-}
+export type { XAIWebSearchTool, XAIXSearchTool };
 
-export interface XAIXSearchTool {
-  type: 'x_search';
-  /** X handle filters */
-  allowed_x_handles?: string[];
-  excluded_x_handles?: string[];
-  /** Date range for search (ISO8601 format: YYYY-MM-DD) */
-  from_date?: string;
-  to_date?: string;
-  /** Enable multimodal understanding */
-  enable_image_understanding?: boolean;
-  enable_video_understanding?: boolean;
-}
-
-export interface XAICodeInterpreterTool {
-  type: 'code_execution' | 'code_interpreter';
+export interface XAICodeInterpreterTool extends XAICodeExecutionTool {
   /** Container configuration */
   container?: {
     /** Pre-installed pip packages */
@@ -79,30 +53,18 @@ export interface XAICodeInterpreterTool {
   };
 }
 
-export interface XAICollectionsSearchTool {
-  type: 'collections_search' | 'file_search';
-  /** Collection IDs to search when using `collections_search`. */
-  collection_ids?: string[];
+export interface XAICollectionsSearchTool extends ChatCollectionsSearchTool {
   /** Collection IDs to search when using OpenAI-compatible `file_search`. */
   vector_store_ids?: string[];
   /** Maximum results for OpenAI-compatible `file_search`. */
   max_num_results?: number;
 }
 
-export interface XAIMCPTool {
-  type: 'mcp';
-  /** MCP server URL */
-  server_url: string;
-  /** Optional label used for tool-call prefixing */
-  server_label?: string;
+export interface XAIMCPTool extends ChatMCPTool {
   /** Optional description of the server capabilities */
   server_description?: string;
   /** Optional bearer token for MCP server requests */
   authorization?: string;
-  /** Headers for MCP requests */
-  headers?: Record<string, string>;
-  /** Allowed tools from this server */
-  allowed_tools?: string[];
 }
 
 export type XAIAgentTool =

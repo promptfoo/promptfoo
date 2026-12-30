@@ -7,6 +7,8 @@ import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { normalizeFinishReason } from '../util/finishReason';
+import { loadOptionalPackage } from '../util/optionalPackage';
+import { getGatewayClaudeCapabilities } from './anthropic/util';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
 import type { LanguageModelUsage, ProviderMetadata } from 'ai';
@@ -22,6 +24,7 @@ import type {
   ProviderResponse,
 } from '../types/providers';
 import type { TokenUsage } from '../types/shared';
+import type { ClaudeEffort } from './anthropic/types';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 /**
@@ -49,6 +52,7 @@ export interface VercelAiConfig {
   presencePenalty?: number;
   stopSequences?: string[];
   providerOptions?: {
+    anthropic?: { effort?: ClaudeEffort };
     openai?: {
       reasoningEffort?: OpenAiCompletionOptions['reasoning_effort'];
       serviceTier?: NonNullable<OpenAiCompletionOptions['service_tier']>;
@@ -103,13 +107,14 @@ function resolveBaseUrl(config: VercelAiConfig, env?: EnvOverrides): string | un
   );
 }
 
-async function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
-  const { createGateway } = await import('ai');
-  return createGateway({
+function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
+  const sdk = loadOptionalPackage<typeof import('ai')>('ai', '^6.0.286');
+  const gateway = sdk.createGateway({
     apiKey: config.apiKey,
     baseURL: resolveBaseUrl(config, env),
     headers: config.headers,
   });
+  return { sdk, gateway };
 }
 
 /**
@@ -182,13 +187,18 @@ function withSdkTraceContext<T>(context: CallApiContextParams | undefined, fn: (
   return otelContext.with(parentContext, fn);
 }
 
-// Only these OpenAI options are forwarded and included in the generation cache key.
+// Allowlist the options forwarded to the SDK and included in the generation cache key.
 function getSdkProviderOptions(config: VercelAiConfig) {
   const { reasoningEffort, serviceTier } = config.providerOptions?.openai ?? {};
-  if (reasoningEffort === undefined && serviceTier === undefined) {
+  const effort = config.providerOptions?.anthropic?.effort;
+  const hasOpenAiOptions = reasoningEffort !== undefined || serviceTier !== undefined;
+  if (!hasOpenAiOptions && effort === undefined) {
     return undefined;
   }
-  return { openai: { reasoningEffort, serviceTier } };
+  return {
+    ...(hasOpenAiOptions && { openai: { reasoningEffort, serviceTier } }),
+    ...(effort !== undefined && { anthropic: { effort } }),
+  };
 }
 
 /** Picks defined generation options from config. */
@@ -290,7 +300,7 @@ function handleApiError(
  * Vercel AI Gateway provider using the official Vercel AI SDK.
  *
  * Provider format: vercel:<provider>/<model>
- * Example: vercel:openai/gpt-4o-mini, vercel:anthropic/claude-sonnet-5
+ * Example: vercel:openai/gpt-6-luna, vercel:anthropic/claude-sonnet-5
  */
 export class VercelAiProvider implements ApiProvider {
   public modelName: string;
@@ -352,8 +362,7 @@ export class VercelAiProvider implements ApiProvider {
     let streamError: { error: unknown } | undefined;
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { streamText } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway (streaming)', {
         model: this.modelName,
@@ -361,7 +370,7 @@ export class VercelAiProvider implements ApiProvider {
         maxTokens: config.maxTokens,
       });
 
-      const result = streamText({
+      const result = sdk.streamText({
         model: gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
@@ -421,6 +430,11 @@ export class VercelAiProvider implements ApiProvider {
       return { error: 'Request aborted' };
     }
     const config = { ...this.config, apiKey: resolveApiKey(this.config, this.env) };
+    if (getGatewayClaudeCapabilities(this.modelName)?.samplingParamsDeprecated) {
+      delete config.temperature;
+      delete config.topP;
+      delete config.topK;
+    }
     // The SDK can resolve a request-scoped OIDC token when no API key is configured.
     const cacheEnabled = isCacheEnabled() && Boolean(config.apiKey);
     const cache = await getCache();
@@ -483,8 +497,8 @@ export class VercelAiProvider implements ApiProvider {
     let response: ProviderResponse = {};
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      sdk = await import('ai');
+      const instance = createGatewayInstance(config, this.env);
+      sdk = instance.sdk;
       const { generateText, Output, jsonSchema } = sdk;
 
       logger.debug('Calling Vercel AI Gateway', {
@@ -494,7 +508,7 @@ export class VercelAiProvider implements ApiProvider {
       });
 
       const result = await generateText({
-        model: gateway(this.modelName),
+        model: instance.gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
         ...getSdkTelemetryOptions(this.id(), context),
@@ -625,13 +639,12 @@ export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
     const { signal, cleanup } = createTimeoutController(timeout, options?.abortSignal);
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { embed } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway for embedding', { model: this.modelName });
 
       const result = await withSdkTraceContext(context, () =>
-        embed({
+        sdk.embed({
           model: gateway.textEmbeddingModel(this.modelName),
           value: input,
           ...getSdkTelemetryOptions(this.id(), context),
@@ -673,7 +686,7 @@ export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
  * Parses the provider path and returns the appropriate provider instance.
  *
  * Format: vercel:<provider>/<model>
- * Example: vercel:openai/gpt-4o-mini
+ * Example: vercel:openai/gpt-6-luna
  * Example: vercel:embedding:openai/text-embedding-3-small
  */
 export function createVercelProvider(
