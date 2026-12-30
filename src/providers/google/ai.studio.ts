@@ -42,7 +42,6 @@ import {
   resolveGoogleToolConfig,
 } from './util';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiEmbeddingProvider,
   CallApiContextParams,
@@ -714,11 +713,11 @@ export class AIStudioEmbeddingProvider
 
 const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
 
-export function getGoogleAiStudioEmbeddingProvider(env?: EnvOverrides) {
+export function getGoogleAiStudioEmbeddingProvider(env?: GoogleProviderOptions['env']) {
   return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });
 }
 
-export function getGoogleAiStudioProviders(env?: EnvOverrides) {
+export function getGoogleAiStudioProviders(env?: GoogleProviderOptions['env']) {
   const options = { env, preferInteractions: true };
   const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options);
   return {

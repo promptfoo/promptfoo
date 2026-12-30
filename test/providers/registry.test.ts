@@ -1237,6 +1237,22 @@ describe('Provider Registry', () => {
         );
       },
     );
+    it.each(['google', 'palm'])('routes %s Duplex to Live Interactions', async (prefix) => {
+      const id = prefix + ':live:gemini-live-duplex-1';
+      const provider = await loadApiProvider(id);
+      expect(provider.constructor.name).toBe('GoogleLiveDuplexProvider');
+      expect(provider.id()).toBe(id);
+    });
+
+    it.each(['google:', 'palm:chat:', 'google:interactions:', 'vertex:live:'])(
+      'rejects unsupported %s routes to Gemini Duplex',
+      async (prefix) => {
+        await expect(loadApiProvider(prefix + 'gemini-live-duplex-1')).rejects.toThrow(
+          'google:live:gemini-live-duplex-1',
+        );
+      },
+    );
+
     it('rejects a Vertex Live route without a model', async () => {
       await expect(loadApiProvider('vertex:live:', { basePath: '/test' })).rejects.toThrow(
         'Missing model name',
