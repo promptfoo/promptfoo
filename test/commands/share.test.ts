@@ -253,6 +253,28 @@ describe('sharing an existing cloud eval', () => {
 
   describe('MCP', () => {
     const session = mcpSession();
+
+    it.each([{}, { overwrite: false }])(
+      'returns the existing link for the latest eval without uploading: %j',
+      async (args) => {
+        const result = await session.call(tool, args);
+        const url = app + '/eval/eval-shared';
+        expect(result).toMatchObject({
+          evalId: 'eval-shared',
+          url,
+          shareUrl: url,
+          isExisting: true,
+        });
+        expect(JSON.stringify(result)).not.toContain('canary');
+        expect(send).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            method: 'GET',
+            url: api + '/api/v1/results/eval-shared?teamId=team',
+          }),
+        );
+      },
+    );
+
     it('reuses a team share without credentials or writes unless explicitly asked to overwrite', async () => {
       const evalId = 'eval-shared';
       const existing = await session.call(tool, { evalId });
