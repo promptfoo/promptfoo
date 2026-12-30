@@ -158,6 +158,7 @@ const providers = await loadApiProviders([
   {
     id: 'openai:gpt-6-luna',
     config: {
+      reasoning: { effort: 'none' },
       temperature: 0.7,
     },
   },
