@@ -11,41 +11,22 @@ import type { CapturedTurn } from './store';
 
 const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
-async function records(folder: string): Promise<string[]> {
-  return (await fs.readdir(folder)).filter((file) => /^[a-f0-9]{64}\.json$/.test(file));
+/** The ids of the turns in a folder. */
+async function turnsIn(folder: string): Promise<string[]> {
+  const files = await fs.readdir(folder);
+  return files.flatMap((file) => /^([a-f0-9]{64})\.json$/.exec(file)?.[1] ?? []);
 }
 
-/** Returns false when the file is no longer there. */
-async function move(from: string, to: string): Promise<boolean> {
+/** Returns false when the turn is no longer there. */
+async function move(id: string, from: string, to: string): Promise<boolean> {
   try {
-    await fs.rename(from, to);
+    await fs.rename(path.join(from, `${id}.json`), path.join(to, `${id}.json`));
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return false;
     }
     throw error;
-  }
-}
-
-/** Renaming is the claim: a file can only be moved once, so no lock is needed. */
-async function claim(events: string, processing: string): Promise<string[]> {
-  const claimed: string[] = [];
-  for (const file of await records(events)) {
-    if (await move(path.join(events, file), path.join(processing, file))) {
-      claimed.push(file.slice(0, -'.json'.length));
-    }
-  }
-  return claimed;
-}
-
-/** Queue turns again unless a newer reply for the same turn is already waiting. */
-async function requeue(from: string, events: string): Promise<void> {
-  for (const file of await records(from)) {
-    const newer = await fs.stat(path.join(events, file)).catch(() => undefined);
-    await (newer
-      ? fs.rm(path.join(from, file), { force: true })
-      : move(path.join(from, file), path.join(events, file)));
   }
 }
 
@@ -73,12 +54,19 @@ export async function runOnlineWorker(options: {
   const [events, processing, failed, prompts] = await Promise.all(
     ['events', 'processing', 'failed', 'prompts'].map((name) => queueFolder(directory, name)),
   );
-  await requeue(processing, events); // Left behind by an interrupted run.
-  if (options.retryErrors) {
-    await requeue(failed, events);
-  }
   await removeStale(prompts, /./);
   await removeStale(events, /\.tmp$/);
+
+  /** Turns in processing/ that have to be graded. An interrupted run leaves some there. */
+  const claimed = new Set(await turnsIn(processing));
+  if (options.retryErrors) {
+    for (const id of await turnsIn(failed)) {
+      // An interrupted run may have left a newer reply of the same turn.
+      if (!claimed.has(id) && (await move(id, failed, processing))) {
+        claimed.add(id);
+      }
+    }
+  }
 
   /** Grade the turns as one eval. Returns the ones that got no verdict. */
   async function grade(turns: Map<string, CapturedTurn>): Promise<Iterable<string>> {
@@ -100,8 +88,13 @@ export async function runOnlineWorker(options: {
 
   /** Grade everything queued. Returns how many turns could not be graded. */
   async function gradeQueued(): Promise<number> {
-    const claimed = await claim(events, processing);
-    if (options.once && claimed.length === 0) {
+    for (const id of await turnsIn(events)) {
+      // The rename is the claim, so no lock is needed. It replaces an older reply of the turn.
+      if (await move(id, events, processing)) {
+        claimed.add(id);
+      }
+    }
+    if (options.once && claimed.size === 0) {
       logger.info('No turns are queued.');
     }
     const turns = new Map<string, CapturedTurn>();
@@ -122,19 +115,19 @@ export async function runOnlineWorker(options: {
       }
     }
     if (options.signal?.aborted) {
-      // The claimed turns stay in processing/ and are queued again at the next start.
-      return claimed.length;
+      // The claimed turns stay in processing/ and are graded at the next start.
+      return claimed.size;
     }
     for (const id of claimed) {
-      const file = `${id}.json`;
       if (ungraded.has(id)) {
-        await move(path.join(processing, file), path.join(failed, file));
+        await move(id, processing, failed);
       } else {
         // This reply replaces an earlier one of the same turn that could not be graded.
-        await fs.rm(path.join(failed, file), { force: true });
-        await fs.rm(path.join(processing, file), { force: true });
+        await fs.rm(path.join(failed, `${id}.json`), { force: true });
+        await fs.rm(path.join(processing, `${id}.json`), { force: true });
       }
     }
+    claimed.clear();
     if (ungraded.size > 0) {
       logger.error(
         `${ungraded.size} turn(s) could not be graded and were moved to ${failed}. Fix the cause, then run again with --retry-errors.`,

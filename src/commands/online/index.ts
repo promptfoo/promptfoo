@@ -16,7 +16,7 @@ export function onlineCommand(program: Command) {
     .requiredOption('-c, --config <path>', 'Trusted configuration containing defaultTest.assert')
     .option('--dir <path>', 'Private local queue directory', onlineDirectory())
     .option('--once', 'Grade the turns that are queued now and exit', false)
-    .option('--retry-errors', 'First queue again the turns that could not be graded', false)
+    .option('--retry-errors', 'Also grade the turns that could not be graded before', false)
     .option('--interval <ms>', 'Polling interval in milliseconds, 100 to 60000', '1000')
     .action(async (options) => {
       telemetry.record('command_used', { name: 'online watch' });

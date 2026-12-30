@@ -41,6 +41,12 @@ async function queue(turnId: string, output = 'reply', second = 0) {
   await enqueue(directory, { ...ids, input: `task ${turnId}`, output, capturedAt, version: 1 });
   return turnKey(ids);
 }
+/** Put a turn where an earlier run left it. */
+async function leave(name: 'processing' | 'failed', turnId: string, output: string) {
+  const file = `${await queue(turnId, output)}.json`;
+  await fs.mkdir(path.join(directory, name), { recursive: true, mode: 0o700 });
+  await fs.rename(path.join(directory, 'events', file), path.join(directory, name, file));
+}
 // The worker reads only `defaultTest`; configuration validation asks for a provider.
 function writeConfig(name: string, defaultTest: object) {
   const config = { providers: ['echo'], defaultTest };
@@ -212,21 +218,32 @@ describe('online worker', () => {
     expect(await folder('events')).toEqual(['unpublished.tmp']);
   });
 
-  it('queues an interrupted batch again unless a newer reply for the turn has arrived', async () => {
-    const interrupted = await queue('interrupted', 'reply');
-    const replaced = await queue('replaced', 'reply of the interrupted run');
-    await fs.mkdir(path.join(directory, 'processing'), { mode: 0o700 });
-    for (const id of [interrupted, replaced]) {
-      await fs.rename(
-        path.join(directory, 'events', `${id}.json`),
-        path.join(directory, 'processing', `${id}.json`),
-      );
-    }
+  it('grades an interrupted batch again, with the newest reply of each turn', async () => {
+    await leave('failed', 'interrupted', 'reply before the interrupted run');
+    await leave('processing', 'interrupted', 'reply');
+    await leave('processing', 'replaced', 'reply of the interrupted run');
     await queue('replaced', 'newer reply', 1);
-    expect(await runOnlineWorker(options())).toBe(0);
+    expect(await runOnlineWorker({ ...options(), retryErrors: true })).toBe(0);
     expect((await rows()).map((row) => row.response?.output)).toEqual(['reply', 'newer reply']);
     expect(await folder('processing')).toEqual([]);
+    expect(await folder('failed')).toEqual([]);
   });
+
+  it.each(['processing', 'failed'] as const)(
+    'keeps a reply that is captured while the worker takes over an older one from %s/',
+    async (name) => {
+      await leave(name, 'a', 'older reply');
+      await queue('b');
+      vi.mocked(fs.rename).mockImplementationOnce(async (from, to) => {
+        await queue('a', 'newer reply', 1);
+        await fs.rename(from, to);
+      });
+      const retry = { ...options(), retryErrors: true };
+      expect(await runOnlineWorker(retry)).toBe(0);
+      expect(await runOnlineWorker(retry)).toBe(0);
+      expect((await rows()).map((row) => row.response?.output)).toContain('newer reply');
+    },
+  );
 
   it('refuses a queue that other users can read', async () => {
     if (process.platform === 'win32') {
