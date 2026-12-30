@@ -162,8 +162,12 @@ describe('Chat fetch backoff and queued requests', () => {
         }),
         companion.promise,
       );
+      const observer = vi.fn();
       const first = call('A');
-      const second = call('B');
+      const wrapped = wrapProviderWithRateLimiting(target, registry);
+      const second = withCacheEnabled(false, () =>
+        wrapped.callApi('B', undefined, { onResponseHeaders: observer }),
+      );
       const queued = call('C');
       await first;
       await advanceTo(150);
@@ -184,6 +188,9 @@ describe('Chat fetch backoff and queued requests', () => {
         }),
       );
       await expect(second).resolves.toMatchObject({ metadata: { rateLimitKind: 'rate_limit' } });
+      expect(observer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ 'retry-after': '60' }),
+      );
       await advanceTo(60_149);
       expectSent([0, 'A'], [0, 'B']);
       expectPool(registry, { queueDepth: 1, rateLimitHits: 1 });

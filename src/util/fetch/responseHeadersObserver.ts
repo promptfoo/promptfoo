@@ -60,37 +60,52 @@ type OwnedObserver = ResponseHeadersObserver & {
 };
 
 function ownedObserver(record: ObserverOwner): ResponseHeadersObserver {
-  const observer: OwnedObserver = (...args) => {
-    let observed = record.observe(args, false);
-    let caller = record.caller;
-    const owners = [record];
-    while (caller) {
-      const inherited = (caller as OwnedObserver)[OWNER];
-      if (!inherited) {
-        try {
-          caller(...args);
-        } catch (error) {
-          // Keep provenance local to these calls without mutating the thrown value.
-          for (const owner of owners) {
-            owner.errors.add(error);
-          }
-          throw error;
-        }
-        break;
-      }
-      // A nested provider must not publish its quota to an unrelated ancestor.
-      // Matching owners still record delivery so later result handling will not
-      // parse the same relative reset again, but only one live call updates quota.
-      if (inherited.owner === record.owner) {
-        observed = inherited.observe(args, observed);
-      }
-      owners.push(inherited);
-      caller = inherited.caller;
-    }
-  };
+  const observer: OwnedObserver = (...args) => deliverHeaders(record, args, false);
   observer[OWNER] = record;
   observer[CALLER_ERRORS] = record.errors;
   return observer;
+}
+
+function deliverHeaders(record: ObserverOwner, args: HeaderArguments, callerOnly: boolean) {
+  let observed = !callerOnly && record.observe(args, false);
+  let caller = record.caller;
+  const owners = [record];
+  while (caller) {
+    const inherited = (caller as OwnedObserver)[OWNER];
+    if (!inherited) {
+      try {
+        caller(...args);
+      } catch (error) {
+        // Keep provenance local to these calls without mutating the thrown value.
+        for (const owner of owners) {
+          owner.errors.add(error);
+        }
+        throw error;
+      }
+      break;
+    }
+    // A nested provider must not publish its quota to an unrelated ancestor.
+    // Matching owners still record delivery so later result handling will not
+    // parse the same relative reset again, but only one live call updates quota.
+    if (!callerOnly && inherited.owner === record.owner) {
+      observed = inherited.observe(args, observed);
+    }
+    owners.push(inherited);
+    caller = inherited.caller;
+  }
+}
+
+/** Deliver a caller callback without publishing quota before a provider error is classified. */
+export function notifyResponseHeadersCaller(
+  observer: ResponseHeadersObserver,
+  headers: HeaderArguments[0],
+) {
+  const record = (observer as OwnedObserver)[OWNER];
+  if (record) {
+    deliverHeaders(record, [headers], true);
+  } else {
+    observer(headers);
+  }
 }
 
 export function createResponseHeadersObserver(

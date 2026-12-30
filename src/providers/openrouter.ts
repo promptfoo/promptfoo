@@ -8,9 +8,10 @@ import {
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
 import {
-  canPublishChatQuota,
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
+  isChatErrorThrottle,
+  notifyChatHeaders,
   OpenAiChatCompletionProvider,
 } from './openai/chat';
 import { isOpenAiJsonSchemaFormat } from './openai/prepare';
@@ -270,13 +271,8 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         context?.bustCache ?? context?.debug,
         undefined,
         (response) => {
-          if (
-            response.status >= 200 &&
-            response.status < 300 &&
-            response.headers &&
-            canPublishChatQuota(response.data)
-          ) {
-            callApiOptions?.onResponseHeaders?.(response.headers);
+          if (response.status >= 200 && response.status < 300) {
+            notifyChatHeaders(callApiOptions?.onResponseHeaders, response.headers, response.data);
           }
         },
         callApiOptions?.onResponseHeaders
@@ -354,8 +350,12 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       // Usable choices and all other processing retain their cancellation checks.
       if (isOpenAiErrorOnlyResponse(data)) {
         const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
+        const error = formatOpenAiError(data);
+        if (!rateLimitKind && !isChatErrorThrottle(data)) {
+          return { error };
+        }
         return {
-          error: formatOpenAiError(data),
+          error,
           metadata: {
             ...(rateLimitKind ? { rateLimitKind } : {}),
             http: { status, statusText, headers: responseHeaders ?? {} },

@@ -5,10 +5,12 @@ import {
   DEFINITIVE_BILLING_ERROR_CODES,
   formatRateLimitErrorMessage,
   HttpRateLimitError,
+  isRateLimitOrQuotaMessage,
 } from '../../util/fetch/errors';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
+  notifyResponseHeadersCaller,
   preserveResponseHeadersObserverError,
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
@@ -103,15 +105,30 @@ export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_li
   return getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ? 'rate_limit' : undefined;
 }
 
-// A gateway can return HTTP 200 with a throttle in the body. Publishing its
-// positive balances early would wake queued calls before the scheduler can
-// apply Retry-After. Error results carry their headers to the scheduler instead.
-export function canPublishChatQuota(data: unknown): boolean {
-  return (
-    !isOpenAiErrorOnlyResponse(data) &&
-    !getOpenAiChatChoiceError(data) &&
-    !getOpenAiGatewayRateLimitKind(data)
-  );
+export function isChatErrorThrottle(data: unknown): boolean {
+  return isOpenAiErrorOnlyResponse(data) && isRateLimitOrQuotaMessage(data.error.message);
+}
+
+// A gateway can return HTTP 200 with a throttle in the body. A caller can
+// observe its headers immediately, but the scheduler must apply the backoff
+// before making any replenished balance available to queued calls.
+export function notifyChatHeaders(
+  observer: CallApiOptionsParams['onResponseHeaders'],
+  headers: Record<string, string> | undefined,
+  data: unknown,
+) {
+  if (!observer || !headers) {
+    return;
+  }
+  const kind = getOpenAiGatewayRateLimitKind(data);
+  if (kind === 'quota') {
+    return;
+  }
+  if (kind || getOpenAiChatChoiceError(data) || isChatErrorThrottle(data)) {
+    notifyResponseHeadersCaller(observer, headers);
+  } else {
+    observer(headers);
+  }
 }
 
 export function getOpenAiRateLimitResponse(
@@ -1025,9 +1042,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             statusText = response.statusText;
             responseHeaders = response.headers;
             if (response.status >= 200 && response.status < 300) {
-              if (response.headers && canPublishChatQuota(response.data)) {
-                callApiOptions?.onResponseHeaders?.(response.headers);
-              }
+              notifyChatHeaders(callApiOptions?.onResponseHeaders, response.headers, response.data);
               const completion = prepareCompletion(response.data);
               completion.refusal = getRefusalResponse(
                 completion.data,
