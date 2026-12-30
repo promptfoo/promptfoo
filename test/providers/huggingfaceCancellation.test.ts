@@ -59,7 +59,7 @@ it('reports unrelated transport failures', async () => {
   expect(response.error).toContain('fixture unavailable');
 });
 
-it.each(['success', 'aborted read', 'API error', 'invalid JSON', 'malformed'])(
+it.each(['success', 'uncached success', 'aborted read', 'API error', 'invalid JSON', 'malformed'])(
   'handles cancellation at body completion with %s',
   async (stage) => {
     const controller = new AbortController();
@@ -81,7 +81,12 @@ it.each(['success', 'aborted read', 'API error', 'invalid JSON', 'malformed'])(
     };
     http.mockResolvedValueOnce(response);
     const provider = new HuggingfaceTextGenerationProvider('fixture/model');
-    const result = provider.callApi('hello', undefined, { abortSignal: controller.signal });
+    const context = {
+      prompt: { raw: 'hello', label: 'hello' },
+      vars: {},
+      bustCache: stage === 'uncached success',
+    };
+    const result = provider.callApi('hello', context, { abortSignal: controller.signal });
     if (stage === 'malformed') {
       await expect(result).resolves.toMatchObject({ error: expect.stringContaining('Malformed') });
       http.mockResolvedValueOnce(Response.json([{ generated_text: 'retry' }]));
