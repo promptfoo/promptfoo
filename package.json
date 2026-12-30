@@ -299,7 +299,7 @@
     "ajv-formats": "^3.0.1",
     "async": "^3.2.6",
     "binary-extensions": "^3.2.0",
-    "cache-manager": ">=7.2.8 <7.2.13",
+    "cache-manager": ">=7.2.12 <7.2.13",
     "chalk": "^6.0.0",
     "chokidar": "6.0.1",
     "cli-progress": "^3.12.0",
