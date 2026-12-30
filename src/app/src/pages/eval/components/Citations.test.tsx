@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { mockClipboard } from '@app/tests/browserMocks';
 import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
 import { act, render, screen, within } from '@testing-library/react';
@@ -63,10 +64,7 @@ it('labels mixed citation sources, preserving the entire link destination and te
 
 it('copies the chosen reference and clears its confirmation after two seconds', async () => {
   const user = userEvent.setup();
-  let finishCopy!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    finishCopy = resolve;
-  });
+  const { promise: pending, resolve: finishCopy } = deferred<void>();
   mockClipboard({ writeText: vi.fn(() => pending) });
   render(
     <Citations

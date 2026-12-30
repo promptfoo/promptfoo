@@ -17,6 +17,11 @@ describe('loadYaml', () => {
     expect(() => loadYaml('prompt: |\n   \n hello\n')).toThrow(/bad indentation/);
   });
 
+  it('rejects prompt escapes above the Unicode limit', () => {
+    expect(loadYaml('prompt: "\\U0010FFFF"')).toEqual({ prompt: '\u{10FFFF}' });
+    expect(() => loadYaml('prompt: "\\U00110000"')).toThrow(yaml.YAMLException);
+  });
+
   it('applies YAML merge keys like js-yaml v4', () => {
     const content = [
       'defaults: &defaults',

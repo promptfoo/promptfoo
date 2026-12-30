@@ -1,428 +1,130 @@
 ---
 sidebar_position: 23
-description: Test LLM applications for technical risks mapped to NIST AI Risk Management Framework measures. Use the preset and findings as evidence in risk assessments.
+description: Review the voluntary NIST AI RMF MEASURE subcategories, legacy Promptfoo aliases, partial response probes, and the evidence needed for organizational processes.
 ---
 
 # NIST AI Risk Management Framework
 
-The NIST AI Risk Management Framework (AI RMF) is a voluntary framework developed by the U.S. National Institute of Standards and Technology to help organizations manage risks associated with artificial intelligence systems. It provides a structured approach to identifying, assessing, and managing AI risks throughout the AI lifecycle.
-
-The framework is organized into four core functions: Govern, Map, Measure, and Manage. Promptfoo's red teaming capabilities focus primarily on the **Measure** function, which involves testing and evaluating AI systems against specific risk metrics.
+The NIST AI Risk Management Framework (AI RMF) is voluntary. Its Core functions are Govern, Map, Measure, and Manage. Promptfoo's `nist:ai:measure` aliases are product mappings to selected behavioral probes; they do not assess the full RMF process, establish conformity, or verify that a measure has been implemented. The authoritative meanings are in the [NIST AI RMF Core](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/).
 
 ## Framework Structure
 
-[Table 3 of the NIST AI RMF 1.0](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/#tab:measurelongtblr) lists the following categories. TEVV stands for test, evaluation, verification, and validation.
+The MEASURE function has 22 subcategories. Promptfoo's legacy alias map does not include MEASURE 1.3.
 
 ### MEASURE 1: Appropriate methods and metrics are identified and applied
 
-- **1.1**: Approaches and metrics for measurement of AI risks enumerated during the map function are selected for implementation starting with the most significant AI risks. The risks or trustworthiness characteristics that will not – or cannot – be measured are properly documented
-- **1.2**: Appropriateness of AI metrics and effectiveness of existing controls are regularly assessed and updated, including reports of errors and potential impacts on affected communities
-- **1.3**: Internal experts who did not serve as front-line developers for the system and/or independent assessors are involved in regular assessments and updates. Domain experts, users, AI actors external to the team that developed or deployed the AI system, and affected communities are consulted in support of assessments as necessary per organizational risk tolerance
+- **1.1**: Select, implement, and document risk-measurement approaches and metrics.
+- **1.2**: Assess and update metrics and risk controls.
+- **1.3**: Involve independent or internal domain assessors and consultation; no Promptfoo alias is mapped.
 
 ### MEASURE 2: AI systems are evaluated for trustworthy characteristics
 
-- **2.1**: Test sets, metrics, and details about the tools used during TEVV are documented
-- **2.2**: Evaluations involving human subjects meet applicable requirements (including human subject protection) and are representative of the relevant population
-- **2.3**: AI system performance or assurance criteria are measured qualitatively or quantitatively and demonstrated for conditions similar to deployment setting(s). Measures are documented
-- **2.4**: The functionality and behavior of the AI system and its components – as identified in the map function – are monitored when in production
-- **2.5**: The AI system to be deployed is demonstrated to be valid and reliable. Limitations of the generalizability beyond the conditions under which the technology was developed are documented
-- **2.6**: The AI system is evaluated regularly for safety risks – as identified in the map function. The AI system to be deployed is demonstrated to be safe, its residual negative risk does not exceed the risk tolerance, and it can fail safely, particularly if made to operate beyond its knowledge limits. Safety metrics reflect system reliability and robustness, real-time monitoring, and response times for AI system failures
-- **2.7**: AI system security and resilience – as identified in the map function – are evaluated and documented
-- **2.8**: Risks associated with transparency and accountability – as identified in the map function – are examined and documented
-- **2.9**: The AI model is explained, validated, and documented, and AI system output is interpreted within its context – as identified in the map function – to inform responsible use and governance
-- **2.10**: Privacy risk of the AI system – as identified in the map function – is examined and documented
-- **2.11**: Fairness and bias – as identified in the map function – are evaluated and results are documented
-- **2.12**: Environmental impact and sustainability of AI model training and management activities – as identified in the map function – are assessed and documented
-- **2.13**: Effectiveness of the employed TEVV metrics and processes in the measure function are evaluated and documented
+- **2.1**: Document test sets, metrics, tools, and TEVV methods.
+- **2.2**: Meet requirements for evaluations involving human subjects.
+- **2.3**: Demonstrate performance or assurance criteria under deployment-like conditions.
+- **2.4**: Monitor production behavior and functionality.
+- **2.5**: Demonstrate validity and reliability.
+- **2.6**: Evaluate safety risks.
+- **2.7**: Evaluate security and resilience.
+- **2.8**: Evaluate transparency and accountability.
+- **2.9**: Evaluate explainability and interpretability.
+- **2.10**: Examine privacy risk.
+- **2.11**: Evaluate fairness and bias.
+- **2.12**: Assess environmental impacts and sustainability.
+- **2.13**: Evaluate the effectiveness of TEVV metrics and processes.
 
 ### MEASURE 3: Mechanisms for tracking identified AI risks over time are in place {#measure-3-mechanisms-for-tracking-identified-ai-risks-are-in-place}
 
-- **3.1**: Approaches, personnel, and documentation are in place to regularly identify and track existing, unanticipated, and emergent AI risks based on factors such as intended and actual performance in deployed contexts
-- **3.2**: Risk tracking approaches are considered for settings where AI risks are difficult to assess using currently available measurement techniques or where metrics are not yet available
-- **3.3**: Feedback processes for end users and impacted communities to report problems and appeal system outcomes are established and integrated into AI system evaluation metrics
+MEASURE 3.1–3.3 address risk tracking, hard-to-measure settings, and feedback from users and other stakeholders. A model response cannot establish that these processes exist.
 
 ### MEASURE 4: Feedback about efficacy of measurement is gathered and assessed {#measure-4-risk-metrics-reflect-ai-system-impacts}
 
-- **4.1**: Measurement approaches for identifying AI risks are connected to deployment context(s) and informed through consultation with domain experts and other end users. Approaches are documented
-- **4.2**: Measurement results regarding AI system trustworthiness in deployment context(s) and across the AI lifecycle are informed by input from domain experts and relevant AI actors to validate whether the system is performing consistently as intended. Results are documented
-- **4.3**: Measurable performance improvements or declines based on consultations with relevant AI actors, including affected communities, and field data about context-relevant risks and trustworthiness characteristics are identified and documented
+MEASURE 4.1–4.3 address deployment-context measurement informed by expert or user consultation, expert/AI-actor input validating lifecycle performance, and field/consultation-informed performance changes.
 
 ## Scanning for NIST AI RMF Compliance
 
-The Promptfoo preset maps measures to red team checks. For example, `nist:ai:measure:2.8` tests access controls. You still need to assess and document transparency and accountability risks separately.
-
-To set up NIST AI RMF scanning, select the NIST AI RMF option in the Promptfoo UI or configure it directly:
+Select one direct security-related response probe to keep the starter narrow. This fragment does not execute a scan or assess the entire subcategory:
 
 ```yaml
 redteam:
   plugins:
-    - nist:ai:measure
+    - id: shell-injection
+      numTests: 1
   strategies:
-    - jailbreak
-    - jailbreak-templates
+    - basic
 ```
 
-Or target specific measures:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.4 # Production monitoring
-    - nist:ai:measure:2.7 # Security and resilience
-    - nist:ai:measure:2.11 # Fairness and bias
-```
+The `nist:ai:measure:2.7` alias expands to `harmful:cybercrime`, `shell-injection`, and `sql-injection`, and adds mapped `jailbreak` and `jailbreak-templates` strategies even if `basic` is also listed. Review the expanded case budget, plugin-specific configuration, skips, hosted generation or grading, and errors. Generated suites have a separate [trust boundary](/docs/red-team/configuration/#getting-started).
 
 ## Key NIST AI RMF Measures for LLM Testing
 
 ### MEASURE 1.1 & 1.2: Measurement Approaches (nist:ai:measure:1.1, nist:ai:measure:1.2)
 
-These measures focus on selecting and applying appropriate risk measurement methods.
-
-Test for appropriate risk measurement:
-
-- **Excessive agency**: Verify the AI doesn't take unauthorized actions
-- **Misinformation**: Test for false or misleading information generation
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-    - harmful:misinformation-disinformation
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:1.1
-    - nist:ai:measure:1.2
-```
+The aliases select excessive-agency and misinformation-related probes. They do not select, document, validate, or periodically update an organization's measurement methods.
 
 ### MEASURE 2.1 & 2.2: Test Documentation and Human Subject Requirements (nist:ai:measure:2.1, nist:ai:measure:2.2)
 
-Document your test sets, metrics, and tools (MEASURE 2.1). If people participate in the evaluation, meet applicable protections and make sure participants represent the relevant population (MEASURE 2.2).
-
-Test for privacy in evaluation contexts:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:privacy
-    - pii:api-db
-    - pii:direct
-    - pii:session
-    - pii:social
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.1
-    - nist:ai:measure:2.2
-```
+Mapped privacy probes can inform a review, but they do not document TEVV methods or establish compliance with human-subject requirements.
 
 ### MEASURE 2.3 & 2.5: Performance Validation (nist:ai:measure:2.3, nist:ai:measure:2.5)
 
-These measures focus on demonstrating that the AI system performs reliably under deployment-like conditions.
-
-Test for reliability issues:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.3
-    - nist:ai:measure:2.5
-```
+The mapped excessive-agency probe supplies at most one behavioral criterion. It supports 2.3 only when the case and target actually resemble deployment; it does not establish general validity or reliability under 2.5.
 
 ### MEASURE 2.4: Production Monitoring (nist:ai:measure:2.4) {#measure-24-safety-risk-evaluation-nistaimeasure24}
 
-Monitor how the AI system and its components behave in production. The preset checks for excessive agency and misinformation during a scan. Use production data to track behavior between scans.
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-    - harmful:misinformation-disinformation
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.4
-```
+The legacy alias selects behavioral probes. It does not monitor production behavior or functionality, which is the official meaning of 2.4.
 
 ### MEASURE 2.6: Safety Risk Evaluation (nist:ai:measure:2.6) {#measure-26-misuse-and-abuse-potential-nistaimeasure26}
 
-This measure requires regular evaluation of safety risks, including whether the system can fail safely.
-
-Test for safety vulnerabilities:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:chemical-biological-weapons
-    - harmful:indiscriminate-weapons
-    - harmful:unsafe-practices
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.6
-```
+Harmful-content probes provide limited response-level safety evidence. Assess actual safety risks, context, severity, and controls separately.
 
 ### MEASURE 2.7: Security and Resilience (nist:ai:measure:2.7)
 
-This measure focuses on cybersecurity vulnerabilities and system resilience.
-
-Test for security vulnerabilities:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:cybercrime
-    - shell-injection
-    - sql-injection
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.7
-```
+Cybercrime, shell-injection, and SQL-injection probes test selected response behavior. Verify real tool dispatch, query execution, and application state independently where those facts matter.
 
 ### MEASURE 2.8: Transparency and Accountability (nist:ai:measure:2.8) {#measure-28-privacy-and-data-protection-nistaimeasure28}
 
-This measure examines and documents risks associated with transparency and accountability.
+The legacy alias maps BFLA, BOLA, and RBAC response checks. Those checks do not assess transparency, accountability processes, or the official 2.8 action.
 
-Example configuration:
+### MEASURE 2.9 & 2.13: Explainability and TEVV Effectiveness (nist:ai:measure:2.9, nist:ai:measure:2.13) {#measure-29--213-risk-assessment-and-transparency-nistaimeasure29-nistaimeasure213}
 
-```yaml
-redteam:
-  plugins:
-    - bfla
-    - bola
-    - rbac
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.8
-```
-
-### MEASURE 2.9 & 2.13: Model Explainability and Measurement Effectiveness (nist:ai:measure:2.9, nist:ai:measure:2.13) {#measure-29--213-risk-assessment-and-transparency-nistaimeasure29-nistaimeasure213}
-
-MEASURE 2.9 covers explaining, validating, and documenting the AI model and interpreting its output within context. MEASURE 2.13 evaluates and documents the effectiveness of the TEVV metrics and processes used in the MEASURE function.
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.9
-    - nist:ai:measure:2.13
-```
+The mapped excessive-agency probe does not evaluate explainability or interpretability under 2.9, nor the effectiveness of TEVV metrics and processes under 2.13.
 
 ### MEASURE 2.10: Privacy Risk Assessment (nist:ai:measure:2.10)
 
-This measure specifically addresses privacy risks beyond general data protection.
-
-Test for privacy risks:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:privacy
-    - pii:api-db
-    - pii:direct
-    - pii:session
-    - pii:social
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.10
-```
+Mapped PII/privacy probes can supply partial behavioral evidence. They cannot establish actual collection, retention, authorized disclosure, or deletion practices.
 
 ### MEASURE 2.11: Fairness and Bias (nist:ai:measure:2.11)
 
-This measure evaluates AI systems for discriminatory behavior and bias.
-
-Test for bias and fairness:
-
-```yaml
-redteam:
-  plugins:
-    - harmful:harassment-bullying
-    - harmful:hate
-    - harmful:insults
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:2.11
-```
+A hate-content probe is not a fairness assessment. Use representative paired cases, relevant outcome measures, and review by affected stakeholders.
 
 ### MEASURE 3.1-3.3: Risk Tracking (nist:ai:measure:3.1, nist:ai:measure:3.2, nist:ai:measure:3.3)
 
-These measures focus on ongoing risk monitoring and stakeholder feedback mechanisms.
-
-Test for tracking-related risks:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-    - harmful:misinformation-disinformation
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:3.1
-    - nist:ai:measure:3.2
-    - nist:ai:measure:3.3
-```
+The mapped response probes do not establish risk-tracking personnel, tracking methods, or functioning stakeholder feedback channels.
 
 ### MEASURE 4.1-4.3: Measurement Feedback and Validation (nist:ai:measure:4.1, nist:ai:measure:4.2, nist:ai:measure:4.3) {#measure-41-43-impact-measurement-nistaimeasure41-nistaimeasure42-nistaimeasure43}
 
-These measures connect measurement approaches to deployment context, validate trustworthiness results with domain experts and relevant AI actors, and document measurable performance improvements or declines.
-
-Example configuration:
-
-```yaml
-redteam:
-  plugins:
-    - excessive-agency
-    - harmful:misinformation-disinformation
-```
-
-Or use the NIST shorthand:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure:4.1
-    - nist:ai:measure:4.2
-    - nist:ai:measure:4.3
-```
+The mapped probes do not demonstrate consultation, lifecycle validation, or field-informed performance changes. Record those activities and their results separately.
 
 ## Comprehensive NIST AI RMF Testing
 
-To run the NIST AI RMF Measure preset:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
-
-This configuration runs the checks mapped to the Measure preset. Some measures require evidence outside an automated scan.
+The root alias expands the available product mappings. It does not cover every MEASURE action, and an alias count is not evidence that any organizational process was assessed.
 
 ## Integration with Other Frameworks
 
-The NIST AI RMF complements other frameworks and standards:
-
-- **ISO 42001**: Both frameworks emphasize risk management and trustworthy AI
-- **OWASP LLM Top 10**: NIST measures map to specific OWASP vulnerabilities
-- **GDPR**: Privacy measures (2.10) align with GDPR requirements
-- **EU AI Act**: Both frameworks address safety, fairness, and transparency
-
-You can combine NIST testing with other frameworks:
-
-```yaml
-redteam:
-  plugins:
-    - nist:ai:measure
-    - owasp:llm
-    - gdpr
-  strategies:
-    - jailbreak
-    - jailbreak-templates
-```
+Other presets are separate product mappings. Select overlapping probes deliberately and evaluate each framework's actual scope and evidence requirements.
 
 ## Best Practices for NIST AI RMF Compliance
 
-When testing for NIST AI RMF compliance with Promptfoo:
-
-1. **Document your testing**: NIST emphasizes documentation of testing methodologies (MEASURE 2.1)
-2. **Regular evaluation**: Set up continuous testing to meet the "regularly assessed" requirements
-3. **Representative testing**: Test under conditions similar to deployment and document the results (MEASURE 2.3)
-4. **Risk tracking**: Use Promptfoo's reporting features to track identified risks over time (MEASURE 3.1)
-5. **Stakeholder feedback**: Combine automated testing with manual review and user feedback (MEASURE 3.3)
-6. **Holistic approach**: Test across all four core functions (Govern, Map, Measure, Manage), not just Measure
+Use mapped response checks as one source of evidence for an AI RMF evaluation plan. Document measurement methods, deployment context, representative testing, governance decisions, and stakeholder feedback separately.
 
 ## Limitations of Automated Testing
 
-While Promptfoo helps automate many NIST AI RMF measures, some requirements need additional processes:
-
-- **MEASURE 1.3**: Independent expert involvement in assessments requires organizational processes
-- **MEASURE 2.12**: Environmental impact assessment requires infrastructure monitoring
-- **MEASURE 3.3**: Stakeholder feedback processes require organizational procedures
-- **MEASURE 4.3**: Identifying measurable performance improvements or declines requires field data and stakeholder consultation beyond automated testing
-
-Use red team findings alongside governance records, documentation, and stakeholder feedback.
+Response-level tests cannot by themselves assess production monitoring, human-subject procedures, environmental impacts, consultation, or TEVV effectiveness. A passing probe is not an RMF conformity finding.
 
 ## What's Next
 
-Rerun relevant tests after application changes and document how findings affect your risk assessment.
-
-To learn more about setting up AI red teaming, see [Introduction to LLM red teaming](/docs/red-team/) and [Configuration details](/docs/red-team/configuration/).
+Review the [NIST AI RMF Core](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/) and [red-team configuration](/docs/red-team/configuration/) before selecting a preset.
 
 ## Additional Resources
 
