@@ -81,6 +81,8 @@ These parameters are supported for all models:
 | `prompt.prefix` | String added before each prompt. Useful for instruction/chat formatting. |
 | `prompt.suffix` | String added after each prompt. Useful for instruction/chat formatting.  |
 
+Replicate text models take a single prompt string. For a [chat-format prompt](/docs/configuration/prompts#chat-format-json), the system message is sent as `system_prompt` and a lone user message is sent as the prompt. A conversation with more turns is sent as the JSON text of those turns.
+
 Supported environment variables:
 
 - `REPLICATE_API_TOKEN` - Your Replicate API key.
