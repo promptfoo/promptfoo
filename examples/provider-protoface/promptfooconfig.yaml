@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Classify support tickets with Protoface DeepSeek
+
+prompts:
+  - |
+    Classify the support ticket below. Return only a JSON object with "type"
+    and "priority". Use type "bug" for broken existing functionality or
+    "feature" for a new capability. Use priority "high" if customers cannot
+    complete a core task, otherwise "low".
+
+    Ticket: {{ticket}}
+
+providers:
+  - id: openai:chat:deepseek/deepseek-v4.1-flash-1214
+    label: Protoface DeepSeek V4.1 Flash
+    config:
+      apiBaseUrl: https://llm.protoface.com/v1
+      apiKeyEnvar: PROTOFACE_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 128
+      showThinking: false
+      passthrough:
+        reasoning_effort: none
+
+defaultTest:
+  assert:
+    - type: is-json
+      value:
+        type: object
+        properties:
+          type:
+            type: string
+            enum: [bug, feature]
+          priority:
+            type: string
+            enum: [high, low]
+        required: [type, priority]
+        additionalProperties: false
+    - type: javascript
+      value: |
+        const result = typeof output === 'string' ? JSON.parse(output) : output;
+        return result.type === context.vars.expected_type &&
+          result.priority === context.vars.expected_priority;
+
+tests:
+  - vars:
+      ticket: Checkout returns HTTP 500 for every customer, so no orders can be placed.
+      expected_type: bug
+      expected_priority: high
+  - vars:
+      ticket: Please add a dark theme to the account settings page.
+      expected_type: feature
+      expected_priority: low
