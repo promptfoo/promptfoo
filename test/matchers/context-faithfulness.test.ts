@@ -54,6 +54,7 @@ describe('matchesContextFaithfulness', () => {
 
   it.each([
     [header + 'Yes.', 1 / 3],
+    [header + 'No — unsupported\nYes. No.', 1 / 3],
     [header + '1. No, they said yes, but the claim is unsupported.', 0],
     [header + '1. No, they said\nyes, but the claim is unsupported.', 0],
     ['Statement 1\nverdict: yes', 1 / 3],
@@ -125,7 +126,14 @@ describe('matchesContextFaithfulness', () => {
     header + 'No (wrong)\nYes — supported',
     header + 'No — unsupported\nYes — supported',
     header + 'Yes, they said\nyes, but the second claim was omitted.',
+    header + 'No, this is\n**unsupported**. Yes.',
+    header + 'No, the temperature is\n-5°C. Yes.',
     header + 'Verdict: Yes. Verdict: No.',
+    header + 'No — unsupported\nYes',
+    header + 'No: unsupported\r\nYes.',
+    header + 'Verdict: **Yes**. Verdict: **No**.',
+    header + '**Verdict:** No. **Verdict:** Yes.',
+    header + 'Yes, the source says\nyes',
     header + '1. Yes, 0.2. 2. No, 1.25.',
     header + 'Yes, the source says\nyes.',
     header + 'Yes, the context\nsays yes.',

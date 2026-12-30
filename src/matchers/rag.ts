@@ -496,13 +496,19 @@ export async function matchesContextFaithfulness(
     const answer = verdicts
       .slice(start + finalAnswer.length)
       .replace(/^[*_]+/, '')
+      .replace(/(\*{1,3}|_{1,3})(verdict:|(?:yes|no)\.?)\1/g, '$2')
       // Keep the ordinal with its verdict, without splitting decimal values.
       .replace(/(^|\n|\.[ \t])([ \t]*\d+)\.(?!\d)/g, '$1$2)');
     const numbered = /^\s*\d+\)/.test(answer);
     const parsedVerdicts = answer
-      // End a bare verdict line. Free-form explanations can wrap onto the next line.
+      // Separate a dash or colon explanation from a following bare vote.
+      .replace(
+        /^[ \t]*(?:yes|no)[ \t]*[:–—-].*(?=\r?\n[ \t]*(?:yes|no)(?:\.(?!\d)|[ \t]*$))/gm,
+        '$&.',
+      )
+      // End bare votes without splitting wrapped prose that quotes “yes” or “no”.
       .replace(/^[ \t]*((?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm, '$1.')
-      .split(/\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*]|verdict:|(?:yes|no)[ \t]*[:(–—-]))/)
+      .split(/\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*][ \t]|verdict:|(?:yes|no)[ \t]*[:(–—-]))/)
       .filter((part) => part.trim())
       .map((part, index) => {
         const match = /^(?:(\d+)\)|[-*])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b/.exec(part.trimStart());
