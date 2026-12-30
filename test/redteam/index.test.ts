@@ -1140,9 +1140,7 @@ describe('file-based generation', () => {
       plugins: [{ id, numTests: 1 }],
       prompts: ['{{request}} {{context}}'],
     });
-    expect(provider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Required keys: "request", "context"'),
-    );
+    expect(provider.callApi.mock.lastCall![0]).toContain('Required keys: "request", "context"');
     expect(injectVar).toBe(MULTI_INPUT_VAR);
     expect(testCases).toMatchObject([
       {
@@ -1193,4 +1191,19 @@ describe('test count estimates', () => {
     expect(composite(-1)).toBe(10);
     expect(composite(Number.NaN)).toBe(10);
   });
+});
+
+it('does not start another strategy after an active strategy is cancelled', async () => {
+  const controller = new AbortController();
+  pluginAction().mockResolvedValue([row('example')]);
+  const first = strategyAction('base64').mockImplementation(async () => {
+    controller.abort();
+    return [];
+  });
+  const second = strategyAction('rot13');
+  await expect(
+    generate({ abortSignal: controller.signal, strategies: [{ id: 'base64' }, { id: 'rot13' }] }),
+  ).rejects.toThrow('Operation cancelled');
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).not.toHaveBeenCalled();
 });

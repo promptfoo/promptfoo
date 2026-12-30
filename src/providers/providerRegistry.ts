@@ -26,8 +26,9 @@ interface ProviderState {
   users: Set<EvaluationScope>;
   resources: Set<ResourceState>;
   activeCalls: number;
-  cleanupRequested: boolean;
+  cleanupRequested?: 'evaluation' | 'shutdown';
   cleanup?: Promise<void>;
+  terminalCleanup?: Promise<void>;
   processCleanup?: Promise<void>;
 }
 
@@ -37,7 +38,11 @@ interface ResourceState {
   providers: Set<ProviderState>;
   registered: boolean;
   registration: number;
-  release?: { promise: Promise<void>; start: (force?: boolean) => Promise<void> };
+  release?: {
+    promise: Promise<void>;
+    start: (force?: boolean) => Promise<void>;
+    failure?: { error: unknown };
+  };
 }
 
 export class ProviderRegistry {
@@ -170,7 +175,7 @@ export class ProviderRegistry {
     }
     for (const provider of providers) {
       const state = this.getProvider(provider);
-      state.cleanupRequested = true;
+      state.cleanupRequested ??= 'evaluation';
       this.ownedProviders.add(state);
       if (this.processShuttingDown) {
         void this.forceProviderCleanup(state);
@@ -286,6 +291,37 @@ export class ProviderRegistry {
     return this.resources.get(resource as CleanupProvider)?.registered === true;
   }
 
+  /** Release an owned provider without interrupting another evaluation's use of it. */
+  async shutdown(provider: IdleCleanupProvider): Promise<void> {
+    const state = this.resources.get(provider as IdleCleanupProvider & CleanupProvider);
+    if (!state) {
+      if (provider.cleanup && !this.selfRegisteredProviders.has(provider)) {
+        const owner = this.getProvider(provider);
+        if (owner.terminalCleanup) {
+          return owner.terminalCleanup;
+        }
+        if (owner.cleanup) {
+          // An evaluation-only release is distinct from final cleanup.
+          await owner.cleanup;
+          return this.shutdown(provider);
+        }
+        owner.cleanupRequested = 'shutdown';
+        this.ownedProviders.add(owner);
+        // An evaluation can request shutdown while holding its own reservation.
+        // In that case its release (or the last active call) will run cleanup.
+        await this.maybeCleanupProvider(owner, true);
+      }
+      return;
+    }
+    const pending = this.maybeReleaseResource(state);
+    const release = state.release;
+    await pending;
+    if (release?.failure) {
+      this.retainForProcessShutdown(state.resource);
+      throw release.failure.error;
+    }
+  }
+
   /** Close the currently known resources; embedded callers can continue using the registry. */
   async shutdownAll(): Promise<void> {
     const releases = [...this.resources.values()].map((state) => this.forceResource(state));
@@ -327,7 +363,7 @@ export class ProviderRegistry {
   }
 
   private forceProviderCleanup(state: ProviderState): Promise<void> | undefined {
-    state.cleanupRequested = false;
+    state.cleanupRequested = undefined;
     if (this.selfRegisteredProviders.has(state.provider)) {
       this.ownedProviders.delete(state);
       return undefined;
@@ -340,7 +376,8 @@ export class ProviderRegistry {
       this.ownedProviders.delete(state);
       return undefined;
     }
-    const hasSeparateProcessCleanup = provider.cleanup && provider.cleanupAfterEvaluation;
+    const hasSeparateProcessCleanup =
+      provider.cleanup && provider.cleanupAfterEvaluation && !state.terminalCleanup;
     const cleanup =
       (!hasSeparateProcessCleanup && state.cleanup) ||
       Promise.resolve()
@@ -416,7 +453,6 @@ export class ProviderRegistry {
         users: new Set(),
         resources: new Set(),
         activeCalls: 0,
-        cleanupRequested: false,
       };
       this.providers.set(provider, state);
     }
@@ -513,11 +549,15 @@ export class ProviderRegistry {
     await Promise.all(pending);
   }
 
-  private maybeCleanupProvider(state: ProviderState): Promise<void> | undefined {
+  private maybeCleanupProvider(
+    state: ProviderState,
+    reportFailure = false,
+  ): Promise<void> | undefined {
     if (state.cleanup || state.users.size || state.activeCalls || !state.cleanupRequested) {
       return state.cleanup;
     }
-    state.cleanupRequested = false;
+    const terminal = state.cleanupRequested === 'shutdown';
+    state.cleanupRequested = undefined;
     // Registered providers normally release themselves through shutdown(), which may call cleanup().
     if (
       !state.provider.cleanupAfterEvaluation &&
@@ -528,26 +568,30 @@ export class ProviderRegistry {
     }
     const cleanup = Promise.resolve()
       .then(() =>
-        state.provider.cleanupAfterEvaluation
+        !terminal && state.provider.cleanupAfterEvaluation
           ? state.provider.cleanupAfterEvaluation({ reason: 'evaluation-complete' })
           : state.provider.cleanup?.(),
       )
-      .catch((error) => {
-        logger.warn('Provider cleanup failed after evaluation.', { error });
-      })
       .finally(() => {
-        if (state.cleanup === cleanup) {
-          state.cleanup = undefined;
-        }
+        state.cleanup = undefined;
+        state.terminalCleanup = undefined;
         if (state.users.size === 0 && state.activeCalls === 0) {
-          state.cleanupRequested = false;
+          state.cleanupRequested = undefined;
         }
         if (!state.cleanupRequested) {
           this.ownedProviders.delete(state);
         }
       });
-    state.cleanup = cleanup;
-    return cleanup;
+    if (terminal || !state.provider.cleanupAfterEvaluation) {
+      state.terminalCleanup = cleanup;
+    }
+    // Reservations wait for teardown to finish. Only its owner receives failures.
+    state.cleanup = cleanup.catch((error) => {
+      if (!reportFailure) {
+        logger.warn('Provider cleanup failed after evaluation.', { error });
+      }
+    });
+    return reportFailure ? cleanup : state.cleanup;
   }
 
   private maybeReleaseResource(
@@ -607,6 +651,9 @@ export class ProviderRegistry {
           }
           void Promise.resolve(shutdown)
             .catch((error) => {
+              if (state.release) {
+                state.release.failure = { error };
+              }
               logger.warn('Error shutting down provider: ' + String(error));
             })
             .then(complete);
