@@ -1,6 +1,7 @@
 import logger from '../logger';
 import {
   getProviderCallExecutionContext,
+  getTargetResponseRecord,
   type TargetResponseMetadata,
   withProviderCallExecutionContext,
   withTargetProviderCall,
@@ -187,7 +188,7 @@ export class SequenceProvider implements ApiProvider {
           const replacingPublishedChild = start < published;
           const nestedRetainedScopes = getRetainedChildScopes(
             response,
-            returnedResponses.get(response),
+            getTargetResponseRecord(returnedResponses, response),
             reportedScopes,
           );
           const preserveChildCosts =

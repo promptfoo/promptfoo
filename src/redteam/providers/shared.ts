@@ -55,7 +55,10 @@ import {
   getGradingInputHash,
   withGradingUsage,
 } from '../grading/storedResult';
-import { getCodingAgentHostEvidence } from '../plugins/codingAgent/hostEvidence';
+import {
+  getCodingAgentHostEvidence,
+  getReportedTargetResponse,
+} from '../plugins/codingAgent/hostEvidence';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
@@ -668,11 +671,7 @@ export async function withTargetResponseAggregation(
           },
           invoke,
         );
-        // Host evidence annotates a clone after reporting the original child response.
-        const reportedResponse =
-          getCodingAgentHostEvidence()?.turns?.get(response.metadata?.codingAgentTurnId)
-            ?.response ?? response;
-        const childRetains = responseRetains.get(reportedResponse) ?? [];
+        const childRetains = responseRetains.get(getReportedTargetResponse(response)) ?? [];
         return {
           response,
           include() {

@@ -442,6 +442,54 @@ describeCancellationEvaluator('HTTP completed response and cache publication pau
     expect(requests).toBe(2);
   });
 
+  it.each([
+    { cached: false, bodyFirst: true },
+    { cached: true, bodyFirst: true },
+    { cached: false, bodyFirst: false },
+    { cached: true, bodyFirst: false },
+  ])(
+    'orders body and pause in one turn (cache $cached, body first $bodyFirst)',
+    async ({ cached, bodyFirst }) => {
+      const controller = new AbortController();
+      const reading = createDeferred<void>();
+      const release = createDeferred<string>();
+      const body = Response.json(completedBody());
+      vi.spyOn(body, 'text').mockImplementation(() => {
+        reading.resolve();
+        return release.promise;
+      });
+      vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
+        requests++;
+        return body;
+      });
+      const suite = suiteFor(targetFor('structured'));
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      const pending = cache.withCacheNamespace(randomUUID(), () =>
+        cache.withCacheEnabled(cached, () =>
+          evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal }),
+        ),
+      );
+      await waitForStage(reading.promise, pending);
+      const complete = () => release.resolve(JSON.stringify(completedBody()));
+      const pause = () => controller.abort(new Error('pause around HTTP body receipt'));
+      for (const step of bodyFirst ? [complete, pause] : [pause, complete]) {
+        step();
+      }
+      await pending;
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(bodyFirst ? 1 : 0);
+      if (bodyFirst) {
+        expect(rows[0].response).toMatchObject({
+          output: 'paid HTTP answer',
+          cost: 0.25,
+          tokenUsage: usage,
+        });
+        await resumeWithoutReplay(suite, record);
+      }
+      expect(requests).toBe(1);
+    },
+  );
+
   it.each(modes)('does not save an unfinished %s body or its late completion', async (mode) => {
     const controller = new AbortController();
     const reading = createDeferred<void>();

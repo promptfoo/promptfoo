@@ -8,6 +8,10 @@ import Eval from '../../src/models/eval';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../src/redteam/plugins/codingAgent/hostEvidence';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import telemetry from '../../src/telemetry';
 import { describeCancellationEvaluator } from './cancellationLifecycle';
@@ -100,6 +104,23 @@ const fixtures = [
     expectedCost: 0.25,
     expectedIncurredCost: 0.25,
   },
+  {
+    name: 'an annotated paid terminal error without a prefix',
+    host: true,
+    prefix: false,
+    paidError: true,
+    duplicateAccounting: true,
+    expectedCost: 0.25,
+    expectedIncurredCost: 0.25,
+  },
+  {
+    name: 'an annotated paid error after a completed prefix',
+    host: true,
+    prefix: true,
+    paidError: true,
+    expectedCost: 0.35,
+    expectedIncurredCost: 0.35,
+  },
   { name: 'an error without a completed prefix', prefix: false },
 ];
 
@@ -183,11 +204,19 @@ describeCancellationEvaluator('simulated-user ordinary composite error prefixes'
       tests: [{}],
     };
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const evidence: CodingAgentHostEvidence = { workingDir: process.cwd(), baseline: new Map() };
+    const run = () =>
+      evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    await (fixture.host ? withCodingAgentHostEvidence(evidence, run) : run());
 
     expect(returnedBeforeCancellation).toBe(true);
     expect(returned?.error).toBe(error.error);
-    expect(await compositeCall.mock.results[0].value).toBe(error);
+    const terminal = await compositeCall.mock.results[0].value;
+    if (fixture.host) {
+      expect(evidence.turns?.get(terminal.metadata?.codingAgentTurnId)?.response).toBe(error);
+    } else {
+      expect(terminal).toBe(error);
+    }
     const expectedTokens =
       (fixture.prefix ? 5 : 0) + (fixture.paidError ? (fixture.duplicateAccounting ? 5 : 2) : 0);
     const rows = await record.getResults();

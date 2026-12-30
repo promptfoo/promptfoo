@@ -24,6 +24,7 @@ import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
 import { hasCodingAgentAssertion } from '../redteam/plugins/codingAgent/assertions';
 import {
   type CodingAgentHostEvidence,
+  getReportedTargetResponse,
   withCodingAgentHostEvidence,
 } from '../redteam/plugins/codingAgent/hostEvidence';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
@@ -993,7 +994,7 @@ async function callActiveProvider({
         abortSignal,
       );
     return withProviderCallExecutionContext(
-      { ...getProviderCallExecutionContext(), onTargetResponse },
+      { ...getProviderCallExecutionContext(), getReportedTargetResponse, onTargetResponse },
       () =>
         testSuite?.tracing
           ? cliState.withRequestTracingConfig(testSuite.tracing, invoke)

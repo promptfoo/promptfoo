@@ -312,6 +312,8 @@ export type FetchWithCacheResult<T> = {
   cached: boolean;
   /** Another concurrent caller owns the upstream request that produced this response. */
   coalesced?: boolean;
+  /** The caller cancelled before the body finished. Never persisted to the cache. */
+  bodyCompletedAfterAbort?: true;
   status: number;
   statusText: string;
   headers?: Record<string, string>;
@@ -328,6 +330,7 @@ export type FetchWithCacheResult<T> = {
 type SerializedFetchResponse = string;
 
 type PreparedFetchResponse = {
+  bodyCompletedAfterAbort?: true;
   receivedAt: number;
   response: SerializedFetchResponse;
   cacheable: boolean;
@@ -733,6 +736,25 @@ export class FetchResponseError extends Error {
   }
 }
 
+async function readResponseBody(response: Response, signal?: AbortSignal | null) {
+  // Compare cancellation with the original body promise in reaction order.
+  // Both can settle in one turn before the cache consumer gets to run.
+  let bodyCompletedAfterAbort = signal?.aborted === true;
+  const onAbort = () =>
+    queueMicrotask(() => {
+      bodyCompletedAfterAbort = true;
+    });
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await readWithResponseDeadline(response, async () => {
+      const respText = await response.text();
+      return { respText, bodyCompletedAfterAbort };
+    });
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 async function fetchAndReadBody(
   url: RequestInfo,
   options: FetchOptions,
@@ -741,7 +763,7 @@ async function fetchAndReadBody(
   isIdempotent: boolean,
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
-): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
+) {
   const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
@@ -753,8 +775,8 @@ async function fetchAndReadBody(
     const receivedAt = Date.now();
 
     try {
-      const respText = await readWithResponseDeadline(resp, () => resp.text());
-      return { respText, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
+      const body = await readResponseBody(resp, options.signal);
+      return { ...body, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
     } catch (err) {
       if (
         !options.signal?.aborted &&
@@ -865,8 +887,13 @@ async function prepareFetchResponse(
     format === 'json' ? responseText : undefined,
   );
 
+  const prepared = {
+    receivedAt,
+    response: serializedResponse,
+    ...(result.bodyCompletedAfterAbort && { bodyCompletedAfterAbort: true as const }),
+  };
   if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
-    return { receivedAt, response: serializedResponse, cacheable: false };
+    return { ...prepared, cacheable: false };
   }
 
   if (responseError) {
@@ -875,7 +902,7 @@ async function prepareFetchResponse(
         `Not caching ${getRequestUrlForLog(url)} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
       );
     }
-    return { receivedAt, response: serializedResponse, cacheable: false };
+    return { ...prepared, cacheable: false };
   }
 
   if (logEnabled) {
@@ -883,7 +910,7 @@ async function prepareFetchResponse(
       `Storing ${getRequestUrlForLog(url)} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
     );
   }
-  return { receivedAt, response: serializedResponse, cacheable: true };
+  return { ...prepared, cacheable: true };
 }
 
 /**
@@ -1023,9 +1050,8 @@ async function fetchWithCacheInternal<T>(
       logEnabled,
       notifyRateLimitBackoff,
     );
-    const { respText, resp, fetchLatencyMs, receivedAt } = await (observerFailure
-      ? Promise.race([response, observerFailure])
-      : response);
+    const { respText, resp, fetchLatencyMs, receivedAt, bodyCompletedAfterAbort } =
+      await (observerFailure ? Promise.race([response, observerFailure]) : response);
     const parsedData = parseFetchResponse(url, resp, respText, format, sanitizeResponse);
     const sanitized = getSanitizedResponse(
       parsedData,
@@ -1036,6 +1062,7 @@ async function fetchWithCacheInternal<T>(
     const result: FetchWithCacheResult<T> = {
       cached: false,
       data: sanitized.data as T,
+      ...(bodyCompletedAfterAbort && { bodyCompletedAfterAbort: true }),
       status: resp.status,
       statusText: sanitized.statusText,
       headers: sanitized.headers,
@@ -1127,7 +1154,7 @@ async function fetchWithCacheInternal<T>(
   try {
     // Transport and body reading already own the signal. Race only this caller's
     // observer failure; an abort race here would discard completed diagnostics.
-    const { response, cacheable, receivedAt } = await (observerFailure
+    const { response, cacheable, receivedAt, bodyCompletedAfterAbort } = await (observerFailure
       ? Promise.race([inflightResponse.response, observerFailure])
       : inflightResponse.response);
     const result: FetchWithCacheResult<T> = deserializeFetchResponse<T>(
@@ -1139,6 +1166,9 @@ async function fetchWithCacheInternal<T>(
     );
     if (coalesced) {
       result.coalesced = true;
+    }
+    if (bodyCompletedAfterAbort) {
+      result.bodyCompletedAfterAbort = true;
     }
     // Each consumer owns its observation, including callers sharing the transport.
     // Stored cache hits never represent a fresh completion or a new quota window.

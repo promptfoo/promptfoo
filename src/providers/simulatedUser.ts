@@ -2,6 +2,7 @@ import logger, { isDebugEnabled } from '../logger';
 import { getSessionId } from '../redteam/util';
 import {
   getProviderCallExecutionContext,
+  getTargetResponseRecord,
   type TargetResponseMetadata,
   withProviderCallExecutionContext,
   withTargetProviderCall,
@@ -342,12 +343,14 @@ export class SimulatedUser implements ApiProvider {
       errorResponse: ProviderResponse,
       completedResponses: typeof targetResponses,
     ) => {
+      const responses = completedResponses.map(({ response }) => response);
+      const reportedError = responses.includes(errorResponse)
+        ? errorResponse
+        : (executionContext?.getReportedTargetResponse?.(errorResponse) ?? errorResponse);
       const represented = completedResponses.some(
-        (completed) => completed.response === errorResponse && completed.metadata?.aggregateOnly,
+        (completed) => completed.response === reportedError && completed.metadata?.aggregateOnly,
       );
-      const terminalIndex = completedResponses
-        .map((completed) => completed.response)
-        .lastIndexOf(errorResponse);
+      const terminalIndex = responses.lastIndexOf(reportedError);
       const prefixScope = {};
       for (const [index, completed] of completedResponses.entries()) {
         const metadata =
@@ -528,7 +531,7 @@ export class SimulatedUser implements ApiProvider {
           context,
           callApiOptions,
           (targetResponse) => {
-            retainedScopes = reportedResponseScopes.get(targetResponse);
+            retainedScopes = getTargetResponseRecord(reportedResponseScopes, targetResponse);
           },
           (usage, cached) => {
             userTokenUsage ??= createEmptyTokenUsage();

@@ -9,6 +9,10 @@ import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../src/redteam/plugins/codingAgent/hostEvidence';
+import {
   callTargetProvider,
   withTargetResponseAggregation,
 } from '../../src/redteam/providers/shared';
@@ -58,11 +62,20 @@ interface CompositeFixture {
   wrapper?: 'sequence' | 'simulation';
   pause?: 'same-turn' | 'published-prefix' | 'unfinished-terminal';
   normal?: boolean;
+  host?: boolean;
 }
 
 const compositeFixtures: CompositeFixture[] = [
   { name: 'an ordinary terminal error' },
   { name: 'an already reported paid terminal error', terminal: 'reported-paid' },
+  { name: 'an annotated paid terminal error', terminal: 'reported-paid', host: true },
+  { name: 'an annotated reused error object', terminal: 'same-object', host: true },
+  {
+    name: 'an annotated paid error inside a simulation',
+    terminal: 'reported-paid',
+    host: true,
+    wrapper: 'simulation',
+  },
   { name: 'independent terminal accounting equal to the prefix', terminal: 'same-value' },
   { name: 'a cached prefix', cached: true },
   { name: 'an enclosing Sequence', wrapper: 'sequence' },
@@ -74,6 +87,20 @@ const compositeFixtures: CompositeFixture[] = [
   { name: 'an explicitly declared error aggregate', terminal: 'aggregate' },
   { name: 'normal completion without cancellation', normal: true },
 ];
+
+function expectReturnedError(
+  returned: ProviderResponse | undefined,
+  error: ProviderResponse,
+  evidence: CodingAgentHostEvidence,
+) {
+  if (evidence.turns) {
+    // Both the Sequence and its terminal child are annotated target calls.
+    const terminal = evidence.turns.get(returned?.metadata?.codingAgentTurnId)?.response;
+    expect(evidence.turns.get(terminal?.metadata?.codingAgentTurnId)?.response).toBe(error);
+  } else {
+    expect(returned).toBe(error);
+  }
+}
 
 function expectCompositeSnapshots(
   fixture: CompositeFixture,
@@ -104,7 +131,9 @@ function expectCompositeSnapshots(
     expect(response?.output).toBe(paid.output);
   } else {
     expect(response?.error).toBe(error.error);
-    expect(snapshots.at(-1)?.response).toEqual(error);
+    expect(snapshots.at(-1)?.response).toEqual(
+      fixture.host ? { ...error, metadata: { codingAgentTurnId: expect.any(String) } } : error,
+    );
     expect(snapshots.filter((snapshot) => snapshot.response.error)).toHaveLength(
       fixture.terminal === 'same-object' ? 2 : 1,
     );
@@ -355,10 +384,10 @@ describeCancellationEvaluator('Sequence paid prefix before a normal error return
       tests: [{}],
     };
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    const pending = evaluate(suite, record, {
-      maxConcurrency: 1,
-      pauseSignal: controller.signal,
-    });
+    const evidence: CodingAgentHostEvidence = { workingDir: process.cwd(), baseline: new Map() };
+    const run = () =>
+      evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const pending = fixture.host ? withCodingAgentHostEvidence(evidence, run) : run();
 
     try {
       await pending;
@@ -381,7 +410,7 @@ describeCancellationEvaluator('Sequence paid prefix before a normal error return
         } else {
           expect(returned?.error).toBe(error.error);
           if (fixture.wrapper !== 'simulation') {
-            expect(returned).toBe(error);
+            expectReturnedError(returned, error, evidence);
           }
         }
         if (fixture.pause === 'published-prefix') {

@@ -36,6 +36,8 @@ export interface ProviderCallExecutionContext {
   rateLimitProvider?: ApiProvider;
   /** A child scheduler owns retries; the parent must not replay the whole operation. */
   onNestedScheduledCall?: () => void;
+  /** Match a decorated return value to its original target notification. */
+  getReportedTargetResponse?: (response: ProviderResponse) => ProviderResponse;
   /** Preserve completed target work when cancellation interrupts evaluation. */
   onTargetResponse?: (
     prompt: string,
@@ -79,6 +81,15 @@ const providerCallTracingContext = new AsyncLocalStorage<ProviderCallTracingCont
 
 export function getProviderCallExecutionContext(): ProviderCallExecutionContext | undefined {
   return providerCallExecutionContext.getStore();
+}
+
+/** Prefer an exact notification when an enclosing provider has already reported the decorated value. */
+export function getTargetResponseRecord<T>(
+  records: WeakMap<ProviderResponse, T>,
+  response: ProviderResponse,
+): T | undefined {
+  const source = getProviderCallExecutionContext()?.getReportedTargetResponse?.(response);
+  return records.get(response) ?? (source && records.get(source));
 }
 
 export function withProviderCallExecutionContext<T>(

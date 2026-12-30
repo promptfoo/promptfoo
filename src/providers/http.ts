@@ -2469,8 +2469,8 @@ export class HttpProvider implements ApiProvider {
     let receivedAfterAbort = false;
     const onResponsePrepared = onTargetResponse
       ? (response: FetchWithCacheResult<string>) => {
-          if (options?.abortSignal?.aborted) {
-            receivedAfterAbort = true;
+          receivedAfterAbort = options?.abortSignal?.aborted === true;
+          if (response.bodyCompletedAfterAbort) {
             return;
           }
           if (!preparedResult) {
@@ -2483,6 +2483,9 @@ export class HttpProvider implements ApiProvider {
     let response: FetchWithCacheResult<string>;
     try {
       response = await this.sendRequest(request, context, options, onResponsePrepared);
+      if (receivedAfterAbort) {
+        throwIfAborted(options?.abortSignal);
+      }
     } catch (error) {
       if (
         preparedResult &&
@@ -2499,9 +2502,6 @@ export class HttpProvider implements ApiProvider {
         }
       }
       throw error;
-    }
-    if (receivedAfterAbort) {
-      throwIfAborted(options?.abortSignal);
     }
     return preparedResult ?? this.normalizeResponse(request, response, context, processors);
   }

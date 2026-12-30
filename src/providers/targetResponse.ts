@@ -59,7 +59,12 @@ export function getTargetFetchObserver<T>(provider: TargetProvider, signal?: Abo
   let prepared: FetchWithCacheResult<T> | undefined;
   return {
     onPrepared(result: FetchWithCacheResult<T>) {
-      if (!result.cached && result.status >= 200 && result.status < 300) {
+      if (
+        !result.cached &&
+        !result.bodyCompletedAfterAbort &&
+        result.status >= 200 &&
+        result.status < 300
+      ) {
         prepared = result;
       }
     },
