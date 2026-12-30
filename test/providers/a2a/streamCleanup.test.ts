@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { A2AProvider } from '../../../src/providers/a2a';
 import { fetchWithTimeout } from '../../../src/util/fetch/index';
+import { createDeferred } from '../../util/utils';
 
 vi.mock('../../../src/util/fetch/index', () => ({
   fetchWithTimeout: vi.fn(),
@@ -107,10 +108,7 @@ describe('A2A streaming response cleanup', () => {
   );
 
   it('does not wait for a stalled cancellation before returning a completed task', async () => {
-    let finishCleanup!: () => void;
-    const cleanup = new Promise<void>((resolve) => {
-      finishCleanup = resolve;
-    });
+    const { promise: cleanup, resolve: finishCleanup } = createDeferred<void>();
     const cancel = vi.fn<() => void | Promise<void>>().mockReturnValue(cleanup);
     const { stream } = streamResponse(JSON.stringify(completedTask()), cancel);
     try {
