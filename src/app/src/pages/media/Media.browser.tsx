@@ -179,7 +179,9 @@ it('keeps named filters and media actions reachable on a narrow touch screen', a
     await expect.element(page.getByRole('tab', { name })).toBeVisible();
   }
   expect(document.documentElement.scrollWidth).toBe(window.innerWidth);
-  expectTouchTarget(item.getByRole('button', { name: 'Download' }).element());
+  expectTouchTarget(
+    item.getByRole('button', { name: /^Download Long evaluation description.*sample$/ }).element(),
+  );
   const image = item.getByRole('img').element() as HTMLImageElement;
   await expectImageLoaded(image);
   await item.getByRole('img').click();

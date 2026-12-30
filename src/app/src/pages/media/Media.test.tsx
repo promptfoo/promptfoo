@@ -77,20 +77,22 @@ it('tracks the viewed card through modal navigation, Back and close', async () =
   expect(params()).toEqual({ hash: 'second', evalId: 'eval-1' });
   expect(screen.getByText('2 / 3')).toBeInTheDocument();
 
-  await user.click(button('Next'));
+  await user.click(button('Next media item'));
   expect(params().hash).toBe('third');
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/third/);
-  expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Next media item' })).toBeNull();
 
   await user.keyboard('+');
   expect(screen.getByRole('dialog')).toHaveTextContent('150%');
   await back();
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/second/);
   expect(screen.getByRole('dialog')).toHaveTextContent('100%');
-  await user.click(button('Previous'));
+  await user.click(button('Previous media item'));
   expect(params().hash).toBe('first');
-  expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Previous media item' })).toBeNull();
   await user.keyboard('{ArrowRight}');
+  expect(params().hash).toBe('second');
+  await user.keyboard('{Alt>}{ArrowLeft}{/Alt}');
   expect(params().hash).toBe('second');
   await user.keyboard('{ArrowLeft}');
   expect(params().hash).toBe('first');
@@ -151,6 +153,7 @@ it('opens the failed image with its original cell and expandable grader reason',
   expect(screen.getByText('artist')).toBeVisible();
   expect(screen.getByText('Test #1, Prompt #3')).toBeVisible();
   expect(screen.getByText('0%')).toBeVisible();
+  expect(button('Image: Cats, artist, test 1, prompt 3, sample')).toBeEnabled();
   const image = screen.getByRole('img', { name: 'Cats' });
   expect(image).toHaveAttribute('src', '/preview/api/blobs/sample');
   await user.click(image);
@@ -190,7 +193,7 @@ it('loads an off-page bookmark by hash without offering navigation in the wrong 
     '/eval/another-eval?rowId=1',
   );
   expect(params().hash).toBe('saved');
-  expect(dialog.queryByRole('button', { name: 'Next' })).toBeNull();
+  expect(dialog.queryByRole('button', { name: 'Next media item' })).toBeNull();
   expect(dialog.queryByText(/\d+ \/ \d+/)).toBeNull();
 });
 
@@ -358,6 +361,7 @@ it('retries the library and appends the next page for the active filter at its l
   down = false;
   await user.click(button('Retry'));
   expect(await screen.findByText('3 items')).toBeInTheDocument();
+  expect(screen.getByRole('list', { name: 'Media library - showing 2 of 3 items' })).toBeVisible();
   await user.click(button('Load more'));
   expect(screen.getByText('Loading more...')).toBeVisible();
   await user.click(screen.getByRole('tab', { name: 'Images' }));
@@ -393,7 +397,7 @@ it('downloads and shares the current item after navigating from a file bookmark'
   expect(within(screen.getAllByRole('listitem')[0]).getByText('2 KB')).toBeVisible();
   await user.click(button('File: report'));
   const image = within(screen.getAllByRole('listitem')[1]);
-  await user.click(image.getByRole('button', { name: 'Download' }));
+  await user.click(image.getByRole('button', { name: 'Download 0123456789abcdef' }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(files).toMatchObject([pdf, png, pdf, png]);
 });
@@ -405,11 +409,11 @@ it('downloads selected files and stops the remaining download when leaving the p
   await user.click(screen.getAllByRole('button', { name: 'Download' })[0]);
   await user.click(screen.getByRole('menuitem', { name: /Select Items/ }));
   const cards = screen.getAllByRole('listitem');
-  expect(within(cards[1]).queryByRole('button', { name: 'Download' })).toBeNull();
-  await user.click(within(cards[1]).getByRole('button', { name: 'Select' }));
+  expect(within(cards[1]).queryByRole('button', { name: /^Download/ })).toBeNull();
+  await user.click(within(cards[1]).getByRole('button', { name: 'Select second' }));
   await user.click(button('Image: third (not selected)'));
   expect(button('Image: third (selected)')).toBeInTheDocument();
-  expect(within(cards[1]).getByRole('button', { name: 'Deselect' })).toBeInTheDocument();
+  expect(within(cards[1]).getByRole('button', { name: 'Deselect second' })).toBeInTheDocument();
 
   const timers = useTestTimers();
   act(() => button('Download (2)').click());

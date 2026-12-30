@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { DataTable } from '@app/components/data-table';
 import { PageContainer } from '@app/components/layout/PageContainer';
 import { PageHeader } from '@app/components/layout/PageHeader';
+import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
 import { EVAL_ROUTES } from '@app/constants/routes';
+import { useSelectedRow } from '@app/hooks/useSelectedRow';
 import { formatDataGridDate } from '@app/utils/date';
-import { Link, useSearchParams } from 'react-router';
+import { Link } from 'react-router';
 import PromptDialog from './PromptDialog';
 import type { ServerPromptWithMetadata } from '@promptfoo/types';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -24,26 +26,7 @@ export default function Prompts({
   error,
   showDatasetColumn = true,
 }: PromptsProps) {
-  const [searchParams] = useSearchParams();
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const selectedPrompt = selectedIndex === null ? undefined : data[selectedIndex];
-
-  // Reset dialog state when data changes to prevent invalid index
-  useEffect(() => {
-    if (selectedIndex !== null && selectedIndex >= data.length) {
-      setSelectedIndex(null);
-    }
-  }, [data, selectedIndex]);
-
-  useEffect(() => {
-    const promptId = searchParams.get('id');
-    if (promptId && data.length > 0) {
-      const promptIndex = data.findIndex((prompt) => prompt.id.startsWith(promptId));
-      if (promptIndex !== -1) {
-        setSelectedIndex(promptIndex);
-      }
-    }
-  }, [data, searchParams]);
+  const [selectedPrompt, setSelectedId] = useSelectedRow(data, 'clear');
 
   const columns: ColumnDef<ServerPromptWithMetadata>[] = useMemo(
     () => [
@@ -59,8 +42,20 @@ export default function Prompts({
         accessorKey: 'label',
         header: 'Label',
         accessorFn: (row) => row.prompt.label || row.prompt.display || row.prompt.raw,
-        cell: ({ getValue }) => (
-          <span className="line-clamp-2 break-words text-sm">{getValue<string>()}</span>
+        cell: ({ getValue, row }) => (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto max-w-full justify-start whitespace-normal px-0 text-left"
+            aria-label={`View prompt ${getValue<string>()}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelectedId(row.original.id);
+            }}
+          >
+            <span className="line-clamp-2 break-words text-sm">{getValue<string>()}</span>
+          </Button>
         ),
         size: 200,
       },
@@ -102,15 +97,8 @@ export default function Prompts({
         meta: { align: 'right' },
       },
     ],
-    [],
+    [setSelectedId],
   );
-
-  const handleRowClick = (prompt: ServerPromptWithMetadata) => {
-    const index = data.findIndex((p) => p.id === prompt.id);
-    if (index !== -1) {
-      setSelectedIndex(index);
-    }
-  };
 
   return (
     <PageContainer className="fixed top-[calc(var(--nav-height)_+_var(--update-banner-height,0px))] left-0 right-0 bottom-0 flex flex-col overflow-hidden min-h-0">
@@ -130,7 +118,7 @@ export default function Prompts({
               data={data}
               isLoading={isLoading}
               error={error}
-              onRowClick={handleRowClick}
+              onRowClick={(row) => setSelectedId(row.id)}
               emptyMessage="Create a prompt to start evaluating your AI responses"
               initialSorting={[{ id: 'recentEvalDate', desc: true }]}
               globalFilterLabel="Search prompts"
@@ -141,7 +129,7 @@ export default function Prompts({
       {selectedPrompt && (
         <PromptDialog
           openDialog
-          handleClose={() => setSelectedIndex(null)}
+          handleClose={() => setSelectedId(null)}
           selectedPrompt={selectedPrompt}
           showDatasetColumn={showDatasetColumn}
         />

@@ -26,7 +26,9 @@ it('opens the clicked prompt and clears its selection when that row disappears',
   const view = (data: typeof prompts) => <Prompts data={data} isLoading={false} error={null} />;
   const pair = prompts.slice(0, 2);
   const { rerender } = render(view(pair), { wrapper: MemoryRouter });
-  await userEvent.click(screen.getByText('Agent 1'));
+  await userEvent.click(screen.getByRole('button', { name: 'View prompt Agent 1' }));
+  expect(screen.getByRole('dialog', { name: /Agent 1/ })).toBeVisible();
+  rerender(view([pair[1], pair[0]]));
   expect(screen.getByRole('dialog', { name: /Agent 1/ })).toBeVisible();
   rerender(view(pair.slice(0, 1)));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

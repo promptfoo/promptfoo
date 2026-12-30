@@ -37,7 +37,7 @@ import { FilterChips } from './FilterChips';
 import { useFilterMode } from './FilterModeProvider';
 import { FilterModeSelector } from './FilterModeSelector';
 import { HiddenColumnChips } from './HiddenColumnChips';
-import ResultsCharts from './ResultsCharts';
+import ResultsCharts, { getScoreExtent } from './ResultsCharts';
 import FiltersForm from './ResultsFilters/FiltersForm';
 import ResultsTable from './ResultsTable';
 import ShareModal from './ShareModal';
@@ -69,7 +69,7 @@ interface ResultsViewProps {
 interface ResultsChartsSectionProps {
   canRenderResultsCharts: boolean;
   isRedteamEval: boolean;
-  resultsChartsScores: number[];
+  extent: ReturnType<typeof getScoreExtent>;
   resultsChartsUnavailableReasons: string[];
   showCharts: boolean | null;
   toggleShowCharts: (defaultShowCharts: boolean) => void;
@@ -180,7 +180,7 @@ function AppliedFilterBadges({
 export function ResultsChartsSection({
   canRenderResultsCharts,
   isRedteamEval,
-  resultsChartsScores,
+  extent,
   resultsChartsUnavailableReasons,
   showCharts,
   toggleShowCharts,
@@ -218,7 +218,7 @@ export function ResultsChartsSection({
       >
         {shouldShowCharts &&
           (canRenderResultsCharts ? (
-            <ResultsCharts scores={resultsChartsScores} />
+            <ResultsCharts extent={extent} />
           ) : (
             <Alert variant="info" className="mt-4 items-start">
               <BarChart className="size-4 mt-0.5" />
@@ -730,23 +730,7 @@ export default function ResultsView({
   };
 
   // Render the charts if a) they can be rendered, and b) the viewport, at mount-time, is tall enough.
-  const resultsChartsScores = React.useMemo(() => {
-    if (!table?.body) {
-      return [];
-    }
-    return table.body
-      .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-  }, [table]);
-
-  // Determine if charts should be rendered based on score variance
-  const uniqueScores = React.useMemo(() => new Set(resultsChartsScores), [resultsChartsScores]);
-  const hasVariedScores = uniqueScores.size > 1;
-  // When all scores are identical, still show charts if the uniform score
-  // is not a binary edge value (0 or 1). Graded assertions (like llm-rubric)
-  // can produce meaningful uniform scores (e.g., 0.85) that users want to visualize.
-  const hasMeaningfulUniformScore =
-    uniqueScores.size === 1 && ![0, 1].includes([...uniqueScores][0]);
+  const extent = React.useMemo(() => getScoreExtent(table), [table]);
   const isRedteamEval = config?.redteam !== undefined;
 
   const resultsChartsUnavailableReasons = React.useMemo(() => {
@@ -760,16 +744,16 @@ export default function ResultsView({
       reasons.push('Charts require at least two prompts to compare side by side.');
     }
 
-    if (resultsChartsScores.length === 0) {
+    if (!extent) {
       reasons.push('Charts require at least one valid numeric score.');
-    } else if (!hasVariedScores && !hasMeaningfulUniformScore) {
+    } else if (extent.min === extent.max && (extent.min === 0 || extent.min === 1)) {
       reasons.push(
         'All scores are the same binary edge value (0 or 1), so there is no meaningful distribution to visualize.',
       );
     }
 
     return reasons;
-  }, [config, hasMeaningfulUniformScore, hasVariedScores, resultsChartsScores.length, table]);
+  }, [config, extent, table]);
 
   const canRenderResultsCharts = resultsChartsUnavailableReasons.length === 0;
   const appliedFilters = React.useMemo(() => Object.values(filters.values), [filters.values]);
@@ -841,7 +825,7 @@ export default function ResultsView({
               key={`${currentEvalId}:${isRedteamEval ? 'redteam' : canRenderResultsCharts ? 'eligible' : 'ineligible'}`}
               canRenderResultsCharts={canRenderResultsCharts}
               isRedteamEval={isRedteamEval}
-              resultsChartsScores={resultsChartsScores}
+              extent={extent}
               resultsChartsUnavailableReasons={resultsChartsUnavailableReasons}
               showCharts={showCharts}
               toggleShowCharts={toggleShowCharts}
@@ -856,6 +840,8 @@ export default function ResultsView({
                         debouncedUpdate(value);
                       }}
                       onClear={handleClearSearch}
+                      aria-label="Search evaluation results"
+                      clearLabel="Clear evaluation results search"
                       containerClassName="w-full sm:w-72"
                       className="h-9 text-sm"
                     />

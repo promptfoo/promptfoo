@@ -42,6 +42,7 @@ it('ignores a slow result after navigating to a different scan', async () => {
   expect(screen.getByRole('heading', { name: 'Embeddings' })).toBeVisible();
   expect(document.querySelector('.lucide-triangle-alert')).toBeInTheDocument();
   expect(screen.queryByText('Weights')).not.toBeInTheDocument();
+  expect(document.title).toContain('Embeddings');
 });
 
 it.each([
@@ -154,4 +155,24 @@ it('waits for a successful deletion before returning to history', async () => {
   await act(() => user.click(button('Delete')));
   expect(router.state.location.pathname).toBe('/model-audits');
   expect(screen.getByText('No scan history found')).toBeVisible();
+});
+
+it('deleting the latest scan uses its actual ID without redirecting a different scan', async () => {
+  const { promise, resolve } = deferred<Response>();
+  const api = mockCallApiRoutes([
+    { path: '/model-audit/scans/latest', response: sample },
+    { path: '/model-audit/scans/other', response: savedScan({ id: 'other', name: 'Other scan' }) },
+  ]);
+  const { router, user } = openViewer('/model-audit/latest');
+  await user.click(await screen.findByRole('button', { name: 'Actions' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Delete Scan' }));
+  api.mockReturnValueOnce(promise);
+  await user.click(button('Delete'));
+  expect(api.mock.lastCall?.[0]).toBe(path);
+  await act(async () => {
+    await router.navigate('/model-audit/other');
+  });
+  await act(async () => resolve(Response.json({})));
+  expect(router.state.location.pathname).toBe('/model-audit/other');
+  expect(await screen.findByRole('heading', { name: 'Other scan' })).toBeVisible();
 });

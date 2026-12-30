@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
@@ -21,6 +21,7 @@ import {
 import { ArrowBackIcon, DeleteIcon, DownloadIcon, MoreVertIcon } from '@app/components/ui/icons';
 import { Spinner } from '@app/components/ui/spinner';
 import { MODEL_AUDIT_ROUTES } from '@app/constants/routes';
+import { usePageMeta } from '@app/hooks/usePageMeta';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router';
 import { ResultPageSkeleton } from '../model-audit/components/ModelAuditSkeleton';
 import ResultsTab from '../model-audit/components/ResultsTab';
@@ -34,50 +35,46 @@ import type { HistoricalScan } from '../model-audit/stores';
 
 export default function ModelAuditResult() {
   const { id } = useParams<{ id: string }>();
+  // Reset details and dialogs together on navigation. "latest" resolves to a concrete scan ID.
+  return <ScanDetails key={id} id={id} />;
+}
+
+function ScanDetails({ id }: { id?: string }) {
   const navigate = useNavigate();
 
   const { fetchScanById, deleteHistoricalScan } = useModelAuditHistoryStore();
   const startNewScan = useModelAuditConfigStore((state) => state.startNewScan);
 
   const [scan, setScan] = useState<HistoricalScan | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showFilesDialog, setShowFilesDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
     if (!id) {
       setError('No scan ID provided');
-      setIsLoading(false);
       return;
     }
 
     const abortController = new AbortController();
-
+    const { signal } = abortController;
+    pageSignal.current = signal;
     const loadScan = async () => {
-      setIsLoading(true);
-      setError(null);
-
       try {
-        const result = await fetchScanById(id, abortController.signal);
-        if (abortController.signal.aborted) {
+        const result = await fetchScanById(id, signal);
+        if (signal.aborted) {
           return;
         }
-        if (result) {
+        if (result && (result.id === id || id === 'latest')) {
           setScan(result);
         } else {
           setError('Scan not found');
         }
       } catch (err) {
-        if (abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-          return;
-        }
-        const errorMessage = err instanceof Error ? err.message : 'Failed to load scan';
-        setError(errorMessage);
-      } finally {
-        if (!abortController.signal.aborted) {
-          setIsLoading(false);
+        if (!signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Failed to load scan');
         }
       }
     };
@@ -87,21 +84,22 @@ export default function ModelAuditResult() {
   }, [id, fetchScanById]);
 
   const handleDelete = useCallback(async () => {
-    if (!id) {
+    if (!scan) {
       return;
     }
 
     setIsDeleting(true);
     try {
-      await deleteHistoricalScan(id);
-      setDeleteDialogOpen(false);
-      navigate(MODEL_AUDIT_ROUTES.LIST);
+      await deleteHistoricalScan(scan.id);
+      if (!pageSignal.current?.aborted) {
+        navigate(MODEL_AUDIT_ROUTES.LIST);
+      }
     } catch (err) {
       console.error('Failed to delete scan:', err);
     } finally {
       setIsDeleting(false);
     }
-  }, [id, deleteHistoricalScan, navigate]);
+  }, [scan, deleteHistoricalScan, navigate]);
 
   const handleDownload = useCallback(() => {
     if (!scan?.results) {
@@ -120,7 +118,12 @@ export default function ModelAuditResult() {
 
   const severityCounts = useSeverityCounts(scan?.results?.issues);
 
-  if (isLoading) {
+  usePageMeta({
+    title: scan?.name || id || 'Model Audit Result',
+    description: 'View model audit scan results',
+  });
+
+  if (!scan && error === null) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 py-8">
         <div className="container max-w-7xl mx-auto px-4">
