@@ -1,6 +1,6 @@
 import { toUSVString } from 'node:util';
 
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
@@ -111,6 +111,23 @@ export function createEvalId(createdAt: Date = new Date()) {
 type EvalInsertDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
 
 const MAX_EVAL_ID_ATTEMPTS = 8;
+
+const {
+  createdAt: _createdAt,
+  updatedAt: _updatedAt,
+  ...resultContentColumns
+} = getTableColumns(evalResultsTable);
+
+/** Matches a stored row with the same content. SQLite compares, so each value has its stored form. */
+function sameResultRow(row: Record<string, unknown>): SQL | undefined {
+  return and(
+    ...Object.entries(resultContentColumns).map(([key, column]) => {
+      // As on insert, a default replaces only a missing value.
+      const value = row[key] === undefined ? (column.default ?? null) : row[key];
+      return sql`${column} is ${sql.param(value, column)}`;
+    }),
+  );
+}
 
 export async function insertEval(
   db: EvalInsertDb,
@@ -1442,17 +1459,33 @@ export default class Eval {
 
   async setResults(results: EvalResult[]) {
     if (this.persisted && results.length > 0) {
+      const rows = results.map((r) => ({
+        ...r,
+        metadata: persistResultMetadata(r),
+        evalId: this.id,
+      }));
       const db = await getDb();
-      await db
-        .insert(evalResultsTable)
-        .values(
-          results.map((r) => ({
-            ...r,
-            metadata: persistResultMetadata(r),
-            evalId: this.id,
-          })),
-        )
-        .run();
+      await db.transaction(async (tx) => {
+        // A client resends a saved chunk when the response is lost. Skip only identical rows, so a
+        // different result that reuses an ID is still saved.
+        const added: typeof rows = [];
+        for (const row of rows) {
+          const [stored] =
+            row.id == null
+              ? []
+              : await tx
+                  .select({ id: evalResultsTable.id })
+                  .from(evalResultsTable)
+                  .where(sameResultRow(row))
+                  .limit(1);
+          if (!stored) {
+            added.push(row);
+          }
+        }
+        if (added.length > 0) {
+          await tx.insert(evalResultsTable).values(added).run();
+        }
+      });
       notifyEvaluationChanged(this.id);
     }
     if (this.persisted) {
