@@ -128,15 +128,19 @@ it('skips both network lookup and binary launch when updates are disabled', asyn
   const marker = install();
   onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_UPDATE: 'true' }));
   expect(await checkForUpdates()).toBe(false);
-  expect(await checkModelAuditUpdates()).toBe(false);
+  expect(await checkModelAuditUpdates('0.10.0')).toBe(false);
   expect(http.fetchWithTimeout).not.toHaveBeenCalled();
   expect(fs.existsSync(marker)).toBe(false);
 });
 
 it('parses the installed binary and compares numeric versions with PyPI', async () => {
-  install();
+  const marker = install();
+  const { version } = await checkModelAuditInstalled();
+  expect(version).toBe('0.9.1');
+  fs.unlinkSync(marker);
   respond({ info: { version: '0.10.0' } });
-  expect(await checkModelAuditUpdates()).toBe(true);
+  expect(await checkModelAuditUpdates(version!)).toBe(true);
+  expect(fs.existsSync(marker)).toBe(false);
   expectProbe('https://pypi.org/pypi/modelaudit/json');
   for (const term of ['0.9.1', '0.10.0', 'pip install --upgrade modelaudit']) {
     expect(logs.join()).toContain(term);
@@ -147,10 +151,10 @@ it('parses the installed binary and compares numeric versions with PyPI', async 
   respond({ info: { version: '0.10.0' } });
   respond({ info: { version: '0.9.1' } });
   respond({ info: { version: '0.11.0' } }, 503);
-  expect(await checkModelAuditUpdates()).toBe(false);
-  expect(await checkModelAuditUpdates()).toBe(false);
-  expect(await checkModelAuditUpdates()).toBe(false);
-  expect(await checkModelAuditUpdates()).toBe(false);
+  expect(await checkModelAuditUpdates('0.10.0')).toBe(false);
+  expect(await checkModelAuditUpdates('0.10.0')).toBe(false);
+  expect(await checkModelAuditUpdates('0.10.0')).toBe(false);
+  expect(await checkModelAuditUpdates('0.10.0')).toBe(false);
   expect(logs).toEqual([]);
 });
 
@@ -161,7 +165,5 @@ it('reports an unavailable binary for a nonzero exit or unrecognized version', a
   expect(await checkModelAuditInstalled()).toEqual(missing);
   onTestFinished(mockProcessEnv({ AUDIT_STATUS: '0', AUDIT_OUTPUT: 'other tool 0.9.1' }));
   expect(await checkModelAuditInstalled()).toEqual(missing);
-  respond({ info: { version: '0.10.0' } });
-  expect(await checkModelAuditUpdates()).toBe(false);
   expect(logs).toEqual([]);
 });

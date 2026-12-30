@@ -17,7 +17,7 @@ import {
   type PullRequestContext,
   type ScanResponse,
 } from '../../types/codeScan';
-import { loadConfigOrDefault, mergeConfigWithOptions, resolveGuidance } from '../config/loader';
+import { loadScanConfig, resolveGuidance, type ScanConfigOptions } from '../config/loader';
 import { runGit } from '../git/command';
 import { countUncommittedFiles, getDefaultBaseBranch, validateOnBranch } from '../git/diff';
 import { processDiff } from '../git/diffProcessor';
@@ -68,20 +68,13 @@ async function describeEmptyScan(
  * Options for executing a scan
  * These are the CLI options that get passed in
  */
-export interface ScanOptions {
-  config?: string;
-  apiHost?: string;
+export interface ScanOptions extends ScanConfigOptions {
   apiKey?: string;
-  diffsOnly?: boolean;
   base?: string;
   compare?: string;
   json?: boolean;
   format?: string;
   githubPr?: string;
-  minimumSeverity?: string;
-  minSeverity?: string;
-  guidance?: string;
-  guidanceFile?: string;
 }
 
 export function resolveOutputFormat(options: ScanOptions): CodeScanOutputFormat {
@@ -155,8 +148,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       setLogLevel('error');
     }
 
-    // Load and merge configuration
-    const config = mergeConfigWithOptions(loadConfigOrDefault(options.config), options);
+    const config = loadScanConfig(options);
 
     if (!config.diffsOnly && Number.parseInt(process.versions.node, 10) < 24) {
       throw new FilesystemMcpError(

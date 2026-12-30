@@ -24,22 +24,9 @@ export const ConfigSchema = z
   .refine((data) => !(data.guidance && data.guidanceFile), {
     message: 'Cannot specify both guidance and guidanceFile',
   })
-  .transform((data) => {
-    // Resolve severity with precedence: minSeverity > minimumSeverity > default
-    const minimumSeverity = data.minSeverity ?? data.minimumSeverity ?? CodeScanSeverity.MEDIUM;
-
-    // Remove minimumSeverity from output (it's just an alias)
-    const { minimumSeverity: _, ...rest } = data;
-
-    return {
-      ...rest,
-      minimumSeverity,
-    };
-  });
+  .transform(({ minSeverity, minimumSeverity, ...rest }) => ({
+    ...rest,
+    minimumSeverity: minSeverity ?? minimumSeverity ?? CodeScanSeverity.MEDIUM,
+  }));
 
 export type Config = z.infer<typeof ConfigSchema>;
-
-export const DEFAULT_CONFIG: Config = {
-  minimumSeverity: CodeScanSeverity.MEDIUM,
-  diffsOnly: false,
-};

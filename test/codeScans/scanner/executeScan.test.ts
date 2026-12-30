@@ -22,12 +22,12 @@ import { mockProcessEnv } from '../../util/utils';
 
 import type { ScanRequest } from '../../../src/types/codeScan';
 
-const { io } = vi.hoisted(() => ({ io: vi.fn() }));
+const { io, getApiKey } = vi.hoisted(() => ({ io: vi.fn(), getApiKey: vi.fn() }));
 vi.mock('socket.io-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('socket.io-client')>()),
   io,
 }));
-vi.mock('../../../src/globalConfig/cloud', () => ({ cloudConfig: { getApiKey: () => undefined } }));
+vi.mock('../../../src/globalConfig/cloud', () => ({ cloudConfig: { getApiKey } }));
 
 let restoreEnv: () => void;
 let root: string;
@@ -312,6 +312,14 @@ describe('empty ranges', () => {
 });
 
 describe('structured errors and authorization', () => {
+  it.each(['env', undefined])('resolves keys before OIDC with env key %s', async (key) => {
+    mockProcessEnv({ PROMPTFOO_API_KEY: key, GITHUB_OIDC_TOKEN: 'oidc' });
+    getApiKey.mockReturnValue('profile');
+    await scan({ githubPr: 'owner/repo#72' });
+    expect(getApiKey).toHaveBeenCalledTimes(key ? 0 : 1);
+    expect(io.mock.calls[0][1].auth).toEqual({ agent: 'code-scan', apiKey: key ?? 'profile' });
+  });
+
   it.each([
     [{ json: true, format: 'sarif' }, 'Cannot combine --json with --format sarif'],
     [{ config: 'missing.yaml' }, 'Configuration file not found'],
@@ -603,14 +611,17 @@ describe('request lifecycle', () => {
 
   it('allows six capacity retries and one MCP timeout in the same scan', async () => {
     errors.push(capacity, capacity, timeout, capacity, capacity, capacity, capacity);
-    const listenersDuringBackoff: string[][] = [];
-    vi.spyOn(time, 'sleepWithAbort').mockImplementation(async () => {
-      listenersDuringBackoff.push(pendingOutcomes());
+    const spinner = ora({ isEnabled: false });
+    vi.spyOn(output, 'createSpinner').mockReturnValue(spinner);
+    const backoff = vi.spyOn(time, 'sleepWithAbort').mockImplementation(async () => {
+      expect(spinner.text).toContain('retrying');
+      expect(pendingOutcomes()).toEqual([]);
     });
     await scan();
     expect(result()).toEqual(clear);
     expect(submit).toHaveBeenCalledTimes(8);
-    expect(listenersDuringBackoff).toEqual(Array(7).fill([]));
+    expect(backoff).toHaveBeenCalledTimes(7);
+    expect(spinner.text).toBe('Scanning...');
     expect(signals.flatMap(scanHandlers)).toEqual([]);
   });
 

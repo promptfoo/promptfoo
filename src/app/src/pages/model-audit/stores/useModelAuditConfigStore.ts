@@ -30,7 +30,6 @@ interface ModelAuditConfigState {
   installationStatus: InstallationStatus;
 
   // UI state
-  showFilesDialog: boolean;
   showOptionsDialog: boolean;
 
   // Actions - Recent scans
@@ -53,7 +52,6 @@ interface ModelAuditConfigState {
   checkInstallation: () => Promise<{ installed: boolean; cwd: string }>;
 
   // Actions - UI state
-  setShowFilesDialog: (show: boolean) => void;
   setShowOptionsDialog: (show: boolean) => void;
 }
 
@@ -85,7 +83,6 @@ export const useModelAuditConfigStore = create<ModelAuditConfigState>()(
         error: null,
         cwd: null,
       },
-      showFilesDialog: false,
       showOptionsDialog: false,
 
       // Actions - Recent scans
@@ -196,7 +193,6 @@ export const useModelAuditConfigStore = create<ModelAuditConfigState>()(
       },
 
       // Actions - UI state
-      setShowFilesDialog: (showFilesDialog) => set({ showFilesDialog }),
       setShowOptionsDialog: (showOptionsDialog) => set({ showOptionsDialog }),
     }),
     {

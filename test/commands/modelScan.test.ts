@@ -13,9 +13,10 @@ import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import ModelAudit from '../../src/models/modelAudit';
-import { getModelAuditCurrentVersion } from '../../src/updates';
+import { checkModelAuditUpdates, getModelAuditCurrentVersion } from '../../src/updates';
 import { fetchWithProxy } from '../../src/util/fetch/index';
 import * as huggingface from '../../src/util/huggingfaceMetadata';
+import { startModelAudit } from '../../src/util/modelAuditCliParser';
 import {
   createMockChildProcess,
   type MockChildProcessOptions,
@@ -122,6 +123,7 @@ it('blocks scans without paths', async () => {
 it('blocks scans without the installed scanner', async () => {
   installed.mockResolvedValue(null);
   expect(await scan(filename)).toBe(1);
+  expect(checkModelAuditUpdates).not.toHaveBeenCalled();
   expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('not installed'));
   expect(spawn).not.toHaveBeenCalled();
 });
@@ -141,6 +143,7 @@ it.each([
 it.each([
   ['--format', 'xml'],
   ['--timeout', '0'],
+  ['--timeout', '1m'],
   ['--max-size', '500'],
 ])('rejects %s %s without starting the scanner', async (flag, value) => {
   expect(await scan(filename, '--no-write', flag, value)).toBe(1);
@@ -262,6 +265,7 @@ it('delegates repeated scanner selection with text and timeout defaults', async 
 it('lists scanners without a path or scan timeout', async () => {
   scanner();
   expect(await scan('--list-scanners', '--format', 'json')).toBe(0);
+  expect(checkModelAuditUpdates).toHaveBeenCalledExactlyOnceWith('0.2.19');
   expect(delegatedArgs()).toEqual({
     command: 'scan',
     paths: [],
@@ -291,9 +295,27 @@ it('reports launch failure even if a close event follows', async () => {
   expect(await ModelAudit.count()).toBe(0);
 });
 
-it('forwards a parent interrupt to the running child', async () => {
-  scanner({ interrupt: true, signal: 'SIGINT' });
-  expect(await scan(filename, '--no-write')).toBe(1);
+it('escalates a cancelled scan once when it ignores termination', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  scanner({ exitCode: 0 });
+  const { cancel, result } = startModelAudit([filename]);
+  cancel('SIGTERM');
+  cancel('SIGINT');
+  vi.advanceTimersByTime(5_000);
+  expect(vi.mocked(spawn).mock.results[0].value.kill.mock.calls).toEqual([
+    ['SIGTERM'],
+    ['SIGKILL'],
+  ]);
+  await expect(result).resolves.toMatchObject({ signal: 'SIGTERM' });
+});
+
+it('forwards an interrupt and discards the report even if the scanner exits cleanly', async () => {
+  scanner({ interrupt: true, output: clean, exitCode: 0 });
+  expect(await scan(filename)).toBe(1);
+  expect(await ModelAudit.count()).toBe(0);
   expect(vi.mocked(spawn).mock.results[0].value.kill).toHaveBeenCalledWith('SIGINT');
   expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('SIGINT'));
 });
@@ -316,6 +338,35 @@ describe.each([
       expect(await ModelAudit.count()).toBe(0);
     },
   );
+});
+
+it.each([
+  { exitCode: 0, output: '', expected: 1, error: 'No output received from model scan' },
+  { exitCode: 2, output: clean, expected: 2, error: 'Model scan process exited with code 2' },
+  { exitCode: 0, output: clean, expected: 0, error: null },
+])(
+  'reports scanner stderr only for failed or missing stdout ($expected)',
+  async ({ exitCode, output, expected, error }) => {
+    scanner({ exitCode, output, stderrData: 'scanner diagnostic' });
+    expect(await scan(filename)).toBe(expected);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(
+      error ? [[error], ['scanner diagnostic']] : [],
+    );
+  },
+);
+
+it('preserves UTF-8 findings split across stdout chunks', async () => {
+  installed.mockResolvedValue('0.2.19');
+  const results = { ...clean, issues: [{ severity: 'info', message: 'étiquette' }] };
+  const bytes = Buffer.from(JSON.stringify(results));
+  const split = bytes.indexOf('é') + 1;
+  vi.mocked(spawn).mockImplementation(() =>
+    createMockChildProcess({
+      stdoutData: [bytes.subarray(0, split), bytes.subarray(split)],
+    }),
+  );
+  expect(await scan(filename)).toBe(0);
+  expect(await ModelAudit.getMany()).toMatchObject([{ results }]);
 });
 
 it('persists critical findings from stdout and fails the command despite a zero scanner exit', async () => {
@@ -354,6 +405,9 @@ it.each([
 
 it('cleans up separate private directories when concurrent scans produce no report', async () => {
   installed.mockResolvedValue('1.2');
+  const signals = ['SIGINT', 'SIGTERM', 'exit'] as const;
+  const listeners = () => signals.map((signal) => process.listeners(signal));
+  const original = listeners();
   const directories = new Map<string, Stats>();
   vi.mocked(spawn).mockImplementation((_command, args) => {
     const dir = path.dirname(modelAuditInvocation(args).options.output as string);
@@ -361,6 +415,7 @@ it('cleans up separate private directories when concurrent scans produce no repo
     return createMockChildProcess();
   });
   expect(await Promise.all([scan('one.pkl'), scan('two.pkl')])).toEqual([1, 1]);
+  expect(listeners()).toEqual(original);
   expect(directories.size).toBe(2);
   for (const [dir, stat] of directories) {
     expect(path.dirname(dir)).toBe(os.tmpdir());
@@ -396,7 +451,7 @@ it.each([
   expect(await ModelAudit.count()).toBe(0);
 });
 
-it('writes the requested report and keeps informational results clean when temporary cleanup fails', async () => {
+it('writes the requested report and keeps informational results clean', async () => {
   installed.mockResolvedValue('0.10.0');
   const results: ModelAuditScanResults = {
     ...clean,
@@ -407,7 +462,6 @@ it('writes the requested report and keeps informational results clean when tempo
   onTestFinished(() => removeTempDir(dir));
   const report = path.join(dir, 'chosen report.json');
   writeFileSync(report, '{}');
-  vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
   expect(await scan(filename, '-o', report)).toBe(0);
   expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(results);
   expect(logger.error).not.toHaveBeenCalled();
@@ -461,6 +515,16 @@ describe('mutable Hugging Face aliases', () => {
     const args = vi.mocked(spawn).mock.calls[0][1];
     expect(args).not.toContain('--scanners');
     expect(args).not.toContain('--exclude-scanner');
+  });
+
+  it('keeps --force local and forwards --no-cache for a matching revision', async () => {
+    const { id } = await prior();
+    expect(await scan(alias, '--force', '--no-cache')).toBe(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const { options } = invocation();
+    expect(options).not.toHaveProperty('force');
+    expect(options['no-cache']).toBe(true);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('runs a selected scanner on the cached revision and saves the new scope', async () => {

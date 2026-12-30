@@ -9,7 +9,6 @@
  * numbers to ensure comments can be posted successfully.
  */
 
-import { annotateDiffWithLineRanges } from '../git/diffAnnotator';
 import { parseHunkHeader } from './diffHunkParser';
 
 import type { LineRange } from '../../types/codeScan';
@@ -55,52 +54,50 @@ export interface ClampedLines {
 export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
   const ranges: FileLineRanges = new Map();
 
-  for (const patch of splitFilePatches(unifiedDiff)) {
-    // Only file headers before the first hunk identify the path. Added source
-    // text can itself look like a +++ header, so never search inside a hunk.
-    const lines = patch.split('\n');
-    const hunkStart = lines.findIndex((line) => line.startsWith('@@ '));
-    const headers = hunkStart === -1 ? lines : lines.slice(0, hunkStart);
-    const header = headers.find((line) => line.startsWith('+++ '))?.slice(4);
-    const filePath = header && decodeNewFilePath(header);
-    if (!filePath) {
-      continue;
+  const lines = unifiedDiff.split(/\r?\n/);
+  let file: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('diff --git ')) {
+      file = null;
+    } else if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+      file = decodeNewFilePath(lines[++i].slice(4));
     }
 
-    const { lineRanges } = annotateDiffWithLineRanges(patch);
-    if (lineRanges.length > 0) {
-      ranges.set(filePath, lineRanges);
+    const hunk = parseHunkHeader(line);
+    if (!hunk) {
+      continue;
+    }
+    // Consume source lines here, including changes that resemble ---/+++ headers.
+    // A truncated diff must not make missing lines available for inline comments.
+    let remaining = hunk.oldCount + hunk.newCount;
+    let visible = 0;
+    while (remaining > 0 && i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (next.startsWith('+') || next.startsWith('-')) {
+        remaining--;
+        if (next.startsWith('+')) {
+          visible++;
+        }
+      } else if (next.startsWith(' ') || (next === '' && i + 2 < lines.length)) {
+        remaining -= 2;
+        visible++;
+      } else if (!next.startsWith('\\')) {
+        break;
+      }
+      i++;
+    }
+    if (file && hunk.newStart > 0 && hunk.newCount && visible) {
+      const hunks = ranges.get(file) ?? [];
+      hunks.push({
+        start: hunk.newStart,
+        end: hunk.newStart + Math.min(visible, hunk.newCount) - 1,
+      });
+      ranges.set(file, hunks);
     }
   }
 
   return ranges;
-}
-
-function* splitFilePatches(diff: string): Generator<string> {
-  const lines = diff.split('\n');
-  let start = 0;
-  let remaining = 0;
-  for (const [index, line] of lines.entries()) {
-    // Unified diffs may omit Git's section markers. Only recognize their
-    // ---/+++ header pair outside a hunk, where it cannot be source content.
-    if (
-      line.startsWith('diff --git ') ||
-      (remaining === 0 && line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ '))
-    ) {
-      if (index > start) {
-        yield `${lines.slice(start, index).join('\n')}\n`;
-      }
-      start = index;
-      remaining = 0;
-    }
-    const hunk = parseHunkHeader(line);
-    if (hunk) {
-      remaining = hunk.oldCount + hunk.newCount;
-    } else if (remaining > 0 && !line.startsWith('\\')) {
-      remaining = Math.max(0, remaining - (line.startsWith('+') || line.startsWith('-') ? 1 : 2));
-    }
-  }
-  yield lines.slice(start).join('\n');
 }
 
 function decodeNewFilePath(rawHeader: string): string | null {
@@ -140,95 +137,24 @@ function decodeNewFilePath(rawHeader: string): string | null {
   return filePath.startsWith('b/') ? filePath.slice(2) : null;
 }
 
-/**
- * Check if a line number is valid for a given file in the diff.
- *
- * @param filepath - Path to the file
- * @param line - Line number to check
- * @param ranges - Map of file paths to valid line ranges
- * @returns true if the line is within a valid range
- */
-export function isLineInDiff(filepath: string, line: number, ranges: FileLineRanges): boolean {
-  const fileRanges = ranges.get(filepath);
-  if (!fileRanges) {
-    return false;
-  }
-
-  return fileRanges.some((range) => line >= range.start && line <= range.end);
-}
-
-/**
- * Find the nearest valid line to a given line number.
- *
- * If the line is already valid, returns it unchanged.
- * If the line is in a gap between hunks, returns the end of the previous hunk.
- * If the line is before all hunks, returns the start of the first hunk.
- * If the line is after all hunks, returns the end of the last hunk.
- *
- * @param filepath - Path to the file
- * @param line - Line number to clamp
- * @param ranges - Map of file paths to valid line ranges
- * @returns The clamped line number, or null if file not in diff
- */
-export function clampToValidLine(
-  filepath: string,
-  line: number,
-  ranges: FileLineRanges,
-): number | null {
-  const fileRanges = ranges.get(filepath);
-  if (!fileRanges || fileRanges.length === 0) {
-    return null;
-  }
-
-  // If already valid, return as-is
-  if (isLineInDiff(filepath, line, ranges)) {
-    return line;
-  }
-
-  // Sort ranges by start line
-  const sortedRanges = [...fileRanges].sort((a, b) => a.start - b.start);
-
-  // If line is before all ranges, return start of first range
-  if (line < sortedRanges[0].start) {
-    return sortedRanges[0].start;
-  }
-
-  // If line is after all ranges, return end of last range
-  const lastRange = sortedRanges[sortedRanges.length - 1];
-  if (line > lastRange.end) {
-    return lastRange.end;
-  }
-
-  // Line is in a gap - find the closest range
-  for (let i = 0; i < sortedRanges.length - 1; i++) {
-    const currentRange = sortedRanges[i];
-    const nextRange = sortedRanges[i + 1];
-
-    // Check if line is in the gap between current and next range
-    if (line > currentRange.end && line < nextRange.start) {
-      // Return end of current range (comment on last visible line before gap)
-      return currentRange.end;
+// Keep a visible end line, otherwise anchor at the preceding hunk (or the first
+// hunk when the finding precedes the diff). Equally valid hunks can overlap.
+function clampLine(line: number, ranges: readonly LineRange[]): number {
+  let first = Infinity;
+  let previous = 0;
+  for (const { start, end } of ranges) {
+    if (line >= start && line <= end) {
+      return line;
+    }
+    first = Math.min(first, start);
+    if (end < line) {
+      previous = Math.max(previous, end);
     }
   }
-
-  // Shouldn't reach here, but return end of last range as fallback
-  return lastRange.end;
+  return previous || first;
 }
 
-/**
- * Clamp a comment's line range to valid diff lines.
- *
- * Handles both single-line and multi-line comments:
- * - If both startLine and line are valid, returns them unchanged
- * - If startLine is valid but line extends into a gap, clamps line to valid range
- * - If startLine is invalid, clamps both to a valid range
- *
- * @param filepath - Path to the file
- * @param startLine - Start line of the comment (null for single-line)
- * @param endLine - End line of the comment
- * @param ranges - Map of file paths to valid line ranges
- * @returns Clamped line numbers, or null if file not in diff
- */
+/** Return null if an inline comment cannot be placed in the diff. */
 export function clampCommentLines(
   filepath: string,
   startLine: number | null | undefined,
@@ -236,41 +162,22 @@ export function clampCommentLines(
   ranges: FileLineRanges,
 ): ClampedLines | null {
   const fileRanges = ranges.get(filepath);
-  if (!fileRanges || fileRanges.length === 0 || endLine == null) {
+  if (!fileRanges?.length || endLine == null) {
     return null;
   }
 
-  // Clamp the end line
-  const clampedEndLine = clampToValidLine(filepath, endLine, ranges);
-  if (clampedEndLine === null) {
-    return null;
-  }
-
-  // If no start line, it's a single-line comment
+  const line = clampLine(endLine, fileRanges);
   if (startLine == null) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
+    return { startLine: null, line };
   }
 
-  // Clamp the start line
-  const clampedStartLine = clampToValidLine(filepath, startLine, ranges);
-  // Missing or equal start lines make a single-line comment. Also ensure start <= end:
-  // if start > end after clamping, make it single-line.
-  if (
-    clampedStartLine === null ||
-    clampedStartLine > clampedEndLine ||
-    clampedStartLine === clampedEndLine
-  ) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
-  }
-
+  const start = clampLine(startLine, fileRanges);
   return {
-    startLine: clampedStartLine,
-    line: clampedEndLine,
+    // GitHub rejects a multi-line review spanning separate hunks.
+    startLine:
+      start < line && fileRanges.some((range) => range.start <= start && line <= range.end)
+        ? start
+        : null,
+    line,
   };
 }

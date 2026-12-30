@@ -114,6 +114,12 @@ it('lists scanners via the delegated CLI', async () => {
   });
 });
 
+it('returns the scanner catalog after the JSON parser consumes the request', async () => {
+  child({ stdoutData: catalogJson });
+  const response = await api.get(catalog).send({}).timeout({ deadline: 1000 }).expect(200);
+  expect(response.body.scanners).toHaveLength(2);
+});
+
 it.each([
   ['unsuccessful exit', { exitCode: 2, stdoutData: catalogJson }],
   ['terminated via signal', { ...terminated, stdoutData: catalogJson }],
@@ -143,9 +149,18 @@ it('classifies a relative file, home directory and missing path', async () => {
 });
 
 describe('scanning', () => {
-  it.each(['preflight', 'close', 'error', 'persistence'] as const)(
-    'should ignore %s completion after the client disconnects',
-    async (terminalEvent) => {
+  it.each([
+    ['scan', 'preflight'],
+    ['scan', 'close'],
+    ['scan', 'error'],
+    ['scan', 'persistence'],
+    ['scanners', 'preflight'],
+    ['scanners', 'close'],
+    ['scanners', 'error'],
+  ] as const)(
+    'ignores /%s %s completion after the client disconnects',
+    async (endpoint, terminalEvent) => {
+      const isCatalog = endpoint === 'scanners';
       const preflightStarted = createDeferred<void>();
       const preflight = createDeferred<{ installed: boolean; version: string }>();
       const installation = { installed: true, version: '0.2.30' };
@@ -166,6 +181,7 @@ describe('scanning', () => {
         saveStarted.resolve();
         return terminalEvent === 'persistence' ? pendingSave.promise : savedAudit;
       });
+      const catalogParseSpy = vi.spyOn(ModelAuditSchemas.ListScanners.Response, 'parse');
       const responseParseSpy = vi.spyOn(ModelAuditSchemas.Scan.Response, 'parse');
       const errorParseSpy = vi.spyOn(ModelAuditSchemas.Scan.ErrorResponse, 'parse');
       const child = Object.assign(new EventEmitter(), {
@@ -195,16 +211,16 @@ describe('scanning', () => {
       const request = httpRequest({
         host: '127.0.0.1',
         port: address.port,
-        method: 'POST',
-        path: '/api/model-audit/scan',
+        method: isCatalog ? 'GET' : 'POST',
+        path: root + endpoint,
         headers: { 'Content-Type': 'application/json' },
       });
       request.on('error', () => {});
 
       try {
-        request.end(JSON.stringify({ paths: [absolute] }));
+        request.end(isCatalog ? undefined : JSON.stringify({ paths: [absolute] }));
         await (terminalEvent === 'preflight' ? preflightStarted.promise : spawned.promise);
-        child.stdout.end(output);
+        child.stdout.end(isCatalog ? catalogJson : output);
         if (terminalEvent === 'persistence') {
           child.emit('close', 0);
           await saveStarted.promise;
@@ -216,7 +232,7 @@ describe('scanning', () => {
         if (terminalEvent === 'preflight') {
           preflight.resolve(installation);
           await new Promise<void>((resolve) => setImmediate(resolve));
-          expect(vi.mocked(spawn)).not.toHaveBeenCalled();
+          expect(vi.mocked(spawn).mock.calls.length).toBe(0);
         } else if (terminalEvent === 'close') {
           child.emit('close', 0);
         } else if (terminalEvent === 'error') {
@@ -227,15 +243,20 @@ describe('scanning', () => {
         }
 
         expect(createSpy).toHaveBeenCalledTimes(terminalEvent === 'persistence' ? 1 : 0);
+        expect(catalogParseSpy).not.toHaveBeenCalled();
         expect(responseParseSpy).not.toHaveBeenCalled();
         expect(errorParseSpy).not.toHaveBeenCalled();
-        if (terminalEvent !== 'preflight') {
-          expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+        if (terminalEvent === 'preflight' || terminalEvent === 'persistence') {
+          // The scanner has either not started or already exited.
+          expect(child.kill).not.toHaveBeenCalled();
+        } else {
+          expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
         }
       } finally {
         request.destroy();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         createSpy.mockRestore();
+        catalogParseSpy.mockRestore();
         responseParseSpy.mockRestore();
         errorParseSpy.mockRestore();
       }

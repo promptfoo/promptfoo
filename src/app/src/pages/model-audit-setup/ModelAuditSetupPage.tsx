@@ -11,7 +11,6 @@ import { useNavigate } from 'react-router';
 import AdvancedOptionsDialog from '../model-audit/components/AdvancedOptionsDialog';
 import ConfigurationTab from '../model-audit/components/ConfigurationTab';
 import ResultsTab from '../model-audit/components/ResultsTab';
-import ScannedFilesDialog from '../model-audit/components/ScannedFilesDialog';
 import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
 
 import type { ScannerCatalogEntry, ScanResult } from '../model-audit/ModelAudit.types';
@@ -26,7 +25,6 @@ export default function ModelAuditSetupPage() {
     scanResults,
     error,
     installationStatus,
-    showFilesDialog,
     showOptionsDialog,
     setPaths,
     removePath,
@@ -35,7 +33,6 @@ export default function ModelAuditSetupPage() {
     setScanResults,
     setError,
     checkInstallation,
-    setShowFilesDialog,
     setShowOptionsDialog,
     addRecentScan,
   } = useModelAuditConfigStore();
@@ -274,10 +271,7 @@ export default function ModelAuditSetupPage() {
             {scanResults && (
               <div className="mt-10 pt-8 border-t border-border">
                 <h2 className="text-2xl font-semibold tracking-tight mb-6">Scan Results</h2>
-                <ResultsTab
-                  scanResults={scanResults}
-                  onShowFilesDialog={() => setShowFilesDialog(true)}
-                />
+                <ResultsTab scanResults={scanResults} paths={paths} />
               </div>
             )}
           </CardContent>
@@ -292,15 +286,6 @@ export default function ModelAuditSetupPage() {
           isLoadingScanners={isLoadingScanners}
           scannerCatalogError={scannerCatalogError}
         />
-
-        {scanResults && (
-          <ScannedFilesDialog
-            open={showFilesDialog}
-            onClose={() => setShowFilesDialog(false)}
-            scanResults={scanResults}
-            paths={paths}
-          />
-        )}
       </div>
     </div>
   );

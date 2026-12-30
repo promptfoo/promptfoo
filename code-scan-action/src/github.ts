@@ -98,75 +98,41 @@ export async function partitionReviewCommentsByDiff(
   comments: Comment[],
 ) {
   const octokit = github.getOctokit(token);
-  /**
-   * Validate review-comment locations against the current PR diff.
-   * Comments that cannot be placed inline are returned separately for general posting.
-   */
-  async function partitionReviewCommentsWithOctokit(): Promise<{
-    lineComments: Comment[];
-    generalComments: Comment[];
-    invalidLineComments: Comment[];
-  }> {
-    /**
-     * Fetch PR diff and extract valid line ranges for each file.
-     * This is used to validate and clamp comment line numbers.
-     */
-    async function getPRDiffRanges(): Promise<FileLineRanges> {
-      try {
-        const { data: diff } = await octokit.rest.pulls.get({
-          owner: context.owner,
-          repo: context.repo,
-          pull_number: context.number,
-          mediaType: { format: 'diff' },
-        });
+  let validRanges: FileLineRanges;
+  try {
+    const { data: diff } = await octokit.rest.pulls.get({
+      owner: context.owner,
+      repo: context.repo,
+      pull_number: context.number,
+      mediaType: { format: 'diff' },
+    });
 
-        // The diff is returned as a string when using mediaType: { format: 'diff' }
-        return extractValidLineRanges(diff as unknown as string);
-      } catch (error) {
-        core.warning(
-          `Failed to fetch PR diff for line validation: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return new Map();
-      }
-    }
-
-    const validRanges = await getPRDiffRanges();
-    const lineComments: Comment[] = [];
-    const generalComments: Comment[] = [];
-    const invalidLineComments: Comment[] = [];
-
-    for (const comment of comments) {
-      if (!comment.file || comment.line == null) {
-        generalComments.push(comment);
-        continue;
-      }
-
-      /**
-       * Clamp a comment's line numbers to valid diff ranges.
-       * Comments without valid ranges are converted to general comments below.
-       */
-      if (!comment.file || comment.line == null) {
-        lineComments.push(comment);
-        continue;
-      }
-      const clamped = clampCommentLines(comment.file, comment.startLine, comment.line, validRanges);
-      if (clamped) {
-        lineComments.push({
-          ...comment,
-          startLine: clamped.startLine,
-          line: clamped.line,
-        });
-      } else {
-        // File not in diff - convert to general comment
-        core.warning(
-          `Comment on ${comment.file}:${comment.line} could not be placed in diff - converting to general comment`,
-        );
-        invalidLineComments.push(comment);
-      }
-    }
-
-    return { lineComments, generalComments, invalidLineComments };
+    // GitHub returns a string for the diff media type.
+    validRanges = extractValidLineRanges(diff as unknown as string);
+  } catch (error) {
+    core.warning(
+      `Failed to fetch PR diff for line validation: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    validRanges = new Map();
   }
 
-  return partitionReviewCommentsWithOctokit();
+  const lineComments: Comment[] = [];
+  const invalidLineComments: Comment[] = [];
+  for (const comment of comments) {
+    // prepareComments already separated general comments.
+    if (!comment.file || comment.line == null) {
+      continue;
+    }
+    const clamped = clampCommentLines(comment.file, comment.startLine, comment.line, validRanges);
+    if (clamped) {
+      lineComments.push({ ...comment, ...clamped });
+    } else {
+      core.warning(
+        `Comment on ${comment.file}:${comment.line} could not be placed in diff - converting to general comment`,
+      );
+      invalidLineComments.push(comment);
+    }
+  }
+
+  return { lineComments, invalidLineComments };
 }
