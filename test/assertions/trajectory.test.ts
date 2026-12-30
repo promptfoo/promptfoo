@@ -81,6 +81,23 @@ describe('trajectory:tool-used', () => {
     });
   });
 
+  it('defaults min to 0 when only max is specified (#12404)', async () => {
+    // A tool absent from the trace should pass with max: 0 (meaning "must not be called")
+    expect(
+      await runTraceAssertion({ type, value: { name: 'delete_order', max: 0 } }, trace),
+    ).toMatchObject({ pass: true, score: 1 });
+
+    // A tool present in the trace should fail with max: 0
+    expect(
+      await runTraceAssertion({ type, value: { name: 'search_orders', max: 0 } }, trace),
+    ).toMatchObject({ pass: false, score: 0 });
+
+    // A tool absent from the trace should pass with max: 2 (0 calls is within 0..2)
+    expect(
+      await runTraceAssertion({ type, value: { name: 'delete_order', max: 2 } }, trace),
+    ).toMatchObject({ pass: true, score: 1 });
+  });
+
   it.each([
     [123, 'string, string array, or object'],
     [{ min: 1 }, 'name or pattern'],
