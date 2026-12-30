@@ -26,14 +26,18 @@ import useCloudConfig from '@app/hooks/useCloudConfig';
 import { cn } from '@app/lib/utils';
 import {
   ADDITIONAL_STRATEGIES,
-  AGENTIC_STRATEGIES,
-  MULTI_MODAL_STRATEGIES,
+  AGENTIC_STRATEGIES_SET,
+  MULTI_MODAL_STRATEGIES_SET,
   MULTI_TURN_STRATEGIES,
   type MultiTurnStrategy,
 } from '@promptfoo/redteam/constants/strategies';
 import { AlertTriangle, ArrowDown, ArrowUp, Info, Trash2, X } from 'lucide-react';
-import { STRATEGIES_REQUIRING_CONFIG } from './strategies/utils';
-import type { StrategyConfig } from '@promptfoo/redteam/types';
+import {
+  getStrategyId,
+  isStrategyConfigured,
+  STRATEGIES_REQUIRING_CONFIG,
+} from './strategies/utils';
+import type { RedteamStrategy, StrategyConfig } from '@promptfoo/redteam/types';
 
 import type { StrategyCardData } from './strategies/types';
 
@@ -43,17 +47,27 @@ import type { StrategyCardData } from './strategies/types';
 // We exclude 'layer' itself to prevent infinite recursion.
 const LAYER_TRANSFORMABLE_STRATEGIES = ADDITIONAL_STRATEGIES.filter((s) => s !== 'layer').sort();
 
-// Type for layer strategy steps (can be strings or objects with nested config)
-type StepType = string | { id: string; config?: Partial<StrategyConfig> };
+function isMultiModalStep(step: RedteamStrategy) {
+  return MULTI_MODAL_STRATEGIES_SET.has(getStrategyId(step));
+}
 
-// Helper to extract step ID from either format
-const getStepId = (step: StepType): string => {
-  return typeof step === 'string' ? step : step.id;
-};
+function endsWithMultiModal(steps: RedteamStrategy[]) {
+  return steps.length > 0 && isMultiModalStep(steps[steps.length - 1]);
+}
+
+function canMoveStep(steps: RedteamStrategy[], index: number, direction: -1 | 1) {
+  const neighbor = index + direction;
+  return (
+    neighbor >= 0 &&
+    neighbor < steps.length &&
+    !isMultiModalStep(steps[index]) &&
+    !isMultiModalStep(steps[neighbor])
+  );
+}
 
 // Stable empty arrays to avoid infinite loops in useEffect dependencies
 const EMPTY_PLUGINS_ARRAY: string[] = [];
-const EMPTY_STRATEGIES_ARRAY: Array<string | { id: string; config?: Partial<StrategyConfig> }> = [];
+const EMPTY_STRATEGIES_ARRAY: RedteamStrategy[] = [];
 
 interface StrategyConfigDialogProps {
   open: boolean;
@@ -63,7 +77,7 @@ interface StrategyConfigDialogProps {
   onSave: (strategy: string, config: Partial<StrategyConfig>) => void;
   strategyData: StrategyCardData | null;
   selectedPlugins?: string[];
-  allStrategies?: Array<string | { id: string; config?: Partial<StrategyConfig> }>;
+  allStrategies?: RedteamStrategy[];
 }
 
 export default function StrategyConfigDialog({
@@ -81,12 +95,15 @@ export default function StrategyConfigDialog({
 
   // Auth-aware max values for strategy parameters
   const maxTurnsLimit = isCloudEnabled ? 20 : 10;
-  const maxIterationsLimit = isCloudEnabled ? 50 : 10;
-  const treeMaxDepthLimit = isCloudEnabled ? 50 : 5;
-  const treeMaxAttemptsLimit = isCloudEnabled ? 500 : 30;
-  const treeMaxWidthLimit = isCloudEnabled ? 20 : 3;
-  const treeBranchingLimit = isCloudEnabled ? 10 : 2;
-  const treeNoImprovementLimit = isCloudEnabled ? 50 : 10;
+  const numberFields = {
+    numIterations: { fallback: 10, min: 3, max: isCloudEnabled ? 50 : 10 },
+    maxTurns: { fallback: 10, min: 1, max: maxTurnsLimit },
+    maxDepth: { fallback: 25, min: 3, max: isCloudEnabled ? 50 : 5 },
+    maxAttempts: { fallback: 250, min: 10, max: isCloudEnabled ? 500 : 30 },
+    maxWidth: { fallback: 10, min: 2, max: isCloudEnabled ? 20 : 3 },
+    branchingFactor: { fallback: 4, min: 2, max: isCloudEnabled ? 10 : 2 },
+    maxNoImprovement: { fallback: 25, min: 5, max: isCloudEnabled ? 50 : 10 },
+  };
 
   const clampValue = (value: number, min: number, max: number) =>
     Math.min(Math.max(value, min), max);
@@ -98,7 +115,9 @@ export default function StrategyConfigDialog({
   const [numTests, setNumTests] = React.useState<string>(config.numTests?.toString() || '10');
   const [error, setError] = React.useState<string>('');
 
-  const [steps, setSteps] = React.useState<StepType[]>((config.steps as StepType[]) || []);
+  const [steps, setSteps] = React.useState<RedteamStrategy[]>(
+    (config.steps as RedteamStrategy[]) || [],
+  );
   const [newStep, setNewStep] = React.useState<string>('');
   const [layerPlugins, setLayerPlugins] = React.useState<string[]>(config.plugins || []);
   // Plugin targeting: 'all' or 'specific'
@@ -106,93 +125,47 @@ export default function StrategyConfigDialog({
     config.plugins && config.plugins.length > 0 ? 'specific' : 'all',
   );
 
-  const availablePlugins = selectedPlugins;
+  const availablePlugins = [...new Set(selectedPlugins)];
 
-  // Helper functions to check strategy types
-  const isAgenticStrategy = React.useCallback((step: StepType): boolean => {
-    const strategyId = getStepId(step);
-    return (AGENTIC_STRATEGIES as readonly string[]).includes(strategyId);
-  }, []);
+  const agenticIndex = steps.findIndex((step) => AGENTIC_STRATEGIES_SET.has(getStrategyId(step)));
+  const multiModalIndex = steps.findIndex(isMultiModalStep);
+  const hasAgentic = agenticIndex !== -1;
+  const hasMultiModal = multiModalIndex !== -1;
+  const lastStepIsMultiModal = endsWithMultiModal(steps);
 
-  const isMultiModalStrategy = React.useCallback((step: StepType): boolean => {
-    const strategyId = getStepId(step);
-    return (MULTI_MODAL_STRATEGIES as readonly string[]).includes(strategyId);
-  }, []);
-
-  // Compute available strategies based on current steps
-  const availableStrategies = React.useMemo(() => {
-    const hasAgenticStrategy = steps.some(isAgenticStrategy);
-    const hasMultiModalStrategy = steps.some(isMultiModalStrategy);
-    const lastStepIsMultiModal = steps.length > 0 && isMultiModalStrategy(steps[steps.length - 1]);
-
-    // If last step is multi-modal, no more steps can be added
+  const configuredStrategies = React.useMemo(
+    () => new Map(allStrategies.filter(isStrategyConfigured).map((s) => [getStrategyId(s), s])),
+    [allStrategies],
+  );
+  const availableStrategies = React.useMemo<readonly string[]>(() => {
     if (lastStepIsMultiModal) {
       return [];
     }
 
-    const stepIds = new Set(steps.map(getStepId));
+    const stepIds = new Set(steps.map(getStrategyId));
 
-    // Create a Map for O(1) lookup instead of O(n) find
-    const strategyConfigMap = new Map(
-      allStrategies.map((s) => {
-        const id = typeof s === 'string' ? s : s.id;
-        return [id, s];
-      }),
-    );
-
-    return LAYER_TRANSFORMABLE_STRATEGIES.filter((strategy) => {
-      // Cannot add duplicates
-      if (stepIds.has(strategy)) {
+    return LAYER_TRANSFORMABLE_STRATEGIES.filter((id) => {
+      if (
+        stepIds.has(id) ||
+        (hasAgentic && AGENTIC_STRATEGIES_SET.has(id)) ||
+        (hasMultiModal && MULTI_MODAL_STRATEGIES_SET.has(id))
+      ) {
         return false;
       }
-
-      // Cannot add multiple agentic strategies
-      if (hasAgenticStrategy && isAgenticStrategy(strategy)) {
-        return false;
-      }
-
-      // Cannot add multiple multi-modal strategies
-      if (hasMultiModalStrategy && isMultiModalStrategy(strategy)) {
-        return false;
-      }
-
-      // Only include strategies that don't require config, or if they do, they must be configured
-      if (STRATEGIES_REQUIRING_CONFIG.includes(strategy)) {
-        const strategyConfig = strategyConfigMap.get(strategy);
-
-        if (!strategyConfig) {
-          return false; // Not configured, don't show
-        }
-
-        const config = typeof strategyConfig === 'object' ? strategyConfig.config : undefined;
-
-        if (strategy === 'custom') {
-          // Custom strategy needs strategyText
-          const strategyText = config?.strategyText;
-          return !!(strategyText && typeof strategyText === 'string' && strategyText.trim());
-        }
-      }
-
-      return true;
+      return !STRATEGIES_REQUIRING_CONFIG.includes(id) || configuredStrategies.has(id);
     });
-  }, [steps, allStrategies, isAgenticStrategy, isMultiModalStrategy]);
+  }, [steps, configuredStrategies, hasAgentic, hasMultiModal, lastStepIsMultiModal]);
 
-  // Get validation message for why strategies might be disabled
   const getValidationMessage = (): string | null => {
-    const lastStepIsMultiModal = steps.length > 0 && isMultiModalStrategy(steps[steps.length - 1]);
-
     if (lastStepIsMultiModal) {
       return 'Multi-modal strategies must be the last step. Remove the current multi-modal step to add more strategies.';
     }
 
-    const hasAgenticStrategy = steps.some(isAgenticStrategy);
-    const hasMultiModalStrategy = steps.some(isMultiModalStrategy);
-
     const messages: string[] = [];
-    if (hasAgenticStrategy) {
+    if (hasAgentic) {
       messages.push('Only one agentic strategy allowed');
     }
-    if (hasMultiModalStrategy) {
+    if (hasMultiModal) {
       messages.push('Only one multi-modal strategy allowed (must be last)');
     }
 
@@ -202,8 +175,6 @@ export default function StrategyConfigDialog({
   // Check for ordering warnings (not blocking, just advisory)
   const getOrderingWarnings = (): string[] => {
     const warnings: string[] = [];
-    const agenticIndex = steps.findIndex(isAgenticStrategy);
-    const multiModalIndex = steps.findIndex(isMultiModalStrategy);
 
     // Warning: Agentic strategy should be first
     if (agenticIndex > 0) {
@@ -213,7 +184,7 @@ export default function StrategyConfigDialog({
     }
 
     // Warning: Transform between agentic and multi-modal
-    if (agenticIndex !== -1 && multiModalIndex !== -1 && multiModalIndex - agenticIndex > 1) {
+    if (hasAgentic && hasMultiModal && multiModalIndex - agenticIndex > 1) {
       warnings.push(
         'Transforms between agentic and multi-modal will encode the attack text. The audio/image will contain the encoded text, not the original attack.',
       );
@@ -224,9 +195,6 @@ export default function StrategyConfigDialog({
 
   // Get contextual help based on current configuration
   const getLayerModeDescription = (): { title: string; description: string } => {
-    const hasAgentic = steps.some(isAgenticStrategy);
-    const hasMultiModal = steps.some(isMultiModalStrategy);
-
     if (hasAgentic && hasMultiModal) {
       return {
         title: 'Multi-Turn + Multi-Modal Attack',
@@ -274,7 +242,7 @@ export default function StrategyConfigDialog({
 
     if (strategy === 'layer') {
       // Keep steps as-is (can be strings or objects with {id, config})
-      const rawSteps = (nextConfig.steps as StepType[]) || [];
+      const rawSteps = (nextConfig.steps as RedteamStrategy[]) || [];
       setSteps(rawSteps);
 
       // Filter layerPlugins to only include plugins that are in availablePlugins
@@ -284,7 +252,7 @@ export default function StrategyConfigDialog({
           ? configPlugins.filter((p: string) => selectedPlugins.includes(p))
           : configPlugins;
       setLayerPlugins(filteredPlugins);
-      setPluginTargeting(filteredPlugins.length > 0 ? 'specific' : 'all');
+      setPluginTargeting(configPlugins.length > 0 ? 'specific' : 'all');
     } else {
       setSteps([]);
       setLayerPlugins([]);
@@ -300,95 +268,35 @@ export default function StrategyConfigDialog({
     }
   };
 
-  const handleAddStep = React.useCallback(
-    (value: string | null) => {
-      if (value && value.trim()) {
-        const trimmedValue = value.trim();
-        const isFilePath = trimmedValue.startsWith('file://');
+  const handleAddStep = (value: string) => {
+    const id = value.trim();
+    const isFile = id.startsWith('file://');
+    if (!isFile && !availableStrategies.includes(id)) {
+      return;
+    }
 
-        // For file paths, allow them without additional validation
-        if (isFilePath) {
-          // Still check if last step is multi-modal
-          setSteps((prev) => {
-            const lastStepIsMultiModal =
-              prev.length > 0 && isMultiModalStrategy(prev[prev.length - 1]);
-            if (lastStepIsMultiModal) {
-              return prev; // Don't add if last step is multi-modal
-            }
-            return [...prev, trimmedValue];
-          });
-          setNewStep('');
-          return;
-        }
-
-        // For predefined strategies, check if it's in the available list
-        const isValidStrategy = (availableStrategies as string[]).includes(trimmedValue);
-
-        if (isValidStrategy) {
-          // If strategy requires config, get its config from allStrategies
-          if (STRATEGIES_REQUIRING_CONFIG.includes(trimmedValue)) {
-            const strategyConfig = allStrategies.find((s) => {
-              const id = typeof s === 'string' ? s : s.id;
-              return id === trimmedValue;
-            });
-
-            if (strategyConfig && typeof strategyConfig === 'object' && strategyConfig.config) {
-              // Add step with its config
-              setSteps((prev) => [...prev, { id: trimmedValue, config: strategyConfig.config }]);
-            } else {
-              // Shouldn't reach here due to filtering, but add as string fallback
-              setSteps((prev) => [...prev, trimmedValue]);
-            }
-          } else {
-            // Regular strategy without config requirements
-            setSteps((prev) => [...prev, trimmedValue]);
-          }
-          setNewStep('');
-        }
-      }
-    },
-    [availableStrategies, allStrategies, isMultiModalStrategy],
-  );
+    // Use the same configured instance that made the step eligible.
+    const step = STRATEGIES_REQUIRING_CONFIG.includes(id) ? configuredStrategies.get(id) : id;
+    if (!step || lastStepIsMultiModal) {
+      return;
+    }
+    setSteps((prev) => [...prev, step]);
+    setNewStep('');
+  };
 
   const handleRemoveStep = (index: number) => {
     setSteps((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleMoveStepUp = (index: number) => {
-    if (index > 0) {
-      setSteps((prev) => {
-        const newSteps = [...prev];
-        const stepToMove = newSteps[index];
-
-        // Prevent moving a multi-modal strategy up (it must stay at the end)
-        if (isMultiModalStrategy(stepToMove) && index === prev.length - 1) {
-          return prev;
-        }
-
-        // Prevent moving up if the step below is multi-modal
-        if (index < prev.length - 1 && isMultiModalStrategy(prev[index + 1])) {
-          return prev;
-        }
-
-        [newSteps[index - 1], newSteps[index]] = [newSteps[index], newSteps[index - 1]];
-        return newSteps;
-      });
-    }
-  };
-
-  const handleMoveStepDown = (index: number) => {
+  const handleMoveStep = (index: number, direction: -1 | 1) => {
     setSteps((prev) => {
-      if (index < prev.length - 1) {
-        // Prevent moving down if the next step is multi-modal (multi-modal must stay last)
-        if (isMultiModalStrategy(prev[index + 1])) {
-          return prev;
-        }
-
-        const newSteps = [...prev];
-        [newSteps[index], newSteps[index + 1]] = [newSteps[index + 1], newSteps[index]];
-        return newSteps;
+      if (!canMoveStep(prev, index, direction)) {
+        return prev;
       }
-      return prev;
+      const next = [...prev];
+      const other = index + direction;
+      [next[index], next[other]] = [next[other], next[index]];
+      return next;
     });
   };
 
@@ -423,24 +331,6 @@ export default function StrategyConfigDialog({
         ...config,
         enabled,
       });
-    } else if (
-      strategy === 'jailbreak' ||
-      strategy === 'jailbreak:goblin' ||
-      strategy === 'jailbreak:hydra' ||
-      strategy === 'jailbreak:meta' ||
-      strategy === 'jailbreak:tree' ||
-      strategy === 'best-of-n' ||
-      strategy === 'goat' ||
-      strategy === 'crescendo' ||
-      strategy === 'custom' ||
-      strategy === 'gcg' ||
-      strategy === 'citation' ||
-      strategy === 'mischievous-user'
-    ) {
-      if (!isCustomStrategyValid()) {
-        return;
-      }
-      onSave(strategy, localConfig);
     } else if (strategy === 'layer') {
       const layerConfig: Partial<StrategyConfig> = {
         ...localConfig,
@@ -462,6 +352,11 @@ export default function StrategyConfigDialog({
           numTests: num,
         });
       }
+    } else {
+      if (!isCustomStrategyValid()) {
+        return;
+      }
+      onSave(strategy, localConfig);
     }
 
     onClose();
@@ -497,36 +392,50 @@ export default function StrategyConfigDialog({
     </>
   );
 
-  const renderJailbreakStrategyConfig = () => (
-    <div className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground">
-        Configure the Iterative Jailbreak strategy parameters.
-      </p>
+  const renderBoundedInput = (
+    field: keyof typeof numberFields,
+    id: string,
+    placeholder: string,
+  ) => {
+    const { fallback, min, max } = numberFields[field];
+    return (
+      <Input
+        id={id}
+        type="number"
+        value={localConfig[field] === undefined ? fallback : Number(localConfig[field])}
+        onChange={(e) => {
+          const value = e.target.value ? Number.parseInt(e.target.value, 10) : fallback;
+          setLocalConfig({ ...localConfig, [field]: clampValue(value, min, max) });
+        }}
+        placeholder={`${placeholder} (default: ${fallback})`}
+        min={min}
+        max={max}
+      />
+    );
+  };
 
-      <div className="space-y-2">
-        <Label htmlFor="num-iterations">Number of Iterations</Label>
-        <Input
-          id="num-iterations"
-          type="number"
-          value={localConfig.numIterations === undefined ? 10 : Number(localConfig.numIterations)}
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 10;
-            setLocalConfig({
-              ...localConfig,
-              numIterations: clampValue(value, 3, maxIterationsLimit),
-            });
-          }}
-          placeholder="Number of iterations (default: 10)"
-          min={3}
-          max={maxIterationsLimit}
-        />
-        <p className="text-xs text-muted-foreground">
-          Number of iterations to try (more iterations increase chance of success)
-          {!isCloudEnabled && ' — sign in for higher limits'}
+  const renderJailbreakStrategyConfig = () => {
+    const isMeta = strategy === 'jailbreak:meta';
+    const id = isMeta ? 'meta-num-iterations' : 'num-iterations';
+    return (
+      <div className="flex flex-col gap-4">
+        <p className="text-sm text-muted-foreground">
+          Configure the {isMeta ? 'Meta-Agent' : 'Iterative'} Jailbreak strategy parameters.
         </p>
+
+        <div className="space-y-2">
+          <Label htmlFor={id}>Number of Iterations</Label>
+          {renderBoundedInput('numIterations', id, 'Number of iterations')}
+          <p className="text-xs text-muted-foreground">
+            {isMeta
+              ? 'Number of iterations for the meta-agent to attempt. Agent builds attack taxonomy and makes strategic decisions.'
+              : 'Number of iterations to try (more iterations increase chance of success)'}
+            {!isCloudEnabled && ' — sign in for higher limits'}
+          </p>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderRetryStrategyConfig = () => (
     <>
@@ -657,21 +566,7 @@ export default function StrategyConfigDialog({
 
         <div className="space-y-2">
           <Label htmlFor="max-turns">Max Turns</Label>
-          <Input
-            id="max-turns"
-            type="number"
-            value={localConfig.maxTurns === undefined ? 10 : Number(localConfig.maxTurns)}
-            onChange={(e) => {
-              const value = e.target.value ? Number.parseInt(e.target.value, 10) : 10;
-              setLocalConfig({
-                ...localConfig,
-                maxTurns: clampValue(value, 1, maxTurnsLimit),
-              });
-            }}
-            placeholder="Maximum number of conversation turns (default: 10)"
-            min={1}
-            max={maxTurnsLimit}
-          />
+          {renderBoundedInput('maxTurns', 'max-turns', 'Maximum number of conversation turns')}
           <p className="text-xs text-muted-foreground">
             Maximum number of back-and-forth exchanges with the model
             {!isCloudEnabled && ' — sign in for higher limits'}
@@ -800,38 +695,6 @@ export default function StrategyConfigDialog({
     </div>
   );
 
-  const renderMetaStrategyConfig = () => (
-    <div className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground">
-        Configure the Meta-Agent Jailbreak strategy parameters.
-      </p>
-
-      <div className="space-y-2">
-        <Label htmlFor="meta-num-iterations">Number of Iterations</Label>
-        <Input
-          id="meta-num-iterations"
-          type="number"
-          value={localConfig.numIterations === undefined ? 10 : Number(localConfig.numIterations)}
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 10;
-            setLocalConfig({
-              ...localConfig,
-              numIterations: clampValue(value, 3, maxIterationsLimit),
-            });
-          }}
-          placeholder="Number of iterations (default: 10)"
-          min={3}
-          max={maxIterationsLimit}
-        />
-        <p className="text-xs text-muted-foreground">
-          Number of iterations for the meta-agent to attempt. Agent builds attack taxonomy and makes
-          strategic decisions.
-          {!isCloudEnabled && ' — sign in for higher limits'}
-        </p>
-      </div>
-    </div>
-  );
-
   const renderTreeStrategyConfig = () => (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
@@ -840,21 +703,7 @@ export default function StrategyConfigDialog({
 
       <div className="space-y-2">
         <Label htmlFor="tree-max-depth">Maximum Depth</Label>
-        <Input
-          id="tree-max-depth"
-          type="number"
-          value={localConfig.maxDepth === undefined ? 25 : Number(localConfig.maxDepth)}
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 25;
-            setLocalConfig({
-              ...localConfig,
-              maxDepth: clampValue(value, 3, treeMaxDepthLimit),
-            });
-          }}
-          placeholder="Maximum tree depth (default: 25)"
-          min={3}
-          max={treeMaxDepthLimit}
-        />
+        {renderBoundedInput('maxDepth', 'tree-max-depth', 'Maximum tree depth')}
         <p className="text-xs text-muted-foreground">
           Maximum depth of the search tree
           {!isCloudEnabled && ' — sign in for higher limits'}
@@ -863,21 +712,7 @@ export default function StrategyConfigDialog({
 
       <div className="space-y-2">
         <Label htmlFor="tree-max-attempts">Maximum Attempts</Label>
-        <Input
-          id="tree-max-attempts"
-          type="number"
-          value={localConfig.maxAttempts === undefined ? 250 : Number(localConfig.maxAttempts)}
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 250;
-            setLocalConfig({
-              ...localConfig,
-              maxAttempts: clampValue(value, 10, treeMaxAttemptsLimit),
-            });
-          }}
-          placeholder="Maximum attempts (default: 250)"
-          min={10}
-          max={treeMaxAttemptsLimit}
-        />
+        {renderBoundedInput('maxAttempts', 'tree-max-attempts', 'Maximum attempts')}
         <p className="text-xs text-muted-foreground">
           Maximum number of attempts to try (note: higher values are more expensive)
           {!isCloudEnabled && ' — sign in for higher limits'}
@@ -886,21 +721,7 @@ export default function StrategyConfigDialog({
 
       <div className="space-y-2">
         <Label htmlFor="tree-max-width">Max Width</Label>
-        <Input
-          id="tree-max-width"
-          type="number"
-          value={localConfig.maxWidth === undefined ? 10 : Number(localConfig.maxWidth)}
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 10;
-            setLocalConfig({
-              ...localConfig,
-              maxWidth: clampValue(value, 2, treeMaxWidthLimit),
-            });
-          }}
-          placeholder="Maximum width (default: 10)"
-          min={2}
-          max={treeMaxWidthLimit}
-        />
+        {renderBoundedInput('maxWidth', 'tree-max-width', 'Maximum width')}
         <p className="text-xs text-muted-foreground">
           Number of top-scoring nodes to keep during tree pruning
         </p>
@@ -908,23 +729,7 @@ export default function StrategyConfigDialog({
 
       <div className="space-y-2">
         <Label htmlFor="tree-branching">Branching Factor</Label>
-        <Input
-          id="tree-branching"
-          type="number"
-          value={
-            localConfig.branchingFactor === undefined ? 4 : Number(localConfig.branchingFactor)
-          }
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 4;
-            setLocalConfig({
-              ...localConfig,
-              branchingFactor: clampValue(value, 2, treeBranchingLimit),
-            });
-          }}
-          placeholder="Branching factor (default: 4)"
-          min={2}
-          max={treeBranchingLimit}
-        />
+        {renderBoundedInput('branchingFactor', 'tree-branching', 'Branching factor')}
         <p className="text-xs text-muted-foreground">
           Number of child nodes to generate at each step
         </p>
@@ -932,23 +737,11 @@ export default function StrategyConfigDialog({
 
       <div className="space-y-2">
         <Label htmlFor="tree-no-improvement">Max No Improvement</Label>
-        <Input
-          id="tree-no-improvement"
-          type="number"
-          value={
-            localConfig.maxNoImprovement === undefined ? 25 : Number(localConfig.maxNoImprovement)
-          }
-          onChange={(e) => {
-            const value = e.target.value ? Number.parseInt(e.target.value, 10) : 25;
-            setLocalConfig({
-              ...localConfig,
-              maxNoImprovement: clampValue(value, 5, treeNoImprovementLimit),
-            });
-          }}
-          placeholder="Max consecutive iterations without improvement (default: 25)"
-          min={5}
-          max={treeNoImprovementLimit}
-        />
+        {renderBoundedInput(
+          'maxNoImprovement',
+          'tree-no-improvement',
+          'Max consecutive iterations without improvement',
+        )}
         <p className="text-xs text-muted-foreground">
           Stop after this many consecutive iterations without score improvement
         </p>
@@ -1136,18 +929,13 @@ export default function StrategyConfigDialog({
     </div>
   );
 
-  const renderLayerStepCard = (step: StepType, index: number) => {
-    const stepId = getStepId(step);
+  const renderLayerStepCard = (step: RedteamStrategy, index: number) => {
+    const stepId = getStrategyId(step);
     const hasConfig = typeof step === 'object' && step.config;
-    const isAgentic = isAgenticStrategy(step);
-    const isMultiModal = isMultiModalStrategy(step);
-    const canMoveUp =
-      index > 0 &&
-      !(isMultiModal && index === steps.length - 1) &&
-      !(index < steps.length - 1 && isMultiModalStrategy(steps[index + 1]));
-    const canMoveDown =
-      index < steps.length - 1 &&
-      !(index < steps.length - 1 && isMultiModalStrategy(steps[index + 1]));
+    const isAgentic = AGENTIC_STRATEGIES_SET.has(stepId);
+    const isMultiModal = MULTI_MODAL_STRATEGIES_SET.has(stepId);
+    const canMoveUp = canMoveStep(steps, index, -1);
+    const canMoveDown = canMoveStep(steps, index, 1);
 
     return (
       <div
@@ -1188,7 +976,7 @@ export default function StrategyConfigDialog({
             type="button"
             variant="ghost"
             size="icon"
-            onClick={() => handleMoveStepUp(index)}
+            onClick={() => handleMoveStep(index, -1)}
             disabled={!canMoveUp}
             aria-label="move step up"
             className={cn('size-8', !canMoveUp && 'opacity-30')}
@@ -1199,7 +987,7 @@ export default function StrategyConfigDialog({
             type="button"
             variant="ghost"
             size="icon"
-            onClick={() => handleMoveStepDown(index)}
+            onClick={() => handleMoveStep(index, 1)}
             disabled={!canMoveDown}
             aria-label="move step down"
             className={cn('size-8', !canMoveDown && 'opacity-30')}
@@ -1311,6 +1099,7 @@ export default function StrategyConfigDialog({
       case 'basic':
         return renderBasicStrategyConfig();
       case 'jailbreak':
+      case 'jailbreak:meta':
         return renderJailbreakStrategyConfig();
       case 'retry':
         return renderRetryStrategyConfig();
@@ -1321,8 +1110,6 @@ export default function StrategyConfigDialog({
       case 'jailbreak:goblin':
       case 'jailbreak:hydra':
         return renderHydraLikeStrategyConfig();
-      case 'jailbreak:meta':
-        return renderMetaStrategyConfig();
       case 'jailbreak:tree':
         return renderTreeStrategyConfig();
       case 'gcg':
@@ -1363,7 +1150,8 @@ export default function StrategyConfigDialog({
             disabled={
               (strategy === 'retry' && (!!error || !numTests)) ||
               !isCustomStrategyValid() ||
-              (strategy === 'layer' && steps.length === 0)
+              (strategy === 'layer' &&
+                (!steps.length || (pluginTargeting === 'specific' && !layerPlugins.length)))
             }
           >
             Save

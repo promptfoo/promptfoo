@@ -13,11 +13,11 @@ Here's a basic example of configuring providers in your promptfoo YAML config:
 
 ```yaml
 providers:
-  - anthropic:messages:claude-opus-5
-  - openai:gpt-5
-  - openai:gpt-5-mini
-  - google:gemini-3.6-flash
-  - id: vertex:gemini-3.6-flash
+  - anthropic:messages:claude-sonnet-5-6
+  - openai:gpt-6.2-sol
+  - openai:gpt-6-luna
+  - google:gemini-3.8-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
 ```
@@ -26,8 +26,8 @@ providers:
 
 | API Providers                                           | Description                                                      | Syntax & Example                                                                                                      |
 | ------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6-sol`                                                                             |
-| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-opus-5-5`                                                                                  |
+| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6.2-sol`                                                                           |
+| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-sonnet-5-6`                                                                                |
 | [Claude Agent SDK](./claude-agent-sdk.md)               | Claude Agent SDK                                                 | `anthropic:claude-agent-sdk`                                                                                          |
 | [Claude Managed Agents](./claude-managed-agents.md)     | Hosted Claude agents and dynamic workflows                       | `anthropic:managed-agents`                                                                                            |
 | [HTTP](./http.md)                                       | Generic HTTP-based providers                                     | `https://api.example.com/v1/chat/completions`                                                                         |
@@ -42,22 +42,22 @@ providers:
 | [OpenAI Codex SDK](./openai-codex-sdk.md)               | OpenAI Codex SDK for code generation and analysis                | `openai:codex-sdk`                                                                                                    |
 | [OpenAI Codex Security SDK](./openai-codex-security.md) | Security scans, finding validation, coverage, and cost evals     | `openai:codex-security`                                                                                               |
 | [OpenAI Decisions API](./openai-decisions.md)           | Structured predicates, classifications, and ordered scores       | `openai:decisions:gpt-6-luna`                                                                                         |
-| [OpenAI GPT-Live](./openai-live.md)                     | Full-duplex voice with backend delegation                        | `openai:live:gpt-live-1`                                                                                              |
+| [OpenAI GPT-Live](./openai-live.md)                     | Full-duplex voice with backend delegation                        | `openai:live:gpt-live-1.2`                                                                                            |
 | [Open Interpreter](./openinterpreter.md)                | Open Interpreter coding agent with sandbox and approval controls | `openinterpreter:gpt-5.4`                                                                                             |
 | [Abliteration](./abliteration.md)                       | OpenAI-compatible chat and multimodal models                     | `abliteration:abliterated-model-large-v2`                                                                             |
 | [AI21 Labs](./ai21.md)                                  | Jamba models                                                     | `ai21:jamba-mini`                                                                                                     |
-| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek-r1`                                                                                            |
-| [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen-max` or `qwen-plus`                                                                                     |
+| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek/deepseek-v4-pro`                                                                               |
+| [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen4-max`, `alibaba:qwen4-35b-a3b`                                                                          |
 | [Atlas Cloud](./atlascloud.md)                          | OpenAI-compatible AI model aggregation platform                  | `atlascloud:deepseek-v3`                                                                                              |
 | [AWS Bedrock](./aws-bedrock.md)                         | AWS-hosted models from various providers                         | `bedrock:us.anthropic.claude-opus-5`                                                                                  |
 | [AWS Bedrock Agents](./bedrock-agents.md)               | Amazon Bedrock Agents for orchestrating AI workflows             | `bedrock-agent:YOUR_AGENT_ID`                                                                                         |
 | [Amazon SageMaker](./sagemaker.md)                      | Models deployed on SageMaker endpoints                           | `sagemaker:custom:my-endpoint-name`                                                                                   |
 | [Azure OpenAI](./azure.md)                              | Azure-hosted OpenAI models                                       | `azure:responses:my-deployment-name`                                                                                  |
-| [Cerebras](./cerebras.md)                               | High-performance inference API for Llama models                  | `cerebras:llama-4-scout-17b-16e-instruct`                                                                             |
-| [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
+| [Cerebras](./cerebras.md)                               | High-performance chat inference API                              | `cerebras:gpt-oss-120b`                                                                                               |
+| [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:chat:@cf/deepseek-ai/deepseek-v4.1-flash-1214`                                                         |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
-| [CometAPI](./cometapi.md)                               | 500+ AI models from multiple providers via unified API           | `cometapi:chat:gpt-5-mini` or `cometapi:image:dall-e-3`                                                               |
+| [CometAPI](./cometapi.md)                               | OpenAI-compatible text and image models                          | `cometapi:responses:gpt-6.3-astra` or `cometapi:image:gpt-image-2.6-sunburst`                                         |
 | [Cohere](./cohere.md)                                   | Cohere chat, embeddings, and audio transcription                 | `cohere:command-a-03-2025`, `cohere:transcription`                                                                    |
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
@@ -66,43 +66,43 @@ providers:
 | [ElevenLabs](./elevenlabs.md)                           | Speech, transcription, agents, and audio utilities               | `elevenlabs:tts`, `elevenlabs:stt`, `elevenlabs:agents`                                                               |
 | [F5](./f5.md)                                           | OpenAI-compatible AI Gateway interface                           | `f5:path-name`                                                                                                        |
 | [fal.ai](./fal.md)                                      | Image Generation Provider                                        | `fal:image:fal-ai/fast-sdxl`                                                                                          |
-| [Fireworks AI](./fireworks.md)                          | Various hosted models                                            | `fireworks:accounts/fireworks/models/gpt-oss-120b`                                                                    |
+| [Fireworks AI](./fireworks.md)                          | Various hosted models                                            | `fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214`                                                        |
 | [Fish Audio](./fish-audio.md)                           | S3 Pro text-to-speech                                            | `fish-audio:tts:s3-pro`                                                                                               |
 | [FlexAI](./flexai.md)                                   | OpenAI-compatible chat and embedding models                      | `openai:chat:DeepSeek-V4-Flash-0731`                                                                                  |
-| [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-3.8-flash`, `google:gemini-nano-banana-2.1`, `google:interactions:gemini-omni-1.2-flash`               |
-| [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-1`                                                                                  |
-| [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-3.8-flash`, `vertex:gpt-6-luna`                                                                        |
+| [Google AI Studio](./google.md)                         | Gemini, Gemma, Live API, image and video generation              | `google:gemini-helium`, `google:gemini-nano-banana-3`, `google:interactions:gemini-omni-1.2-flash`                    |
+| [Gemini Decisions](./google.md#gemini-decisions-api)    | Yes/no probabilities, classifications, and ordered scores        | `google:decisions:gemini-decision-2`                                                                                  |
+| [Google Vertex AI](./vertex.md)                         | Google Cloud models, OpenAI Responses, Live API, and Veo video   | `vertex:gemini-helium`, `vertex:gpt-6-luna`                                                                           |
 | [Groq](./groq.md)                                       | High-performance inference API                                   | `groq:openai/gpt-oss-120b`                                                                                            |
-| [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:openai/gpt-5`, `helicone:anthropic/claude-sonnet-5`                                                         |
-| [Hyperbolic](./hyperbolic.md)                           | OpenAI-compatible Llama 3 provider                               | `hyperbolic:meta-llama/Llama-3.3-70B-Instruct`                                                                        |
+| [Helicone AI Gateway](./helicone.md)                    | Self-hosted AI gateway for unified provider access               | `helicone:openai/gpt-6-luna`, `helicone:anthropic/claude-sonnet-5`                                                    |
+| [Hyperbolic](./hyperbolic.md)                           | Text and vision chat models                                      | `hyperbolic:glm-5.3-flash`                                                                                            |
 | [Hugging Face](./huggingface.md)                        | Access thousands of models                                       | `huggingface:chat:meta-llama/Llama-3.3-70B-Instruct`                                                                  |
 | [JFrog ML](./jfrog.md)                                  | JFrog's LLM Model Library                                        | `jfrog:llama_3_8b_instruct`                                                                                           |
 | [LiteLLM](./litellm.md)                                 | Unified interface for 400+ LLMs with embedding support           | `litellm:gpt-5`, `litellm:embedding:text-embedding-3-small`                                                           |
 | [Llama API](./llamaApi.md)                              | Retired. Use the Meta Model API or a third-party Llama host      | -                                                                                                                     |
-| [Meta Model API](./meta.md)                             | Meta's Muse Wonder, Spark, and Ember reasoning models            | `meta:muse-spark-1.3`                                                                                                 |
-| [MiniMax](./minimax.md)                                 | OpenAI-compatible MiniMax M3 and M2.7 chat models                | `minimax:MiniMax-M3`, `minimax:MiniMax-M2.7`                                                                          |
-| [Mistral AI](./mistral.md)                              | Mistral's language models                                        | `mistral:magistral-medium-latest`                                                                                     |
+| [Meta Model API](./meta.md)                             | Muse Wonder, Spark, and Ember with multimodal input              | `meta:muse-ember-1.1`                                                                                                 |
+| [MiniMax](./minimax.md)                                 | MiniMax chat and reasoning models                                | `minimax:MiniMax-M4`, `minimax:MiniMax-M3.1-Flash`                                                                    |
+| [Mistral AI](./mistral.md)                              | Mistral's language models                                        | `mistral:mistral-5-0-flash`                                                                                           |
 | [MLflow Gateway](./mlflow-gateway.md)                   | Unified LLM proxy with secrets management and governance         | `mlflow-gateway:my-chat-endpoint`                                                                                     |
 | [ModelsLab](./modelslab.md)                             | Text-to-image generation with Flux, SDXL, and community models   | `modelslab:image:flux`                                                                                                |
-| [Moonshot (Kimi)](./moonshot.md)                        | OpenAI-compatible Kimi K3/K2 thinking, chat, and vision models   | `moonshot:kimi-k3`                                                                                                    |
-| [Nscale](./nscale.md)                                   | Serverless OpenAI-compatible inference                           | `nscale:openai/gpt-oss-120b`                                                                                          |
-| [Novita](./novita.md)                                   | OpenAI-compatible chat, completion, and embedding models         | `novita:chat:meta-llama/llama-3.3-70b-instruct`                                                                       |
-| [NVIDIA NIM](./nvidia.md)                               | NVIDIA's hosted inference API at build.nvidia.com                | `nvidia:meta/llama-3.3-70b-instruct`                                                                                  |
+| [Moonshot (Kimi)](./moonshot.md)                        | Kimi reasoning and vision models                                 | `moonshot:kimi-k3`                                                                                                    |
+| [Nscale](./nscale.md)                                   | Serverless OpenAI-compatible inference                           | `nscale:Qwen/Qwen3.8-27B`                                                                                             |
+| [Novita](./novita.md)                                   | OpenAI-compatible chat, completion, and embedding models         | `novita:chat:deepseek/deepseek-v4.1-flash-1214`                                                                       |
+| [NVIDIA NIM](./nvidia.md)                               | NVIDIA's hosted inference API at build.nvidia.com                | `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b`                                                                       |
 | [OpenClaw](./openclaw.md)                               | Personal AI assistant framework with agent tools                 | `openclaw`                                                                                                            |
 | [OpenCode SDK](./opencode-sdk.md)                       | OpenCode agent using its configured model                        | `opencode:sdk`                                                                                                        |
 | [OpenLLM](./openllm.md)                                 | BentoML's model serving framework                                | Compatible with OpenAI syntax                                                                                         |
-| [OpenRouter](./openrouter.md)                           | Unified API for multiple providers                               | `openrouter:openai/gpt-5.6-sol`                                                                                       |
+| [OpenRouter](./openrouter.md)                           | Unified API for multiple providers                               | `openrouter:openai/gpt-6.3-astra`                                                                                     |
 | [OrcaRouter](./orcarouter.md)                           | Adaptive multi-provider router with workload-aware routing       | `orcarouter:openai/gpt-5.5`, `orcarouter:orcarouter/auto`                                                             |
 | [Perplexity AI](./perplexity.md)                        | Search-augmented chat with citations                             | `perplexity:sonar-pro`                                                                                                |
 | [Portkey](../integrations/portkey.md)                   | OpenAI-compatible gateway with Portkey configuration headers     | `portkey:<model>`                                                                                                     |
-| [QuiverAI](./quiverai.md)                               | SVG vector graphics: text→SVG generation and image→SVG vectorize | `quiverai:arrow-1.1`, `quiverai:vectorize:arrow-1.1-max`                                                              |
-| [Replicate](./replicate.md)                             | Various hosted models                                            | `replicate:stability-ai/sdxl`                                                                                         |
+| [QuiverAI](./quiverai.md)                               | SVG vector graphics: text→SVG generation and image→SVG vectorize | `quiverai:arrow-2.5`, `quiverai:vectorize:arrow-2.5-telos`                                                            |
+| [Replicate](./replicate.md)                             | Various hosted models                                            | `replicate:image:black-forest-labs/flux-2-pro`                                                                        |
 | [Slack](./slack.md)                                     | Human feedback via Slack channels/DMs                            | `slack:C0123ABCDEF` or `slack:channel:C0123ABCDEF`                                                                    |
-| [Snowflake Cortex](./snowflake.md)                      | Snowflake's AI platform with Claude, GPT, and Llama models       | `snowflake:mistral-large2`                                                                                            |
+| [Snowflake Cortex](./snowflake.md)                      | Snowflake's AI platform with Claude, GPT, and Llama models       | `snowflake:claude-sonnet-4-6`                                                                                         |
 | [Together AI](./togetherai.md)                          | Various hosted models                                            | Compatible with OpenAI syntax                                                                                         |
-| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-5`, `truefoundry:anthropic-main/claude-sonnet-5`                                         |
+| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-6.1-terra`, `truefoundry:anthropic-main/claude-sonnet-5`                                 |
 | [TypeSafe](./typesafe.md)                               | Jev System One model for fast grading and classification         | `typesafe:jev-latest`, `typesafe:jev-1.13.0`                                                                          |
-| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-4o-mini`, `vercel:anthropic/claude-sonnet-5`                                                       |
+| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-6-luna`, `vercel:anthropic/claude-sonnet-5`                                                        |
 | [Voyage AI](./voyage.md)                                | Specialized embedding models                                     | `voyage:voyage-3`                                                                                                     |
 | [vLLM](./vllm.md)                                       | Local OpenAI-compatible serving and self-hosted judges           | `openai:chat:<served-model-name>` with `apiBaseUrl`                                                                   |
 | [Ollama](./ollama.md)                                   | Local                                                            | `ollama:chat:llama3.3`                                                                                                |
@@ -121,12 +121,16 @@ providers:
 | [Web Browser](./browser.md)                             | Custom - Automate web browser interactions                       | `browser`                                                                                                             |
 | [Sequence](./sequence.md)                               | Custom - Multi-prompt sequencing                                 | `sequence` with config.inputs array                                                                                   |
 | [Simulated User](./simulated-user.md)                   | Custom - Conversation simulator                                  | `promptfoo:simulated-user`                                                                                            |
-| [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:ibm/granite-4-h-small`                                                                                       |
-| [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.3`, `xai:image:grok-imagine-image`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-think-fast-2.0` |
+| [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:chat:ibm/granite-4-h-small`                                                                                  |
+| [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.7-latest`, `xai:image:grok-imagine-image-2.0`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-3.0` |
 
 ## Provider Syntax
 
-Providers are specified using various syntax options:
+Pick an ID from your endpoint's model list. Check the region, supported inputs and API before using an example. A router may require a publisher prefix, while a private endpoint may require a deployment name.
+
+For a new OpenAI-compatible model, select [Chat Completions or Responses](./openai.md). Use `omitDefaults: true` if the endpoint rejects default sampling or token limits. Set a supported output limit explicitly and run a small eval before changing a saved comparison.
+
+Common formats include the following.
 
 1. Simple string format:
 
@@ -134,7 +138,7 @@ Providers are specified using various syntax options:
    provider_name:model_name
    ```
 
-   Example: `openai:gpt-5` or `anthropic:claude-opus-5`
+   Example: `openai:gpt-6.2-sol` or `anthropic:messages:claude-sonnet-5-6`
 
 2. Object format with configuration:
 
@@ -148,7 +152,7 @@ Providers are specified using various syntax options:
    Example:
 
    ```yaml
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        max_output_tokens: 2048
    ```
@@ -158,16 +162,16 @@ Providers are specified using various syntax options:
    Load a single provider:
 
    ```yaml title="provider.yaml"
-   id: openai:gpt-5
+   id: openai:gpt-6.2-sol
    ```
 
    Or multiple providers:
 
    ```yaml title="providers.yaml"
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        reasoning: { effort: low }
-   - id: anthropic:messages:claude-opus-5
+   - id: anthropic:messages:claude-sonnet-5-6
      config:
        max_tokens: 1000
    ```
@@ -193,7 +197,7 @@ You can also specify API keys in your configuration file:
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       apiKey: your_api_key_here
 ```
@@ -272,11 +276,11 @@ Many providers support these common configuration options:
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
+On OpenAI, `openai:gpt-6.2-sol` uses the [Responses API](./openai.md#responses-api) by default. For Chat Completions without tools, use `openai:chat:gpt-6.2-sol`.
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       max_output_tokens: 2048
       reasoning: { effort: low }
@@ -288,12 +292,13 @@ Promptfoo supports the Model Context Protocol (MCP) for enabling advanced tool u
 
 ### Basic MCP Configuration
 
-Enable MCP for a provider by adding the `mcp` block to your provider's configuration:
+Add an `mcp` block to your provider configuration. GPT-6 Luna requires `reasoning_effort: none` to call tools through Chat Completions.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         server:
@@ -308,8 +313,9 @@ You can connect a single provider to multiple MCP servers:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         servers:

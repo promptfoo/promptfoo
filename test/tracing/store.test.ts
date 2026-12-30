@@ -105,9 +105,12 @@ describe('TraceStore', () => {
       nested: { api_key: '<redacted>', api_token: '<redacted>' },
     };
     await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
+    const logs = vi.spyOn(logger, 'debug');
+    onTestFinished(() => logs.mockRestore());
     await store.addSpans(traceId, [
-      { spanId: 'span', name: 'request', startTime: 0, attributes: raw },
+      { spanId: 'span', name: 'private-span-name', startTime: 0, attributes: raw },
     ]);
+    expect(JSON.stringify(logs.mock.calls)).not.toContain('private-span-name');
     const options = { sanitizeAttributes: false };
     expect((await store.getTrace(traceId))?.spans[0].attributes).toEqual(redacted);
     expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes).toEqual(
