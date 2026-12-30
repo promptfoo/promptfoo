@@ -10,6 +10,7 @@ import {
   AIStudioEmbeddingProvider,
   getGoogleAiStudioProviders,
 } from '../../../src/providers/google/ai.studio';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -651,6 +652,52 @@ describe('AI Studio tools', () => {
     expect(result.output).toEqual([call, { text: 'done' }]);
     expect(result.raw).toEqual(chunks);
   });
+
+  it.each(['between callbacks', 'during failure'])(
+    'retains the completed callback prefix when paused %s',
+    async (stage) => {
+      const controller = new AbortController();
+      const pause = new Error('pause');
+      const write = vi.fn(async () => {
+        if (stage === 'between callbacks') {
+          controller.abort(pause);
+        }
+        return 'written';
+      });
+      const fail = vi.fn(async () => {
+        controller.abort(pause);
+        throw new Error('second callback failed');
+      });
+      const provider = chat({ functionToolCallbacks: { write, fail } });
+      const onTargetResponse = vi.fn();
+      reply({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { functionCall: { name: 'write', args: {} } },
+                { functionCall: { name: 'fail', args: {} } },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
+      });
+      await expect(
+        withProviderCallExecutionContext({ targetProvider: provider, onTargetResponse }, () =>
+          provider.callApi('hi', undefined, { abortSignal: controller.signal }),
+        ),
+      ).rejects.toBe(pause);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(fail).toHaveBeenCalledTimes(stage === 'during failure' ? 1 : 0);
+      expect(onTargetResponse).toHaveBeenCalledTimes(1);
+      expect(onTargetResponse.mock.calls[0][1]).toMatchObject({
+        output: 'written',
+        tokenUsage: { total: 15 },
+      });
+      expect(onTargetResponse.mock.calls[0][1].cost).toBeCloseTo(0.0000125, 10);
+    },
+  );
 
   it.each([false, true])(
     'stops after partial callback failure and preserves accounting (cached=%s)',

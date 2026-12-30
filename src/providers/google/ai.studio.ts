@@ -525,6 +525,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         },
         cached,
       );
+      let partialResponse: ProviderResponse | undefined;
       try {
         response.output = await this.executeFunctionToolCallbacks(
           output,
@@ -534,8 +535,14 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           },
           toolsDisabled,
           signal,
+          (completed) => {
+            partialResponse = { ...response, output: completed };
+          },
         );
       } catch (error) {
+        if (signal?.aborted && partialResponse) {
+          onTargetResponse?.(prompt, partialResponse);
+        }
         signal?.throwIfAborted();
         return { ...response, output: undefined, error: String(error) };
       }

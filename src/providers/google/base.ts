@@ -690,6 +690,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     config: GoogleProviderConfig,
     toolsDisabled: boolean,
     signal?: AbortSignal,
+    onPartialFailure?: (output: ProviderResponse['output']) => void,
   ): Promise<ProviderResponse['output']> {
     if (toolsDisabled) {
       return output;
@@ -775,19 +776,27 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       return normalizedOutput;
     }
 
-    // A mapped tool call is unfinished work. Never start it after a pause.
-    signal?.throwIfAborted();
-    const results = [];
+    const results: ProviderResponse['output'][] = [];
     for (const { functionName, args, callId } of preparedCalls) {
       try {
+        // A previous callback can pause the evaluation before this one starts.
+        signal?.throwIfAborted();
         results.push(await this.executeFunctionCallback(functionName, args, config, callId));
       } catch (error) {
+        if (results.length > 0 && onPartialFailure) {
+          onPartialFailure(this.formatCallbackResults(results));
+        }
+        signal?.throwIfAborted();
         throw new Error(
           `Function callback '${functionName}' failed after ${results.length} completed callback(s). ` +
             `Check for side effects before retrying: ${String(error)}`,
         );
       }
     }
+    return this.formatCallbackResults(results);
+  }
+
+  private formatCallbackResults(results: ProviderResponse['output'][]): ProviderResponse['output'] {
     if (results.length === 1) {
       return results[0] ?? '';
     }

@@ -255,9 +255,17 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
           workflowRuns: [],
           toolCalls: [],
         });
-        // Session totals have not been retrieved yet; do not invent billing data.
-        expect(snapshots[0].response.cost).toBeUndefined();
-        expect(snapshots[0].response.tokenUsage).toBeUndefined();
+        if (slowCleanup) {
+          // The evaluator has stopped collecting before the usage read.
+          expect(snapshots[0].response.cost).toBeUndefined();
+          expect(snapshots[0].response.tokenUsage).toBeUndefined();
+        } else {
+          expect(snapshots[0].response).toMatchObject({
+            cost: 1.23,
+            tokenUsage: { prompt: 10, completion: 20, total: 30 },
+          });
+          expect(rows[0].cost).toBeCloseTo(1.23);
+        }
         cliState.resume = true;
         await evaluate(suite, record, { maxConcurrency: 1 });
         expect(fixture.sessions()).toBe(1);

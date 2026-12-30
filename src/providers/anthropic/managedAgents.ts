@@ -346,6 +346,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
     let cancelledBeforePrompt = false;
     let completed = false;
     let published = false;
+    const completionScope = {};
     const preserveCompleted = () => {
       if (
         onCompletedTarget &&
@@ -357,7 +358,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
         published = true;
         // Cleanup can outlive the caller. Later usage and archival updates must
         // not mutate the completed response already retained by the evaluator.
-        onCompletedTarget(prompt, structuredClone(response));
+        onCompletedTarget(prompt, structuredClone(response), { scopes: [completionScope] });
       }
     };
 
@@ -452,6 +453,14 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
       }
       try {
         await this.archiveResources(resources, response);
+        // Replace the provisional snapshot only while the evaluator is still collecting.
+        // A late cleanup must never mutate a row that has already been persisted.
+        if (published && response.tokenUsage) {
+          onCompletedTarget?.(prompt, structuredClone(response), {
+            scopes: [completionScope],
+            replaces: completionScope,
+          });
+        }
       } finally {
         callerSignal?.removeEventListener('abort', preserveCompleted);
       }
