@@ -166,7 +166,11 @@ describe('Bedrock Messages routes and request bodies', () => {
   });
 
   it.each([
-    [mythos, 'only in us-east-1'],
+    // Mythos 5 has no Runtime profile to suggest.
+    [
+      mythos,
+      'only in us-east-1. Set config.region or AWS_BEDROCK_REGION, or set config.apiBaseUrl',
+    ],
     [preview, 'only in us-east-1 and ap-southeast-4'],
     [fable, 'only in us-east-1 and eu-north-1'],
     [fable51, 'uses Mantle only in us-gov-west-1'],
@@ -348,9 +352,9 @@ describe('Claude 5.5 profiles and billing', () => {
     );
   });
 
-  it('names no global profile for a GovCloud region', async () => {
-    await expect(load(`bedrock:messages:${fable51}`, { region: 'us-gov-east-1' })).rejects.toThrow(
-      'use a Runtime inference profile available in us-gov-east-1 (see the model card)',
+  it.each(['us-gov-east-1', 'cn-north-1'])('names no global profile in %s', async (region) => {
+    await expect(load(`bedrock:messages:${fable51}`, { region })).rejects.toThrow(
+      `use a Runtime inference profile available in ${region} (see the model card)`,
     );
   });
 

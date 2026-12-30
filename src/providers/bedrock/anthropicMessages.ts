@@ -204,16 +204,16 @@ function messagesUrl(modelName: string, region: string): string {
 
   const allowed = MANTLE_MESSAGES_REGIONS.get(modelName);
   if (allowed && !allowed.includes(region)) {
-    // GovCloud has no global profiles, so only name one for commercial regions.
     const profile = `global.${modelName}`;
-    const example =
-      isBedrockRuntimeMessagesModel(profile) && !region.startsWith('us-gov-')
-        ? ` such as "bedrock:messages:${profile}"`
-        : '';
+    // Only commercial regions have global profiles, so name one only there.
+    const example = /^(us-gov|cn)-/.test(region) ? '' : ` such as "bedrock:messages:${profile}"`;
     throw new Error(
       `Amazon Bedrock model "${modelName}" uses Mantle only in ${allowed.join(' and ')}. ` +
-        `Set config.region or AWS_BEDROCK_REGION, use a Runtime inference profile available in ` +
-        `${region}${example} (see the model card), or set config.apiBaseUrl for a provisioned endpoint.`,
+        `Set config.region or AWS_BEDROCK_REGION, ` +
+        (isBedrockRuntimeMessagesModel(profile)
+          ? `use a Runtime inference profile available in ${region}${example} (see the model card), `
+          : '') +
+        `or set config.apiBaseUrl for a provisioned endpoint.`,
     );
   }
   return getBedrockAnthropicBaseUrl(region);
