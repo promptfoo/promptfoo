@@ -102,7 +102,7 @@ export class ScriptCompletionProvider implements ApiProvider {
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
-        ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
+        cwd: this.options?.config.basePath || undefined,
         env: getProcessEnv(),
         maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
       };
