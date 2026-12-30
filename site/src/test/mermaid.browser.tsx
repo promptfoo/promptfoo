@@ -139,14 +139,9 @@ it.each(published)(
   'mounts the published $name diagram across light, dark and light modes',
   async ({ value, label, labels, switchesTheme }) => {
     const renderSpy = vi.spyOn(mermaid, 'render');
-    // Mermaid loads diagram types on demand. Wait for the renderer before polling React's DOM.
-    async function waitForRender(count: number) {
-      await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(count));
-      return (await renderSpy.mock.results[count - 1].value) as RenderResult;
-    }
-
     const view = render(mounted(value));
-    await waitForRender(1);
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1));
+    await renderSpy.mock.results[0].value;
     const lightSvg = await rendered(view.container, label, labels);
     const light = lightSvg.outerHTML;
     const lightPaint = paintSignature(lightSvg);
@@ -158,7 +153,8 @@ it.each(published)(
       expect(lightSvg.querySelectorAll('g.node text').length).toBeGreaterThan(0);
     }
     view.rerender(mounted(value, 'dark'));
-    const result = await waitForRender(2);
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
+    const result = (await renderSpy.mock.results[1].value) as RenderResult;
     await waitFor(() =>
       expect(view.container.querySelector('svg')?.outerHTML).toBe(normalizedSvg(result.svg)),
     );
@@ -169,7 +165,7 @@ it.each(published)(
       expect(paintSignature(darkSvg)).not.toEqual(lightPaint);
     }
     view.rerender(mounted(value, 'light'));
-    await waitForRender(3);
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(view.container.querySelector('svg')?.outerHTML).toBe(light));
     expect(paintSignature(await rendered(view.container, label, labels))).toEqual(lightPaint);
     for (const call of renderSpy.mock.results) {

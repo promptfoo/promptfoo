@@ -510,10 +510,20 @@ describe('Provider Registry', () => {
     expect(provider).toHaveProperty('config.apiBaseUrl', 'http://localhost:1234/v1');
   });
 
+  it('keeps the Live gateway default for compatible hosts', async () => {
+    const provider = await loadApiProvider('openai:live', {
+      options: { config: { apiBaseUrl: 'https://example.com/v1' } },
+    });
+    expect(provider).toHaveProperty('modelName', 'gpt-live-1');
+  });
+
   it.each([
     ['openai:live:gpt-live-1', 'gpt-live-1'],
-    ['openai:live', 'gpt-live-1'],
+    ['openai:live', 'gpt-live-1.2'],
     ['openai:gpt-live-1', 'gpt-live-1'],
+    ['openai:gpt-live-1.1', 'gpt-live-1.1'],
+    ['openai:gpt-live-1.2', 'gpt-live-1.2'],
+    ['openai:live:gpt-live-1.2', 'gpt-live-1.2'],
     ['openai:gpt-live-1-2026-09-01', 'gpt-live-1-2026-09-01'],
   ])(
     'routes %s to the Live endpoint with scoped configuration',
@@ -573,6 +583,7 @@ describe('Provider Registry', () => {
     'azure:live:gpt-live-1',
     'azureopenai:live:gpt-live-1',
     'openai:realtime:gpt-live-1',
+    'openai:realtime:gpt-live-1.2',
     'openai:realtime:gpt-live-1-2026-09-01',
     'openai:chat:gpt-live-1',
     'openai:chat:gpt-live-1-2026-09-01',
@@ -1277,6 +1288,10 @@ describe('Provider Registry', () => {
 
   describe('google: prefix routing', () => {
     it.each([
+      'google:decisions:gemini-decision-2',
+      'palm:decisions:gemini-decision-2',
+      'google:gemini-decision-2',
+      'palm:gemini-decision-2',
       'google:decisions:gemini-decision-1',
       'google:gemini-decision-1',
       'palm:decisions:gemini-decision-1',
@@ -1293,6 +1308,7 @@ describe('Provider Registry', () => {
       'google:decisions',
       'palm:decisions:',
       'google:decisions:gemini-3.8-flash',
+      'google:chat:gemini-decision-2',
       'google:chat:gemini-decision-1',
       'palm:embedding:gemini-decision-1',
       'vertex:decisions:gemini-decision-1',
@@ -1300,7 +1316,7 @@ describe('Provider Registry', () => {
       'vertex:live:gemini-decision-1',
     ])('rejects an unsupported Gemini Decisions route %s', async (path) => {
       await expect(loadApiProvider(path)).rejects.toThrow(
-        /(?:google|palm):decisions:gemini-decision-1/,
+        /(?:google|palm):decisions:gemini-decision-[12]/,
       );
     });
 
@@ -1340,6 +1356,8 @@ describe('Provider Registry', () => {
       ['vertex:live:gemini-3.8-live-extended-thinking', VertexLiveProvider],
       ['google:live:gemini-live-2.5-flash-preview', GoogleLiveProvider],
       ['palm:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-live-1', GoogleLiveProvider],
+      ['palm:live:gemini-live-1', GoogleLiveProvider],
       ['google:live:gemini-4-live', GoogleLiveProvider],
       ['google:live:gemini-4-live-translate', GoogleLiveProvider],
       ['google:live:gemini-3.8-live', GoogleLiveProvider],
@@ -1427,6 +1445,7 @@ describe('Provider Registry', () => {
     describe.each([
       'gemini-robotics-er-2-streaming-preview',
       'gemini-3.5-live-translate-preview',
+      'gemini-live-1',
       'gemini-4-live',
       'gemini-4-live-translate',
     ])('Live-only model %s', (model) => {

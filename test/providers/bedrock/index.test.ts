@@ -945,6 +945,75 @@ describe('Bedrock InvokeModel', () => {
       },
     );
 
+    it('prices standard Mistral Large 3 calls only with verified usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const response = { ...chatResponse('Hi'), usage };
+      const config = { region: 'us-east-1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const native = { ...response, usage: { inputTokens: 2, outputTokens: 3 } };
+      expect((await invoke(model, native, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
+      for (const counters of [cached, { usage: cached }]) {
+        const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
+        expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1);
+        expect(result.cost).toBeUndefined();
+      }
+      for (const overrides of [
+        { service_tier: 'priority' },
+        { cached_tokens: 1 },
+        {
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: {} },
+        },
+        { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        {
+          usage: {
+            ...usage,
+            prompt_tokens_details: {},
+            input_tokens_details: { cached_tokens: 1 },
+          },
+        },
+        { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
+        { usage: { ...usage, cache_write_input_tokens: 1 } },
+        { usage: { completion_tokens: 3 } },
+        { usage: { ...usage, prompt_tokens: ' ' } },
+      ]) {
+        expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('preserves cache meters split between the response and nested usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const result = await invoke(
+        model,
+        {
+          ...chatResponse('Hi'),
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 1 } },
+        },
+        { region: 'us-east-1' },
+      );
+      expect(result.tokenUsage?.completionDetails).toMatchObject({
+        cacheReadInputTokens: 1,
+        cacheCreationInputTokens: 1,
+      });
+      expect(result.cost).toBeUndefined();
+    });
+
+    it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {
+      const model = 'meta.llama3-8b-instruct-v1:0';
+      const config = { region: 'us-east-1' };
+      const response = { generation: 'Hi', prompt_token_count: '2', generation_token_count: '1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(1.2e-6, 12);
+      for (const counters of [
+        { cached_tokens: 1 },
+        { cache_write_input_tokens: 1 },
+        { prompt_token_count: '' },
+      ]) {
+        expect((await invoke(model, { ...response, ...counters }, config)).cost).toBeUndefined();
+      }
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
@@ -1089,6 +1158,7 @@ describe('Bedrock InvokeModel', () => {
       ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
       [cohere, { text: 'Hi', ...units }, computed],
       [gptOss, { ...chat, usage }, reported],
+      [nova, { usage: { inputTokens: 2, outputTokens: 3 } }, computed],
     ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
       const result = await invoke(model, payload);
       expect(result.tokenUsage).toEqual(expected);
@@ -1839,9 +1909,9 @@ describe('native model selectors', () => {
         ...profiles('anthropic.claude-3-haiku-20240307-v1:0', 'apac', 'eu', 'us-gov', 'us'),
         'us.anthropic.claude-fable-5',
         ...profiles('anthropic.claude-fable-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-fable-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-fable-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-mythos-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-opus-4-1-20250805-v1:0', 'apac', 'eu', 'us'),
         ...profiles('anthropic.claude-opus-4-7', '', 'au', 'eu', 'global', 'jp', 'us'),
         ...profiles('anthropic.claude-opus-4-8', '', 'au', 'eu', 'global', 'jp'),

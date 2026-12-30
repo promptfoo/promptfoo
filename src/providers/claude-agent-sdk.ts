@@ -2119,11 +2119,10 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // Wall-clock start time per tool_use.id, captured when we first see the tool_use
           // message so we can synthesize child spans with realistic durations.
           const toolStartTimes = new Map<string, number>();
-          // Counter for LLM turns observed in this run. Each `assistant` message
-          // emitted by the SDK corresponds to one LLM round; we surface that as a
-          // `gen_ai.turn N` marker span so trace assertions can count rounds.
-          // Tool spans are tagged with the active turn index via `toolTurnIndex`.
+          // The SDK emits one assistant frame per content block. Frames that share a
+          // message ID are one model response, even when other frames arrive between them.
           let turnCount = 0;
+          const responseTurns = new Map<string, number>();
           const toolTurnIndex = new Map<string, number>();
           const deferredSyntheticSpans: Array<() => void> = [];
           const emitOrDeferSyntheticSpan = (emit: () => void): void => {
@@ -2179,6 +2178,14 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 logLabel: 'ClaudeAgentSDK',
               });
             });
+            return index;
+          };
+          const getOrEmitTurn = (msg: SDKAssistantMessage): number => {
+            const responseId = msg.message?.id;
+            const index = (responseId && responseTurns.get(responseId)) || emitTurnSpan(msg);
+            if (responseId) {
+              responseTurns.set(responseId, index);
+            }
             return index;
           };
 
@@ -2238,7 +2245,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
 
           for await (const msg of res) {
             if (msg.type === 'assistant') {
-              const turnIndex = emitTurnSpan(msg);
+              const turnIndex = getOrEmitTurn(msg);
               // Extract tool_use content blocks from assistant messages
               for (const block of msg.message.content) {
                 if (block.type === 'tool_use') {
