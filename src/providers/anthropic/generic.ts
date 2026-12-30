@@ -6,6 +6,7 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
+import { restrictAuthRedirects, unwrapAuthRedirectError } from '../../util/fetch/authRedirects';
 import { resolveProviderApiKey } from '../credentials';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -16,6 +17,7 @@ import {
 } from './claudeCodeAuth';
 import type { ClientOptions, OpenTelemetryOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
+import type { Dispatcher } from 'undici';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -397,6 +399,20 @@ export class AnthropicGenericProvider implements ApiProvider {
         baseURL: this.getApiBaseUrl(),
         streamIdleTimeout,
         openTelemetry: telemetry.client,
+        middleware: [
+          async (request, next) => {
+            const scoped: typeof request & { dispatcher?: Pick<Dispatcher, 'dispatch'> } = {
+              ...request,
+            };
+            scoped.dispatcher = restrictAuthRedirects(scoped.url, 'provider', scoped.dispatcher);
+            try {
+              return await next(scoped);
+            } catch (error) {
+              // Surface the policy error outside fetch so the SDK doesn't retry it.
+              throw unwrapAuthRedirectError(error);
+            }
+          },
+        ],
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
           : {}),
@@ -479,8 +495,11 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   protected getCacheIdentityHash(): string {
+    const apiBaseUrl = this.getApiBaseUrl();
     return hashAnthropicCacheValue({
-      apiBaseUrl: this.getApiBaseUrl(),
+      apiBaseUrl,
+      // Ignore old gateway replies while retaining the SDK's default endpoint cache.
+      ...(apiBaseUrl && { restrictAuthRedirects: 'provider' }),
     });
   }
 
