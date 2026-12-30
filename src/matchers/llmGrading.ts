@@ -260,7 +260,7 @@ export async function matchesLlmRubric(
     // Rethrow so the evaluator's "Assertion grading failed" path logs and
     // marks the row as errored. SyntaxError/TypeError/etc. from a misbehaving
     // grader represent real bugs and must not be silently suppressed —
-    // `handleLlmRubric` lets the rejection propagate, so the evaluator
+    // `handleRubric` lets the rejection propagate, so the evaluator
     // converts it to a row-level error rather than a passing inverse result.
     throw error;
   }

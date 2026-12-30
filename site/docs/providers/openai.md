@@ -96,7 +96,7 @@ On OpenAI's API, `openai:<model>` defaults to Responses for text generation. To 
 | Audio input and output                 | `openai:chat:gpt-audio-1.5`                | [Audio](#audio-capabilities)                                             |
 | Text to speech                         | `openai:tts:gpt-4o-mini-tts`               | [Text to speech](#text-to-speech)                                        |
 | Conversational Realtime                | `openai:realtime:gpt-realtime-2.1`         | [Realtime](#realtime-api-models)                                         |
-| Full-duplex voice                      | `openai:live:gpt-live-1`                   | [GPT-Live](./openai-live.md)                                             |
+| Full-duplex voice                      | `openai:live:gpt-live-1.2`                 | [GPT-Live](./openai-live.md)                                             |
 
 For file transcription, see [audio transcription](#audio-transcription). For Agents SDK and Codex workflows, see [agent providers](#agentic-providers).
 
@@ -148,6 +148,8 @@ Choose a model you can access, then test it with representative inputs. [OpenAI'
 | `gpt-6.2-sol`   | Everyday coding and agent workflows                 |
 | `gpt-6.2-astra` | Complex reasoning and coding with Pro or Ultrafast  |
 | `gpt-6.3-astra` | Coding, visual design, research, and audio analysis |
+
+Eligible projects can use [Healthcare configurations](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations) through Responses. Append `-healthcare` to the model ID for Astra (6, 6.2, or 6.3), Sol (6.1 or 6.2), Terra (6.1), or Luna (6). For example, use `openai:gpt-6.2-sol-healthcare`. When a response reports cache writes with no published rate, Promptfoo omits the cost estimate unless you set `inputCost` or `cost`.
 
 Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before a large run. Model access and API billing belong to your OpenAI account.
 
@@ -226,8 +228,6 @@ Both models can also power an [Agents SDK evaluation](./openai-agents.md), a [ho
 ### GPT-6.3 Astra
 
 Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort.
-
-If your project has access to the [Healthcare configuration](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations), use `openai:gpt-6.3-astra-healthcare`.
 
 When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
 
@@ -1134,7 +1134,9 @@ Promptfoo sends the generated audio to this grader and requests a text grade. Te
 
 Realtime function definitions have top-level `name`, `description`, and `parameters`. Promptfoo also accepts nested Chat-style definitions and converts them. A `functionCallHandler` can return results to the model; validate the tool name and arguments before any side effects.
 
-Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Multi-turn evals use `test.metadata.conversationId` to identify the conversation. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime) for message formats, session management, and a function handler.
+Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Set `test.metadata.conversationId` to reuse a connection across turns in the same eval and prompt column. Different conversations can run in parallel. Changing the endpoint or connection headers starts a fresh session. Omit the ID or set `maintainContext: false` for independent requests. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime).
+
+After a tool call, assertions see the model's final answer. The provider response includes tool results in `metadata.functionCallResults` and token usage across all rounds. If a round omits usage, the provider reports only known tokens and leaves the cost unset.
 
 Failed, incomplete, and cancelled Realtime responses return the server status or reason as an error. Promptfoo executes tool calls only on a completed turn.
 

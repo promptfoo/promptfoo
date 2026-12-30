@@ -227,12 +227,14 @@ providers:
       showThinking: true # Include thinking content in output
 ```
 
+AWS lists [end-of-life dates](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for Claude Opus 4.1 on January 8, 2027 in the listed US Regions, Sonnet 4.5 on April 8 (April 27 in GovCloud), and Opus 4.5 on May 23. Standard estimates may understate extended-access prices.
+
 Claude 4.5 models use manual thinking budgets. Opus 4.6 and Sonnet 4.6 also accept
 them, but [adaptive thinking is recommended](https://platform.claude.com/docs/en/build-with-claude/extended-thinking#migrating-to-adaptive-thinking):
 
 ```yaml
 providers:
-  - id: bedrock:converse:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:converse:us.anthropic.claude-sonnet-4-6
     config:
       region: us-west-2
       maxTokens: 20000
@@ -571,7 +573,7 @@ providers:
     config:
       region: 'us-east-1'
       max_tokens: 256
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
     config:
       region: 'us-east-1'
       temperature: 0.7
@@ -635,7 +637,7 @@ Ergo always reasons before answering. Reasoning consumes part of the output budg
 | Chat Completions    | `bedrock:runtime:chat:us.amazon.ergo-1.0`      | `max_completion_tokens: 8192` |
 | Responses           | `bedrock:runtime:responses:us.amazon.ergo-1.0` | `max_output_tokens: 8192`     |
 
-Set `config.reasoning_effort` on Converse or Runtime Chat, or `config.reasoning.effort` on Runtime Responses. Choose `low`, `medium`, `high`, `xhigh`, or `max`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+Leave reasoning effort unset. Ergo uses a fixed effort level and rejects `none`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
 
 When using an Ergo application inference profile ARN, set `inferenceModelType: ergo` on InvokeModel to select the request schema or on Converse to enable Ergo-specific options.
 
@@ -930,7 +932,9 @@ The provider polls for completion automatically.
 
 ### AI21 Models
 
-For AI21 models (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
+Both Jamba 1.5 models reached [end of life in us-east-1](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) on November 26, 2026.
+
+For historical AI21 configurations (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
 
 ```yaml
 config:
@@ -977,6 +981,8 @@ and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](ht
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 model cards list available profiles and in-region endpoints.
 
+For in-region Runtime Messages, use a bare model ID such as `bedrock:messages:anthropic.claude-sonnet-5-5` and set `config.region` to `eu-west-2` for any of the three models or `ap-northeast-2` for Opus. Regional profiles also include `in.anthropic.claude-haiku-5-5`, `ca.anthropic.claude-sonnet-5-5`, and `jp.anthropic.claude-sonnet-5-5`.
+
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
 effort `high` or below. For Sonnet, promptfoo converts disabled thinking to
@@ -997,8 +1003,8 @@ temperatures are preserved; set `temperature: 0` only if that model supports sam
 [Claude Fable 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5-2.html),
 [Claude Mythos 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-2.html),
 and their 5.1 counterparts support InvokeModel, Converse, and the Anthropic-compatible
-Messages API on **Bedrock Runtime**. Use a `us.` or `global.` inference profile; the base model
-ID has no on-demand route:
+Messages API on **Bedrock Runtime**. Use an inference profile. All four support
+`us.` and `global.` profiles. Fable 5.2 and Mythos 5.2 also support `eu.` profiles from the EU source Regions listed in their model cards.
 
 ```yaml
 providers:
@@ -1010,13 +1016,15 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
+Geographic profiles keep requests within their listed destination Regions. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
 Set `config.apiBaseUrl` when AWS provides a custom Anthropic endpoint.
+For Fable 5.1, Fable 5.2, and Mythos 5.2, Promptfoo uses AWS's GovCloud rates
+when estimating costs in GovCloud, including prompt cache reads and writes.
 
 [Claude Fable 5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html)
 supports Bedrock Runtime and Converse through its base `anthropic.claude-fable-5`
@@ -1158,13 +1166,13 @@ config:
   top_k: 50
 ```
 
-Mistral chat-completion models such as `mistral.devstral-2-123b`, `mistral.mistral-large-3-675b-instruct`, and
+Mistral chat-completion models such as `mistral.mistral-large-3-675b-instruct` and
 `mistral.pixtral-large-2502-v1:0` use `messages` requests and support the same
 options except `top_k`.
 
 ### DeepSeek Models
 
-For DeepSeek models, you can use the following configuration options:
+Use `bedrock:deepseek.v3.2` for new evals. AWS lists March 30, 2027 as the end of life for R1 and V3.1 in the affected Regions. For R1, use the following configuration options.
 
 ```yaml
 config:
@@ -1262,7 +1270,7 @@ Promptfoo estimates Standard costs for both models, including cache reads and 30
 
 #### Daybreak Red on AWS GovCloud
 
-To use GPT-5.6 Cyber in AWS GovCloud (US-East), set `region: us-gov-east-1`. Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
+For in-region GPT-5.6 Cyber on Mantle, set `region: us-gov-east-1`. For cross-region inference from either GovCloud Region, use the [Runtime profile](#gpt-56-daybreak-on-runtime). Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
 
 ```yaml
 providers:
@@ -1499,6 +1507,28 @@ references for current endpoint and model support. Runtime does not expose `GET 
 use `aws bedrock list-foundation-models` and `aws bedrock list-inference-profiles`.
 Existing `bedrock:mantle:<id>` and bare frontier-model selectors continue to use Mantle.
 
+#### GPT-5.6 Daybreak on Runtime {#gpt-56-daybreak-on-runtime}
+
+Use `bedrock:runtime:responses:`, `bedrock:runtime:chat:`, or `bedrock:converse:` followed by a system inference profile ID. Your account needs access to the corresponding Daybreak model.
+
+| Model                                                                                                                             | Commercial profiles                                                              | GovCloud profile              |
+| --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------- |
+| [GPT-5.6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html)                         | `us.openai.gpt-5.6-cyber`, `global.openai.gpt-5.6-cyber`                         | `us-gov.openai.gpt-5.6-cyber` |
+| [Daybreak Blue GPT-5.6 Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-56-sol.html) | `us.openai.gpt-daybreak-blue-5.6-sol`, `global.openai.gpt-daybreak-blue-5.6-sol` | Unavailable                   |
+
+Promptfoo estimates Standard costs using the profile, total input, cache reads, cache writes, and output. It leaves the estimate unset when a Runtime Chat or Responses reply lacks cache-write counts or when Cyber input exceeds 272,000 tokens. For both GPT-5.6 Sol and Daybreak Blue GPT-5.6 Sol, the [AWS promotion](https://aws.amazon.com/bedrock/pricing/) ended December 1, 2026 at 00:00 UTC. Promptfoo uses the response creation time when available.
+
+[GPT-5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html) also supports `us-gov.openai.gpt-5.4` from either GovCloud Region. Its card only lists in-region prices. To estimate Runtime cost, set `inputCost` and `outputCost` in dollars per token.
+
+To call Cyber on Runtime from either GovCloud Region, select the `us-gov.` profile and set the source Region explicitly.
+
+```yaml
+providers:
+  - id: bedrock:runtime:responses:us-gov.openai.gpt-5.6-cyber
+    config:
+      region: us-gov-west-1
+```
+
 ### Mantle Chat Completions (`bedrock:mantle:`) {#mantle-chat-completions}
 
 The Bedrock **Mantle** endpoint also exposes an OpenAI-compatible **Chat Completions** API. Most
@@ -1663,6 +1693,16 @@ providers:
 ```
 
 Kimi K3 is available on Bedrock Runtime, not Mantle.
+
+[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
+requires an eligible account. Use `bedrock:us.zai.glm-5.4` from a US Region or
+`bedrock:global.zai.glm-5.4` from any supported Region for InvokeModel.
+Both profiles also work with `bedrock:converse:`, `bedrock:runtime:chat:` and `bedrock:runtime:responses:`.
+
+Reasoning is always on. Choose `low`, `high` or `max` (default) with `reasoning_effort` for InvokeModel
+and Chat, `additionalModelRequestFields.reasoning_effort` for Converse or `reasoning.effort` for Responses.
+Responses accepts `auto`, `concise` or `detailed` (default) for `reasoning.summary`. Chat returns no summary.
+Cost estimates for Standard, Priority and Flex include cache reads and 30-minute writes at [AWS rates](https://aws.amazon.com/bedrock/pricing/).
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -2051,19 +2091,14 @@ This usually means you need to use the region-specific model ID. Update your pro
 
 ```yaml
 providers:
-  # Instead of this:
-  - id: bedrock:anthropic.claude-sonnet-4-5-20250929-v1:0
-  # Use this:
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0 # US region
-  # or
-  - id: bedrock:eu.anthropic.claude-sonnet-4-5-20250929-v1:0 # EU region
-  # or
-  - id: bedrock:apac.anthropic.claude-sonnet-4-5-20250929-v1:0 # APAC region
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
+    config:
+      region: us-east-1
 ```
 
 Make sure to:
 
-1. Choose the correct regional prefix (`us.`, `eu.`, or `apac.`) based on your AWS region
+1. Use a profile supported in your source Region, as listed on the model card
 2. Configure the corresponding region in your provider config
 3. Ensure you have model access enabled in your AWS Bedrock console for that region
 

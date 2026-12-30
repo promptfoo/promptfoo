@@ -63,7 +63,7 @@ const answer = z.discriminatedUnion('type', [
   z.looseObject({
     type: z.literal('noul'),
     confidence: probability,
-    noul: z.number().min(0.01).max(0.99),
+    noul: probability,
   }),
   z.looseObject({
     type: z.literal('choice'),
@@ -104,6 +104,7 @@ function sameKeys(left: object, right: object): boolean {
 export function parseDecisionsResponse(
   data: unknown,
   questions: z.infer<typeof decisionsQuestionsSchema>,
+  modelName: string,
 ) {
   const parsed = responseSchema.safeParse(data);
   if (!parsed.success || !sameKeys(questions, parsed.data.answers)) {
@@ -115,6 +116,9 @@ export function parseDecisionsResponse(
       return undefined;
     }
     if (answer.type === 'noul') {
+      if (modelName === 'gemini-decision-1' && (answer.noul < 0.01 || answer.noul > 0.99)) {
+        return undefined;
+      }
       continue;
     }
     if (question.type === 'noul' || !sameKeys(question.criteria, answer.probabilities)) {

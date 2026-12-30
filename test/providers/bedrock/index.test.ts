@@ -798,13 +798,32 @@ describe('Bedrock InvokeModel', () => {
       const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
       it.each([
         ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        ['system: Be brief\nUse French\nuser: Hello', [{ text: 'Be brief\nUse French' }]],
         [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+        [
+          JSON.stringify([
+            ...system.map(({ text }) => ({ role: 'system', content: text })),
+            ...messages,
+          ]),
+          system,
+        ],
       ] as const)('sends flat blocks for %s', async (prompt, expected) => {
         const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
         expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
         expect(send).toHaveBeenCalledOnce();
         expect(body()).toMatchObject({ system: expected, messages });
       });
+    });
+
+    it('keeps a thinking line as ordinary Nova message text', async () => {
+      const prompt = 'Hello\nthinking: {"type":"disabled"}\nworld';
+      await invoke(
+        nova,
+        { output: { message: { content: [{ text: 'ok' }] } } },
+        {},
+        'user: ' + prompt,
+      );
+      expect(body().messages).toEqual([{ role: 'user', content: [{ text: prompt }] }]);
     });
 
     it('separates Nova system text from image blocks and subsequent turns', async () => {
@@ -1133,6 +1152,38 @@ describe('Bedrock InvokeModel', () => {
         });
       },
     );
+  });
+
+  it('keeps an answer without pricing impossible GLM cache counts', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      openaiResponse({
+        prompt_tokens: 1000,
+        completion_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 700, cache_write_tokens: 400 },
+      }),
+    );
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices GLM 5.4 InvokeModel cache usage at the served tier', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      {
+        ...openaiResponse({
+          prompt_tokens: 1000,
+          completion_tokens: 1000,
+          prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+        }),
+        service_tier: 'flex',
+      },
+      { service_tier: 'priority', reasoning_effort: 'max' },
+    );
+    expect(send.mock.calls[0][0].headers['x-amzn-bedrock-service-tier']).toBe('priority');
+    expect(body()).toMatchObject({ reasoning_effort: 'max' });
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeCloseTo(0.0028035, 12);
   });
 
   const grok = 'us.xai.grok-4.7';
@@ -1788,9 +1839,9 @@ describe('native model selectors', () => {
         ...profiles('anthropic.claude-3-haiku-20240307-v1:0', 'apac', 'eu', 'us-gov', 'us'),
         'us.anthropic.claude-fable-5',
         ...profiles('anthropic.claude-fable-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-fable-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-fable-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-mythos-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-opus-4-1-20250805-v1:0', 'apac', 'eu', 'us'),
         ...profiles('anthropic.claude-opus-4-7', '', 'au', 'eu', 'global', 'jp', 'us'),
         ...profiles('anthropic.claude-opus-4-8', '', 'au', 'eu', 'global', 'jp'),

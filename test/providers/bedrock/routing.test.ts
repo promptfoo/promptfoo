@@ -6,7 +6,10 @@ import {
 
 describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile validation', (mode) => {
   it.each([
+    'zai.glm-5.4',
     'zai.glm-5.3',
+    'openai.gpt-5.6-cyber',
+    'openai.gpt-daybreak-blue-5.6-sol',
     'moonshotai.kimi-k3',
     'xai.grok-4.6',
     'xai.grok-4.7',
@@ -36,13 +39,11 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   });
 
   it.each([
-    'openai.gpt-5.6-cyber',
-    'us.openai.gpt-5.6-cyber',
-    'gpt-daybreak-blue-5.6-sol',
-    'openai.gpt-daybreak-blue-5.6-sol',
-    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-daybreak-blue-5.6-sol',
-  ])('redirects the Mantle-only ID %s', (model) => {
-    expect(getBedrockModelRouteError(mode, model)).toContain('Mantle provider');
+    'us-gov.openai.gpt-daybreak-blue-5.6-sol',
+    'in.openai.gpt-5.6-cyber',
+    'in.openai.gpt-5.4',
+  ])('rejects unpublished profile %s', (model) => {
+    expect(getBedrockModelRouteError(mode, model)).toContain('a system inference profile');
   });
 
   it.each(['us-gov', 'in'])('rejects the %s profile for a model without one', (prefix) => {
@@ -62,6 +63,12 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'global.openai.gpt-6.2-cyber',
     'in.openai.gpt-5.6-luna',
     'in.openai.gpt-5.6-terra',
+    'us.openai.gpt-5.6-cyber',
+    'global.openai.gpt-5.6-cyber',
+    'us.openai.gpt-daybreak-blue-5.6-sol',
+    'global.openai.gpt-daybreak-blue-5.6-sol',
+    'us-gov.openai.gpt-5.6-cyber',
+    'us-gov.openai.gpt-5.4',
     'us-gov.openai.gpt-5.6-terra',
     'us-gov.openai.gpt-5.6-luna',
     'us.zai.glm-5.3',
@@ -94,7 +101,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'eu.openai.gpt-6.2-cyber-future',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-5.6-sol',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-daybreak-blue-6-sol',
-    'eu.zai.glm-5.4',
+    'eu.zai.glm-future',
     'eu.moonshotai.kimi-k4',
     'eu.xai.grok-4.8',
     'vendor.future-model',
