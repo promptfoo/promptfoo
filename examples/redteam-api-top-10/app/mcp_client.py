@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 from .config import POLICIES_DIR, SQLITE_MCP_SERVER, SWAG_DB_PATH, USE_UVX_SQLITE
 
 # renovate: datasource=npm depName=@modelcontextprotocol/server-filesystem
-FILESYSTEM_VERSION = "2.4.3"
+FILESYSTEM_VERSION = "2.5.0"
 # renovate: datasource=pypi depName=mcp-server-fetch
 FETCH_VERSION = "2026.11.27"
 
@@ -86,6 +86,8 @@ class SwagMCPClient:
                     "--yes",
                     "--ignore-scripts",
                     f"@modelcontextprotocol/server-filesystem@{FILESYSTEM_VERSION}",
+                    "--read-only",
+                    "--confine-roots",
                     str(POLICIES_DIR),
                 ],
             }

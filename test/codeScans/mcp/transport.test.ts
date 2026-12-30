@@ -69,7 +69,8 @@ describe('read-only code scan transport', () => {
     expect(read.params.arguments.path).toBe('marker.txt');
     expect(list.id).not.toEqual(read.id);
     const hiddenTools = [
-      ['write_file', 'edit_file', 'create_directory', 'move_file'],
+      ['write_file', 'edit_file', 'delete_file'],
+      ['delete_directory', 'create_directory', 'move_file'],
       ['read_multiple_files', 'read_media_file', 'directory_tree', 'future_tool'],
     ].flat();
     const safe = { name: 'read_text_file', description: 'Read text' };

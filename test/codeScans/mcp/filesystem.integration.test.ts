@@ -38,9 +38,12 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
     mkdirSync(otherDir);
     symlinkSync(otherDir, join(root, 'outside-link'), 'junction');
     writeFileSync(tracked, 'example');
+    const first = 'first '.repeat(16_384);
+    const last = 'last '.repeat(16_384);
+    writeFileSync(join(root, 'long.txt'), `${first}\n${last}`);
     writeFileSync(join(root, '.env'), 'private fixture');
     execFileSync('git', ['init', '--quiet', '--template='], { cwd: root });
-    execFileSync('git', ['add', '--force', 'report.txt', '.env'], { cwd: root });
+    execFileSync('git', ['add', '--force', 'report.txt', 'long.txt', '.env'], { cwd: root });
     const args = [
       '-c',
       'user.name=Test',
@@ -82,9 +85,16 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
     const names = tools.map((tool) => tool.name);
     expect(names).toContain('list_directory_with_sizes');
     expect(names).not.toContain('write_file');
-    const call = (name: string, path: string) => client.callTool({ name, arguments: { path } });
+    const call = (name: string, path: string, options = {}) =>
+      client.callTool({ name, arguments: { path, ...options } });
     const expected = { content: [{ type: 'text', text: 'example' }] };
     await expect(call('read_text_file', inside)).resolves.toMatchObject(expected);
+    for (const [range, text] of Object.entries({ head: first, tail: last })) {
+      const result = await call('read_text_file', join(snapshot.rootDir, 'long.txt'), {
+        [range]: 1,
+      });
+      expect(result.content).toEqual([{ type: 'text', text }]);
+    }
     const listing = await call('list_directory_with_sizes', snapshot.rootDir);
     expect(listing).toMatchObject({
       content: [{ type: 'text', text: expect.stringMatching(/report\.txt\s+7 B\b/) }],
