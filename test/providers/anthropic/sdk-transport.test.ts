@@ -13,6 +13,7 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
@@ -468,17 +469,23 @@ describe('Anthropic Messages SDK transport', () => {
     { maxRetries: 1, attempts: 2 },
     { maxRetries: undefined, attempts: 3 },
   ])(
-    'limits SDK retries after HTTP 503 (maxRetries=$maxRetries)',
+    'limits resends after HTTP 200 with a dropped body (maxRetries=$maxRetries)',
     async ({ maxRetries, attempts }) => {
-      const unavailable = () =>
-        Response.json(
-          { error: { type: 'overloaded_error', message: 'Service unavailable' } },
-          { status: 503, headers: { 'retry-after-ms': '1' } },
-        );
+      function interruptedResponse() {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"id":"msg_local",'));
+          },
+          pull(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(unavailable())
-        .mockResolvedValueOnce(unavailable())
+        .mockResolvedValueOnce(interruptedResponse())
+        .mockResolvedValueOnce(interruptedResponse())
         .mockResolvedValue(Response.json(messagePayload('end_turn')));
       const provider = await loadApiProvider('anthropic:messages:claude-sonnet-4-6', {
         options: {
@@ -495,7 +502,7 @@ describe('Anthropic Messages SDK transport', () => {
         if (maxRetries === undefined) {
           expect(result.output).toBe('pong');
         } else {
-          expect(result.error).toContain('status 503');
+          expect(result.error).toContain('Connection error');
           expect(result.output).toBeUndefined();
         }
       } finally {
@@ -507,15 +514,15 @@ describe('Anthropic Messages SDK transport', () => {
   );
 
   it.each([true, false])(
-    'never resends a non-streaming message after a body timeout (gateway retry veto=%s)',
-    async (gatewayVeto) => {
+    'honors the response retry policy when a non-streaming body times out (retry=%s)',
+    async (retry) => {
       const reading = createDeferred<void>();
       const body = new ReadableStream<Uint8Array>(
         { pull: () => reading.resolve() },
         { highWaterMark: 0 },
       );
       const headers = new Headers({ 'content-type': 'application/json' });
-      if (gatewayVeto) {
+      if (!retry) {
         headers.set('x-should-retry', 'false');
       }
       const fetchSpy = vi
@@ -536,10 +543,13 @@ describe('Anthropic Messages SDK transport', () => {
         await vi.advanceTimersByTimeAsync(600_000);
         expect(options?.signal?.aborted).toBe(true);
         await vi.runOnlyPendingTimersAsync();
-        const result = await pending;
-        expect(result.error).toContain('Timed out reading the response body');
-        expect(result.metadata?.rateLimitRetryable).toBe(false);
-        expect(fetchSpy).toHaveBeenCalledOnce();
+        if (retry) {
+          expect((await pending).output).toBe('pong');
+          expect(fetchSpy).toHaveBeenCalledTimes(2);
+        } else {
+          expect((await pending).error).toContain('Timed out reading the response body');
+          expect(fetchSpy).toHaveBeenCalledOnce();
+        }
       } finally {
         await vi.runOnlyPendingTimersAsync();
         vi.useRealTimers();
@@ -586,9 +596,7 @@ describe('Anthropic Messages SDK transport', () => {
       expect(options?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(options?.signal?.aborted).toBe(true);
-      const result = await pending;
-      expect(result.error).toContain('streamIdleTimeout');
-      expect(result.metadata?.rateLimitRetryable).toBe(false);
+      expect((await pending).error).toContain('streamIdleTimeout');
       expect(fetchSpy).toHaveBeenCalledOnce();
       expect(JSON.parse(options?.body as string)).not.toHaveProperty('streamIdleTimeout');
     } finally {
@@ -651,8 +659,7 @@ describe('Anthropic Messages SDK transport', () => {
       );
       expect(chatSpan?.attributes['anthropic.request.id']).toBe(`req_local_${failStreamAt}`);
       if (failStreamAt === 1) {
-        expect(result.error).toContain('may already have been billed');
-        expect(result.metadata?.rateLimitRetryable).toBe(false);
+        expect(result.error).toBeDefined();
         expect(chatSpan?.status.code).toBe(SpanStatusCode.ERROR);
       } else {
         expect(result.output).toBe('pong');
@@ -803,6 +810,20 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
+  it('keeps the SDK dispatcher when enforcing the redirect policy', async ({ onTestFinished }) => {
+    const { baseUrl } = await createMessagesServer({});
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-key', apiBaseUrl: baseUrl },
+    });
+    const dispatcher = new Agent();
+    onTestFinished(() => dispatcher.close());
+    const dispatch = vi.spyOn(dispatcher, 'dispatch');
+    provider.anthropic.fetchOptions = { dispatcher };
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({
       stopReasons: ['tool_use', 'end_turn'],
@@ -855,7 +876,9 @@ describe('Anthropic Messages SDK transport', () => {
     const gatewayUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
-      return loopbackFetch(`${baseUrl}/v1/messages`, init);
+      // Forward only the wire request. The SDK dispatcher is bound to the real gateway.
+      const { method, headers, body, signal } = init ?? {};
+      return loopbackFetch(`${baseUrl}/v1/messages`, { method, headers, body, signal });
     });
     // Anthropic-scoped custom headers never reach a third-party host.
     const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
@@ -1090,100 +1113,6 @@ describe('Anthropic Messages SDK transport', () => {
       );
     },
   );
-
-  it.each([0, ' 0 ', 1, 3, undefined])(
-    'never resends after a dropped 200 body (maxRetries=%s)',
-    async (maxRetries) => {
-      const interrupted = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode('{"id":"msg_local",'));
-        },
-        pull(controller) {
-          controller.error(new TypeError('terminated'));
-        },
-      });
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(
-          new Response(interrupted, {
-            headers: {
-              'content-type': 'application/json',
-              'request-id': 'req_interrupted',
-              'x-should-retry': 'true',
-            },
-          }),
-        )
-        .mockResolvedValue(Response.json(messagePayload('end_turn')));
-      const provider = await loadApiProvider('anthropic:messages:claude-sonnet-4-6', {
-        options: { config: { apiKey: 'local-qa-key', openTelemetry: true, maxRetries } },
-      });
-
-      const result = await provider.callApi('ping', tracedCall);
-
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(result.error).toContain('may already have been billed');
-      expect(result.error).toContain('req_interrupted');
-      expect(result.metadata?.requestId).toBe('req_interrupted');
-      expect(result.output).toBeUndefined();
-      expect(result.metadata?.rateLimitRetryable).toBe(false);
-      await tracerProvider.forceFlush();
-      const spans = exporter.getFinishedSpans();
-      expect(sdkSpanOf(spans)?.status.code).toBe(SpanStatusCode.ERROR);
-      expect(spans.find((span) => span.name === 'chat claude-sonnet-4-6')).toMatchObject({
-        attributes: { 'anthropic.request.id': 'req_interrupted' },
-        status: { code: SpanStatusCode.ERROR },
-      });
-    },
-  );
-
-  it.each([
-    'Bearer gateway-secret',
-    'sk-ant-api03-gateway-secret',
-    'local-qa-key',
-    'a'.repeat(300),
-  ])('omits unsafe request IDs after an interrupted response (%#)', async (requestId) => {
-    const body = new ReadableStream({
-      start(controller) {
-        controller.error(new TypeError('terminated'));
-      },
-    });
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        new Response(body, {
-          headers: { 'request-id': requestId, 'content-type': 'application/json' },
-        }),
-      )
-      .mockResolvedValue(Response.json(messagePayload('end_turn')));
-    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      config: { apiKey: 'local-qa-key' },
-    });
-    const result = await provider.callApi('ping', tracedCall);
-    expect(result.error).toContain('may already have been billed');
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    expect(JSON.stringify(result)).not.toContain(requestId);
-    await tracerProvider.forceFlush();
-    const chatSpan = exporter
-      .getFinishedSpans()
-      .find((span) => span.name === 'chat claude-sonnet-4-6');
-    expect(chatSpan?.attributes['anthropic.request.id']).toBeUndefined();
-  });
-
-  it('still retries connection failures before headers and transient HTTP failures', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(
-        new Response(null, { status: 503, headers: { 'retry-after-ms': '1' } }),
-      )
-      .mockResolvedValue(Response.json(messagePayload('end_turn')));
-    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
-      config: { apiKey: 'local-qa-key' },
-    });
-
-    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
-  });
 
   it('keeps trace context out of the response cache key and records cached responses', async () => {
     enableCache();

@@ -1,4 +1,4 @@
-import { APIError, type Middleware } from '@anthropic-ai/sdk';
+import { APIError } from '@anthropic-ai/sdk';
 import {
   getCache,
   getCacheClearGeneration,
@@ -15,15 +15,11 @@ import {
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import {
-  isHardQuotaCode,
-  isTransientRateLimitCode,
-  shouldDeferRateLimitRetry,
-} from '../../util/fetch/errors';
-import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
 import { normalizeFinishReason } from '../../util/finishReason';
+import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
@@ -54,7 +50,6 @@ import {
   isDisabledThinkingRejectedAtEffort,
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
-  legacyTextResponse,
   normalizeAnthropicModelName,
   normalizeClaudeThinkingConfig,
   outputFromMessage,
@@ -91,12 +86,10 @@ type AnthropicMessageStream = {
 
 async function finalMessageWithStreamedStopDetails(
   stream: AnthropicMessageStream,
-  onStreamEvent?: () => void,
 ): Promise<Anthropic.Messages.Message> {
   let streamedStopDetails: Anthropic.Messages.RefusalStopDetails | null | undefined;
 
   stream.on?.('streamEvent', (event) => {
-    onStreamEvent?.();
     if (event.type === 'message_delta' && event.delta.stop_details != null) {
       streamedStopDetails = event.delta.stop_details;
     }
@@ -106,135 +99,6 @@ async function finalMessageWithStreamedStopDetails(
   return finalMessage.stop_details == null && streamedStopDetails != null
     ? { ...finalMessage, stop_details: streamedStopDetails }
     : finalMessage;
-}
-
-// A gateway can reflect a credential into the request ID seen by the SDK and tracing.
-function isSafeRequestId(id: string, headers: Headers, apiKey?: string): boolean {
-  return (
-    /^[a-zA-Z0-9_-]{1,63}$/.test(id) &&
-    !/^(?:sk-|key-|AKIA|AIza)/.test(id) &&
-    id !== apiKey &&
-    !Array.from(headers.values()).some((value) => value === id || value === `Bearer ${id}`)
-  );
-}
-
-// One guard per call, shared across all its HTTP attempts and tool turns.
-function messageRetryGuard(
-  shouldStream: boolean,
-  observer: CallApiOptionsParams['onResponseHeaders'],
-  apiKey?: string,
-) {
-  const state: { accepted: boolean; deferredThrottle: boolean; acceptedRequestId?: string } = {
-    accepted: false,
-    deferredThrottle: false,
-  };
-  const middleware: Middleware = async (request, next) => {
-    state.acceptedRequestId = undefined;
-    const response = await next(request);
-    const retry = response.headers.get('x-should-retry');
-    const veto = retry?.toLowerCase() === 'false';
-    // The scheduler owns only initial 429s. Direct calls and continuation
-    // requests still need the SDK to retry the individual HTTP request.
-    state.deferredThrottle =
-      !state.accepted && !veto && shouldDeferRateLimitRetry(response.status, observer);
-    const requestId = response.headers.get('request-id');
-    const unsafeId = requestId !== null && !isSafeRequestId(requestId, request.headers, apiKey);
-    if (response.ok) {
-      state.accepted = true;
-      if (requestId && !unsafeId) {
-        state.acceptedRequestId = requestId;
-      }
-    }
-    const preventRetry = state.deferredThrottle || veto || (response.ok && !shouldStream);
-    if (!unsafeId && (!preventRetry || retry === 'false')) {
-      return response;
-    }
-    // Fetch headers are immutable. Pass the same unread body to the SDK with a
-    // retry veto so a broken connection or body timeout can't replay a paid turn.
-    const guarded = new Response(response.body, response);
-    if (preventRetry) {
-      guarded.headers.set('x-should-retry', 'false');
-    }
-    if (unsafeId) {
-      guarded.headers.delete('request-id');
-    }
-    return guarded;
-  };
-  return { middleware, state };
-}
-
-// Provider metadata can be persisted. Never copy arbitrary gateway headers or
-// malformed header values into it, even when the SDK exposes the full response.
-function retryHeaders(headers?: Headers): Record<string, string> | undefined {
-  const ms = headers?.get('retry-after-ms');
-  if (ms && /^\d+$/.test(ms) && Number.isSafeInteger(Number(ms))) {
-    return { 'retry-after-ms': String(Number(ms)) };
-  }
-  const after = headers?.get('retry-after');
-  if (after && /^\d+$/.test(after) && Number.isSafeInteger(Number(after) * 1000)) {
-    return { 'retry-after': String(Number(after)) };
-  }
-  if (after && Number.isFinite(Date.parse(after)) && new Date(after).toUTCString() === after) {
-    return { 'retry-after': after };
-  }
-  return undefined;
-}
-
-function initialThrottle(err: APIError, error: string): ProviderResponse | undefined {
-  // A gateway can report code 429 alongside a more specific billing failure.
-  // The SDK's errorCode accessor omits numeric codes such as 402.
-  type ErrorCodes = {
-    type?: unknown;
-    code?: unknown;
-    details?: { error_code?: unknown };
-    metadata?: { provider_code?: unknown };
-  };
-  const body = err.error as (ErrorCodes & { error?: ErrorCodes }) | undefined;
-  const codes = [
-    err.type,
-    body?.type === 'error' ? undefined : body?.type,
-    body?.code,
-    body?.details?.error_code,
-    body?.metadata?.provider_code,
-    body?.error?.code,
-    body?.error?.details?.error_code,
-    body?.error?.metadata?.provider_code,
-  ];
-  let conflictingCode = false;
-  for (const code of codes) {
-    if (code == null || code === 429 || code === '429') {
-      continue;
-    }
-    const name = typeof code === 'string' ? code.toLowerCase() : undefined;
-    if (
-      code === 402 ||
-      name === '402' ||
-      name === 'billing_error' ||
-      isHardQuotaCode(name) ||
-      name?.endsWith('_spend_limit_reached')
-    ) {
-      return { error, metadata: { rateLimitKind: 'quota' } };
-    }
-    if (name !== 'ramp_limit_exceeded' && !isTransientRateLimitCode(name)) {
-      conflictingCode = true;
-    }
-  }
-  if (err.status !== 429 && err.type !== 'rate_limit_error') {
-    return undefined;
-  }
-  if (
-    typeof err.apiMessage === 'string' &&
-    /\b(?:quota exceeded|exceeded your current quota|reached your configured usage limit)\b/i.test(
-      err.apiMessage,
-    )
-  ) {
-    return { error, metadata: { rateLimitKind: 'quota' } };
-  }
-  if (conflictingCode) {
-    return { error, metadata: { rateLimitRetryable: false } };
-  }
-  const headers = retryHeaders(err.headers);
-  return { error, metadata: { rateLimitKind: 'rate_limit', ...(headers && { headers }) } };
 }
 
 /** The request parameters as sent, which can differ from the config (defaults, dropped params). */
@@ -570,7 +434,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     requestOptions: Anthropic.RequestOptions,
     shouldStream: boolean,
     responses: Anthropic.Messages.Message[],
-    onStreamEvent?: () => void,
   ): Promise<Anthropic.Messages.Message> {
     const { signal } = requestOptions;
     const send = async (requestParams: Anthropic.Messages.MessageCreateParams) => {
@@ -579,9 +442,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const message = shouldStream
         ? await finalMessageWithStreamedStopDetails(
             await this.anthropic.messages.stream(requestParams, requestOptions),
-            onStreamEvent,
           )
-        : await this.anthropic.messages.create({ ...requestParams, stream: false }, requestOptions);
+        : ((await this.anthropic.messages.create(
+            requestParams,
+            requestOptions,
+          )) as Anthropic.Messages.Message);
       logger.debug('Anthropic Messages API response', {
         response: getMessagesResponseMetadata(message),
       });
@@ -616,7 +481,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         signal?.throwIfAborted();
         // Keep the paused output rather than failing a row that already has a partial answer.
         logger.warn(
-          `Could not resume a paused Claude turn, so the output may be incomplete. If the continuation was accepted, it may already have been billed. ${err instanceof Error ? err.message : String(err)}`,
+          `Could not resume a paused Claude turn, so the output may be incomplete: ${err instanceof Error ? err.message : String(err)}`,
         );
         break;
       }
@@ -631,6 +496,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     initialResponse,
     params,
     responses,
+    toolCalls,
     shouldStream,
   }: {
     config: AnthropicMessageOptions;
@@ -639,21 +505,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     params: Anthropic.Messages.MessageCreateParams;
     /** Every API call made so far, for usage and cost. */
     responses: Anthropic.Messages.Message[];
+    toolCalls: McpToolCallEntry[];
     shouldStream: boolean;
   }): Promise<{
     error?: string;
     response: Anthropic.Messages.Message;
-    responses: Anthropic.Messages.Message[];
-    toolCalls: McpToolCallEntry[];
   }> {
-    // Every return below carries `toolCalls`, including the bail-out paths: a run that
-    // trips max_tool_calls or mixes MCP and non-MCP blocks is exactly when you want to
-    // see which tools did run.
-    const toolCalls: McpToolCallEntry[] = [];
     const unchanged = () => ({
       response: withMergedAnthropicUsage(initialResponse, responses),
-      responses,
-      toolCalls,
     });
 
     if (!this.mcpClient) {
@@ -685,22 +544,20 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const toolUses = responseToolUses.filter((block) => mcpToolNames.has(block.name));
 
       if (toolUses.length === 0) {
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return { response: withMergedAnthropicUsage(response, responses) };
       }
 
       if (toolUses.length !== responseToolUses.length) {
         logger.warn(
           'Skipping Anthropic MCP continuation because the response mixes MCP and non-MCP tool_use blocks.',
         );
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return { response: withMergedAnthropicUsage(response, responses) };
       }
 
       if (executedMcpToolCalls + toolUses.length > maxToolCalls) {
         return {
           response: withMergedAnthropicUsage(response, responses),
-          responses,
           error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-          toolCalls,
         };
       }
 
@@ -710,7 +567,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           if (block.type !== 'tool_use') {
             return { block };
           }
-          const { input, result } = await this.callMcpToolForAnthropic(block);
+          const { input, result } = await this.callMcpToolForAnthropic(
+            block,
+            requestOptions.signal ?? undefined,
+          );
           return {
             block: { ...block, input: input ?? {} },
             result,
@@ -752,8 +612,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
     return {
       response: withMergedAnthropicUsage(response, responses),
-      responses,
-      toolCalls,
       ...(unresolvedToolUses.length > 0
         ? {
             error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
@@ -762,7 +620,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     };
   }
 
-  private async callMcpToolForAnthropic(toolUse: Anthropic.Messages.ToolUseBlock): Promise<{
+  private async callMcpToolForAnthropic(
+    toolUse: Anthropic.Messages.ToolUseBlock,
+    signal?: AbortSignal,
+  ): Promise<{
     input?: Record<string, unknown>;
     result: Anthropic.Messages.ToolResultBlockParam;
   }> {
@@ -771,13 +632,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     let errorMessage: string | undefined;
     try {
       input = coerceMcpToolInput(toolUse.input);
-      const result = await this.mcpClient!.callTool(toolUse.name, input);
+      const result = await this.mcpClient!.callTool(toolUse.name, input, signal);
       if (isMcpErrorResult(result)) {
         errorMessage = getMcpErrorMessage(result);
       } else {
         content = normalizeMcpToolContent(result.content);
       }
     } catch (error) {
+      signal?.throwIfAborted();
       errorMessage = error instanceof Error ? error.message : String(error);
     }
 
@@ -1336,18 +1198,18 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           }
         } catch {
           // Could be an old cache item, which was just the text content from TextBlock.
-          return legacyTextResponse(cachedResponse, true);
+          return {
+            output: cachedResponse,
+            cached: true,
+            tokenUsage: createEmptyTokenUsage(),
+          };
         }
       }
     }
 
     const responses: Anthropic.Messages.Message[] = [];
-    let streamStarted = false;
-    const { state, middleware } = messageRetryGuard(
-      shouldStream,
-      options?.onResponseHeaders,
-      this.apiKey,
-    );
+    // Keep completed tools alongside usage even if the next Messages request throws.
+    const toolCalls: McpToolCallEntry[] = [];
     try {
       const signal = options?.abortSignal;
       const requestOptions = {
@@ -1355,28 +1217,21 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(signal && { signal }),
         ...this.traceRequestOptions(span, !!context?.traceparent),
       };
-      requestOptions.middleware = [...(requestOptions.middleware ?? []), middleware];
       const initialMessage = await this.sendMessage(
         params,
         requestOptions,
         shouldStream,
         responses,
-        () => {
-          streamStarted = true;
-        },
       );
       signal?.throwIfAborted();
 
-      const {
-        error,
-        response: resolvedMessage,
-        toolCalls,
-      } = await this.resolveMcpToolUse({
+      const { error, response: resolvedMessage } = await this.resolveMcpToolUse({
         config,
         requestOptions,
         initialResponse: initialMessage,
         params,
         responses,
+        toolCalls,
         shouldStream,
       });
       const cost = this.calculateMessageCosts(config, responses);
@@ -1440,41 +1295,18 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }
         : response;
     } catch (err) {
+      logger.error(
+        `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
+      );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
+      if (err instanceof APIError && err.error) {
+        const errorDetails = err.error as { error: { message: string; type: string } };
+        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      }
       const lastResponse = responses[responses.length - 1];
-      const { accepted, acceptedRequestId, deferredThrottle } = state;
-      const api = err instanceof APIError ? err : undefined;
-      const veto =
-        !deferredThrottle && api?.headers?.get('x-should-retry')?.toLowerCase() === 'false';
-      const typedError = api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim();
-      if (typedError) {
-        const status = api.status ? `, status ${api.status}` : '';
-        error = `API call error: ${api.apiMessage}${status}, type ${api.type}`;
-      }
-      // HTTP 200 opens the stream. A typed refusal before message_start can
-      // still reject the first turn, just like an initial HTTP 429.
-      const refused = accepted ? shouldStream && !streamStarted && typedError : api?.status === 429;
-      if (api && !veto && !lastResponse && refused) {
-        const throttle = initialThrottle(api, error);
-        if (throttle) {
-          return throttle;
-        }
-      }
-      if (accepted) {
-        error += ' An accepted Messages request may already have been billed.';
-        if (acceptedRequestId) {
-          error += ` Request ID: ${acceptedRequestId}.`;
-        }
-      }
       return {
         error,
-        // A scheduler retry would repeat all completed turns and tool calls too.
-        ...((accepted || lastResponse || veto) && {
-          metadata: {
-            rateLimitRetryable: false,
-            ...(acceptedRequestId && { requestId: acceptedRequestId }),
-          },
-        }),
+        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

@@ -159,7 +159,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
 | apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
-| maxRetries      | -                     | Maximum retries for the SDK (default 2) and [scheduler](/docs/configuration/rate-limits/) (default 3). Set to `0` to disable both. See [Messages retries](#messages-retries).         |
+| maxRetries      | -                     | Maximum retries for each SDK request and each [scheduler call](/docs/configuration/rate-limits/). Set to `0` to disable both. Defaults to 2 for the SDK and 3 for the scheduler.      |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
 | cost            | -                     | Legacy per-token override applied to both input and output pricing                                                                                                                    |
@@ -232,23 +232,6 @@ providers:
 prompts:
   - file://prompt.json
 ```
-
-### Messages retries
-
-If a Messages response is interrupted or times out after HTTP 2xx, Promptfoo won't replay
-the call because it may already have been billed. This applies to streaming and non-streaming
-responses.
-
-For scheduled calls, the scheduler handles an initial HTTP 429 or an explicit rate-limit
-refusal before the first streamed message starts. It respects valid retry delays and skips
-retries for billing limits. If every attempt returns HTTP 429, `maxRetries: 3` allows
-at most four requests, including the first attempt.
-
-The SDK handles HTTP 429 for direct calls outside the scheduler. It can also retry
-connection failures before headers arrive and transient HTTP errors such as HTTP 503.
-
-For older Promptfoo builds without this protection, gateways can prevent the SDK from resending
-accepted requests by returning `x-should-retry: false` on successful Messages responses.
 
 ### Stop Sequences
 
@@ -1177,6 +1160,12 @@ retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
+
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
