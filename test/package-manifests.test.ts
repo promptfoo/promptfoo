@@ -311,7 +311,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr.
-  ['ws', '<5.2.9 || >=6.0.0 <6.2.8 || >=7.0.0 <7.5.15 || >=8.0.0 <8.23.2'],
+  // GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+  ['ws', '<5.2.10 || >=6.0.0 <6.2.9 || >=7.0.0 <7.5.16 || >=8.0.0 <8.23.4'],
 ]);
 
 describe('package manifests', () => {
