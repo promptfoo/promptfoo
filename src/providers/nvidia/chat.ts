@@ -3,7 +3,6 @@ import { resolveProviderEnv } from '../env';
 import { OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
 
-import type { EnvVarKey } from '../../envars';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -77,7 +76,7 @@ export class NvidiaProvider extends OpenAiChatCompletionProvider {
     return (
       this.config?.apiKey ||
       (this.env as EnvOverrides | undefined)?.[envar as keyof EnvOverrides] ||
-      getEnvString(envar as EnvVarKey)
+      getEnvString(envar)
     );
   }
 

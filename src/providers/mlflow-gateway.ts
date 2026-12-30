@@ -3,7 +3,6 @@ import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 
-import type { EnvVarKey } from '../envars';
 import type { ProviderOptions } from '../types/providers';
 import type { OpenAiCompletionOptions } from './openai/types';
 
@@ -95,7 +94,7 @@ export class MlflowGatewayChatCompletionProvider extends OpenAiChatCompletionPro
   // forwarding a user's cloud OpenAI key to an MLflow proxy URL they control
   // would leak that credential in the Authorization header.
   getApiKey(): string | undefined {
-    const envar = this.config?.apiKeyEnvar as EnvVarKey | undefined;
+    const envar = this.config?.apiKeyEnvar;
     if (this.config.apiKey !== undefined) {
       return this.config.apiKey;
     }
