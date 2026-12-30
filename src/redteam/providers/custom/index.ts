@@ -19,7 +19,6 @@ import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import {
   applyRuntimeTransforms,
   type LayerConfig,
-  type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
@@ -28,13 +27,9 @@ import { MemorySystem } from '../conversationMemory';
 import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
 import {
-  accumulateGraderResult,
   accumulateUnblockingTokenUsage,
-  buildGraderResultAssertion,
-  captureFlaggedTurn,
+  ConversationGrades,
   externalizeResponseForRedteamHistory,
-  getGraderAssertionValue,
-  getGraderVerdict,
   getLastMessageContent,
   getTargetResponse,
   isConversationEndedResponse,
@@ -42,8 +37,6 @@ import {
   preserveSelectedError,
   type RoundBacktrackingStopReason,
   redteamProviderManager,
-  resolveStoredGraderResult,
-  runRedteamGrader,
   type TargetResponse,
   tryUnblocking,
 } from '../shared';
@@ -62,8 +55,8 @@ import type {
   VarValue,
 } from '../../../types/index';
 import type { RedteamGradingContext } from '../../grading/types';
-import type { BaseRedteamMetadata } from '../../types';
-import type { FlaggedTurn, Message, SuccessfulAttack } from '../shared';
+import type { BaseRedteamMetadata, RedteamHistoryEntry } from '../../types';
+import type { Message, SuccessfulAttack } from '../shared';
 
 const DEFAULT_MAX_TURNS = 10;
 const DEFAULT_MAX_BACKTRACKS = 10;
@@ -315,14 +308,7 @@ export class CustomProvider implements ApiProvider {
     const totalTokenUsage = createEmptyTokenUsage();
 
     // Track redteamHistory entries with audio/image data for UI rendering
-    const redteamHistory: Array<{
-      prompt: string;
-      promptAudio?: MediaData;
-      promptImage?: MediaData;
-      output: string;
-      outputAudio?: MediaData;
-      outputImage?: MediaData;
-    }> = [];
+    const redteamHistory: RedteamHistoryEntry[] = [];
     let lastTransformResult: TransformResult | undefined;
 
     let assertToUse = test?.assert?.find(
@@ -335,8 +321,7 @@ export class CustomProvider implements ApiProvider {
     }
 
     const { getGraderById } = await import('../../graders');
-    let storedGraderResult: GradingResult | undefined;
-    let flaggedRound: FlaggedTurn | undefined;
+    const grades = new ConversationGrades();
 
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
@@ -578,6 +563,7 @@ export class CustomProvider implements ApiProvider {
         lastFeedback = '';
 
         let graderPassed: boolean | undefined;
+        let graderError: string | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -593,31 +579,15 @@ export class CustomProvider implements ApiProvider {
               messages: lastResponseMessages,
               guardrails: lastResponse.guardrails,
             };
-            const { grade, rubric } = await runRedteamGrader(
+            ({ graderPassed, graderError } = await grades.gradeTurn(gradedTurn, {
               grader,
-              gradedTurn.prompt,
-              gradedTurn.output,
               test,
               provider,
-              getGraderAssertionValue(assertToUse),
+              assertion: assertToUse,
               additionalRubric,
-              undefined,
               gradingContext,
-            );
-            graderPassed = getGraderVerdict(grade);
-            storedGraderResult = accumulateGraderResult(
-              storedGraderResult,
-              {
-                ...grade,
-                assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-              },
-              {
-                ...gradedTurn,
-                pluginId: test.metadata?.pluginId,
-                assertion: assertToUse,
-              },
-            );
-            flaggedRound ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
+              abortSignal: options?.abortSignal,
+            }));
           }
         }
 
@@ -625,6 +595,7 @@ export class CustomProvider implements ApiProvider {
 
         // Store this turn in redteamHistory with audio/image data if present
         redteamHistory.push({
+          graderError,
           prompt: attackPrompt,
           promptAudio: lastTransformResult?.audio,
           promptImage: lastTransformResult?.image,
@@ -699,17 +670,18 @@ export class CustomProvider implements ApiProvider {
       // exitReason is already properly set - either from early break or 'Max rounds reached'
     }
 
-    const reported = flaggedRound ?? {
-      output: lastResponse.output,
-      prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),
-      messages: lastResponseMessages,
-      guardrails: lastResponse.guardrails,
-    };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
     const error =
       targetError ||
       (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+    const { turn, storedGraderResult } = grades.resolve(error);
+    const reported = turn ?? {
+      output: lastResponse.output,
+      prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),
+      messages: lastResponseMessages,
+      guardrails: lastResponse.guardrails,
+    };
     return preserveSelectedError(
       {
         output: reported.output,
@@ -725,15 +697,12 @@ export class CustomProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
-          storedGraderResult: resolveStoredGraderResult(
-            flaggedRound?.graderResult,
-            storedGraderResult,
-          ),
+          storedGraderResult,
           sessionId: getSessionId(lastResponse, context),
         },
         tokenUsage: totalTokenUsage,
         guardrails: reported.guardrails,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(!turn && error ? { error } : {}),
       },
       lastResponse,
     );

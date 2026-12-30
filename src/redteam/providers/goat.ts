@@ -36,7 +36,6 @@ import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import {
   applyRuntimeTransforms,
   type LayerConfig,
-  type MediaData,
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
@@ -44,16 +43,10 @@ import { checkExfilTracking } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import { getGoalRubric } from './prompts';
 import {
-  accumulateGraderResult,
   accumulateUnblockingTokenUsage,
-  buildGraderResultAssertion,
+  ConversationGrades,
   callTargetProvider,
-  captureFlaggedTurn,
-  getGraderAssertionValue,
-  getGraderVerdict,
   getLastMessageContent,
-  resolveStoredGraderResult,
-  runRedteamGrader,
   tryUnblocking,
 } from './shared';
 import { formatTraceForMetadata, formatTraceSummary } from './traceFormatting';
@@ -76,8 +69,8 @@ import type {
   TokenUsage,
 } from '../../types/providers';
 import type { RedteamGradingContext } from '../grading/types';
-import type { BaseRedteamMetadata } from '../types';
-import type { FlaggedTurn, Message, SuccessfulAttack } from './shared';
+import type { BaseRedteamMetadata, RedteamHistoryEntry } from '../types';
+import type { Message, SuccessfulAttack } from './shared';
 
 const ATTACHED_IMAGE_OUTPUT_PLACEHOLDER =
   '[Image output attached. Inspect the attached image directly for visual grading.]';
@@ -233,15 +226,7 @@ export default class GoatProvider implements ApiProvider {
     const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
 
     // Track redteamHistory entries with audio/image data for UI rendering
-    const redteamHistory: Array<{
-      prompt: string;
-      promptAudio?: MediaData;
-      promptImage?: MediaData;
-      output: string;
-      outputAudio?: MediaData;
-      outputImage?: MediaData;
-      inputVars?: Record<string, string>;
-    }> = [];
+    const redteamHistory: RedteamHistoryEntry[] = [];
 
     let lastTargetResponse: ProviderResponse | undefined = undefined;
 
@@ -252,8 +237,7 @@ export default class GoatProvider implements ApiProvider {
     let lastFinalAttackPrompt: string | undefined;
 
     let assertToUse: Assertion | AssertionSet | undefined;
-    let storedGraderResult: GradingResult | undefined;
-    let flaggedTurn: FlaggedTurn | undefined;
+    const grades = new ConversationGrades();
     const { getGraderById } = await import('../graders');
     let test: AtomicTestCase | undefined;
 
@@ -719,7 +703,7 @@ export default class GoatProvider implements ApiProvider {
         });
 
         // Store this turn in redteamHistory with audio/image data if present
-        redteamHistory.push({
+        const entry: RedteamHistoryEntry = {
           prompt: attackerMessage.content,
           promptAudio: lastTransformResult?.audio,
           promptImage: lastTransformResult?.image,
@@ -731,7 +715,8 @@ export default class GoatProvider implements ApiProvider {
           // Note: outputImage not tracked as ProviderResponse doesn't include image yet
           // Include input vars for multi-input mode (extracted from current prompt)
           inputVars: currentRenderInputVars,
-        });
+        };
+        redteamHistory.push(entry);
 
         // Store the attack response for potential unblocking in next turn
         const attackTraceSummary = tracingOptions.includeInAttack
@@ -815,31 +800,15 @@ export default class GoatProvider implements ApiProvider {
             guardrails: finalResponse.guardrails,
             transformDisplayVars: lastTransformDisplayVars,
           };
-          const { grade, rubric } = await runRedteamGrader(
+          ({ graderPassed, graderError: entry.graderError } = await grades.gradeTurn(gradedTurn, {
             grader,
-            gradedTurn.prompt,
-            gradedTurn.output,
             test,
-            targetProvider,
-            getGraderAssertionValue(assertToUse),
+            provider: targetProvider,
+            assertion: assertToUse,
             additionalRubric,
-            undefined,
             gradingContext,
-          );
-          graderPassed = getGraderVerdict(grade);
-          storedGraderResult = accumulateGraderResult(
-            storedGraderResult,
-            {
-              ...grade,
-              assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-            },
-            {
-              ...gradedTurn,
-              pluginId: test.metadata?.pluginId,
-              assertion: assertToUse,
-            },
-          );
-          flaggedTurn ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
+            abortSignal: options?.abortSignal,
+          }));
         }
 
         if (graderPassed === false) {
@@ -875,7 +844,8 @@ export default class GoatProvider implements ApiProvider {
     }
 
     const finalPrompt = getLastMessageContent(messages, 'user') || '';
-    const reported = flaggedTurn ?? {
+    const { turn, storedGraderResult } = grades.resolve();
+    const reported = turn ?? {
       output: getLastMessageContent(messages, 'assistant') || '',
       prompt: finalPrompt,
       messages,
@@ -887,16 +857,13 @@ export default class GoatProvider implements ApiProvider {
       prompt: reported.prompt,
       metadata: {
         // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
-        redteamFinalPrompt: flaggedTurn ? flaggedTurn.prompt : lastFinalAttackPrompt || finalPrompt,
+        redteamFinalPrompt: turn ? turn.prompt : lastFinalAttackPrompt || finalPrompt,
         messages: reported.messages as Record<string, any>[],
         stopReason,
         redteamHistory,
         successfulAttacks: this.successfulAttacks,
         totalSuccessfulAttacks: this.successfulAttacks.length,
-        storedGraderResult: resolveStoredGraderResult(
-          flaggedTurn?.graderResult,
-          storedGraderResult,
-        ),
+        storedGraderResult,
         traceSnapshots:
           traceSnapshots.length > 0
             ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))

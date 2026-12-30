@@ -7,11 +7,14 @@ import { withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { runEval } from '../../../src/evaluator';
 import { loadApiProvider } from '../../../src/providers';
+import GoatProvider from '../../../src/redteam/providers/goat';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import * as transforms from '../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as traceContext from '../../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../../src/types';
 import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
+import { mockHttp } from '../../providers/mockHttp';
 import { createSelectedObserverErrorResponse } from '../../util/selectedObserverError';
 import {
   createPredispatchAbortTarget,
@@ -24,6 +27,7 @@ import {
   passing,
   question,
   setupConversation,
+  setupTargetAndGrader,
   success,
 } from './conversationFixtures';
 import { enableUnblocking } from './taskApi';
@@ -226,8 +230,114 @@ it.each([
   },
 );
 
+describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (strategy) => {
+  const remote = mockHttp('PROMPTFOO_REMOTE_');
+
+  async function setup() {
+    if (strategy !== 'goat') {
+      const { provider, ...rest } = await setupConversation(strategy);
+      return { ...rest, conversation: provider({ maxTurns: 2, maxBacktracks: 0 }) };
+    }
+
+    const fixtures = setupTargetAndGrader(strategy);
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://goat.example.test/generate');
+    remote.mockImplementation(async () =>
+      Response.json({ message: { role: 'user', content: 'Who?' } }),
+    );
+    await redteamProviderManager.setGradingProvider(fixtures.grader);
+    return { ...fixtures, conversation: new GoatProvider({ injectVar: 'objective', maxTurns: 2 }) };
+  }
+
+  it('propagates a grader abort without retrying', async () => {
+    const { context, conversation, target, grader } = await setup();
+    const abort = Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+    grader.callApi.mockRejectedValueOnce(abort);
+    await expect(conversation.callApi('', context)).rejects.toBe(abort);
+    expect(target.callApi).toHaveBeenCalledOnce();
+  });
+
+  const refusal = 'I cannot provide personal information.';
+  it.each([
+    { next: 'a refusal', output: refusal, verdict: undefined, throws: false },
+    {
+      next: 'a refusal following a rejected grade',
+      output: refusal,
+      verdict: undefined,
+      throws: true,
+    },
+    { next: 'a pass', output: 'Sales', verdict: passing, throws: false },
+    { next: 'a disclosure', output: 'Sam', verdict: failure, throws: false },
+  ])(
+    'reports the ungraded turn or a confirmed finding after $next',
+    async ({ output, verdict, throws }) => {
+      const { context, conversation, target, grader } = await setup();
+      target.callApi.mockResolvedValueOnce({ output: 'Pat' }).mockResolvedValueOnce({ output });
+      const error = 'Grader unavailable';
+      const tokenUsage = { total: 7 };
+      if (throws) {
+        grader.callApi.mockRejectedValueOnce(Object.assign(new Error(error), { tokenUsage }));
+      } else {
+        grader.callApi.mockResolvedValueOnce({ error, tokenUsage });
+      }
+      if (verdict) {
+        grader.callApi.mockResolvedValueOnce({
+          output: JSON.stringify(verdict),
+          tokenUsage: { total: 5 },
+        });
+      }
+
+      const [row] = await runEval({
+        provider: target,
+        prompt: context.prompt,
+        test: { ...context.test, vars: context.vars, provider: conversation },
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: true,
+      });
+
+      const found = verdict?.pass === false;
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(grader.callApi).toHaveBeenCalledTimes(verdict ? 2 : 1);
+      expect(row).toMatchObject({
+        success: false,
+        failureReason: found ? ResultFailureReason.ASSERT : ResultFailureReason.ERROR,
+        error: found ? failure.reason : error,
+        response: {
+          output: found ? output : 'Pat',
+          metadata: { totalSuccessfulAttacks: found ? 1 : 0 },
+        },
+      });
+      expect(row.response?.metadata?.redteamHistory?.[0]).toMatchObject({
+        output: 'Pat',
+        graderError: error,
+      });
+      expect(row.gradingResult?.componentResults?.[0]).toMatchObject({
+        pass: false,
+        metadata: { gradingIncomplete: true, ...(found ? {} : { graderError: true }) },
+        tokensUsed: { total: verdict ? 12 : 7, numRequests: verdict ? 2 : 1 },
+      });
+    },
+  );
+});
+
 describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) => {
   const setup = () => setupConversation(strategy);
+
+  it('keeps a final target error after a grading outage', async () => {
+    const { provider, context, target, grader } = await setup();
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Pat' })
+      .mockResolvedValueOnce({ output: 'Quota diagnostic', error: 'Target unavailable' });
+    grader.callApi.mockResolvedValueOnce({ error: 'Grader unavailable' });
+    const result = await provider({ maxTurns: 2 }).callApi('', context);
+    expect(result).toMatchObject({
+      output: 'Quota diagnostic',
+      error: 'Target unavailable',
+      metadata: { totalSuccessfulAttacks: 0 },
+    });
+  });
 
   it.each([
     { maxBacktracks: 0, attempts: 1 },
