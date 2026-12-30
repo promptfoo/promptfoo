@@ -31,12 +31,6 @@ export function queueJson(
   return http.mockResolvedValueOnce(Response.json(...args));
 }
 
-export function omitted(body: Record<string, unknown>, ...keys: string[]) {
-  for (const key of keys) {
-    expect(body).not.toHaveProperty(key);
-  }
-}
-
 export function expectHeaders(headers: Headers, expected: Record<string, string | null>) {
   for (const [name, value] of Object.entries(expected)) {
     const header = expect(headers.get(name), name);

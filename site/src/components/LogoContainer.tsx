@@ -3,17 +3,11 @@ import React from 'react';
 import clsx from 'clsx';
 import styles from './LogoContainer.module.css';
 
-interface LogoContainerProps {
-  className?: string;
-  noBackground?: boolean;
-  noBorder?: boolean;
-}
+type LogoContainerProps = { className?: string; noBackground?: boolean; noBorder?: boolean };
 
-export default function LogoContainer({
-  className,
-  noBackground = false,
-  noBorder = false,
-}: LogoContainerProps) {
+export default function LogoContainer(props: LogoContainerProps) {
+  const { className, noBackground = false, noBorder = false } = props;
+
   return (
     <div
       className={clsx(

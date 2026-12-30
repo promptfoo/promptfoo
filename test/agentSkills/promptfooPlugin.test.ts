@@ -2,7 +2,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import Ajv from 'ajv';
@@ -944,6 +944,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 
   it('ships the vendored YAML parser with its license', () => {
     const vendor = path.join(pluginRoot, 'skills/promptfoo-provider-setup/scripts/vendor');
+    const standalone = fileURLToPath(import.meta.resolve('js-yaml/browser'));
+    expect(readText(path.join(vendor, 'js-yaml.mjs'))).toBe(readText(standalone));
     expect(readText(path.join(vendor, 'LICENSE'))).toContain('The MIT License');
   });
 

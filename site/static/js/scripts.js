@@ -19,10 +19,7 @@ gtag('config', 'AW-17347444171', { anonymize_ip: true });
     var current = location.pathname + location.search;
     if (current !== prev) {
       prev = current;
-      gtag('event', 'page_view', {
-        page_path: current,
-        page_location: location.href,
-      });
+      gtag('event', 'page_view', { page_path: current, page_location: location.href });
     }
   }
   // Patch pushState/replaceState to detect Docusaurus client-side navigation
