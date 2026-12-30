@@ -790,7 +790,11 @@ function preserveKnownTargetCosts(
   response: ProviderResponse,
   previous: CompletedTargetResponse[],
 ): ProviderResponse {
-  if (response.cost !== undefined && response.incurredCost !== undefined) {
+  // A terminal error represents its own work, not an aggregate of earlier calls.
+  if (
+    response.cost !== undefined &&
+    (response.error || response.cached || response.incurredCost !== undefined)
+  ) {
     return response;
   }
   let cost: number | undefined;
