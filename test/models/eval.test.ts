@@ -898,6 +898,38 @@ describe('evaluator', () => {
   }
 
   describe('stored result pages', () => {
+    it.each(['bola', 'promptfoo:redteam:harmful', 'harmful'])(
+      'keeps both aliases in the same %s filter',
+      async (value) => {
+        const id = value.replace(/^promptfoo:redteam:/, '');
+        const eval_ = await storedRows([
+          { metadata: { pluginId: id } },
+          { metadata: { pluginId: 'promptfoo:redteam:' + id } },
+          { metadata: { pluginId: 'promptfoo:redteam:harmful:harassment' } },
+          { metadata: { pluginId: id, strategyId: 'other' } },
+          {},
+        ]);
+        const filters = (operator: string) => [
+          JSON.stringify({ type: 'plugin', operator, value, logicOperator: 'and' }),
+          JSON.stringify({
+            type: 'strategy',
+            operator: 'equals',
+            value: 'basic',
+            logicOperator: 'and',
+          }),
+        ];
+        await expectPage(
+          eval_,
+          { filters: filters('equals') },
+          value === 'harmful' ? [0, 1, 2] : [0, 1],
+        );
+        await expectPage(
+          eval_,
+          { filters: filters('not_equals') },
+          value === 'harmful' ? [4] : [2, 4],
+        );
+      },
+    );
     const metric = (value: string, logicOperator = 'and') =>
       JSON.stringify({ type: 'metric', operator: 'equals', value, logicOperator });
     const metadata = (field: string, operator: string, value = '') =>

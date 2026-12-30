@@ -533,3 +533,9 @@ export const UI_DISABLED_WHEN_REMOTE_UNAVAILABLE = [
   ...BIAS_PLUGINS,
   ...REMOTE_ONLY_PLUGIN_IDS,
 ] as const;
+
+/** Report snapshots may use either the registry ID or the fully qualified assertion ID. */
+export const getShortPluginId = (id: string) => id.replace(/^promptfoo:redteam:/, '');
+export const qualifyPluginId = (id: string) => `promptfoo:redteam:${id}`;
+export const isPluginCategory = (id: string) =>
+  Object.prototype.hasOwnProperty.call(PLUGIN_CATEGORIES, id);

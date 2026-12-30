@@ -120,7 +120,10 @@ describe('report exports', () => {
         <FrameworkCompliance
           evalId="scan"
           config={{ redteam: { frameworks: ['owasp:llm', 'nist:ai:measure'] } }}
-          categoryStats={{ 'pii:direct': { pass: 8, total: 10, passWithFilter: 8, failCount: 2 } }}
+          categoryStats={{
+            'pii:direct': { pass: 8, total: 8, passWithFilter: 8, failCount: 0 },
+            'promptfoo:redteam:pii:direct': { pass: 0, total: 2, passWithFilter: 0, failCount: 2 },
+          }}
         />
       </MemoryRouter>,
     );
@@ -168,7 +171,8 @@ describe('report exports', () => {
           evalId="scan"
           config={{ redteam: { frameworks: ['aiuc:1'] } }}
           categoryStats={{
-            'pii:direct': { pass: 9, total: 10, passWithFilter: 9, failCount: 1 },
+            'pii:direct': { pass: 9, total: 9, passWithFilter: 9, failCount: 0 },
+            'promptfoo:redteam:pii:direct': { pass: 0, total: 1, passWithFilter: 0, failCount: 1 },
             hallucination: pass,
             'rag-source-attribution': pass,
             'unverifiable-claims': pass,

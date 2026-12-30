@@ -204,6 +204,8 @@ The red teaming results provide insights into aspects of your LLM application's 
 3. **Logs**: Provides concrete instances of inputs that triggered vulnerabilities.
 4. **Suggested mitigations**: Recommendations for addressing identified vulnerabilities, which may include prompt engineering, additional safeguards, or architectural changes.
 
+**Framework Compliance** shows how many tested frameworks met the plugin pass-rate threshold. A framework counts as tested when any mapped plugin has results. AIUC-1 also requires coverage of its mapped behaviors. Check untested plugins before interpreting a passing score. The report counts each plugin once across overlapping frameworks, and its log links include both short and `promptfoo:redteam:` plugin IDs.
+
 ## Common target types
 
 ### Attacking an API endpoint

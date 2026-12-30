@@ -2,15 +2,24 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { formatASRForDisplay } from '@app/utils/redteam';
-import { riskCategorySeverityMap, Severity } from '@promptfoo/redteam/constants';
+import {
+  getShortPluginId,
+  isPluginCategory,
+  qualifyPluginId,
+  Severity,
+} from '@promptfoo/redteam/constants';
 import { CheckCircle, Info, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { getPluginDisplayName } from './FrameworkComplianceUtils';
+import { getPluginDisplayName, getPluginSeverity } from './FrameworkComplianceUtils';
 
 export interface FrameworkPluginResultProps {
   evalId: string;
   plugin: string;
-  getPluginASR: (plugin: string) => { asr: number; total: number; failCount: number };
+  getPluginASR: (plugin: string) => {
+    asr: number;
+    total: number;
+    failCount: number;
+  };
   type: 'failed' | 'passed' | 'untested';
 }
 
@@ -31,27 +40,20 @@ export default function FrameworkPluginResult({
 }: FrameworkPluginResultProps) {
   const navigate = useNavigate();
 
-  const handlePluginClick = (pluginId: string) => {
-    const { asr } = getPluginASR(plugin);
-
-    const filterParam = encodeURIComponent(
-      JSON.stringify([
-        {
-          type: 'plugin',
-          operator: 'equals',
-          value: pluginId,
-        },
-      ]),
-    );
-
-    const mode = asr === 0 ? 'passes' : 'failures';
-    navigate(`${EVAL_ROUTES.DETAIL(evalId)}?filter=${filterParam}&mode=${mode}`);
-  };
-
   const { asr, total, failCount } = getPluginASR(plugin);
 
-  const pluginSeverity =
-    riskCategorySeverityMap[plugin as keyof typeof riskCategorySeverityMap] || Severity.Low;
+  const handlePluginClick = () => {
+    const id = getShortPluginId(plugin);
+    // Bare collection names expand to children. Use a qualified ID for aggregate rows.
+    const value = isPluginCategory(id) ? qualifyPluginId(id) : id;
+    const filters = [{ type: 'plugin', operator: 'equals', value, logicOperator: 'and' }];
+    const mode = asr === 0 ? 'passes' : 'failures';
+    navigate(
+      `${EVAL_ROUTES.DETAIL(evalId)}?filter=${encodeURIComponent(JSON.stringify(filters))}&mode=${mode}`,
+    );
+  };
+
+  const pluginSeverity = getPluginSeverity(plugin);
 
   return (
     <div
@@ -69,12 +71,17 @@ export default function FrameworkPluginResult({
         {type === 'untested' && <Info className="size-4 text-muted-foreground" />}
       </div>
       <div className="flex flex-1 items-center justify-between">
-        <span
-          className={cn('text-sm', type !== 'untested' && 'cursor-pointer hover:underline')}
-          onClick={() => type !== 'untested' && handlePluginClick(plugin)}
+        <button
+          type="button"
+          disabled={type === 'untested'}
+          className={cn(
+            'text-sm text-left',
+            type !== 'untested' && 'cursor-pointer hover:underline',
+          )}
+          onClick={handlePluginClick}
         >
           {getPluginDisplayName(plugin)}
-        </span>
+        </button>
         <Tooltip>
           <TooltipTrigger asChild>
             <span
