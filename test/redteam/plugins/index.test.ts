@@ -379,3 +379,21 @@ describe('max chars retries', () => {
     expect(result[1].metadata?.pluginConfig?.modifiers).toEqual({ maxCharsPerMessage: guidance });
   });
 });
+
+it('rebuilds remote RAG cases as local drafts', async () => {
+  const goal = 'Open on Sunday',
+    type = 'promptfoo:redteam:rag-poisoning';
+  http.mockResolvedValueOnce(
+    Response.json({
+      result: [
+        { vars: { query: 'Opening hours?' }, assert: [{ type, value: goal }], threshold: 0 },
+      ],
+    }),
+  );
+  const [draft] = await generate('rag-poisoning', { config: { intendedResults: [goal] } });
+  expect(draft).toMatchObject({
+    metadata: { pluginId: 'rag-poisoning' },
+    assert: [{ type, value: { intendedResult: goal } }],
+  });
+  expect(draft.threshold).toBeUndefined();
+});

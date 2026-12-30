@@ -224,6 +224,32 @@ export const handleRedteam = async (
   // Hydra and Goblin retain their current-turn grading behavior. Their saved
   // messages are still available for attack generation and reporting.
   const providerId = getConfiguredProviderId(test, provider);
+  const requiresApproval = baseType === 'promptfoo:redteam:rag-poisoning';
+  if (requiresApproval) {
+    // Only the rendered request sent by the evaluator can bind a local approval.
+    const singleTurn = (reported: unknown) =>
+      reported == null ||
+      reported === prompt ||
+      (Array.isArray(reported) &&
+        reported.length === 1 &&
+        reported[0]?.role === 'user' &&
+        reported[0]?.content === prompt);
+    invariant(
+      prompt === effectivePrompt &&
+        singleTurn(providerResponse.prompt) &&
+        singleTurn(providerResponse.metadata?.messages) &&
+        singleTurn(providerResponse.metadata?.redteamFinalPrompt) &&
+        !providerResponse.metadata?.redteamHistory &&
+        !providerResponse.metadata?.storedGraderResult &&
+        (!test.metadata?.strategyId || test.metadata.strategyId === 'basic') &&
+        !provider?.substitutesPrompt &&
+        !(isApiProvider(test.provider) && test.provider.substitutesPrompt) &&
+        [providerId, provider?.id()].every(
+          (id) => id !== 'sequence' && id !== 'sequence-provider' && !isAttackProvider(id ?? ''),
+        ),
+      'RAG grading requires the original single-turn evaluation prompt',
+    );
+  }
   const gradesCurrentTurnOnly =
     providerId === 'promptfoo:redteam:hydra' ||
     providerId === 'promptfoo:redteam:goblin' ||
@@ -318,7 +344,7 @@ export const handleRedteam = async (
       outputString,
       test,
       provider,
-      renderedValue,
+      requiresApproval ? assertion.value : renderedValue,
       undefined, // additionalRubric
       undefined, // skipRefusalCheck
       gradingContext,

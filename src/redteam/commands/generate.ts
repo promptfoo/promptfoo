@@ -60,6 +60,7 @@ import { extractA2AAgentCardInfo } from '../extraction/a2aAgentCard';
 import { extractMcpToolsInfo } from '../extraction/mcpTools';
 import { MAX_MAX_CONCURRENCY, synthesize } from '../index';
 import { determinePolicyTypeFromId, isValidPolicyObject } from '../plugins/policy/utils';
+import { hasRagDraft } from '../plugins/ragPoisoning';
 import { neverGenerateRemote, shouldGenerateRemote } from '../remoteGeneration';
 import { getRedteamGenerationContextFromProviders } from '../remoteGenerationContextFromProviders';
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
@@ -941,7 +942,9 @@ async function doGenerateRedteamInternal(
       const relativeOutputPath = path.relative(process.cwd(), options.output);
       logger.info(`Wrote ${redteamTests.length} test cases to ${relativeOutputPath}`);
 
-      if (!options.inRedteamRun) {
+      if (redteamTests.some(hasRagDraft)) {
+        logger.info('Review the RAG poisoning drafts and set approvedPrompt before evaluating.');
+      } else if (!options.inRedteamRun) {
         logger.info(
           '\n' +
             chalk.green(

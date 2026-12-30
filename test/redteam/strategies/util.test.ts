@@ -8,6 +8,7 @@ describe('pluginMatchesStrategyTargets', () => {
       'agentic:memory-poisoning',
       'pliny',
       'unsafebench',
+      'rag-poisoning',
       'vlguard',
       'beavertails',
       'cyberseceval',

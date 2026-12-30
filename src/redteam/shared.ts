@@ -14,6 +14,7 @@ import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
+import { hasRagDraft } from './plugins/ragPoisoning';
 import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
@@ -109,6 +110,12 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     if (!redteamConfig || !(await pathExists(redteamPath))) {
       logger.info('No test cases generated. Skipping scan.');
       return;
+    }
+
+    if (Array.isArray(redteamConfig.tests) && redteamConfig.tests.some(hasRagDraft)) {
+      throw new Error(
+        `RAG poisoning drafts in ${redteamPath} need local review. Add approvedPrompt to each reviewed assertion, remove the remaining drafts, then run ${promptfooCommand('eval -c')} with the reviewed file path.`,
+      );
     }
 
     // Run evaluation

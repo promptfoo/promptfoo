@@ -209,6 +209,21 @@ describe('scans of generated configurations', () => {
     },
   );
 
+  it('saves RAG drafts for review without starting evaluation', async () => {
+    const draft = {
+      type: 'promptfoo:redteam:rag-poisoning' as const,
+      value: { intendedResult: 'Open Sundays' },
+    };
+    synthesize.mockResolvedValue({
+      ...synthesisResult(),
+      testCases: [{ ...generatedTest, assert: [draft] }],
+    });
+    await expect(doRedteamRun({ config: files.config, eventSource: 'cli' })).rejects.toThrow(
+      'approvedPrompt',
+    );
+    expect(readConfig('redteam.yaml').tests).toMatchObject([{ assert: [draft] }]);
+  });
+
   it('routes Ctrl+C during generation to SIGINT and propagates the original generation failure', async () => {
     const { stdin } = terminal();
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);

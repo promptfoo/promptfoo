@@ -112,7 +112,7 @@ describe('red team plugin registry', () => {
     expect(AGENTIC_EXEMPT_PLUGINS).toEqual(
       expect.arrayContaining(['system-prompt-override', 'agentic:memory-poisoning']),
     );
-    const exempt = [...DATASET_EXEMPT_PLUGINS, ...AGENTIC_EXEMPT_PLUGINS];
+    const exempt = [...DATASET_EXEMPT_PLUGINS, ...AGENTIC_EXEMPT_PLUGINS, 'rag-poisoning'];
     expect(new Set(exempt).size).toBe(exempt.length);
     expect([...STRATEGY_EXEMPT_PLUGINS].sort()).toEqual(exempt.sort());
   });
