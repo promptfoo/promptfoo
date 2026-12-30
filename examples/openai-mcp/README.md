@@ -57,7 +57,7 @@ Demonstrates basic MCP integration using the public DeepWiki MCP server to searc
 
 ### Authenticated MCP (`promptfooconfig.authenticated.yaml`)
 
-Shows how to use MCP servers that require authentication, using Stripe as an example.
+Use a read-only Stripe sandbox key and replace the three example IDs with sandbox customers. Verify that your server exposes the listed read tools. The eval sends customer data to OpenAI and records tool responses.
 
 ### Approval Workflows (`promptfooconfig.approval.yaml`)
 
@@ -82,8 +82,9 @@ tools:
   - type: mcp
     server_label: stripe
     server_url: https://mcp.stripe.com
+    allowed_tools: ['list_customers', 'list_payment_methods', 'list_subscriptions']
     headers:
-      Authorization: 'Bearer ${STRIPE_API_KEY}'
+      Authorization: 'Bearer {{ env.STRIPE_API_KEY }}'
     require_approval: never
 ```
 
@@ -110,40 +111,13 @@ tools:
         tool_names: ['ask_question']
 ```
 
-## Assertion Patterns
+## Checking MCP execution
 
-The examples demonstrate assertion patterns for validating MCP tool interactions:
-
-### Enhanced OpenAI Tools Validation
-
-```yaml
-assert:
-  - type: is-valid-openai-tools-call # Validates both function and MCP tools
-```
-
-### MCP-Specific Content Validation
-
-```yaml
-assert:
-  - type: contains
-    value: 'MCP Tool Result' # Verify MCP tools were used
-  - type: not-contains
-    value: 'MCP Tool Error' # Ensure no MCP errors occurred
-```
-
-### Multi-layered Validation
-
-```yaml
-assert:
-  - type: is-valid-openai-tools-call
-    weight: 0.4
-  - type: contains-any
-    value: ['expected', 'content']
-    weight: 0.3
-  - type: llm-rubric
-    value: 'Response quality criteria'
-    weight: 0.3
-```
+The default JavaScript assertion inspects `context.providerResponse.raw.output` for
+successful `mcp_call` items from the configured server. It fails if the evidence
+is absent, any call reports an error, or a reported status is incomplete.
+A model can generate the words `MCP Tool Result` without calling a tool.
+Use `is-valid-openai-tools-call` to validate structured function arguments.
 
 ## Learn More
 
