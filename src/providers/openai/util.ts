@@ -1392,9 +1392,10 @@ export function calculateSafeOpenAICost(
   if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
     return data.usage.cost;
   }
-  // The shared calculation rejects unusable token counts and rates.
   const { prompt_tokens, completion_tokens } = data?.usage ?? {};
-  return calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens);
+  return isSafeTokenCount(prompt_tokens) && isSafeTokenCount(completion_tokens)
+    ? calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens)
+    : undefined;
 }
 
 export function failApiCall(err: any) {
