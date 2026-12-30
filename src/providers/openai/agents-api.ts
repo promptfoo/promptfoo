@@ -498,6 +498,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
           method,
           headers,
           signal,
+          restrictAuthRedirects: 'provider',
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         },
         30_000,

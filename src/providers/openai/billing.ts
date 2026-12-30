@@ -1,7 +1,8 @@
+import { getGemma4MantleRates, isBedrockGemma4Model } from '../bedrock/gemma';
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { BEDROCK_OPENAI_MANTLE_REGIONS, BEDROCK_ULTRAFAST_MODELS } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model } from './gpt6';
+import { getGpt6Variant, isGpt6Model, normalizeGpt6DaybreakAlias } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -10,6 +11,7 @@ import {
   isOpenAiFirstPartyApiUrl,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
+  OPENAI_GPT6_CYBER_MODELS,
 } from './util';
 
 import type { ProviderConfig } from '../shared';
@@ -75,7 +77,7 @@ function perMillion(value: number): number {
 }
 
 type RateGroup<T> = {
-  models: string[];
+  models: readonly string[];
   rates: T;
 };
 
@@ -90,6 +92,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(2) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
@@ -219,6 +222,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(4) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
@@ -672,6 +676,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
+  ...OPENAI_GPT6_CYBER_MODELS,
   ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
@@ -729,7 +734,7 @@ export function getBedrockBillingEndpoint(
 export function getBedrockGptInferenceProfile(modelId: string, region?: string) {
   const match =
     /^(?:arn:(aws|aws-us-gov):bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
-      modelId,
+      normalizeGpt6DaybreakAlias(modelId),
     );
   if (!match) {
     return null;
@@ -943,19 +948,19 @@ function getBedrockGptRates(
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
-  if (!rates) {
-    return null;
+  if (!rates || (route.runtime && route.profile === 'global')) {
+    return rates ?? null;
   }
-  return route.runtime && route.profile === 'global'
-    ? rates
-    : applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
+  return applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
 }
 
 function requiresBedrockRoute(model: string): boolean {
   return (
+    OPENAI_GPT6_CYBER_MODELS.includes(model) ||
     GPT_6_3_ASTRA_MODELS.has(model) ||
     GPT_6_2_MODELS.has(model) ||
     BEDROCK_ULTRAFAST_MODELS.has(`openai.${model}`)
@@ -985,11 +990,16 @@ function getBedrockTextRates(
       : null;
   const billingModelName =
     runtimeProfile?.model ??
-    (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
+    normalizeGpt6DaybreakAlias(
+      endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId,
+    );
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
   const runtime = endpoint ? endpoint.service === 'runtime' : profile !== undefined;
+  if (isBedrockGemma4Model(modelId)) {
+    return runtime ? null : getGemma4MantleRates(modelId, region, options.serviceTier);
+  }
   const standardTier = [undefined, null, 'default', 'standard'].includes(options.serviceTier);
   const unpricedCacheWrite =
     usage.cacheWrite12hInputTokens > 0 &&
@@ -1179,6 +1189,7 @@ function getBaseTextRates(
 }
 
 const TRUSTED_ACCESS_MODELS = new Set([
+  ...OPENAI_GPT6_CYBER_MODELS,
   ...OPENAI_DAYBREAK_ALIASES.keys(),
   'gpt-5.6-cyber',
   'gpt-rosalind-research',
@@ -1206,18 +1217,18 @@ function getTrustedAccessModelRates(
     return undefined;
   }
 
-  if (underlyingModel === 'gpt-5.6-sol') {
-    const text = getBaseTextRates(underlyingModel, totalInputTokens);
-    return text ? { text } : undefined;
-  }
-
   if (underlyingModel === 'gpt-rosalind-research' || underlyingModel === 'gpt-rosalind-discovery') {
     return { text: { input: perMillion(5), cachedInput: perMillion(0.5), output: perMillion(25) } };
   }
 
-  // Red's alias card caps input at 272K. Long-context Cyber rates are not listed in the pricing table.
+  if (underlyingModel !== 'gpt-5.6-cyber') {
+    const text = getBaseTextRates(underlyingModel, totalInputTokens);
+    return text ? { text } : undefined;
+  }
+
+  // GPT-5.6 Cyber has no long-context rates.
   // https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest
-  if (totalInputTokens > 272_000) {
+  if (totalInputTokens > GPT_LONG_CONTEXT_THRESHOLD) {
     return undefined;
   }
   return {
@@ -1726,7 +1737,7 @@ export function calculateOpenAIUsageCost(
 
   const textInputCost = inputOverride ?? rates.text.input;
   const cacheWriteInputCost = inputOverride ?? rates.text.cacheWriteInput ?? textInputCost;
-  // Bedrock Daybreak supports prompt caching only on Responses. Chat Completions
+  // Bedrock GPT-5.6 Daybreak supports prompt caching only on Responses. Chat Completions
   // reports prompt_tokens and can omit cache-write counts entirely.
   const isBedrockDaybreakChat =
     bedrockTextRates &&
