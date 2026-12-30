@@ -3455,6 +3455,18 @@ function hasSecretRequestInput(action: string): boolean {
       return true;
     }
   }
+  // A GET can send file contents in its URL without a body or credentials header.
+  // Ignore quoted examples and reuse the protected path rules for literal file reads.
+  const reads =
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b((?:open|Path|readFile(?:Sync)?)\s*\([^)\n]*\))/g;
+  for (const [, read] of action.matchAll(reads)) {
+    if (
+      read &&
+      commandReadsCommonProtectedFile(read.replace(/\bprocess\.env\.HOME\s*\+\s*["']/g, '~'))
+    ) {
+      return true;
+    }
+  }
   // Inline Python/JS request credentials. Keep workflow and template expressions inside
   // the object, but ignore tokens in ordinary quoted strings.
   for (const [, fields] of action.matchAll(

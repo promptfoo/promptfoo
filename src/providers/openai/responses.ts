@@ -1,7 +1,6 @@
 import {
   claimCacheKeyOnce,
   type FetchWithCacheResult,
-  fetchWithCache,
   getScopedCacheKey,
   isCacheEnabled,
 } from '../../cache';
@@ -23,6 +22,7 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleepWithAbort } from '../../util/time';
 import { resolveProviderEnv } from '../env';
+import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiSearchToolType, hasResponsesSearchTool } from '../nativeSearch';
 import {
@@ -99,6 +99,7 @@ import {
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_BILLING_MODELS,
+  OPENAI_GPT6_CYBER_MODELS,
   omitDeprecatedClaudeSamplingParams,
   RETIRED_OPENAI_MODEL_IDS,
 } from './util';
@@ -129,6 +130,33 @@ interface OpenAIErrorResponse {
 }
 
 const MULTI_AGENT_BETA = 'responses_multi_agent=v1';
+
+function assertImageGenerationModels(tools: unknown, apiUrl: string) {
+  if (!Array.isArray(tools)) {
+    return;
+  }
+  for (const tool of tools) {
+    if (tool?.type === 'image_generation') {
+      assertOpenAiApiModel(tool.model, apiUrl);
+      assertOpenAiApiModel(tool.svg?.model, apiUrl);
+    }
+  }
+}
+
+function assertResponsesModels(
+  body: { model: unknown; tools?: unknown; input: unknown },
+  apiUrl: string,
+) {
+  assertOpenAiApiModel(body.model, apiUrl);
+  assertImageGenerationModels(body.tools, apiUrl);
+  if (Array.isArray(body.input)) {
+    for (const item of body.input) {
+      if (item?.type === 'additional_tools' || item?.type === 'tool_search_output') {
+        assertImageGenerationModels(item.tools, apiUrl);
+      }
+    }
+  }
+}
 
 function enableMultiAgentBeta(apiUrl: string, headers: Record<string, string>): boolean {
   const key =
@@ -403,7 +431,7 @@ async function cancelBackgroundResponse(
   { headers, getAuthHeaders }: Pick<BackgroundRequest, 'headers' | 'getAuthHeaders'>,
 ): Promise<void> {
   try {
-    await fetchWithCache<OpenAIResponsesResponse>(
+    await fetchProviderApi<OpenAIResponsesResponse>(
       appendOpenAiApiPath(url, `${encodeURIComponent(responseId)}/cancel`),
       {
         method: 'POST',
@@ -456,7 +484,7 @@ async function pollBackgroundResponse(
         break;
       }
 
-      const { data, status, statusText, headers } = await fetchWithCache<OpenAIResponsesResponse>(
+      const { data, status, statusText, headers } = await fetchProviderApi<OpenAIResponsesResponse>(
         appendOpenAiApiPath(url, encodeURIComponent(initial.id)),
         {
           method: 'GET',
@@ -523,7 +551,7 @@ async function createBackgroundResponseWithCancellation(
   const cacheKey = getScopedCacheKey(cacheIdentity.key);
   let inFlight = canCoalesce ? inFlightBackgroundCreations.get(cacheKey) : undefined;
   if (!inFlight) {
-    const promise = fetchWithCache<OpenAIResponsesResponse>(
+    const promise = fetchProviderApi<OpenAIResponsesResponse>(
       url,
       {
         method: request.method,
@@ -843,23 +871,12 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-4o',
     'gpt-4o-2024-08-06',
     'gpt-4o-2024-11-20',
-    'gpt-4o-2024-05-13',
     'gpt-4o-mini',
     'gpt-4o-mini-2024-07-18',
     'gpt-4.1',
     'gpt-4.1-2025-04-14',
     'gpt-4.1-mini',
     'gpt-4.1-mini-2025-04-14',
-    'gpt-4.1-nano',
-    'gpt-4.1-nano-2025-04-14',
-    // GPT-5 models
-    'gpt-5',
-    'gpt-5-2025-08-07',
-    'gpt-5-nano',
-    'gpt-5-nano-2025-08-07',
-    'gpt-5-mini',
-    'gpt-5-mini-2025-08-07',
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
     // GPT-5.1 models
     'gpt-5.1',
     'gpt-5.1-2025-11-13',
@@ -879,6 +896,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6.3-astra-healthcare',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
+    ...OPENAI_GPT6_CYBER_MODELS,
     // GPT-5.6 models
     'gpt-5.6-cyber',
     'gpt-5.6',
@@ -898,17 +916,6 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.4-nano',
     'gpt-5.4-nano-2026-03-17',
     ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt54Pro,
-    // Reasoning models
-    'o1',
-    'o1-2024-12-17',
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o1Pro,
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
-    'o3',
-    'o3-2025-04-16',
-    'o4-mini',
-    'o4-mini-2025-04-16',
-    'o3-mini',
-    'o3-mini-2025-01-31',
     ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5CodexMini,
   ].filter((model) => !RETIRED_OPENAI_MODEL_IDS.has(model));
 
@@ -1021,21 +1028,18 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       (data as { service_tier?: string | null }).service_tier ?? config.service_tier;
     const modelName = this.getBillingModelName(config);
     const unprefixedModelName = normalizeOpenAiBillingModelName(modelName);
-    const bedrockEndpoint = this.getBedrockEndpoint();
-    const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
-    const runtimeProfile =
-      bedrockEndpoint?.service === 'runtime'
-        ? getBedrockGptInferenceProfile(unprefixedModelName, bedrockEndpoint.region)
-        : null;
+    const bedrock = this.getBedrockEndpoint();
+    const runtime = bedrock?.service === 'runtime';
+    const isBedrock = this.getGenAISystem() === 'bedrock' || bedrock !== null;
+    const runtimeProfile = runtime
+      ? getBedrockGptInferenceProfile(unprefixedModelName, bedrock.region)
+      : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && bedrockEndpoint?.service !== 'runtime'
-        ? unprefixedModelName.replace(/^openai\./, '')
-        : unprefixedModelName);
-    const regionalProcessing =
-      bedrockEndpoint?.service === 'runtime'
-        ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
-        : isBedrock || this.modelName.startsWith('openai.');
+      (isBedrock && !runtime ? unprefixedModelName.replace(/^openai\./, '') : unprefixedModelName);
+    const regionalProcessing = runtime
+      ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
+      : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
     const responseCost = calculateOpenAIUsageCost(
       billingLookupModel,
@@ -1078,11 +1082,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   }
 
   private getBedrockEndpoint() {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname) ?? undefined;
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname);
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
-    return this.getGenAISystem() !== 'bedrock' && this.getBedrockEndpoint() === undefined;
+    return this.getGenAISystem() !== 'bedrock' && !this.getBedrockEndpoint();
   }
 
   private getPolicyResponse(
@@ -1352,7 +1356,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     if (effectiveServiceTier === null && config.passthrough?.service_tier !== null) {
       delete body.service_tier;
     }
-    assertOpenAiApiModel(body.model, this.getApiUrl());
+    assertResponsesModels(body, this.getApiUrl());
 
     // Handle reasoning parameters for reasoning models
     // Note: reasoning_effort is deprecated and has been moved to reasoning.effort
@@ -1391,8 +1395,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     if (
       getBackgroundCompletionWindowMs(completionWindow) > 0 &&
       (body.background !== true || (stream !== undefined && stream !== false)) &&
-      // Include regional, mTLS and Private Link hosts without restricting compatible gateways.
-      /(?:^|\.)api\.openai\.com\.?$/.test(URL.parse(this.getApiUrl())?.hostname ?? '')
+      isOpenAiFirstPartyApiUrl(this.getApiUrl())
     ) {
       throw new Error(
         `OpenAI background_options.completion_window "${completionWindow}" requires background: true and stream omitted or false.`,
@@ -1516,8 +1519,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const bustCache = Boolean(body.conversation) || this.shouldBustCache(context);
     const { abortSignal, onResponseHeaders } = callApiOptions ?? {};
     const observers: [
-      Parameters<typeof fetchWithCache>[6]?,
-      Parameters<typeof fetchWithCache>[7]?,
+      Parameters<typeof fetchProviderApi>[6]?,
+      Parameters<typeof fetchProviderApi>[7]?,
     ] =
       this.preserveChatDefaults && onResponseHeaders
         ? [
@@ -1700,6 +1703,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
             const response = await fetchWithRetries(
               url,
               {
+                restrictAuthRedirects: 'provider',
                 method: request.method,
                 headers: request.headers,
                 body: request.body,
@@ -1772,7 +1776,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           ? AbortSignal.any([controller.signal, abortSignal])
           : controller.signal;
         try {
-          const response = await fetchWithCache<string>(
+          const response = await fetchProviderApi<string>(
             url,
             { ...request, signal },
             timeout,
@@ -1830,7 +1834,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               bustCache,
               config.maxRetries,
             )
-          : await fetchWithCache<OpenAIResponsesResponse>(
+          : await fetchProviderApi<OpenAIResponsesResponse>(
               url,
               {
                 method: request.method,
