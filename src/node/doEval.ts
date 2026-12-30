@@ -345,7 +345,8 @@ async function doEvalWithEnv(
       : [];
   const uuidConfigArgs = configArgs.filter((configArg) => isUuid(configArg));
 
-  if (isCliInvocation && configArgs.length > 0) {
+  const explicitCliConfig = isCliInvocation && configArgs.length > 0 && !defaultConfigPath;
+  if (explicitCliConfig) {
     // Explicit eval configs skip discovery, which normally registers tsx while
     // probing TypeScript candidates. JS configs can rely on it for extensionless imports.
     await ensureTypescriptLoader();
@@ -561,7 +562,12 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, explicitCliConfig ? 'CliEval' : undefined));
+    }
+
+    if (explicitCliConfig) {
+      cmdObj.grader ??= commandLineOptions?.grader;
+      cmdObj.table ??= commandLineOptions?.table ?? true;
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.

@@ -922,14 +922,12 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
   }
 }
 
-/**
- * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
- *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
- */
+type ConfigResolutionType = 'CliEval' | 'DatasetGeneration' | 'AssertionGeneration';
+
 export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: ConfigResolutionType,
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -948,7 +946,20 @@ export async function resolveConfigs(
     const prepared = await prepareCombinedConfig(configPaths);
     fileConfig = prepared.config;
     promptBasePaths = prepared.promptBasePaths;
-    testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
+    if (cmdObj.tests || cmdObj.vars || cmdObj.assertions) {
+      testSources = [];
+    } else if (type === 'CliEval' && fileConfig.commandLineOptions?.vars) {
+      // Like --vars, the selected config's CSV replaces inline tests and is
+      // relative to the config directory. Keep it as a source for watch mode.
+      testSources = [
+        {
+          tests: fileConfig.commandLineOptions.vars,
+          basePath: fileConfig.basePath ?? path.dirname(configPaths[0]),
+        },
+      ];
+    } else {
+      testSources = prepared.testSources;
+    }
     promptReferenceSources = await readPromptReferenceSources(configPaths);
     // The user has provided a config file, so we do not want to use the default config.
     defaultConfig = {};
@@ -998,7 +1009,7 @@ async function resolveLoadedConfig(
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: ConfigResolutionType,
   testSources?: TestSource[],
   promptBasePaths?: string[],
 ) {

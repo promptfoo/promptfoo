@@ -239,7 +239,10 @@ describe('eval command', () => {
     expect(result.config.tags).toEqual({ source: 'ci' });
   });
 
-  it('merges CLI vars and overrides the grader without dropping external defaults', async () => {
+  it.each([
+    { grader: 'echo', flags: [] },
+    { grader: 'unused', flags: ['--grader', 'echo'] },
+  ])('applies grader and vars with flags $flags', async ({ grader, flags }) => {
     file('defaults.yaml', {
       vars: { first: 'kept', last: 'old' },
       options: {
@@ -248,12 +251,13 @@ describe('eval command', () => {
       },
       assert: [{ type: 'llm-rubric', value: 'Review the answer' }],
     });
-    const config = file('config.yaml', {
+    const config = file('promptfooconfig.yaml', {
       ...base,
       prompts: ['{{first}} {{last}}'],
       defaultTest: 'file://defaults.yaml',
+      commandLineOptions: { grader },
     });
-    const record = await runConfig(config, '--grader', 'echo', '--var', 'last=new');
+    const record = await runConfig(config, ...flags, '--var', 'last=new');
     expect(record.config.defaultTest).toMatchObject({ options: { provider: 'echo' } });
     expect(await record.getResults()).toMatchObject([
       {
@@ -268,6 +272,34 @@ describe('eval command', () => {
       },
     ]);
   });
+
+  it.each([
+    { override: false, name: 'configured' },
+    { override: true, name: 'override' },
+  ])(
+    'uses selected vars and table settings with CLI override=$override',
+    async ({ override, name }) => {
+      file('selected.csv', 'name\nconfigured\n');
+      const tests = file('override.csv', 'name\noverride\n');
+      const config = file('promptfooconfig.yaml', {
+        ...base,
+        prompts: ['Hello {{name}}'],
+        tests: [{ vars: { name: 'inline' } }],
+        commandLineOptions: { vars: 'selected.csv', table: false },
+      });
+      const info = vi.spyOn(logger, 'info');
+      const flags = override ? ['--tests', tests, '--table'] : [];
+      const program = new Command();
+      evalCommand(program).exitOverride();
+      await program.parseAsync(['eval', '-c', config, ...flags], { from: 'user' });
+
+      const record = await Eval.latest();
+      expect(await record?.getResults()).toMatchObject([{ response: { output: 'Hello ' + name } }]);
+      expect(info.mock.calls.some(([message]) => String(message).includes('Hello ' + name))).toBe(
+        override,
+      );
+    },
+  );
 
   it.each([
     { configured: undefined, flag: undefined, rendered: 'abcdefghij' },
