@@ -159,6 +159,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
 | apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
+| maxRetries      | -                     | Maximum retries for each SDK request and each [scheduler call](/docs/configuration/rate-limits/). Set to `0` to disable both. Defaults to 2 for the SDK and 3 for the scheduler.      |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
 | cost            | -                     | Legacy per-token override applied to both input and output pricing                                                                                                                    |
@@ -167,7 +168,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | top_p           | -                     | Controls nucleus sampling. Mutually exclusive with `temperature`.                                                                                                                     |
 | top_k           | -                     | Only sample from the top K options for each subsequent token                                                                                                                          |
 | stop_sequences  | -                     | Array of strings that will stop generation when encountered                                                                                                                           |
-| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333)                                                                                                                                |
+| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333). Set `streamIdleTimeout` to control how long the SDK waits between chunks.                                                     |
 | tools           | -                     | An array of tool or function definitions for the model to call                                                                                                                        |
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
@@ -967,6 +968,8 @@ Redacted thinking blocks are automatically decrypted when passed back to the API
 
 #### Extended Output with Thinking
 
+By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to an integer from 1 to 2,147,483,647 milliseconds, or set it to `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
+
 For longer responses, raise `max_tokens` and enable streaming:
 
 ```yaml
@@ -1157,6 +1160,12 @@ retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
+
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):

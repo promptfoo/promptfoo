@@ -41,44 +41,37 @@ async function evaluate(testSuite: EvaluateTestSuite, options?: EvaluateOptions)
 
 **Returns:** `Eval` record. Call `toEvaluateSummary()` when you need the serializable results summary.
 
-**Example:**
+**Suite settings and runtime options:**
+
+Set `outputPath` on the suite to export results. To save the eval to the local database, set `writeLatestResults: true`. If you also set `sharing: true`, a successful share sets `evalRecord.shareableUrl`.
+
+Use the second argument to control execution. `cache: false` bypasses the cache for this call. `progressCallback` receives the completed count, total count, row index, execution context, and aggregate prompt metrics.
 
 ```typescript
-import { evaluate } from 'promptfoo';
+import { evaluate, type EvaluateOptions, type EvaluateTestSuite } from 'promptfoo';
 
-const evalRecord = await evaluate({
-  prompts: ['What is 2+2?'],
-  providers: ['openai:gpt-5.5', 'anthropic:messages:claude-opus-5'],
-  tests: [
-    {
-      vars: { query: 'math question' },
-      assert: [
-        {
-          type: 'contains',
-          value: '4',
-          metric: 'is_correct',
-        },
-      ],
-    },
-  ],
-});
-const results = await evalRecord.toEvaluateSummary();
-
-console.log(`Passed: ${results.stats.successes}/${results.results.length}`);
-console.log(`Shareable URL: ${evalRecord.shareableUrl}`);
-```
-
-**Common Options:**
-
-```typescript
-import type { EvaluateOptions } from 'promptfoo';
+const testSuite: EvaluateTestSuite = {
+  prompts: ['{{answer}}'],
+  providers: ['echo'],
+  tests: [{ vars: { answer: 'Paris' }, assert: [{ type: 'equals', value: 'Paris' }] }],
+  outputPath: 'results.json',
+  writeLatestResults: true,
+};
 
 const options: EvaluateOptions = {
-  cache: true,
+  cache: false,
   maxConcurrency: 2,
-  progressCallback: (completed, total) => console.log(completed, 'of', total, 'complete'),
+  progressCallback: (completed, total) => {
+    console.log(`${completed}/${total} rows completed`);
+  },
 };
+
+const evalRecord = await evaluate(testSuite, options);
+const summary = await evalRecord.toEvaluateSummary();
+console.log(summary.results.map(({ success, score, error }) => ({ success, score, error })));
 ```
+
+`outputPath` accepts a local path, a [Google Sheets URL](/docs/integrations/google-sheets/#writing-evaluation-results-to-google-sheets), or an array of destinations. The file extension selects the format for local exports. Google Sheets requires Application Default Credentials with write access to the spreadsheet.
 
 ---
 

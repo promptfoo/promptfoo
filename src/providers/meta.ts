@@ -6,7 +6,6 @@ import { OpenAiResponsesProvider } from './openai/responses';
 import { serializeProvider } from './serialization';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
@@ -113,7 +112,7 @@ function resolveMetaApiKey(
   config: MetaKeyConfig,
   env: EnvOverrides | undefined,
 ): string | undefined {
-  const apiKeyEnvar = (config.apiKeyEnvar || META_API_KEY_ENVAR) as EnvVarKey;
+  const apiKeyEnvar = config.apiKeyEnvar || META_API_KEY_ENVAR;
   return config.apiKey || getProviderEnvString(env, apiKeyEnvar) || getEnvString(apiKeyEnvar);
 }
 

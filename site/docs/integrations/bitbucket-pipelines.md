@@ -131,13 +131,13 @@ pipelines:
   default:
     - parallel:
         - step:
-            name: Evaluate with GPT-4
+            name: Evaluate with GPT-5.5
             script:
               - npm ci
               - npm install -g promptfoo
-              - npx promptfoo eval --providers openai:gpt-4 -o promptfoo-results-gpt4.json
+              - npx promptfoo eval --providers openai:gpt-5.5 -o promptfoo-results-gpt5.5.json
             artifacts:
-              - promptfoo-results-gpt4.json
+              - promptfoo-results-gpt5.5.json
         - step:
             name: Evaluate with Claude
             script:

@@ -156,6 +156,7 @@ it.each([
   ['Cerebras', 'cerebras', 'cerebras:gpt-oss-120b', {}],
   ['OpenRouter', 'openrouter', 'openrouter:openai/gpt-6-sol', {}],
   ['AWS Bedrock', 'bedrock', 'bedrock:responses:openai.gpt-5.6-sol', {}],
+  ['Amazon SageMaker', 'sagemaker', 'sagemaker:custom:your-endpoint-name', {}],
   ['Google AI Studio', 'google', 'google:gemini-3.8-flash', {}],
   ['Google Vertex AI', 'vertex', 'vertex:gemini-3.8-flash', { region: 'global' }],
   ['Go', 'go', 'file:///path/to/your/script.go', {}],
