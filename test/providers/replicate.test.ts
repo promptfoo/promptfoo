@@ -127,6 +127,8 @@ it.each([
       { role: 'user', content: 'hi' },
     ],
   ],
+  // A trailing empty YAML list item parses to null.
+  [[{ role: 'system', content: 'a' }, { role: 'user', content: 'hi' }, null]],
 ])('sends a lone user message as the prompt whatever surrounds it', async (messages) => {
   respond(success('ok'));
   await text.callApi(JSON.stringify(messages));

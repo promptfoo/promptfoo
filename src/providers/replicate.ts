@@ -330,7 +330,9 @@ export class ReplicateProvider implements ApiProvider {
       messages.find((message) => message.role === 'system')?.content ||
       this.config.system_prompt ||
       getEnvString('REPLICATE_SYSTEM_PROMPT');
-    const turns = messages.filter(({ role }) => role === 'user' || role === 'assistant');
+    const turns = messages.filter(
+      (message) => message?.role === 'user' || message?.role === 'assistant',
+    );
     // Replicate takes one prompt string, so a conversation is sent as JSON text.
     const userPrompt =
       turns.length > 1
