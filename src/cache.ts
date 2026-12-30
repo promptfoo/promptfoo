@@ -41,10 +41,91 @@ import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
 
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Matches compact JWT (three segments) and JWE (five segments, including an
-// empty encrypted-key segment for direct encryption) serializations.
-const JWT_SHAPE_RE =
-  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/;
+// Compact JWT (three segments) and JWE (five segments, including an empty
+// encrypted-key segment for direct encryption) serializations. The base64url
+// header of a JSON object starts with `e`, but its next characters depend on
+// whitespace, so decode and parse candidates instead of matching `eyJ` only.
+const JOSE_CANDIDATE_RE =
+  /(?<![A-Za-z0-9_-])e[A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
+const MAX_JOSE_HEADER_B64_LENGTH = 4096;
+
+function isCompactJoseToken(token: string): boolean {
+  const headerEnd = token.indexOf('.');
+  if (headerEnd <= 0 || headerEnd > MAX_JOSE_HEADER_B64_LENGTH) {
+    return false;
+  }
+  try {
+    const header: unknown = JSON.parse(
+      Buffer.from(token.slice(0, headerEnd), 'base64url').toString('utf8'),
+    );
+    return (
+      header !== null &&
+      typeof header === 'object' &&
+      !Array.isArray(header) &&
+      typeof (header as { alg?: unknown }).alg === 'string' &&
+      (header as { alg: string }).alg.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function containsCompactJoseToken(text: string): boolean {
+  for (const [token] of text.matchAll(JOSE_CANDIDATE_RE)) {
+    if (isCompactJoseToken(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const CURL_HEADER_ARG_RE =
+  /(?:^|[\s;|&])(?:-H|--header)(?:[ \t]+|=)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
+const HTTP_START_LINE_RE =
+  /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
+
+function isCurlHeaderArgument(text: string, index: number): boolean {
+  if (!text.includes('curl')) {
+    return false;
+  }
+  for (const match of text.matchAll(CURL_HEADER_ARG_RE)) {
+    const start = match.index ?? 0;
+    if (index >= start && index < start + match[0].length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isHttpHeaderLine(text: string, index: number): boolean {
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
+  if (!/^[ \t]*$/.test(text.slice(lineStart, index))) {
+    return false;
+  }
+  const before = text.slice(0, lineStart);
+  const firstLineEnd = before.indexOf('\n');
+  if (firstLineEnd < 0) {
+    return false;
+  }
+  const requestLine = before.slice(0, firstLineEnd).replace(/\r$/, '');
+  if (!HTTP_START_LINE_RE.test(requestLine)) {
+    return false;
+  }
+  // A blank line ends the header block; do not treat body text as headers.
+  return !/\r?\n[ \t]*\r?\n/.test(before.slice(firstLineEnd + 1));
+}
+
+function isStandaloneCustomHeader(text: string, index: number, name: string): boolean {
+  return /^x[-_]/i.test(name) && /^\s*$/.test(text.slice(0, index));
+}
+
+function isHeaderAssignmentContext(text: string, index: number, name: string): boolean {
+  return (
+    isCurlHeaderArgument(text, index) ||
+    isHttpHeaderLine(text, index) ||
+    isStandaloneCustomHeader(text, index, name)
+  );
+}
 
 function isUuidShape(value: string): boolean {
   return UUID_SHAPE_RE.test(value);
@@ -474,7 +555,7 @@ function hasSensitiveCacheText(
   }
   if (
     looksLikeSecret(text) ||
-    JWT_SHAPE_RE.test(text) ||
+    containsCompactJoseToken(text) ||
     text.includes('PRIVATE KEY-----') ||
     /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
   ) {
@@ -500,12 +581,24 @@ function hasSensitiveCacheText(
   // The pattern starts at the header name (with a lookbehind for the separator)
   // instead of consuming leading whitespace first, and reads the value in a
   // lookahead so subsequent headers on the same line are still inspected.
-  for (const [, name, value] of text.matchAll(
+  for (const match of text.matchAll(
     /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
   )) {
+    const [, name, value] = match;
+    const index = match.index ?? 0;
+    const headerContext = isHeaderAssignmentContext(text, index, name);
+    const isProseLabel =
+      (name.includes('-') || name.includes('_')) && !isHeaderShapedField(name) && !headerContext;
+    if (!isProseLabel && isCredentialHeader(name, value)) {
+      return true;
+    }
+    // Unknown custom headers can carry opaque credentials, but only reject
+    // them in header contexts so prose labels such as `response_format: JSON`
+    // or `max_tokens: 100` remain cacheable.
     if (
-      isCredentialHeader(name, value) ||
-      ((name.includes('-') || name.includes('_')) && !isCacheableNonCredentialHeader(name))
+      (name.includes('-') || name.includes('_')) &&
+      !isCacheableNonCredentialHeader(name) &&
+      headerContext
     ) {
       return true;
     }

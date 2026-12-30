@@ -164,6 +164,15 @@ it.each<CallApiContextParams['vars']>([
       'Use eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
   },
   {
+    message:
+      'Use ' +
+      Buffer.from(JSON.stringify({ alg: 'dir', enc: 'A256GCM' }, null, 2)).toString('base64url') +
+      '..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
+  },
+  { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque' },
+  { request: 'curl -H "X-Company-Header: opaque" https://example.test' },
+  { request: 'X-Company-Header: opaque' },
+  {
     request:
       'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',
   },
@@ -256,6 +265,8 @@ it.each([
   'Please use get_customer_transaction_history.',
   'Teach me basic math',
   'Basic math facts for elementary students',
+  'Respond with:\nresponse_format: JSON',
+  'Please set max_tokens: 100',
 ])('reuses text prompt %s', async (instruction) => {
   enableCache();
   const scriptFile = path.join(dir, 'custom_provider_completion.cjs');

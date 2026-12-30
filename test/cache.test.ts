@@ -129,6 +129,20 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
       'Use eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
     ),
   ).toBe(true);
+  const prettyJoseHeader = Buffer.from(
+    JSON.stringify({ alg: 'dir', enc: 'A256GCM' }, null, 2),
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(
+      `Use ${prettyJoseHeader}..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request`,
+    ),
+  ).toBe(true);
+  const prettyJwtHeader = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' }, null, 2),
+  ).toString('base64url');
+  expect(hasSensitiveCacheValue(`Use ${prettyJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`)).toBe(
+    true,
+  );
   expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
     false,
   );
@@ -164,6 +178,18 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Content_Length: 123')).toBe(false);
   expect(hasSensitiveCacheValue('Cache-Control: no-cache')).toBe(false);
   expect(hasSensitiveCacheValue('Accept-Language: en-US,en;q=0.9')).toBe(false);
+  expect(hasSensitiveCacheValue('Respond with:\nresponse_format: JSON')).toBe(false);
+  expect(hasSensitiveCacheValue('Please set max_tokens: 100 and top_p: 0.9')).toBe(false);
+  expect(hasSensitiveCacheValue({ instruction: 'Respond with:\nresponse_format: JSON' })).toBe(
+    false,
+  );
+  expect(
+    hasSensitiveCacheValue('GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H "X-Company-Header: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(hasSensitiveCacheValue('X-Company-Header: opaque')).toBe(true);
   expect(
     hasSensitiveCacheValue('See https://example.test/docs and https://user:pass@example.test/docs'),
   ).toBe(true);
