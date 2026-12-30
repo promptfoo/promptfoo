@@ -1073,6 +1073,31 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
+    it('cancels the in-flight MCP request when the evaluation is aborted', async () => {
+      const provider = mcpProvider();
+      const controller = new AbortController();
+      let toolSignal: AbortSignal | undefined;
+      http.mockImplementationOnce(async () => {
+        servers[0].setRequestHandler(CallToolRequestSchema, async (_request, { signal }) => {
+          toolSignal = signal;
+          controller.abort(new Error('Evaluation cancelled'));
+          // Keep the handler active while the SDK delivers notifications/cancelled.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return { content: [] };
+        });
+        return Response.json(searchTurn('toolu_search', 'solar'));
+      });
+
+      const result = await provider.callApi('Find companies', undefined, {
+        abortSignal: controller.signal,
+      });
+
+      expect(toolSignal?.aborted).toBe(true);
+      expect(result.error).toContain('Evaluation cancelled');
+      expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
+      expect(http).toHaveBeenCalledOnce();
+    });
+
     it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
       const provider = mcpProvider();
       const cache = await getCache();
