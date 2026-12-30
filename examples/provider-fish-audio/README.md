@@ -2,7 +2,7 @@
 
 ## Check a flight announcement
 
-Set `FISH_API_KEY` to your [Fish Audio API key](https://fish.audio/app/api-keys/). Generating speech uses API credit.
+Set `FISH_API_KEY` to your [Fish Audio API key](https://fish.audio/app/api-keys/). The configured S3 Pro model uses API credit. To try the free tier, change the provider ID to `fish-audio:tts:s3-pro-free` before running the eval.
 
 ```sh
 npx promptfoo@latest init --example provider-fish-audio

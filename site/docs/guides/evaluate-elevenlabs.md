@@ -9,7 +9,7 @@ Use Promptfoo to compare ElevenLabs text-to-speech models and test conversationa
 
 ## Part 1: Text-to-Speech Quality Testing
 
-Let's start by comparing different voice models and measuring their quality. Turbo is retained here for comparison; [ElevenLabs recommends Flash over Turbo](https://elevenlabs.io/docs/overview/models#deprecated-models) for new configurations.
+Let's start by comparing different voice models and measuring their quality.
 
 ### Step 1: Setup
 
@@ -37,10 +37,10 @@ providers:
       modelId: eleven_flash_v2_5
       outputFormat: mp3_44100_128
 
-  - label: Turbo Model (Legacy Comparison)
+  - label: Eleven v4
     id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
     config:
-      modelId: eleven_turbo_v2_5
+      modelId: eleven_v4
       outputFormat: mp3_44100_128
 
 tests:
@@ -61,17 +61,7 @@ tests:
 promptfoo eval
 ```
 
-You'll see results comparing both models:
-
-```text
-┌─────────────────────────┬──────────┬──────────┐
-│ Prompt                  │ Flash    │ Turbo    │
-├─────────────────────────┼──────────┼──────────┤
-│ Thank you for calling...│ ✓ Pass   │ ✓ Pass   │
-│ Latency: <3s            │ 847ms    │ 1,234ms  │
-│ Cost: <$0.01            │ $0.003   │ $0.004   │
-└─────────────────────────┴──────────┴──────────┘
-```
+Check whether each model met the latency and cost thresholds. For a fresh latency comparison, run `promptfoo eval --no-cache`.
 
 ### Step 4: View Results
 

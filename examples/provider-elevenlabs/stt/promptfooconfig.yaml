@@ -7,9 +7,9 @@ prompts:
 providers:
   # Basic transcription
   - id: elevenlabs:stt:basic
-    label: Basic Transcription
+    label: Scribe v3
     config:
-      modelId: scribe_v2
+      modelId: scribe_v3
       language: en
 
   # Transcription with speaker diarization

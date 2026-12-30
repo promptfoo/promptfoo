@@ -9,8 +9,8 @@ import { providerRegistry } from '../../providerRegistry';
 import { waitForPromiseWithAbort } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
-import { CostTracker } from '../cost-tracker';
 import { ElevenLabsAPIError } from '../errors';
+import { AGENT_PER_MINUTE } from '../pricing';
 import { buildSimulationRequest, parseConversation } from './conversation';
 import {
   calculateOverallScore,
@@ -33,7 +33,6 @@ import type { AgentSimulationResponse, ElevenLabsAgentsConfig } from './types';
  */
 export class ElevenLabsAgentsProvider implements ApiProvider {
   private client: ElevenLabsClient;
-  private costTracker: CostTracker;
   config: ElevenLabsAgentsConfig;
   private env?: EnvOverrides;
   private ephemeralAgentId: string | null = null;
@@ -71,8 +70,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       timeout: this.config.timeout || 180000, // 3 minutes for agents
       retries: this.config.retries,
     });
-
-    this.costTracker = new CostTracker();
 
     // Override id if provided
     if (id) {
@@ -284,13 +281,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     // Estimate duration for cost tracking
     const durationMinutes = this.estimateDuration(response);
 
-    // Track cost
-    const cost = this.costTracker.trackAgent(durationMinutes, true, {
-      agentId: this.config.agentId || this.ephemeralAgentId,
-      llmUsage: response.llm_usage,
-      evaluationCriteria: this.config.evaluationCriteria?.length || 0,
-    });
-
     return {
       output: response.analysis?.transcript_summary || 'Agent conversation completed',
       cached: false,
@@ -301,7 +291,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
             completion: response.llm_usage.completion_tokens,
           }
         : undefined,
-      cost,
+      cost: durationMinutes * AGENT_PER_MINUTE,
       metadata: {
         conversationId: response.conversation_id,
         agentId: this.config.agentId || this.ephemeralAgentId,

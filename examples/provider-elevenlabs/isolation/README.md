@@ -116,12 +116,7 @@ Isolation typically provides:
 
 ## Cost Information
 
-Audio isolation pricing is based on audio duration:
-
-- ~$0.10 per minute of audio
-- Free tier: Varies by plan
-
-The provider automatically tracks costs in evaluation results.
+Promptfoo estimates duration from file size at 256 kbit/s and applies the [Voice Isolator rate](https://elevenlabs.io/pricing/api). Other encodings can give very different estimates.
 
 ## Common Issues
 

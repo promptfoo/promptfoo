@@ -23,6 +23,7 @@ describe('audio isolation', () => {
       audio: { data: 'AP9/', sizeBytes: 3, format: 'mp3' },
       metadata: { sourceFile: file, originalSizeBytes: 6, isolatedSizeBytes: 3, format: 'mp3' },
     });
+    expect(result.cost).toBeCloseTo((6 / 32_000 / 60) * 0.12, 10);
     const [request] = http.mock.calls[0];
     expect(request.url).toBe('https://api.elevenlabs.io/v1/audio-isolation');
     expect(request.headers.get('xi-api-key')).toBe('isolate');

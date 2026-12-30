@@ -12,7 +12,6 @@ export { ElevenLabsAgentsProvider } from './agents';
 export { ElevenLabsAlignmentProvider } from './alignment';
 export { ElevenLabsCache } from './cache';
 export { ElevenLabsClient } from './client';
-export { CostTracker } from './cost-tracker';
 export { ElevenLabsAPIError, ElevenLabsAuthError, ElevenLabsRateLimitError } from './errors';
 export { ElevenLabsHistoryProvider } from './history';
 export { ElevenLabsIsolationProvider } from './isolation';

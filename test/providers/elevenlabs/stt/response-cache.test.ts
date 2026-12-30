@@ -28,7 +28,17 @@ describe('ElevenLabs transcript cache', () => {
     }).callApi(file);
   }
 
-  it('replays the full response only for the requested WER settings and reference', async () => {
+  it('retries malformed transcripts and caches valid silence', async () => {
+    send
+      .mockResolvedValueOnce(Response.json({ text: null }))
+      .mockResolvedValueOnce(Response.json({ text: '' }));
+    expect((await transcribe()).error).toContain('invalid transcript');
+    expect(await transcribe()).toMatchObject({ output: '', cached: false });
+    expect(await transcribe()).toMatchObject({ output: '', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses one paid transcript across WER settings and references', async () => {
     const ungraded = await transcribe({ referenceText: text });
     expect(ungraded.output).toBe(text);
     expect(ungraded.metadata?.wer).toBeUndefined();
@@ -42,20 +52,23 @@ describe('ElevenLabs transcript cache', () => {
       details: { reference: referenceText, hypothesis: text },
     });
     expect(await transcribe(config)).toEqual({ ...mismatch, cached: true });
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledOnce();
   });
 
-  it('bypasses reads and writes when provider caching is disabled', async () => {
-    expect(await transcribe({ cache: false })).toMatchObject({ cached: false });
-    expect(await transcribe()).toMatchObject({ output: text, cached: false });
-    send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
-    expect(await transcribe({ cache: false })).toMatchObject({
-      output: 'fresh transcript',
-      cached: false,
-    });
-    expect(await transcribe()).toMatchObject({ output: text, cached: true });
-    expect(send).toHaveBeenCalledTimes(3);
-  });
+  it.each([{ cache: false }, { baseUrl: 'https://example.org' }])(
+    'bypasses shared reads and writes with %o',
+    async (config) => {
+      expect(await transcribe(config)).toMatchObject({ cached: false });
+      expect(await transcribe()).toMatchObject({ output: text, cached: false });
+      send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
+      expect(await transcribe(config)).toMatchObject({
+        output: 'fresh transcript',
+        cached: false,
+      });
+      expect(await transcribe()).toMatchObject({ output: text, cached: true });
+      expect(send).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('honors a disabled cache scope even when provider caching is enabled', async () => {
     await withCacheEnabled(false, async () => {
@@ -63,6 +76,13 @@ describe('ElevenLabs transcript cache', () => {
     });
     expect((await transcribe()).cached).toBe(false);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves the estimate on cache hits', async () => {
+    send.mockResolvedValueOnce(Response.json({ text, audio_duration_secs: 3600 }));
+    expect(await transcribe()).toMatchObject({ cost: 0.2, cached: false });
+    expect(await transcribe()).toMatchObject({ cost: 0.2, cached: true });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('expires the transcript after the configured TTL in seconds', async ({ onTestFinished }) => {
@@ -80,7 +100,8 @@ describe('ElevenLabs transcript cache', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('transcribes a replacement file after its mtime changes', async () => {
+  it('transcribes a replacement file even when mtime is unchanged', async () => {
+    utimesSync(file, 123, 123);
     expect((await transcribe()).output).toBe(text);
     writeFileSync(file, 'new speech');
     utimesSync(file, 123, 123);

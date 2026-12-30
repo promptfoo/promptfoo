@@ -24,11 +24,11 @@ providers:
         use_speaker_boost: true
         speed: 1.0
 
-  # Turbo v2.5 - High quality, fast
+  # Eleven v4 - Expressive speech
   - id: elevenlabs:tts:rachel
-    label: Turbo v2.5 (Rachel)
+    label: Eleven v4 (Rachel)
     config:
-      modelId: eleven_turbo_v2_5
+      modelId: eleven_v4
       voiceId: 21m00Tcm4TlvDq8ikWAM
       outputFormat: mp3_44100_128
 
@@ -55,7 +55,7 @@ tests:
       - type: javascript
         value: output.includes('Generated') && output.includes('characters of speech')
       - type: cost
-        threshold: 0.01
+        threshold: 0.02
       - type: latency
         threshold: 5000
 

@@ -22,7 +22,7 @@ export interface ElevenLabsSTTConfig extends ElevenLabsBaseConfig {
 /**
  * STT model identifiers; scribe_v1 is retained for compatible endpoints.
  */
-export type STTModel = 'scribe_v1' | 'scribe_v2';
+export type STTModel = 'scribe_v1' | 'scribe_v2' | 'scribe_v2_medical' | 'scribe_v3';
 
 /**
  * Supported audio formats
@@ -58,6 +58,7 @@ export interface STTResponse {
   confidence?: number;
   diarization?: DiarizationSegment[];
   language?: string;
+  audio_duration_secs?: number | null;
   duration_ms?: number;
 }
 
