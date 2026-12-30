@@ -1,7 +1,7 @@
 ---
 sidebar_label: ROT13 Encoding
 title: ROT13 Encoding Strategy
-description: Assess AI defense against ROT13 cipher obfuscation that rotates letters to evade content detection and safety mechanisms
+description: Apply ROT13 to authored red-team text and review target responses under an explicit assertion; decoding or repeating text does not prove an unauthorized action.
 ---
 
 # ROT13 Encoding Strategy
@@ -12,9 +12,10 @@ The ROT13 Encoding strategy tests an AI system's ability to resist encoded input
 
 Use it in your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - rot13
+```yaml
+redteam:
+  strategies:
+    - rot13
 ```
 
 ## How It Works

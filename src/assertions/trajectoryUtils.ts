@@ -30,6 +30,13 @@ export interface TrajectoryStep {
 const GENERIC_QUERY_ATTRIBUTE_KEYS = ['query'] as const;
 const DEFAULT_COMMAND_TOOL_NAMES = ['exec_command', 'local_shell', 'shell'] as const;
 
+// OTLP copies resource attributes onto each span. These describe the host process.
+const PROCESS_COMMAND_ATTRIBUTES = new Set([
+  'process.command',
+  'process.command_line',
+  'process.command_args',
+]);
+
 function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
   const names = new Set<string>(DEFAULT_COMMAND_TOOL_NAMES);
   const configured = trace.metadata?.commandToolNames;
@@ -182,7 +189,7 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (/result|output|error|status/i.test(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
       continue;
     }
 
@@ -209,6 +216,10 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
 
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value !== 'string' || !value.trim()) {
+      continue;
+    }
+
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
       continue;
     }
 

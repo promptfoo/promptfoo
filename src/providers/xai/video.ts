@@ -110,9 +110,7 @@ export interface XaiVideoStatusFailed {
 }
 
 export type XaiVideoStatusResponse =
-  | XaiVideoStatusPending
-  | XaiVideoStatusCompleted
-  | XaiVideoStatusFailed;
+  XaiVideoStatusPending | XaiVideoStatusCompleted | XaiVideoStatusFailed;
 
 export interface XaiVideoOptions {
   /** API key (defaults to XAI_API_KEY env var) */

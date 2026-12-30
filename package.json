@@ -185,11 +185,7 @@
     "vite": "^8.4.4",
     "lodash-es": "^4.18.1",
     "webpack": "5.114.1",
-    "dompurify": "3.5.1",
-    "monaco-editor": {
-      ".": "0.58.0",
-      "dompurify": "3.5.1"
-    }
+    "dompurify": "3.5.2"
   },
   "resolutions": {
     "ibm-cloud-sdk-core": "5.6.2"
@@ -203,7 +199,7 @@
     "@aws-sdk/client-sagemaker-runtime": "^3.1045.0",
     "@aws-sdk/credential-provider-sso": "^3.972.16",
     "@aws/bedrock-token-generator": "^1.1.0",
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@fal-ai/client": "~1.11.0",
     "@ibm-cloud/watsonx-ai": "^1.7.18",
     "@langfuse/client": "^6.1.0",

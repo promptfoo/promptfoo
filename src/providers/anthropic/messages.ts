@@ -14,6 +14,7 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -37,6 +38,7 @@ import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
@@ -45,9 +47,7 @@ import {
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isBetweenToolsLowestThinkingClaudeModel,
-  isClaudeSonnet55Model,
   isClaudeThinkingEnabled,
-  isDisabledThinkingRejectedAtEffort,
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeAnthropicModelName,
@@ -55,6 +55,7 @@ import {
   outputFromMessage,
   parseMessages,
   processAnthropicTools,
+  reportsClaudeToolProgress,
   resolveClaudeSamplingParams,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -75,6 +76,8 @@ const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
+// The longest the scheduler waits between its own retries.
+const MAX_SCHEDULER_WAIT_MS = 60_000;
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -511,17 +514,19 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     error?: string;
     response: Anthropic.Messages.Message;
   }> {
-    const unchanged = () => ({
-      response: withMergedAnthropicUsage(initialResponse, responses),
+    let response = initialResponse;
+    const result = (error: string | undefined = claudeSchemaError(response.stop_reason)) => ({
+      response: withMergedAnthropicUsage(response, responses),
+      error,
     });
 
     if (!this.mcpClient) {
-      return unchanged();
+      return result();
     }
 
     const mcpToolNames = new Set(this.mcpClient.getAllTools().map((tool) => tool.name));
     if (mcpToolNames.size === 0) {
-      return unchanged();
+      return result();
     }
 
     const maxToolCalls = getMaxMcpToolCalls(config);
@@ -529,14 +534,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // max_tool_calls: 0 explicitly disables automatic MCP tool execution.
       // Return the model's initial response (which may contain tool_use
       // blocks) unchanged rather than treating unexecuted tools as an error.
-      return unchanged();
+      return result();
     }
 
-    let response = initialResponse;
     let messages = params.messages;
-    let executedMcpToolCalls = 0;
 
-    for (let iteration = 0; iteration < maxToolCalls; iteration++) {
+    // Never execute partial or schema-invalid tool input, even when a tool_use
+    // block is present. Each continuation consumes at least one tool call.
+    while (response.stop_reason === 'tool_use') {
       requestOptions.signal?.throwIfAborted();
       const responseToolUses = response.content.filter(
         (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use',
@@ -544,24 +549,22 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const toolUses = responseToolUses.filter((block) => mcpToolNames.has(block.name));
 
       if (toolUses.length === 0) {
-        return { response: withMergedAnthropicUsage(response, responses) };
+        return result();
       }
 
       if (toolUses.length !== responseToolUses.length) {
         logger.warn(
           'Skipping Anthropic MCP continuation because the response mixes MCP and non-MCP tool_use blocks.',
         );
-        return { response: withMergedAnthropicUsage(response, responses) };
+        return result();
       }
 
-      if (executedMcpToolCalls + toolUses.length > maxToolCalls) {
-        return {
-          response: withMergedAnthropicUsage(response, responses),
-          error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-        };
+      if (toolCalls.length + toolUses.length > maxToolCalls) {
+        return result(
+          `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
+        );
       }
 
-      executedMcpToolCalls += toolUses.length;
       const continuation = await Promise.all(
         response.content.map(async (block) => {
           if (block.type !== 'tool_use') {
@@ -606,18 +609,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       );
     }
 
-    const unresolvedToolUses = response.content.filter(
-      (block) => block.type === 'tool_use' && mcpToolNames.has(block.name),
-    );
-
-    return {
-      response: withMergedAnthropicUsage(response, responses),
-      ...(unresolvedToolUses.length > 0
-        ? {
-            error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-          }
-        : {}),
-    };
+    return result();
   }
 
   private async callMcpToolForAnthropic(
@@ -817,7 +809,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   } {
     const { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName } = flags;
 
-    if ((samplingParamsDeprecated || alwaysOnAdaptiveThinking) && requested?.type === 'enabled') {
+    const resolved = normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
+      allowGenerationFallback: samplingParamsDeprecated,
+    });
+    if (requested?.type === 'enabled' && resolved?.type === 'adaptive') {
       if (!this.manualThinkingConversionWarned) {
         logger.warn(
           alwaysOnAdaptiveThinking
@@ -826,39 +821,30 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         );
         this.manualThinkingConversionWarned = true;
       }
-    } else if (requested?.type === 'disabled' && !this.disabledThinkingRemovalWarned) {
-      const betweenTools = isBetweenToolsLowestThinkingClaudeModel(this.modelName);
-      if (alwaysOnAdaptiveThinking) {
-        logger.warn(
-          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "disabled" has been omitted.`,
-        );
-        this.disabledThinkingRemovalWarned = true;
-      } else if (isDisabledThinkingRejectedAtEffort(this.modelName, effort)) {
-        logger.warn(
-          `${modelWarningName} only accepts thinking.type "${betweenTools ? 'between_tools' : 'disabled'}" at effort "high" or below (got "${effort}"), so thinking.type "disabled" has been omitted. Lower effort to "high" if you need thinking off.`,
-        );
-        this.disabledThinkingRemovalWarned = true;
-      } else if (betweenTools) {
+    } else if (
+      (requested?.type === 'disabled' || requested?.type === 'between_tools') &&
+      requested.type !== resolved?.type &&
+      !this.disabledThinkingRemovalWarned
+    ) {
+      this.disabledThinkingRemovalWarned = true;
+      if (resolved?.type === 'between_tools') {
         logger.warn(
           `${modelWarningName} does not accept thinking.type "disabled", so it has been sent as "between_tools", the model's lowest setting, which turns off up-front thinking. Set thinking.type "between_tools" to silence this warning.`,
         );
-        this.disabledThinkingRemovalWarned = true;
+      } else if (alwaysOnAdaptiveThinking) {
+        logger.warn(
+          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "${requested.type}" has been omitted.`,
+        );
+      } else {
+        const lowest = isBetweenToolsLowestThinkingClaudeModel(this.modelName)
+          ? 'between_tools'
+          : 'disabled';
+        logger.warn(
+          `${modelWarningName} only accepts thinking.type "${lowest}" at effort "high" or below (got "${effort}"), so thinking.type "${requested.type}" has been omitted. Lower effort to "high" to use "${lowest}".`,
+        );
       }
-    } else if (
-      requested?.type === 'between_tools' &&
-      !this.disabledThinkingRemovalWarned &&
-      isBetweenToolsLowestThinkingClaudeModel(this.modelName) &&
-      isDisabledThinkingRejectedAtEffort(this.modelName, effort)
-    ) {
-      logger.warn(
-        `${modelWarningName} only accepts thinking.type "between_tools" at effort "high" or below (got "${effort}"), so it has been omitted and the model thinks adaptively. Lower effort to "high" to turn off up-front thinking.`,
-      );
-      this.disabledThinkingRemovalWarned = true;
     }
 
-    const resolved = normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
-      allowGenerationFallback: samplingParamsDeprecated,
-    });
     const thinkingEnabled = alwaysOnAdaptiveThinking || isClaudeThinkingEnabled(resolved);
     // Deliberately NOT folded into thinkingEnabled: adaptive thinking is compatible with a
     // forced tool_choice (verified against the live API on Opus 5 and Opus 4.8), so treating
@@ -887,23 +873,29 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput) {
-      // Parse completed JSON text, keeping file references in metadata and unfinished
-      // tool turns in output so callers can still inspect them.
-      const hasPendingTools =
-        message.stop_reason === 'pause_turn' ||
-        message.content.some((block) => block.type === 'tool_use');
-      const text = hasPendingTools
-        ? ''
-        : (message.finalText ??
-          message.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join(''));
-      try {
-        output = JSON.parse(text || output);
-      } catch (error) {
-        logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
+    if (isStructuredOutput && message.stop_reason !== 'pause_turn') {
+      const blocks = message.content.filter((block) => block.type === 'text');
+      // Earlier blocks can contain abandoned JSON. Older models can also split
+      // a single document across blocks, so keep the joined final turn as a fallback.
+      const text = message.finalText ?? blocks.map((block) => block.text).join('');
+      const last = blocks[blocks.length - 1]?.text;
+      // A reply with a tool call is parsed whole, so its text never replaces the call.
+      // Only a finished turn tries its last block alone: the tail of a cut-off document can
+      // be valid JSON by itself.
+      const candidates = message.content.some((block) => block.type === 'tool_use')
+        ? [output]
+        : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
+          ? [last, text]
+          : [text];
+      for (const candidate of candidates) {
+        try {
+          output = JSON.parse(candidate);
+          break;
+        } catch (error) {
+          if (message.stop_reason === 'end_turn' && candidate === text) {
+            logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
+          }
+        }
       }
     }
 
@@ -993,7 +985,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     );
 
     // Legacy budget-based thinking and the models flagged in CLAUDE_MODEL_FAMILIES
-    // (Fable/Mythos 5.1 and 5.2, Opus 5.5, Sonnet 5.5) reject forced tool use.
+    // reject forced tool use.
     // Earlier adaptive models, including Fable 5, accept forced choices. Do not gate
     // this on thinkingEnabled: doing so would silently change their tool-routing evals.
     const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
@@ -1154,6 +1146,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
     const shouldUseResponseCache =
       isCacheEnabled() &&
+      !this.mcpClient && // Prompt overrides can mask the provider's active MCP session.
       config.mcp?.enabled !== true &&
       this.shouldCacheResponses() &&
       !this.hasCustomHeaders() &&
@@ -1185,7 +1178,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           // Stays inside this try: the catch below is the legacy plain-string cache fallback,
           // and it must keep covering parse/format failures from the whole build.
           const cachedMessage = JSON.parse(cachedResponse) as CachedAnthropicMessage;
-          if (cachedMessage.stop_reason !== 'pause_turn') {
+          if (
+            cachedMessage.stop_reason !== 'pause_turn' &&
+            !claudeSchemaError(cachedMessage.stop_reason)
+          ) {
             logger.debug('Returning cached Anthropic Messages response', { model: this.modelName });
             const response = this.buildMessageResponse(
               cachedMessage,
@@ -1242,9 +1238,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const mcpMetadata = toolCalls.length > 0 ? { toolCalls } : undefined;
 
       if (error) {
-        // max_tool_calls was exceeded — tokens were still spent across the loop,
-        // so surface the cost alongside the error so it doesn't disappear from
-        // eval cost tracking.
+        // Failed turns still consume tokens.
         return {
           error,
           tokenUsage: getTokenUsage(resolvedMessage, false),
@@ -1269,8 +1263,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         }
       }
 
-      // Sonnet 5.5 returns progress between tool calls in thinking blocks.
-      const outputMessage = isClaudeSonnet55Model(this.modelName)
+      // sendMessage already merges paused turns. Only MCP continuations need earlier progress.
+      const includeProgress = toolCalls.length > 0 && reportsClaudeToolProgress(this.modelName);
+      const outputMessage = includeProgress
         ? {
             ...message,
             content: [
@@ -1299,14 +1294,32 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.error) {
-        const errorDetails = err.error as { error: { message: string; type: string } };
-        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      const api = err instanceof APIError ? err : undefined;
+      // A gateway's error body may not nest a message under `error`.
+      if (api?.apiMessage) {
+        error = `API call error: ${api.apiMessage}, status ${api.status}, type ${api.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      const metadata: Record<string, unknown> = toolCalls.length > 0 ? { toolCalls } : {};
+      const throttled = api?.status === 429;
+      if (api?.errorCode?.endsWith('_spend_limit_reached')) {
+        metadata.rateLimitKind = 'quota';
+      } else if (lastResponse || (throttled && api.headers?.get('x-should-retry') === 'false')) {
+        // A scheduler retry would replay every completed turn and its tool calls, or resend
+        // a request the API said not to.
+        metadata.rateLimitRetryable = false;
+      } else if (throttled) {
+        metadata.rateLimitKind = 'rate_limit';
+        const { retryAfterMs } = rateLimitTimingFromHeaders(Object.fromEntries(api.headers ?? []));
+        // The scheduler holds every queued call for the wait it is given, so only pass on a
+        // wait within its own limit. It would retry at once on a wait of zero.
+        if (retryAfterMs && retryAfterMs <= MAX_SCHEDULER_WAIT_MS) {
+          metadata.headers = { 'retry-after-ms': String(retryAfterMs) };
+        }
+      }
       return {
         error,
-        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
+        ...(Object.keys(metadata).length > 0 && { metadata }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
