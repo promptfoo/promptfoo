@@ -29,8 +29,7 @@ export interface FetchOptions extends RequestInit {
   skipCloudAuthInjection?: boolean;
 
   /**
-   * Internal request-scoped marker: preserve custom Cloud auth protection across
-   * asynchronous preparation and retries, even if the saved session changes.
+   * Keep authenticated requests on the original origin across preparation and retries.
    */
-  restrictCloudAuthRedirects?: true;
+  restrictAuthRedirects?: 'cloud' | 'provider';
 }

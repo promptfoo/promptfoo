@@ -1,4 +1,5 @@
 import { parseDataUrl } from '../../util/dataUrl';
+import { parseRoleMessages } from '../roleMessages';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
@@ -542,6 +543,11 @@ export function normalizeAnthropicModelName(modelName: string): string {
 
 /** Shared gateways may use opaque deployment aliases. Only match complete known model IDs. */
 export function isKnownClaudeModelWithDeprecatedSampling(modelId: string): boolean {
+  // Unity Gateway system services are model IDs, so newer Claude versions
+  // can use the same generation fallback as native Anthropic requests.
+  if (modelId.startsWith('system.ai.claude-')) {
+    return isSamplingParamsDeprecatedClaudeModel(modelId.slice('system.ai.'.length));
+  }
   const canonical = normalizeAnthropicModelName(modelId)
     .replace(/-v\d+:\d+$/, '') // Bedrock revision
     .replace(/(?:[-@]\d{8}|-latest)$/, '') // dated snapshot or model alias
@@ -894,62 +900,19 @@ export function parseMessages(messages: string): {
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }
-  // Without role prefixes the prompt is a single user turn; keep its indentation and blank lines.
-  if (!/^\s*(?:system|user|assistant|thinking):/m.test(messages)) {
-    return { extractedMessages: [{ role: 'user', content: [{ type: 'text', text: messages }] }] };
-  }
-  const lines = messages
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line);
-  let system: Anthropic.TextBlockParam[] | undefined;
   let thinking: Anthropic.ThinkingConfigParam | undefined;
-  const extractedMessages: Anthropic.MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
-  let currentContent: string[] = [];
-
-  const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
-      extractedMessages.push({
-        role: currentRole,
-        content: [{ type: 'text', text: currentContent.join('\n') }],
-      });
-      currentContent = [];
-    }
-  };
-
-  for (const line of lines) {
-    if (line.startsWith('system:')) {
-      system = [{ type: 'text', text: line.slice(7).trim() }];
-    } else if (line.startsWith('thinking:')) {
+  const turns = parseRoleMessages(
+    messages,
+    (text): Anthropic.TextBlockParam => ({ type: 'text', text }),
+    (value) => {
       try {
-        thinking = JSON.parse(line.slice(9).trim());
+        thinking = JSON.parse(value);
       } catch {
-        // Invalid thinking config, ignore
+        // Ignore invalid thinking directives, keeping any earlier valid one.
       }
-    } else if (line.startsWith('user:') || line.startsWith('assistant:')) {
-      pushMessage();
-      currentRole = line.startsWith('user:') ? 'user' : 'assistant';
-      currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
-    } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
-      currentContent.push(line);
-    }
-  }
-
-  pushMessage();
-
-  if (extractedMessages.length === 0 && !system) {
-    extractedMessages.push({
-      role: 'user',
-      content: [{ type: 'text', text: messages.trim() }],
-    });
-  }
-
-  return { system, extractedMessages, thinking };
+    },
+  );
+  return { ...turns, thinking };
 }
 
 /**
