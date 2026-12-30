@@ -33,6 +33,21 @@ beforeEach(() =>
 );
 
 describe('OpenRouter requests', () => {
+  it.each(['prime-intellect/intellect-4:free', '~google/gemini-helium-latest'])(
+    'forwards explicit effort for %s without requiring model-specific rules',
+    async (model) => {
+      const instance = await loadApiProvider('openrouter:' + model, {
+        options: { config: { reasoning_effort: 'high', omitDefaults: true } },
+      });
+      reply(completion);
+      await instance.callApi('Hello');
+      const body = await request().json();
+      expect(body).toMatchObject({ model, reasoning_effort: 'high' });
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('max_tokens');
+    },
+  );
+
   it('uses the gateway host and key when the overrides are empty', async () => {
     reply(completion);
     await provider({ apiKeyEnvar: '', apiBaseUrl: '' }).callApi('Hello');
