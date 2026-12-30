@@ -29,6 +29,9 @@ function wrap(callApi: () => Promise<ProviderResponse>, maxRetries = 1) {
 
 it('preserves prototype calls and separately schedules every target just once when wrapped again', async () => {
   class Target {
+    getImageInputFormat() {
+      return 'responses' as const;
+    }
     #key: string;
     constructor(public label: string) {
       this.#key = label + '-id';
@@ -46,6 +49,7 @@ it('preserves prototype calls and separately schedules every target just once wh
     wrapProvidersWithRateLimiting(raw, registry),
     registry,
   );
+  expect(targets[0].getImageInputFormat?.()).toBe('responses');
   expect(targets.map((p) => [p.label, p.id(), isRateLimitWrapped(p)])).toEqual([
     ['a', 'a-id', true],
     ['b', 'b-id', true],
