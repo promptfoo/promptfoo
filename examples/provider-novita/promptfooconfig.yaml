@@ -6,9 +6,9 @@ prompts:
   - 'Answer in one sentence: {{question}}'
 
 providers:
-  - id: novita:chat:meta-llama/llama-3.3-70b-instruct
+  - id: novita:chat:deepseek/deepseek-v4.1-flash-1214
     config:
-      temperature: 0.2
+      max_tokens: 8192
 
 tests:
   - vars:
