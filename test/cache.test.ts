@@ -124,6 +124,11 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(
     hasSensitiveCacheValue('Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0 for this request'),
   ).toBe(false);
+  expect(
+    hasSensitiveCacheValue(
+      'Use eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
+    ),
+  ).toBe(true);
   expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
     false,
   );

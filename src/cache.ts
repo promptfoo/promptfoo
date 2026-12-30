@@ -26,8 +26,8 @@ import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import {
   hasUrlUserinfo,
+  isCacheableNonCredentialHeader,
   isCredentialHeader,
-  isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
   looksLikeSecret,
@@ -41,8 +41,10 @@ import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
 
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Matches compact JWT (three segments) and JWE (five segments, including an
+// empty encrypted-key segment for direct encryption) serializations.
 const JWT_SHAPE_RE =
-  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/;
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/;
 
 function isUuidShape(value: string): boolean {
   return UUID_SHAPE_RE.test(value);
@@ -503,7 +505,7 @@ function hasSensitiveCacheText(
   )) {
     if (
       isCredentialHeader(name, value) ||
-      ((name.includes('-') || name.includes('_')) && !isNonCredentialHeader(name))
+      ((name.includes('-') || name.includes('_')) && !isCacheableNonCredentialHeader(name))
     ) {
       return true;
     }
@@ -664,7 +666,7 @@ export function hasSensitiveCacheValue(
     const [key, nested] = entry;
     return (
       typeof key !== 'string' ||
-      (headers && !isNonCredentialHeader(key)) ||
+      (headers && !isCacheableNonCredentialHeader(key)) ||
       // Map keys are hashed verbatim too, even when the value is null.
       hasSensitiveCacheValue(key, '', depth + 1) ||
       hasSensitiveCacheValue(nested, key, depth + 1)

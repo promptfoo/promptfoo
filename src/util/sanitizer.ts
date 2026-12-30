@@ -492,9 +492,21 @@ export function looksLikeSecret(value: string): boolean {
   return false;
 }
 
-// Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
+// Headers with standard non-credential meanings that are safe to preserve in logs.
+// Other custom headers may authenticate a gateway.
 const NON_CREDENTIAL_HEADERS = new Set([
   'accept',
+  'content-type',
+  'openai-beta',
+  'openai-organization',
+  'openai-project',
+  'user-agent',
+  'x-openai-originator',
+]);
+
+// Additional standard non-credential headers that are safe to include in cache keys.
+// Keep this separate from the log allowlist so URL-valued headers cannot leak credentials.
+const CACHEABLE_NON_CREDENTIAL_HEADERS = new Set([
   'accept-charset',
   'accept-encoding',
   'accept-language',
@@ -509,7 +521,6 @@ const NON_CREDENTIAL_HEADERS = new Set([
   'content-length',
   'content-location',
   'content-range',
-  'content-type',
   'date',
   'etag',
   'expect',
@@ -522,9 +533,6 @@ const NON_CREDENTIAL_HEADERS = new Set([
   'if-unmodified-since',
   'last-modified',
   'max-forwards',
-  'openai-beta',
-  'openai-organization',
-  'openai-project',
   'origin',
   'pragma',
   'prefer',
@@ -537,7 +545,6 @@ const NON_CREDENTIAL_HEADERS = new Set([
   'trailer',
   'transfer-encoding',
   'upgrade',
-  'user-agent',
   'vary',
   'via',
   'warning',
@@ -547,12 +554,16 @@ const NON_CREDENTIAL_HEADERS = new Set([
   'x-forwarded-host',
   'x-forwarded-proto',
   'x-frame-options',
-  'x-openai-originator',
   'x-request-id',
 ]);
 
 export function isNonCredentialHeader(name: string): boolean {
-  return NON_CREDENTIAL_HEADERS.has(name.toLowerCase().replace(/_/g, '-'));
+  return NON_CREDENTIAL_HEADERS.has(name.toLowerCase());
+}
+
+export function isCacheableNonCredentialHeader(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/_/g, '-');
+  return NON_CREDENTIAL_HEADERS.has(normalized) || CACHEABLE_NON_CREDENTIAL_HEADERS.has(normalized);
 }
 
 const SAFE_TRACING_CREDENTIAL_TEMPLATE =

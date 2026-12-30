@@ -160,6 +160,10 @@ it.each<CallApiContextParams['vars']>([
   { request: 'X-Custom-Auth: opaque' },
   { request: 'Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for this request' },
   {
+    message:
+      'Use eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
+  },
+  {
     request:
       'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',
   },

@@ -2,6 +2,7 @@ import { format } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isCacheableNonCredentialHeader,
   isCredentialHeader,
   isNonCredentialHeader,
   looksLikeSecret,
@@ -544,6 +545,14 @@ describe('sanitizeObject', () => {
       });
     });
 
+    it('redacts credentials in non-allowlisted URL-valued headers', () => {
+      expect(
+        sanitizeObject({
+          headers: { 'Content-Location': 'https://user:password@example.test/report' },
+        }),
+      ).toEqual({ headers: { 'Content-Location': '[REDACTED]' } });
+    });
+
     it('should not collapse multiline key-value diagnostic text into one form field', () => {
       const text = 'token=short-value\nowner=user@example.com\n';
 
@@ -829,14 +838,16 @@ describe('sanitizeUrl', () => {
       expect(isCredentialHeader('Auth-Org', 'opaque')).toBe(true);
     });
 
-    it('recognizes standard non-credential headers in both spellings', () => {
+    it('separates log-safe headers from cacheable standard headers', () => {
       expect(isNonCredentialHeader('Content-Type')).toBe(true);
-      expect(isNonCredentialHeader('Content-Length')).toBe(true);
-      expect(isNonCredentialHeader('Content_Length')).toBe(true);
-      expect(isNonCredentialHeader('Cache-Control')).toBe(true);
-      expect(isNonCredentialHeader('Accept-Language')).toBe(true);
-      expect(isNonCredentialHeader('X-Custom-Auth')).toBe(false);
-      expect(isNonCredentialHeader('X-Custom-Header')).toBe(false);
+      expect(isNonCredentialHeader('Content-Length')).toBe(false);
+      expect(isCacheableNonCredentialHeader('Content-Type')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Content-Length')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Content_Length')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Cache-Control')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Accept-Language')).toBe(true);
+      expect(isCacheableNonCredentialHeader('X-Custom-Auth')).toBe(false);
+      expect(isCacheableNonCredentialHeader('X-Custom-Header')).toBe(false);
     });
 
     it('detects Basic credentials without Node Buffer globals', () => {
