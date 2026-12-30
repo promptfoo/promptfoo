@@ -51,7 +51,7 @@ describe('atomic online record replacement', () => {
   );
 
   it.each([
-    ['EPERM', 6],
+    ['EPERM', 8],
     ['ENOENT', 1],
   ] as const)('bounds retries for %s and retains the previous record', async (code, attempts) => {
     const file = path.join(directory, 'state.json');

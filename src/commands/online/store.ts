@@ -85,17 +85,17 @@ export async function appendLine(file: string, line: string): Promise<void> {
   await fs.appendFile(file, `${line}\n`, { flag, mode: 0o600 });
 }
 
-/** Windows can deny a change while another process has the file open. Retry briefly. */
+/** Windows can deny a change while another process has the file open. Retry for 2.5 seconds. */
 export async function retryWhileLocked(change: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await change();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
+      if (attempt >= 7 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
         throw error;
       }
-      await setTimeout(20 * (attempt + 1));
+      await setTimeout(20 * 2 ** attempt);
     }
   }
 }
