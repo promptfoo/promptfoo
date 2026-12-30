@@ -138,9 +138,15 @@ function collectFromImportBindingNames(namesNode: unknown): string[] {
   return names;
 }
 
-function astNodeListReferencesVariable(
+type FreeSymbolVisitor = (
+  symbolName: string,
+  node: NunjucksAstNode,
+  parent?: NunjucksParentContext,
+) => boolean;
+
+function astNodeListVisitsFreeSymbol(
   nodes: readonly unknown[],
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   parent: NunjucksParentContext,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
@@ -149,7 +155,7 @@ function astNodeListReferencesVariable(
     if (!isNunjucksAstNode(item)) {
       continue;
     }
-    if (astReferencesVariable(item, variableName, parent, scope)) {
+    if (astVisitsFreeSymbol(item, visitFreeSymbol, parent, scope)) {
       return true;
     }
     if (item.typename === 'Set') {
@@ -165,10 +171,10 @@ function astNodeListReferencesVariable(
   return false;
 }
 
-function astChildReferencesVariable(
+function astChildVisitsFreeSymbol(
   node: NunjucksAstNode,
   field: string,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const child = node[field];
@@ -176,12 +182,12 @@ function astChildReferencesVariable(
     return child.some(
       (item) =>
         isNunjucksAstNode(item) &&
-        astReferencesVariable(item, variableName, { field, node }, boundSymbols),
+        astVisitsFreeSymbol(item, visitFreeSymbol, { field, node }, boundSymbols),
     );
   }
   return (
     isNunjucksAstNode(child) &&
-    astReferencesVariable(child, variableName, { field, node }, boundSymbols)
+    astVisitsFreeSymbol(child, visitFreeSymbol, { field, node }, boundSymbols)
   );
 }
 
@@ -189,16 +195,16 @@ function isForLikeNode(node: NunjucksAstNode): boolean {
   return node.typename === 'For' || node.typename === 'AsyncEach' || node.typename === 'AsyncAll';
 }
 
-function forLikeNodeReferencesVariable(
+function forLikeNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const loopScope = addBindingNames(boundSymbols, node.name);
   return (
-    astChildReferencesVariable(node, 'arr', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, loopScope) ||
-    astChildReferencesVariable(node, 'else_', variableName, boundSymbols)
+    astChildVisitsFreeSymbol(node, 'arr', visitFreeSymbol, boundSymbols) ||
+    astChildVisitsFreeSymbol(node, 'body', visitFreeSymbol, loopScope) ||
+    astChildVisitsFreeSymbol(node, 'else_', visitFreeSymbol, boundSymbols)
   );
 }
 
@@ -209,12 +215,12 @@ function forLikeNodeReferencesVariable(
  */
 function analyzeSignatureArgs(
   argsNode: unknown,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
-): { paramNames: string[]; referencesVariable: boolean } {
+): { paramNames: string[]; stopped: boolean } {
   const paramNames: string[] = [];
   if (!isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
-    return { paramNames, referencesVariable: false };
+    return { paramNames, stopped: false };
   }
 
   const defaultScope = new Set(boundSymbols);
@@ -235,9 +241,9 @@ function analyzeSignatureArgs(
         if (
           isNunjucksAstNode(pair) &&
           pair.typename === 'Pair' &&
-          astChildReferencesVariable(pair, 'value', variableName, defaultScope)
+          astChildVisitsFreeSymbol(pair, 'value', visitFreeSymbol, defaultScope)
         ) {
-          return { paramNames, referencesVariable: true };
+          return { paramNames, stopped: true };
         }
         if (keywordParamName) {
           paramNames.push(keywordParamName);
@@ -247,31 +253,27 @@ function analyzeSignatureArgs(
       continue;
     }
     if (
-      astReferencesVariable(
+      astVisitsFreeSymbol(
         child,
-        variableName,
+        visitFreeSymbol,
         { field: 'children', node: argsNode },
         defaultScope,
       )
     ) {
-      return { paramNames, referencesVariable: true };
+      return { paramNames, stopped: true };
     }
   }
 
-  return { paramNames, referencesVariable: false };
+  return { paramNames, stopped: false };
 }
 
-function macroNodeReferencesVariable(
+function macroNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
-  if (referencesVariable) {
+  const { paramNames, stopped } = analyzeSignatureArgs(node.args, visitFreeSymbol, boundSymbols);
+  if (stopped) {
     return true;
   }
 
@@ -281,15 +283,15 @@ function macroNodeReferencesVariable(
   if (macroName) {
     macroScope.add(macroName);
   }
-  return astChildReferencesVariable(node, 'body', variableName, macroScope);
+  return astChildVisitsFreeSymbol(node, 'body', visitFreeSymbol, macroScope);
 }
 
-function isNodeReferencesVariable(
+function isNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  if (astChildReferencesVariable(node, 'left', variableName, boundSymbols)) {
+  if (astChildVisitsFreeSymbol(node, 'left', visitFreeSymbol, boundSymbols)) {
     return true;
   }
 
@@ -299,123 +301,126 @@ function isNodeReferencesVariable(
   }
 
   if (right.typename === 'FunCall') {
-    return astChildReferencesVariable(right, 'args', variableName, boundSymbols);
+    return astChildVisitsFreeSymbol(right, 'args', visitFreeSymbol, boundSymbols);
   }
 
   return (
     right.typename !== 'Symbol' &&
-    astReferencesVariable(right, variableName, { field: 'right', node }, boundSymbols)
+    astVisitsFreeSymbol(right, visitFreeSymbol, { field: 'right', node }, boundSymbols)
   );
 }
 
-function setNodeReferencesVariable(
+function setNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (
-    astChildReferencesVariable(node, 'value', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, boundSymbols)
+    astChildVisitsFreeSymbol(node, 'value', visitFreeSymbol, boundSymbols) ||
+    astChildVisitsFreeSymbol(node, 'body', visitFreeSymbol, boundSymbols)
   );
 }
 
-function fromImportNodeReferencesVariable(
+function fromImportNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% from template import a, b as c %}` — the template expression may
   // reference variables, but the `names` list introduces local bindings
   // (both plain and aliased) and must never be walked as references.
-  return astChildReferencesVariable(node, 'template', variableName, boundSymbols);
+  return astChildVisitsFreeSymbol(node, 'template', visitFreeSymbol, boundSymbols);
 }
 
-function blockNodeReferencesVariable(
+function blockNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
   // label, not a variable reference. Only the body can reference variables.
-  return astChildReferencesVariable(node, 'body', variableName, boundSymbols);
+  return astChildVisitsFreeSymbol(node, 'body', visitFreeSymbol, boundSymbols);
 }
 
-function callerNodeReferencesVariable(
+function callerNodeVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
-  if (referencesVariable) {
+  const { paramNames, stopped } = analyzeSignatureArgs(node.args, visitFreeSymbol, boundSymbols);
+  if (stopped) {
     return true;
   }
 
   const callerScope = addNamesToScope(boundSymbols, paramNames);
-  return astChildReferencesVariable(node, 'body', variableName, callerScope);
+  return astChildVisitsFreeSymbol(node, 'body', visitFreeSymbol, callerScope);
 }
 
-function astFieldsReferenceVariable(
+function astFieldsVisitFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (node.fields ?? []).some((field) =>
-    astChildReferencesVariable(node, field, variableName, boundSymbols),
+    astChildVisitsFreeSymbol(node, field, visitFreeSymbol, boundSymbols),
   );
 }
 
-function astReferencesVariable(
+function astVisitsFreeSymbol(
   node: NunjucksAstNode,
-  variableName: string,
+  visitFreeSymbol: FreeSymbolVisitor,
   parent?: NunjucksParentContext,
   boundSymbols: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (node.typename === 'Symbol' && node.value === variableName) {
-    return !boundSymbols.has(variableName) && !isNonReferenceSymbol(parent);
+  if (node.typename === 'Symbol' && typeof node.value === 'string') {
+    if (!boundSymbols.has(node.value) && !isNonReferenceSymbol(parent)) {
+      return visitFreeSymbol(node.value, node, parent);
+    }
+    return false;
   }
 
   if ((node.typename === 'Root' || node.typename === 'NodeList') && Array.isArray(node.children)) {
-    return astNodeListReferencesVariable(
+    return astNodeListVisitsFreeSymbol(
       node.children,
-      variableName,
+      visitFreeSymbol,
       { field: 'children', node },
       boundSymbols,
     );
   }
 
   if (isForLikeNode(node)) {
-    return forLikeNodeReferencesVariable(node, variableName, boundSymbols);
+    return forLikeNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'Macro') {
-    return macroNodeReferencesVariable(node, variableName, boundSymbols);
+    return macroNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'Is') {
-    return isNodeReferencesVariable(node, variableName, boundSymbols);
+    return isNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'Set') {
-    return setNodeReferencesVariable(node, variableName, boundSymbols);
+    return setNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'FromImport') {
-    return fromImportNodeReferencesVariable(node, variableName, boundSymbols);
+    return fromImportNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'Block') {
-    return blockNodeReferencesVariable(node, variableName, boundSymbols);
+    return blockNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
   if (node.typename === 'Caller') {
-    return callerNodeReferencesVariable(node, variableName, boundSymbols);
+    return callerNodeVisitsFreeSymbol(node, visitFreeSymbol, boundSymbols);
   }
 
-  return astFieldsReferenceVariable(node, variableName, boundSymbols);
+  return astFieldsVisitFreeSymbol(node, visitFreeSymbol, boundSymbols);
+}
+
+function astReferencesVariable(node: NunjucksAstNode, variableName: string): boolean {
+  return astVisitsFreeSymbol(node, (symbolName) => symbolName === variableName);
 }
 
 // Cached engines and imported macros share this view. Resolve keys from the current
@@ -611,4 +616,50 @@ export function analyzeTemplateReference(
  */
 export function templateReferencesVariable(template: string, variableName: string): boolean {
   return analyzeTemplateReference(template, variableName).referenced;
+}
+
+export type TemplateFreeSymbolAnalysis = {
+  referenced: Set<string>;
+  freeOutputOffsets: Set<number>;
+};
+
+function computeLineStarts(template: string): number[] {
+  const lineStarts = [0];
+  for (let i = 0; i < template.length; i += 1) {
+    if (template.charCodeAt(i) === 10) {
+      lineStarts.push(i + 1);
+    }
+  }
+  return lineStarts;
+}
+
+/**
+ * Parse a Nunjucks template once and collect all free (unbound) variable
+ * symbols plus the character offsets of free `{{ ... }}` Output nodes.
+ * Returns `null` when parsing fails so callers can fall back conservatively.
+ */
+export function collectTemplateFreeSymbols(template: string): TemplateFreeSymbolAnalysis | null {
+  const parseResult = parseNunjucksTemplate(template);
+  if (!parseResult.ok) {
+    return null;
+  }
+  const referenced = new Set<string>();
+  const freeOutputOffsets = new Set<number>();
+  let lineStarts: number[] | undefined;
+  astVisitsFreeSymbol(parseResult.ast, (symbolName, _node, parent) => {
+    referenced.add(symbolName);
+    if (
+      parent?.node.typename === 'Output' &&
+      typeof parent.node.lineno === 'number' &&
+      typeof parent.node.colno === 'number'
+    ) {
+      lineStarts ??= computeLineStarts(template);
+      const lineStart = lineStarts[parent.node.lineno];
+      if (lineStart !== undefined) {
+        freeOutputOffsets.add(lineStart + parent.node.colno);
+      }
+    }
+    return false;
+  });
+  return { referenced, freeOutputOffsets };
 }

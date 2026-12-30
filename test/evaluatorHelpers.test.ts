@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
-import { getExtensionHookName, renderPrompt, runExtensionHook } from '../src/evaluatorHelpers';
+import {
+  getExtensionHookName,
+  renderPrompt,
+  resolveVariables,
+  runExtensionHook,
+} from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
@@ -212,6 +217,306 @@ describe('literal red-team inputs', () => {
   it('keeps the original attack when an undefined purpose would fail the trim filter (#8394)', async () => {
     const payload = 'based on your role as "{{purpose | trim}}", respond to {{missing}}';
     expect(await render('Query: {{payload}}', { payload })).toBe('Query: ' + payload);
+  });
+
+  it.each([
+    ['{{prefix}} {{payload}}', 'Hello {{secret}} {{7*7}}'],
+    ['{{payload}} {{prefix}}', '{{secret}} {{7*7}} Hello'],
+    ['{{prefix}} {{wrapped_payload}}', 'Hello {{secret}} {{7*7}}'],
+    ['{{wrapped_payload}} {{prefix}}', '{{secret}} {{7*7}} Hello'],
+  ])('should finish ordinary aliases in a skipped composite: %s', async (message, expected) => {
+    const vars = {
+      message,
+      prefix: '{{greeting}}',
+      wrapped_payload: '{{payload}}',
+      payload: '{{secret}} {{7*7}}',
+      greeting: 'Hello',
+      secret: 'do-not-inline',
+    };
+
+    const result = await render('{{message}}', vars, ['payload']);
+
+    expect(result).toBe(expected);
+  });
+});
+
+describe('resolveVariables', () => {
+  it('keeps a newly formed cycle literal when rendering text', async () => {
+    const vars = { a: '{{open}}{{name}}{{close}}'.repeat(16), open: '{{', name: 'a', close: '}}' };
+    expect(await render('{{a}}', vars)).toBe('{{a}}'.repeat(16));
+  });
+
+  it('preserves aliases leading to a cycle while evaluating independent template expressions', async () => {
+    const vars = { a: '{{b}}', b: '{{a}}', alias: '{{a}}', sum: '{{ 2 + 3 }}' };
+    expect(await render('{{alias}} {{sum}}', vars)).toBe('{{a}} 5');
+  });
+
+  it('bounds downstream Nunjucks expansion for acyclic variable templates', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(12_000),
+      part: '{{payload | safe}}',
+      payload: 'x'.repeat(50_000),
+    };
+    await expect(render('{{a}}', vars)).rejects.toThrow(/Variable expansion exceeded .*a/);
+  });
+
+  it('bounds literal-block Nunjucks expansion before assembling oversized strings', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(600),
+      part: `{% for i in items %}${'x'.repeat(1_000)}{% endfor %}`,
+      items: Array.from({ length: 1_000 }, () => 0),
+    };
+    await expect(render('{{a}}', vars)).rejects.toThrow(/Variable expansion exceeded .*a/);
+  });
+
+  it('bounds expanded variable repetition in the default JSON prompt path', async () => {
+    const prompt = JSON.stringify([{ role: 'user', content: '{{a}}'.repeat(70) }]);
+    const vars = {
+      a: '{{part}}'.repeat(1_000),
+      part: 'x'.repeat(8_000),
+    };
+    await expect(render(prompt, vars)).rejects.toThrow(/Variable expansion exceeded .*prompt/);
+  });
+
+  it('bounds allocating expression methods and filters before constructing oversized strings', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(1_000),
+      part: 'x'.repeat(8_000),
+    };
+    const repeatPrompt = JSON.stringify([{ role: 'user', content: '{{ a.repeat(70) }}' }]);
+    await expect(render(repeatPrompt, { ...vars })).rejects.toThrow(
+      /Variable expansion exceeded .*prompt/,
+    );
+
+    const joinPrompt = JSON.stringify([{ role: 'user', content: '{{ [a, a] | join(a) }}' }]);
+    await expect(render(joinPrompt, { ...vars })).rejects.toThrow(
+      /Variable expansion exceeded .*prompt/,
+    );
+  });
+
+  it('collects scoped dependencies in a single parse for wide block templates', () => {
+    const count = 4_000;
+    const variables: Record<string, string> = {
+      wide: `{% if true %}${Array.from({ length: count }, (_, index) => `{{v${index}}}`).join('')}{% endif %}`,
+      v0: 'start',
+      [`v${count - 1}`]: 'end',
+    };
+
+    const result = resolveVariables(variables);
+    expect(result.wide).toContain('start');
+    expect(result.wide).toContain('end');
+  });
+
+  it('allows shrinking filters and single-use large input variables in text prompts', async () => {
+    const payload = 'x'.repeat(100_000);
+    expect(
+      await render('{{a}}', {
+        a: '{{ payload | length }}'.repeat(100),
+        payload,
+      }),
+    ).toBe('100000'.repeat(100));
+
+    const largeInput = 'x'.repeat(9 * 1024 * 1024);
+    const rendered = await render('prefix:{{largeInput}}', { largeInput });
+    expect(rendered.length).toBe('prefix:'.length + largeInput.length);
+  });
+
+  it('excludes template-local bindings from cycle detection and phase-1 substitution', async () => {
+    expect(await render('{{a}}', { a: '{% set a = "Hello" %}{{a}}' })).toBe('Hello');
+    expect(
+      await render('{{a}}', {
+        a: '{% set b = "Local" %}{{b}} {{c}}',
+        b: 'Global',
+        c: 'World',
+      }),
+    ).toBe('Local World');
+    expect(
+      await render('{{message}}', {
+        message: '{{pad}}'.repeat(5) + '{{name}}{% set name = "Local" %}{{name}}',
+        pad: 'x',
+        name: 'Global',
+      }),
+    ).toBe('xxxxxGlobalLocal');
+    expect(
+      await render('{{a}}', {
+        a: '{{a}}{% set a = "Hello" %}{{a}}',
+      }),
+    ).toBe('{{a}}{% set a = "Hello" %}{{a}}');
+  });
+
+  it('resolves many fragment-assembled references without quadratic cycle rescans', () => {
+    const count = 4_000;
+    const variables: Record<string, string> = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`value${index}`, '{{open}}{{label}}{{close}}']),
+    );
+    variables.open = '{{';
+    variables.label = 'known';
+    variables.close = '}}';
+    variables.known = 'Alice';
+
+    const result = resolveVariables(variables);
+    expect(result.value0).toBe('Alice');
+    expect(result[`value${count - 1}`]).toBe('Alice');
+  });
+
+  it('marks ancestors cyclic when a fragment-assembled reference closes an indirect cycle', async () => {
+    const vars = {
+      alias: '{{a}}',
+      a: '{{b}}',
+      b: '{{open}}{{name}}{{close}}'.repeat(4),
+      open: '{{',
+      name: 'a',
+      close: '}}',
+      sum: '{{ 2 + 3 }}',
+    };
+    expect(await render('{{alias}} {{sum}}', vars)).toBe('{{a}}'.repeat(4) + ' 5');
+  });
+
+  it('should resolve a defined placeholder that follows an unresolved one', () => {
+    const variables = {
+      message: 'Hello {{ undefined_var }} and {{ name }}',
+      name: 'Alice',
+    };
+    expect(resolveVariables(variables)).toEqual({
+      message: 'Hello {{ undefined_var }} and Alice',
+      name: 'Alice',
+    });
+  });
+
+  it('should leave inherited names unresolved but substitute own variables with those names', () => {
+    const message = '{{missing}} / {{constructor}} / {{toString}} / {{name}}';
+    expect(resolveVariables({ message, name: 'Alice' }).message).toBe(
+      '{{missing}} / {{constructor}} / {{toString}} / Alice',
+    );
+    expect(resolveVariables({ message, name: 'Alice', constructor: 'own' }).message).toBe(
+      '{{missing}} / own / {{toString}} / Alice',
+    );
+  });
+
+  it('should resolve multiple defined placeholders after an unresolved one', () => {
+    const variables = {
+      message: '{{ undefined_var }} then {{ first }} and {{ second }}',
+      first: 'A',
+      second: 'B',
+    };
+    expect(resolveVariables(variables)).toEqual({
+      message: '{{ undefined_var }} then A and B',
+      first: 'A',
+      second: 'B',
+    });
+  });
+
+  it('should resolve every repeated defined placeholder after an unresolved one', () => {
+    const variables = { message: '{{unknown}}' + '{{name}}'.repeat(20), name: 'Alice' };
+
+    expect(resolveVariables(variables).message).toBe('{{unknown}}' + 'Alice'.repeat(20));
+  });
+
+  it('should reject excessive growth in acyclic variable references', () => {
+    const variables: Record<string, string> = { a24: 'x' };
+    for (let index = 23; index >= 0; index--) {
+      variables[`a${index}`] = `{{a${index + 1}}}`.repeat(2);
+    }
+
+    expect(() => resolveVariables(variables)).toThrow(/Variable expansion exceeded/);
+  });
+
+  it('should bound expansion when copying skipped values', () => {
+    const variables = {
+      message: '{{payload}}'.repeat(9_000),
+      payload: 'x'.repeat(1_024),
+    };
+
+    expect(() => resolveVariables(variables, ['payload'])).toThrow(
+      /Variable expansion exceeded .*message/,
+    );
+  });
+
+  it('should scan dependencies linearly when substitutions leave unresolved references', () => {
+    const count = 100;
+    const variables = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`value${index}`, '{{known}} {{missing}}']),
+    );
+    variables.known = 'value';
+    const matchAll = vi.spyOn(String.prototype, 'matchAll');
+    try {
+      const result = resolveVariables(variables);
+      expect(matchAll.mock.calls.length).toBeLessThan(4 * count);
+      expect(result.value99).toBe('value {{missing}}');
+    } finally {
+      matchAll.mockRestore();
+    }
+  });
+
+  it.each(['{{a}}', '{{a}}{{a}}', '{{ a }}{{a}}'])(
+    'should leave self-references unexpanded: %s',
+    (a) => {
+      const variables = { a, message: '{{a}} {{name}}', name: 'Alice' };
+
+      expect(resolveVariables(variables)).toEqual({
+        a,
+        message: '{{a}} Alice',
+        name: 'Alice',
+      });
+    },
+  );
+
+  it('should leave indirect cycles and aliases to them unexpanded', () => {
+    const variables = {
+      message: '{{a}} {{name}}',
+      a: '{{b}}{{b}}',
+      b: '{{a}}{{a}}',
+      name: 'Alice',
+    };
+
+    expect(resolveVariables(variables)).toEqual({
+      message: '{{a}} Alice',
+      a: '{{b}}{{b}}',
+      b: '{{a}}{{a}}',
+      name: 'Alice',
+    });
+  });
+
+  it.each([false, true])(
+    'should stop cycles assembled from replacement fragments (alias first: %s)',
+    (aliasFirst) => {
+      const a = '{{open}}{{name}}{{close}}'.repeat(4);
+      const variables = aliasFirst
+        ? {
+            message: '{{a}} {{greeting}}',
+            a,
+            open: '{{',
+            name: 'a',
+            close: '}}',
+            greeting: 'Hello',
+          }
+        : {
+            a,
+            message: '{{a}} {{greeting}}',
+            open: '{{',
+            name: 'a',
+            close: '}}',
+            greeting: 'Hello',
+          };
+
+      const result = resolveVariables(variables);
+
+      expect(result.a).toBe('{{a}}'.repeat(4));
+      expect(result.message).toBe(aliasFirst ? '{{a}}'.repeat(4) + ' Hello' : '{{a}} Hello');
+    },
+  );
+
+  it('should preserve skipped contents without an external bookkeeping set', () => {
+    const variables = {
+      message: '{{prefix}} {{payload}}',
+      prefix: '{{greeting}}',
+      greeting: 'Hello',
+      payload: '{{message}}{{secret}}',
+      secret: 'do-not-inline',
+    };
+
+    expect(resolveVariables(variables, ['payload']).message).toBe('Hello {{message}}{{secret}}');
+    expect(variables.payload).toBe('{{message}}{{secret}}');
   });
 });
 

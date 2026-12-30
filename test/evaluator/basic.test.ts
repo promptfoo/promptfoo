@@ -32,6 +32,27 @@ it('renders literal text and nested variables and preserves the prompt label and
   ]);
 });
 
+it('resolves a defined var that follows an unresolved var reference', async () => {
+  const provider = createMockProvider();
+  const record = await evaluateSuite({
+    providers: [provider],
+    prompts: [toPrompt('Received: {{ message }}')],
+    tests: [
+      {
+        vars: {
+          name: 'Alice',
+          message: 'Hello {{ undefined_var }} and {{ name }}',
+        },
+      },
+    ],
+  });
+  const summary = await record.toEvaluateSummary();
+
+  expect(summary.stats.successes).toBe(1);
+  expect(provider.callApi.mock.calls[0][0]).toBe('Received: Hello {{ undefined_var }} and Alice');
+  expect(summary.results[0].prompt.raw).toBe('Received: Hello {{ undefined_var }} and Alice');
+});
+
 it('reads a file variable before dispatch and records the rendered prompt', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'promptfoo-eval-'));
   try {
