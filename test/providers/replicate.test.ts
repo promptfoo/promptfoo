@@ -113,6 +113,30 @@ it('preserves chat history and caches each Replicate conversation separately', a
   expect(await text.callApi(first)).toMatchObject({ output: '42', cached: true });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+it.each([
+  [
+    [
+      { role: 'system', content: 'a' },
+      { role: 'system', content: 'b' },
+      { role: 'user', content: 'hi' },
+    ],
+  ],
+  [
+    [
+      { role: 'developer', content: 'd' },
+      { role: 'user', content: 'hi' },
+    ],
+  ],
+])('sends a lone user message as the prompt whatever surrounds it', async (messages) => {
+  respond(success('ok'));
+  await text.callApi(JSON.stringify(messages));
+  expectPost(path, { input: expect.objectContaining({ prompt: 'hi' }) });
+});
+it('leaves a JSON prompt that is not a conversation untouched', async () => {
+  respond(success('ok'));
+  await text.callApi('[1.0, 2, 3]');
+  expectPost(path, { input: { prompt: '[1.0, 2, 3]' } });
+});
 it('wraps a plain prompt and resubmits when a generation default changes', async () => {
   vi.stubEnv('REPLICATE_SYSTEM_PROMPT', 'plain');
   const provider = await loadApiProvider('replicate:owner/model', {

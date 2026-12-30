@@ -326,12 +326,11 @@ export class ReplicateProvider implements ApiProvider {
     }
 
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
-    const systemMessage = messages.find((message) => message.role === 'system');
     const systemPrompt =
-      systemMessage?.content ||
+      messages.find((message) => message.role === 'system')?.content ||
       this.config.system_prompt ||
       getEnvString('REPLICATE_SYSTEM_PROMPT');
-    const turns = messages.filter((message) => message !== systemMessage);
+    const turns = messages.filter(({ role }) => role === 'user' || role === 'assistant');
     // Replicate takes one prompt string, so a conversation is sent as JSON text.
     const userPrompt =
       turns.length > 1
