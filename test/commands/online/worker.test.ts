@@ -183,8 +183,18 @@ describe('online worker', () => {
     expect(await folder('processing')).toEqual([]);
   });
 
+  it('refuses a queue that other users can read', async () => {
+    if (process.platform === 'win32') {
+      return; // Windows has no POSIX modes to check.
+    }
+    const id = await queue('a');
+    await fs.chmod(directory, 0o755);
+    await expect(runOnlineWorker(options())).rejects.toThrow('mode 0700');
+    expect(await folder('events')).toEqual([`${id}.json`]);
+  });
+
   it.each([true, false])(
-    'leaves an interrupted batch claimed, whether or not the evaluator rejects: %s',
+    'leaves an interrupted batch claimed and counts it, whether or not the evaluator rejects: %s',
     async (rejects) => {
       const id = await queue('a');
       const controller = new AbortController();
@@ -195,7 +205,7 @@ describe('online worker', () => {
         }
         return { evalId: 'partial', passed: 1, failed: 0, ungraded: new Set<string>() };
       });
-      expect(await runOnlineWorker({ ...options(), signal: controller.signal })).toBe(0);
+      expect(await runOnlineWorker({ ...options(), signal: controller.signal })).toBe(1);
       expect(await folder('processing')).toEqual([`${id}.json`]);
       expect(await folder('failed')).toEqual([]);
       expect(logger.error).not.toHaveBeenCalled();

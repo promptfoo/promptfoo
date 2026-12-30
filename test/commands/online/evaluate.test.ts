@@ -76,7 +76,7 @@ describe('online grading configuration', () => {
     );
   });
 
-  it.each([undefined, { assert: [] }, { vars: { rubric: 'x' } }, { assert: 'contains' }])(
+  it.each([undefined, { assert: [] }, { vars: { rubric: 'x' } }])(
     'explains in one sentence that defaultTest %j has no assertions',
     async (defaultTest) => {
       vi.mocked(readConfig).mockResolvedValue({ prompts: [], defaultTest } as never);
@@ -85,6 +85,16 @@ describe('online grading configuration', () => {
       );
     },
   );
+
+  it.each([
+    ['assert', { assert: 'contains' }],
+    ['vars', { assert: [{ type: 'contains', value: 'ok' }], vars: 'file://vars.yaml' }],
+  ])('names the field %s that makes defaultTest invalid', async (field, defaultTest) => {
+    vi.mocked(readConfig).mockResolvedValue({ prompts: [], defaultTest } as never);
+    const failure = await loadOnlineConfig('grading.yaml').catch((error: Error) => error.message);
+    expect(failure).toMatch(/^Invalid defaultTest in grading\.yaml:\n/);
+    expect(failure).toContain(`→ at ${field}`);
+  });
 });
 
 describe('online grading', () => {
@@ -177,5 +187,14 @@ describe('online grading', () => {
 
     evaluated([row('earlier')]);
     expect(await grade()).toMatchObject({ passed: 1, failed: 0, ungraded: new Set(['later']) });
+
+    // Several rows for one turn: a failed row fails it, and a row without a verdict decides.
+    evaluated([
+      row('earlier', { success: false, failureReason: ResultFailureReason.ASSERT }),
+      row('earlier'),
+      row('later', { success: false, failureReason: ResultFailureReason.ERROR }),
+      row('later'),
+    ]);
+    expect(await grade()).toMatchObject({ passed: 0, failed: 1, ungraded: new Set(['later']) });
   });
 });

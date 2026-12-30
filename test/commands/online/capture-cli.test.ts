@@ -28,6 +28,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   setConfigDirectoryPath(undefined);
   vi.restoreAllMocks();
   await fs.rm(directory, { recursive: true, force: true });
@@ -144,7 +145,7 @@ describe('capture hook protocol', () => {
     ]);
   });
 
-  it('writes no error log through a link or into a queue that is not private', async () => {
+  it('writes no error log through a link, and records a queue that is not private', async () => {
     if (process.platform === 'win32') {
       return; // Windows has no POSIX modes to check.
     }
@@ -156,7 +157,17 @@ describe('capture hook protocol', () => {
     await fs.chmod(directory, 0o755);
     await runCapture([...args(), payload]);
     expect(vi.mocked(process.stdout.write).mock.calls).toEqual([['{}\n'], ['{}\n']]);
-    expect(stderr()).toContain('capture failed: Online data directory must have mode 0700');
+    // The turn is refused, and the reason is still where the user will look for it.
+    expect(await fs.readdir(directory)).toEqual(['capture-errors.log']);
+    expect(await failures()).toEqual([
+      logged('generic', 'Online data directory must have mode 0700'),
+    ]);
+  });
+
+  it('ignores the turns of a judge that `online watch` started', async () => {
+    vi.stubEnv('PROMPTFOO_ONLINE_GRADING', 'true');
+    await runCapture([...args(), payload]);
+    expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(await fs.readdir(directory)).toEqual([]);
   });
 

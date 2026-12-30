@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { z } from 'zod';
 import { evaluateWithSource } from '../../evaluate';
 import { type GradingResult, ResultFailureReason, TestCaseSchema } from '../../types/index';
 import { readConfig } from '../../util/config/load';
@@ -24,8 +25,11 @@ export async function loadOnlineConfig(configPath: string) {
           `file://${path.resolve(basePath, config.defaultTest.slice('file://'.length))}`,
         )
       : config.defaultTest;
-  const grading = GradingSchema.safeParse(defaultTest);
-  if (!grading.success || !grading.data.assert?.length) {
+  const grading = GradingSchema.safeParse(defaultTest ?? {});
+  if (!grading.success) {
+    throw new Error(`Invalid defaultTest in ${configPath}:\n${z.prettifyError(grading.error)}`);
+  }
+  if (!grading.data.assert?.length) {
     throw new Error(`${configPath} must list at least one assertion under defaultTest.assert`);
   }
   return {

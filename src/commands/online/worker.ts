@@ -119,7 +119,8 @@ export async function runOnlineWorker(options: {
       }
     }
     if (options.signal?.aborted) {
-      return 0; // The claimed turns stay in processing/ and are queued again at the next start.
+      // The claimed turns stay in processing/ and are queued again at the next start.
+      return claimed.length;
     }
     for (const id of claimed) {
       const file = `${id}.json`;

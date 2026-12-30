@@ -19,10 +19,12 @@ beforeEach(() => {
   vi.resetAllMocks();
   originalExitCode = process.exitCode;
   process.exitCode = undefined;
+  vi.stubEnv('PROMPTFOO_ONLINE_GRADING', undefined);
   vi.mocked(runOnlineWorker).mockResolvedValue(0);
 });
 afterEach(() => {
   process.exitCode = originalExitCode;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 async function run(args: string[]) {
@@ -41,10 +43,12 @@ describe('online commands', () => {
     },
   );
 
-  it('forwards watch options and removes signal listeners after shutdown', async () => {
+  it('forwards watch options, marks its judges and removes signal listeners after shutdown', async () => {
     const before = process.listeners('SIGINT');
     const termBefore = process.listeners('SIGTERM');
     vi.mocked(runOnlineWorker).mockImplementation(async ({ signal }) => {
+      // Capture ignores the turns of a judge that inherits this.
+      expect(process.env.PROMPTFOO_ONLINE_GRADING).toBe('true');
       expect(signal?.aborted).toBe(false);
       const stop = process.listeners('SIGINT').find((listener) => !before.includes(listener));
       expect(stop).toBeDefined();

@@ -28,6 +28,8 @@ export function onlineCommand(program: Command) {
         process.exitCode = 1;
         return;
       }
+      // A judge that is itself a hooked agent inherits this, and capture then ignores its turns.
+      Object.assign(process.env, { PROMPTFOO_ONLINE_GRADING: 'true' });
       const controller = new AbortController();
       const stop = () => controller.abort();
       process.once('SIGINT', stop);

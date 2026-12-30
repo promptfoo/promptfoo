@@ -17,11 +17,10 @@ import {
   parseJson,
   prepareDirectory,
   readJson,
-  TurnSchema,
   writeJson,
 } from './store';
 
-import type { Agent } from './store';
+import type { Agent, CapturedTurn } from './store';
 
 const identifier = z.string().min(1).max(512);
 const reply = z.string().max(250_000).nullish();
@@ -31,14 +30,12 @@ const HookSchema = z.object({
   // The vendor's id for the turn: Codex sends turn_id, Claude Code sends prompt_id.
   turn_id: identifier.optional(),
   prompt_id: identifier.optional(),
+  // Set inside a subagent, whose events carry the session of the turn that started it.
+  agent_id: z.unknown().optional(),
   prompt: z.unknown().optional(),
   last_assistant_message: reply,
 });
-const PromptSchema = z.object({
-  sessionId: identifier,
-  turnId: identifier,
-  input: z.string().min(1).max(250_000),
-});
+const PromptSchema = z.object({ turnId: identifier, input: z.string().min(1).max(250_000) });
 const NotifySchema = z.object({
   type: z.literal('agent-turn-complete'),
   'thread-id': identifier,
@@ -55,8 +52,7 @@ export async function captureEvent(
 ): Promise<string | undefined> {
   const capturedAt = new Date().toISOString();
   if (agent === 'generic') {
-    const turn = TurnSchema.parse({ ...(payload as object), agent, version: 1, capturedAt });
-    return enqueue(directory, turn);
+    return enqueue(directory, { ...(payload as CapturedTurn), agent, version: 1, capturedAt });
   }
   if (agent === 'codex' && (payload as { type?: unknown } | null)?.type === 'agent-turn-complete') {
     const event = NotifySchema.parse(payload);
@@ -69,17 +65,22 @@ export async function captureEvent(
     return enqueue(directory, { ...ids, input, output, version: 1, agent, capturedAt });
   }
   const event = HookSchema.parse(payload);
+  if (event.agent_id != null) {
+    return undefined; // Only the turn the user started is graded.
+  }
   const vendorTurnId = event.turn_id ?? event.prompt_id;
   await prepareDirectory(directory);
   const prompts = path.join(directory, 'prompts');
   await prepareDirectory(prompts);
-  // Hash identifiers so no input can become a path or escape the data directory.
-  const promptPath = path.join(prompts, `${digest([agent, event.session_id])}.json`);
+  // One prompt per turn, or per session for an agent that sends no turn id. Hash the
+  // identifiers so no input can become a path or escape the data directory.
+  const key = digest([agent, event.session_id, vendorTurnId]);
+  const promptPath = path.join(prompts, `${key}.json`);
   if (event.hook_event_name === 'UserPromptSubmit') {
     // A prompt that cannot be stored must not leave the previous one available for pairing.
     await fs.rm(promptPath, { force: true });
     const prompt = { turnId: vendorTurnId ?? randomUUID(), input: event.prompt };
-    await writeJson(promptPath, PromptSchema.parse({ ...prompt, sessionId: event.session_id }));
+    await writeJson(promptPath, PromptSchema.parse(prompt));
     return undefined;
   }
   const output = event.last_assistant_message;
@@ -91,15 +92,8 @@ export async function captureEvent(
       ? new OnlineError('No prompt was captured for this reply')
       : error;
   });
-  const prompt = PromptSchema.parse(stored);
-  // Fail rather than grade a reply against a prompt it does not answer.
-  if (
-    prompt.sessionId !== event.session_id ||
-    (vendorTurnId !== undefined && vendorTurnId !== prompt.turnId)
-  ) {
-    throw new OnlineError('Reply does not belong to the captured prompt');
-  }
-  return enqueue(directory, { ...prompt, output, version: 1, agent, capturedAt });
+  const turn = { ...PromptSchema.parse(stored), sessionId: event.session_id, output };
+  return enqueue(directory, { ...turn, version: 1, agent, capturedAt });
 }
 
 async function readInput(): Promise<string> {
@@ -169,13 +163,19 @@ function failureReason(error: unknown): string {
 
 /** Neither agent shows a hook's stderr, so failures are also recorded where the user can look. */
 async function recordFailure(directory: string, agent: string, reason: string): Promise<void> {
-  await prepareDirectory(directory);
+  // The line holds no conversation text, so a folder the queue refuses can still take it.
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
   const line = `${new Date().toISOString()} ${agent} ${reason}\n`;
   await fs.appendFile(path.join(directory, 'capture-errors.log'), line, { flag, mode: 0o600 });
 }
 
 export async function runCapture(args: string[] | CaptureOptions): Promise<void> {
+  // `online watch` sets this for the judges it starts: grading must not queue more turns.
+  if (process.env.PROMPTFOO_ONLINE_GRADING) {
+    process.stdout.write('{}\n');
+    return;
+  }
   let directory = onlineDirectory();
   let agent: Agent | 'unknown' = 'unknown';
   try {

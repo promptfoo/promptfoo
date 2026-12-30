@@ -78,16 +78,37 @@ describe('agent hook capture', () => {
     ['codex', 'turn_id'],
   ] as const)('pairs %s turns on the vendor %s', async (agent, field) => {
     await captureEvent(directory, agent, submit({ [field]: 'one', prompt: 'Delete staging' }));
-    // The first turn was interrupted and the capture of the second prompt failed, so the
-    // stored prompt is stale when the second turn stops.
+    // The capture of the second prompt failed, so only the first one is stored when the
+    // second turn stops.
     await expect(
       captureEvent(directory, agent, stop({ [field]: 'two', last_assistant_message: 'Summary' })),
-    ).rejects.toThrow('does not belong');
+    ).rejects.toThrow('No prompt was captured');
     expect(await events()).toEqual([]);
+    // A second prompt arrives while the first turn is still running: each reply finds its own.
     await captureEvent(directory, agent, submit({ [field]: 'two', prompt: 'Summarise the log' }));
+    await captureEvent(directory, agent, stop({ [field]: 'one', last_assistant_message: 'Gone' }));
     await captureEvent(directory, agent, stop({ [field]: 'two', last_assistant_message: 'Done' }));
-    expect(await events()).toEqual([
+    const turns = (await events()) as { turnId: string }[];
+    expect(turns.sort((a, b) => a.turnId.localeCompare(b.turnId))).toEqual([
+      expect.objectContaining({ turnId: 'one', input: 'Delete staging', output: 'Gone' }),
       expect.objectContaining({ turnId: 'two', input: 'Summarise the log', output: 'Done' }),
+    ]);
+  });
+
+  it('ignores the events of a subagent, which carry the session and turn that started it', async () => {
+    const turn = { turn_id: 'parent' };
+    await captureEvent(directory, 'codex', submit({ ...turn, prompt: 'Refactor billing' }));
+    const subagent = { ...turn, agent_id: 'agent-1', agent_type: 'explorer' };
+    const inside = [
+      submit({ ...subagent, prompt: 'Find the callers' }),
+      stop({ ...subagent, last_assistant_message: '3 callers found' }),
+    ];
+    for (const event of inside) {
+      await expect(captureEvent(directory, 'codex', event)).resolves.toBeUndefined();
+    }
+    await captureEvent(directory, 'codex', stop({ ...turn, last_assistant_message: 'Done' }));
+    expect(await events()).toEqual([
+      expect.objectContaining({ input: 'Refactor billing', output: 'Done' }),
     ]);
   });
 
@@ -130,9 +151,13 @@ describe('agent hook capture', () => {
     await captureEvent(directory, 'claude-code', stop({ session_id: 'other' }));
     await captureEvent(directory, 'claude-code', stop());
     await captureEvent(directory, 'codex', stop({ turn_id: 'one' }));
+    // The same ids from another agent are another turn.
+    const generic = { sessionId: 'session', turnId: 'one', input: 'Generic', output: 'y' };
+    await captureEvent(directory, 'generic', generic);
     expect((await events()).map((event) => (event as { input: string }).input).sort()).toEqual([
       'Claude',
       'Codex',
+      'Generic',
       'Other',
     ]);
     expect(await fs.readdir(path.join(directory, 'prompts'))).toHaveLength(3);
@@ -193,23 +218,31 @@ describe('agent hook capture', () => {
       output: 'answer',
       providers: ['exec: malicious'],
       assert: [{ type: 'javascript', value: 'malicious()' }],
+      agent: 'codex',
+      version: 2,
+      capturedAt: '1999-01-01T00:00:00.000Z',
     });
     const [event] = await events();
     expect(event).toMatchObject({ input: '{{env.SECRET}}', output: 'answer' });
+    // The event sets the turn's ids and text. What recorded it, and when, is not its to say.
+    expect(event).toMatchObject({ agent: 'generic', version: 1 });
+    expect((event as { capturedAt: string }).capturedAt > '2020').toBe(true);
     expect(event).not.toHaveProperty('providers');
     expect(event).not.toHaveProperty('assert');
     expect((await fs.readdir(path.join(directory, 'events')))[0]).toMatch(/^[a-f0-9]{64}\.json$/);
   });
 
   it('rejects malformed and oversized captured output instead of truncating it', async () => {
+    const turn = { sessionId: 's', turnId: 't', input: 'x' };
     await expect(
-      captureEvent(directory, 'generic', {
-        sessionId: 's',
-        turnId: 't',
-        input: 'x',
-        output: 'a'.repeat(MAX_EVENT_BYTES),
-      }),
+      captureEvent(directory, 'generic', { ...turn, output: 'a'.repeat(250_001) }),
     ).rejects.toThrow();
+    // Each text is within the character limit, but together they exceed the record's bytes.
+    const wide = '漢'.repeat(250_000);
+    await expect(
+      captureEvent(directory, 'generic', { ...turn, input: wide, output: wide }),
+    ).rejects.toThrow('size limit');
+    expect(await events()).toEqual([]);
     await expect(
       captureEvent(directory, 'codex', submit({ hook_event_name: 'PostToolUse' })),
     ).rejects.toThrow();
