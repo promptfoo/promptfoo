@@ -1061,8 +1061,9 @@ it('preserves variable values whose keys need encoding in a Promptfoo XML report
     '1st variant': 'A',
     _promptfoo_key_reserved: 'literal',
   };
-  const eval_ = new Eval({ tests: [{ vars }] });
-  await eval_.addResult(createEvaluateResult({ vars, testCase: { vars } }));
+  const testCase = { vars, metadata: { matrix: [['a', 'b']] } };
+  const eval_ = new Eval({ tests: [testCase] });
+  await add(eval_, { vars, testCase });
 
   const xml = await artifact('xml', eval_);
   expect(() => new SaxesParser({ xmlns: true }).write(xml).close()).not.toThrow();
@@ -1076,6 +1077,8 @@ it('preserves variable values whose keys need encoding in a Promptfoo XML report
         value,
       ]),
     );
+  expect(parsed.promptfoo.config.tests.vars).toMatchObject({ question: 'How many?', 入力: '例' });
   expect(decodeKeys(parsed.promptfoo.config.tests.vars)).toEqual(vars);
+  expect(decodeKeys(parsed.promptfoo.config.tests.metadata.matrix)).toEqual({ 0: 'a', 1: 'b' });
   expect(decodeKeys(parsed.promptfoo.results.results.vars)).toEqual(vars);
 });

@@ -750,12 +750,13 @@ async function writeReport(
     const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
 
     // Sanitize data for XML builder to prevent textValue.replace errors
-    const sanitizeForXml = (obj: any): any => {
+    const sanitizeForXml = (obj: unknown): unknown => {
       if (obj === null || obj === undefined) {
         return '';
       }
       if (Array.isArray(obj)) {
-        return obj.map(sanitizeForXml);
+        // The builder treats nested arrays as objects, using their indices as element names.
+        return obj.map((item) => sanitizeForXml(Array.isArray(item) ? { ...item } : item));
       }
       if (typeof obj === 'object') {
         return Object.fromEntries(
