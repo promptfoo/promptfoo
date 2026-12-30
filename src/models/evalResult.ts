@@ -4,7 +4,9 @@ import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
+  getPreHookInput,
   getStripFlags,
+  persistPreHookInput,
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
@@ -234,6 +236,46 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
+  /** Read inputs only for ERROR cells, including any replacements left by interrupted retries. */
+  static async getRetryRows(
+    evalId: string,
+    tx?: Pick<Awaited<ReturnType<typeof getDb>>, 'select'>,
+  ) {
+    const db = tx ?? (await getDb());
+    const { id, testIdx, promptIdx, testCase, prompt, provider, failureReason } = evalResultsTable;
+    return (
+      db
+        .select({
+          id,
+          testIdx,
+          promptIdx,
+          testCase,
+          failureReason,
+          error: evalResultsTable.error,
+          promptRaw: sql<string | null>`json_extract(${prompt}, '$.raw')`,
+          preHookInput: sql<
+            string | null
+          >`json_extract(${evalResultsTable.metadata}, '$.__promptfoo.preHookInput')`,
+          promptLabel: sql<string | null>`json_extract(${prompt}, '$.label')`,
+          providerId: sql<string | null>`json_extract(${provider}, '$.id')`,
+          providerLabel: sql<string | null>`json_extract(${provider}, '$.label')`,
+        })
+        .from(evalResultsTable)
+        .where(
+          and(
+            eq(evalResultsTable.evalId, evalId),
+            sql`(${testIdx}, ${promptIdx}) IN (
+            SELECT ${testIdx}, ${promptIdx} FROM ${evalResultsTable}
+            WHERE ${evalResultsTable.evalId} = ${evalId} AND ${failureReason} = ${ResultFailureReason.ERROR}
+          )`,
+          ),
+        )
+        // Several writes may share the same second-resolution timestamp.
+        .orderBy(sql`rowid`)
+        .all()
+    );
+  }
+
   /** Only the identifiers needed to scope retries and clean up replaced errors. */
   static async getErrorIndexRows(evalId: string) {
     const db = await getDb();
@@ -359,6 +401,7 @@ export default class EvalResult {
   response: ProviderResponse | undefined;
   gradingResult: GradingResult | null;
   namedScores: Record<string, number>;
+  #preHookInput?: string;
   provider: ProviderOptions;
   latencyMs: number;
   cost: number;
@@ -413,7 +456,8 @@ export default class EvalResult {
     this.cost = opts.cost || 0;
     const surfacedTrace = surfaceTraceMetadata(opts.metadata);
     const surfacedRepeat = surfaceRepeatMetadata(surfacedTrace.metadata);
-    this.metadata = surfacedRepeat.metadata;
+    this.#preHookInput = getPreHookInput(surfacedRepeat.metadata);
+    this.metadata = persistPreHookInput(surfacedRepeat.metadata) ?? {};
     this.traceId = surfacedTrace.traceId;
     this.evaluationId = surfacedTrace.evaluationId;
     this.repeatIndex = surfacedRepeat.repeatIndex;
@@ -443,7 +487,11 @@ export default class EvalResult {
       error: this.error ?? null,
       gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
       metadata: persistTraceMetadata(
-        persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
+        persistRepeatMetadata(
+          persistPreHookInput(this.metadata, this.#preHookInput),
+          this.repeatIndex,
+          this.repeatGroupId,
+        ),
         this.traceId,
         this.evaluationId,
       ),

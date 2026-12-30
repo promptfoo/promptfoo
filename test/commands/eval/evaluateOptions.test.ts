@@ -10,8 +10,10 @@ import logger from '../../../src/logger';
 import { addCommonOptionsRecursively } from '../../../src/mainUtils';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
+import EvalResult from '../../../src/models/evalResult';
 import * as evalModule from '../../../src/node/doEval';
 import { doEval } from '../../../src/node/doEval';
+import { getErrorResultIds, retryCommand } from '../../../src/node/retry';
 import { EchoProvider } from '../../../src/providers/echo';
 import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
@@ -561,6 +563,336 @@ it('retries the original matching test despite a different --filter-pattern', as
   const replay = await doEval({ retryErrors: true, filterPattern: 'other' }, {}, undefined, {});
   expect(replay.id).toBe(result.id);
   expect(await outputs(replay)).toEqual(['Hello Bob']);
+});
+
+const sampledTests = ['drop', 'keep1', 'keep2', 'keep3'].map((name) => ({
+  description: name,
+  vars: { name },
+}));
+const sample = { filterPattern: 'keep', filterSample: 2, filterSampleSeed: 1, maxConcurrency: 1 };
+
+it.each(['retry', 'retry -c', 'retry-errors'])(
+  'retries the same sampled case with %s',
+  async (command) => {
+    const provider = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello keep1' ? { error: 'offline' } : { output: input },
+      );
+    const result = await run({ tests: sampledTests }, { ...sample, write: true });
+    expect(provider.mock.calls.map(([input]) => input)).toEqual(['Hello keep2', 'Hello keep1']);
+
+    provider.mockClear();
+    if (command === 'retry-errors') {
+      await doEval({ retryErrors: true }, {}, undefined, {});
+    } else {
+      const config = command === 'retry -c' ? path.join(dir, 'config.yaml') : undefined;
+      await retryCommand(result.id, { config, share: false });
+    }
+    expect(provider.mock.calls.map(([input]) => input)).toEqual(['Hello keep1']);
+    expect(await getErrorResultIds(result.id)).toHaveLength(1);
+
+    provider.mockRestore();
+    const recovered = await retryCommand(result.id, { share: false });
+    expect(await outputs(recovered)).toEqual(['Hello keep2', 'Hello keep1']);
+    expect(await getErrorResultIds(result.id)).toHaveLength(0);
+  },
+);
+
+it.each(['plain', 'scenario', 'CLI override'])(
+  'preserves the original sampled error if -c changes effective defaults (%s)',
+  async (kind) => {
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello B' ? { error: 'offline' } : { output: input },
+      );
+    const tests = [{ description: 'keep' }];
+    const suite = (name: string[]) => ({
+      ...base,
+      defaultTest: { vars: { name } },
+      ...(kind === 'scenario' ? { scenarios: [{ config: [{}], tests }] } : { tests }),
+    });
+    const result = await run(suite(['A', 'B']), {
+      ...sample,
+      filterSample: 1,
+      write: true,
+      ...(kind === 'CLI override' && { var: { name: 'B' } }),
+    });
+    const ids = await getErrorResultIds(result.id);
+    expect(ids).toHaveLength(1);
+    if (kind === 'CLI override') {
+      expect(target.mock.calls.map(([input]) => input)).toEqual(['Hello B']);
+    }
+    const config =
+      kind === 'CLI override'
+        ? path.join(dir, 'config.yaml')
+        : file('changed.json', JSON.stringify(suite(['B', 'A'])));
+    target.mockClear();
+    await expect(retryCommand(result.id, { config, share: false })).rejects.toThrow(
+      /sampled|ERROR input/,
+    );
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(result.id)).toEqual(ids);
+    await retryCommand(result.id, { share: false });
+    expect(target.mock.calls.map(([input]) => input)).toEqual(['Hello B']);
+  },
+);
+
+it('compares the expanded inputs when changing the order of Cartesian variable keys', async () => {
+  const target = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockImplementation(async (input) =>
+      input === 'B1' ? { error: 'offline' } : { output: input },
+    );
+  const name = ['A', 'B'];
+  const n = ['1', '2'];
+  const suite = (vars: Record<string, string[]>) => ({
+    ...base,
+    prompts: ['{{name}}{{n}}'],
+    tests: [{ description: 'keep', vars }],
+  });
+  const result = await run(suite({ name, n }), { ...sample, filterSample: 1, write: true });
+  const ids = await getErrorResultIds(result.id);
+  expect(ids).toHaveLength(1);
+  expect(target.mock.calls.map(([input]) => input)).toEqual(['A1', 'A2', 'B1', 'B2']);
+  target.mockClear();
+  const config = file('changed.json', JSON.stringify(suite({ n, name })));
+  await expect(retryCommand(result.id, { config, share: false })).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(result.id)).toEqual(ids);
+});
+
+it.each(['retry', 'retry-errors'])(
+  'refuses to guess an older sample without saved indices in %s',
+  async (mode) => {
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello keep1' ? { error: 'offline' } : { output: input },
+      );
+    const result = await run({ tests: sampledTests }, { ...sample, write: true });
+    const ids = await getErrorResultIds(result.id);
+    expect(ids).toHaveLength(1);
+    delete result.runtimeOptions!.sampledTestIndices;
+    await result.save();
+    target.mockClear();
+    const retry =
+      mode === 'retry'
+        ? retryCommand(result.id, { share: false })
+        : doEval({ retryErrors: true }, {}, undefined, {});
+    await expect(retry).rejects.toThrow(/ERROR input/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(result.id)).toEqual(ids);
+  },
+);
+
+it.each([
+  { mismatch: 'provider output', alternate: { providerOutput: 'synthetic success' } },
+  { mismatch: 'test options', alternate: { options: { temperature: 0.5 } } },
+  { mismatch: 'assertions', alternate: { assert: [{ type: 'contains', value: 'pass' }] } },
+])('refuses a legacy sample with identical vars but different $mismatch', async ({ alternate }) => {
+  const target = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    { prompts: ['hello'], tests: [{ vars: {}, ...alternate }, { vars: {} }] },
+    { filterSample: 1, filterSampleSeed: 4, write: true },
+  );
+  const ids = await getErrorResultIds(result.id);
+  expect(ids).toHaveLength(1);
+  expect(result.runtimeOptions?.sampledTestIndices).toEqual([1]);
+  delete result.runtimeOptions!.sampledTestIndices;
+  await result.save();
+  target.mockClear();
+  await expect(retryCommand(result.id, { share: false })).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(result.id)).toEqual(ids);
+});
+
+it('retries using the authored assertion when its value and metric are rendered', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    {
+      tests: [
+        {
+          vars: { name: 'Alice' },
+          assert: [{ type: 'equals', value: 'Hello {{name}}', metric: '{{name}}' }],
+        },
+      ],
+    },
+    { write: true },
+  );
+  const replay = await retryCommand(result.id, { share: false });
+  expect(await replay.getResults()).toMatchObject([{ success: true, namedScores: { Alice: 1 } }]);
+  expect(await getErrorResultIds(result.id)).toEqual([]);
+});
+
+it.each(['retry', 'retry -c', 'retry-errors'])(
+  'matches the sampled input before a session hook runs in %s',
+  async (mode) => {
+    const extension = file(
+      'hook.cjs',
+      `
+    const { randomUUID } = require('node:crypto');
+    module.exports.beforeEach = ({ test }) => ({
+      test: { ...test, vars: { ...test.vars, sessionId: randomUUID() } }
+    });
+  `,
+    );
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const result = await run(
+      {
+        prompts: ['{{name}}-{{sessionId}}'],
+        tests: [{ vars: { name: 'first' } }, { vars: { name: 'second' } }],
+        extensions: ['file://' + extension + ':beforeEach'],
+      },
+      { filterSample: 1, filterSampleSeed: 4, write: true },
+    );
+    const original = (await EvalResult.findById((await getErrorResultIds(result.id))[0]))!;
+    expect(original.testCase.vars?.sessionId).toBe('[REDACTED]');
+    expect(original.metadata?.__promptfoo?.preHookInput).toBeUndefined();
+    await original.save();
+    const [stored] = await EvalResult.getRetryRows(result.id);
+    expect(stored.preHookInput).toMatch(/^[a-f0-9]{64}$/);
+    if (mode === 'retry-errors') {
+      await doEval({ retryErrors: true }, {}, undefined, {});
+    } else {
+      const config = mode === 'retry -c' ? path.join(dir, 'config.yaml') : undefined;
+      await retryCommand(result.id, { share: false, config });
+    }
+    const calls = target.mock.calls.map(([input]) => input);
+    expect(calls).toEqual([expect.stringMatching(/^second-/), expect.stringMatching(/^second-/)]);
+    expect(calls[0]).not.toBe(calls[1]);
+    expect(await getErrorResultIds(result.id)).toEqual([]);
+    expect(await result.getResults()).toHaveLength(1);
+  },
+);
+
+it('refuses an interrupted retry when a hook masked the difference between two inputs', async () => {
+  const extension = file(
+    'mask.cjs',
+    `
+    module.exports.beforeEach = ({ test }) => ({
+      test: { ...test, vars: { sessionId: 'generated' } }
+    });
+  `,
+  );
+  const target = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    {
+      prompts: ['hello'],
+      tests: [{ vars: { name: 'first' } }, { vars: { name: 'second' } }],
+      extensions: ['file://' + extension + ':beforeEach'],
+    },
+    { filterSample: 2, filterSampleSeed: 4, maxConcurrency: 1, write: true },
+  );
+  const ids = await getErrorResultIds(result.id);
+  const [other] = await result.fetchResultsByTestIdx(1);
+  other.testIdx = 0;
+  await other.save();
+  target.mockClear();
+  await expect(retryCommand(result.id, { share: false })).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(result.id)).toEqual(ids);
+});
+
+it('preserves ordinary metadata and rejects provider-supplied hook fingerprints', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({
+    error: 'offline',
+    metadata: { origin: 'target', __promptfoo: { preHookInput: 'untrusted' } },
+  });
+  const result = await run({ tests: [tests[0]] }, { write: true });
+  const [stored] = await EvalResult.getRetryRows(result.id);
+  expect(stored.preHookInput).toBeNull();
+  expect((await EvalResult.findById(stored.id))?.metadata).toMatchObject({ origin: 'target' });
+});
+
+it('resumes an unseeded sample without repeating the range or drawing again', async () => {
+  const selected = await run(
+    { tests: sampledTests, commandLineOptions: { filterSample: 2 } },
+    { filterRange: '1:4', filterFirstN: 3, maxConcurrency: 1 },
+  );
+  const expected = await outputs(selected);
+  expect(expected).toHaveLength(2);
+  expect(expected).not.toContain('Hello drop');
+  const empty = await Eval.create(selected.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: selected.runtimeOptions,
+  });
+  saved.push(empty);
+  expect(await outputs(await resume(empty.id))).toEqual(expected);
+});
+
+it('applies the saved range after combining a plain sample and sampled scenarios', async () => {
+  const original = await run(
+    { tests: sampledTests, scenarios: [{ config: [{}], tests: sampledTests }] },
+    { ...sample, filterRange: '1:3' },
+  );
+  const expected = await outputs(original);
+  expect(expected).toHaveLength(2);
+  const empty = await Eval.create(original.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: original.runtimeOptions,
+  });
+  saved.push(empty);
+  expect(await outputs(await resume(empty.id))).toEqual(expected);
+});
+
+it('accepts an unchanged retry config when a sampled test omits vars', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    { tests: [{ description: 'keep' }], defaultTest: { vars: { name: 'Alice' } } },
+    { ...sample, write: true },
+  );
+  expect(await getErrorResultIds(result.id)).toHaveLength(1);
+  const replay = await retryCommand(result.id, {
+    config: path.join(dir, 'config.yaml'),
+    share: false,
+  });
+  expect(await outputs(replay)).toEqual(['Hello Alice']);
+});
+
+it('restores an unseeded scenario sample when retrying with -c', async () => {
+  const provider = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValue({ error: 'offline' });
+  const result = await run(
+    { scenarios: [{ config: [{}], tests: sampledTests }], commandLineOptions: { filterSample: 2 } },
+    { filterPattern: 'keep', write: true, maxConcurrency: 1 },
+  );
+  const selected = provider.mock.calls.map(([input]) => input);
+  expect(selected).toHaveLength(2);
+  provider.mockRestore();
+  const flags = { share: false, maxConcurrency: 1 };
+  const missing = file(
+    'missing.json',
+    JSON.stringify({ ...base, scenarios: [{ config: [{}], tests }] }),
+  );
+  await expect(retryCommand(result.id, { ...flags, config: missing })).rejects.toThrow(
+    /sampled scenario/,
+  );
+  expect(await getErrorResultIds(result.id)).toHaveLength(2);
+  const replay = await retryCommand(result.id, { ...flags, config: path.join(dir, 'config.yaml') });
+  expect(await outputs(replay)).toEqual(selected);
+});
+
+it('preserves sampled errors when a replacement config reorders the tests', async () => {
+  const provider = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValue({ error: 'offline' });
+  const result = await run({ tests: sampledTests }, { ...sample, write: true });
+  const ids = await getErrorResultIds(result.id);
+  const config = file(
+    'changed.json',
+    JSON.stringify({ ...base, tests: [...sampledTests].reverse() }),
+  );
+  provider.mockClear();
+  await expect(retryCommand(result.id, { config, share: false })).rejects.toThrow(/sample/i);
+  expect(provider).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(result.id)).toEqual(ids);
 });
 
 it('applies the configured first tests per scenario and honors a CLI override', async () => {

@@ -27,7 +27,7 @@ import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-import type { Prompt, UnifiedConfig } from '../../src/types/index';
+import type { AtomicTestCase, Prompt, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
@@ -82,13 +82,29 @@ async function create(
   return (await Eval.findById(record.id))!;
 }
 
-async function seed(record: Eval, reason: ResultFailureReason = ERROR, testIdx = 0, promptIdx = 0) {
+async function seed(
+  record: Eval,
+  reason: ResultFailureReason = ERROR,
+  testIdx = 0,
+  promptIdx = 0,
+  input: AtomicTestCase = testCase,
+) {
+  const template = record.prompts[promptIdx] ?? prompt;
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
     createEvaluateResult({
-      provider: { id: 'echo' },
-      prompt: record.prompts[promptIdx] ?? prompt,
-      testCase,
+      provider: {
+        id: 'echo',
+        label:
+          record.prompts[promptIdx]?.provider === 'echo'
+            ? undefined
+            : record.prompts[promptIdx]?.provider,
+      },
+      prompt: {
+        ...template,
+        raw: template.raw.replace('{{name}}', String(input.vars?.name ?? '')),
+      },
+      testCase: input,
       testIdx,
       promptIdx,
       success: reason === NONE,
@@ -133,18 +149,14 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
-  const record = await create({
-    tests: [
-      legacy,
-      {
-        ...testCase,
-        assert: [
-          { ...first, weight: 3 },
-          { ...first, value: 'different' },
-        ],
-      },
+  const retried = {
+    ...testCase,
+    assert: [
+      { ...first, weight: 3 },
+      { ...first, value: 'different' },
     ],
-  });
+  };
+  const record = await create({ tests: [legacy, retried] });
   const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
   const kept = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -164,7 +176,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
       },
     }),
   );
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, retried);
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);
@@ -193,7 +205,7 @@ it('uses the original range and repetition to identify the requested error', asy
   });
   record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
   await record.save();
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, { vars: { name: 'intended' } });
   await retryCommand(record.id, flags);
   expect(await record.getResults()).toMatchObject([
     { testIdx: 1, success: true, response: { output: 'Hello intended' } },
@@ -216,7 +228,10 @@ it.each([
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = filters;
     await record.save();
-    await seed(record, ERROR, 2);
+    await seed(record, ERROR, 2, 0, {
+      ...last.tests[0],
+      metadata: { conversationId: '__scenario_1__' },
+    });
     const config = useConfig
       ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
       : undefined;
@@ -241,6 +256,20 @@ it.each([
     const config = override({ providers: ['echo'] });
     const target = vi.spyOn(EchoProvider.prototype, 'callApi');
     await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(error);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it.each([null, [1], [0, 0], [-1], [0.5]].map((sampledTestIndices) => ({ sampledTestIndices })))(
+  'keeps errors when the sample cannot be restored ($sampledTestIndices)',
+  async ({ sampledTestIndices }) => {
+    const record = await create();
+    record.runtimeOptions = { sampledTestIndices };
+    await record.save();
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/saved test sample/);
     expect(target).not.toHaveBeenCalled();
     expect(await getErrorResultIds(record.id)).toEqual([id]);
   },
@@ -275,7 +304,7 @@ it('replays default, case and scenario prompt IDs in their saved columns', async
   );
   await seed(record, ERROR, 0, 0);
   await seed(record, ERROR, 1, 1);
-  await seed(record, ERROR, 2, 1);
+  await seed(record, ERROR, 2, 1, { ...testCase, metadata: { conversationId: '__scenario_0__' } });
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect(saved.prompts.map((p) => p.label)).toEqual(['Other', 'Selected']);
@@ -307,6 +336,43 @@ it.each([
     expect(await record.getResults()).toMatchObject([{ id, failureReason: ERROR }]);
   },
 );
+
+it('retains explicit -c edits to multiple unsampled tests with stable indices', async () => {
+  const tests = [{ vars: { name: 'first' } }, { vars: { name: 'second' } }];
+  const record = await create({ tests });
+  await seed(record, ERROR, 0, 0, tests[0]);
+  await seed(record, ERROR, 1, 0, tests[1]);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ vars: { name: 'one' } }, { vars: { name: 'two' } }],
+  });
+  await retryCommand(record.id, { ...flags, config, maxConcurrency: 1 });
+  expect((await record.getResults()).sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
+    { success: true, response: { output: 'Hello one' } },
+    { success: true, response: { output: 'Hello two' } },
+  ]);
+});
+
+it('allows explicit corrections with unchanged scalar defaults on unsampled tests', async () => {
+  const defaultTest = { vars: { context: 'shared' } };
+  const record = await create({ defaultTest });
+  await seed(record, ERROR, 0, 0, { vars: { ...defaultTest.vars, ...testCase.vars } });
+  const config = override({
+    providers: ['echo'],
+    defaultTest,
+    tests: [
+      {
+        vars: { name: 'fixed' },
+        options: { temperature: 0.5 },
+        assert: [{ type: 'equals', value: 'Hello fixed' }],
+      },
+    ],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([
+    { success: true, response: { output: 'Hello fixed' } },
+  ]);
+});
 
 it('filters live and stored providers when loading an override config', async () => {
   const record = await create(
@@ -350,7 +416,7 @@ it.each([
     const record = await create({ tests, commandLineOptions: { maxConcurrency: 4, delay: 2 } });
     await seed(record, ASSERT);
     for (let idx = 1; idx < tests.length; idx++) {
-      await seed(record, ERROR, idx);
+      await seed(record, ERROR, idx, 0, tests[idx]);
     }
     let running = 0;
     let peak = 0;
@@ -467,7 +533,80 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   for (let testIdx = 0; testIdx < 5; testIdx++) {
     ids.push(await seed(record, ERROR, testIdx));
   }
+  for (let testIdx = 0; testIdx < 4; testIdx++) {
+    await seed(record, NONE, testIdx);
+  }
   record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
   await deleteErrorResults(ids, record);
-  expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
+  expect((await getErrorResultIds(record.id)).sort()).toEqual([ids[2], ids[4]].sort());
 });
+
+it('does not route a saved error to a different provider with the same label', async () => {
+  const record = await create(
+    { providers: [{ id: 'echo', label: 'selected' }] },
+    undefined,
+    [prompt],
+    'selected',
+  );
+  const id = await seed(record);
+  const previous = (await EvalResult.findById(id))!;
+  previous.provider = { id: 'different', label: 'selected' };
+  await previous.save();
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('ignores generated or redacted metadata unrelated to the target input', async () => {
+  const record = await create();
+  await seed(record, ERROR, 0, 0, {
+    ...testCase,
+    metadata: { token: 'private', evaluationId: record.id },
+  });
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { success: true, response: { output: 'Hello World' } },
+  ]);
+});
+
+it.each([
+  { mismatch: 'provider output', input: { providerOutput: 'synthetic success' } },
+  { mismatch: 'options', input: { options: { temperature: 0.2 } } },
+  { mismatch: 'assertions', input: { assert: [{ type: 'contains' as const, value: 'pass' }] } },
+  { mismatch: 'rendered prompt', input: {} },
+])('rejects an interrupted replacement with different $mismatch', async ({ mismatch, input }) => {
+  const record = await create();
+  const id = await seed(record);
+  const replacement = await seed(record, NONE, 0, 0, { ...testCase, ...input });
+  if (mismatch === 'rendered prompt') {
+    const row = (await EvalResult.findById(replacement))!;
+    row.prompt = { ...row.prompt, raw: 'Wrong prompt with same label' };
+    await row.save();
+  }
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  await expect(deleteErrorResults([id], record)).rejects.toThrow(/ERROR input/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it.each(['different input', 'older success'])(
+  'does not treat an ambiguous row as an interrupted retry replacement (%s)',
+  async (kind) => {
+    const record = await create();
+    if (kind === 'older success') {
+      await seed(record, NONE);
+    }
+    const id = await seed(record);
+    if (kind === 'different input') {
+      await seed(record, NONE, 0, 0, { vars: { name: 'different' } });
+    }
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/ERROR input/);
+    expect(target).not.toHaveBeenCalled();
+    await expect(deleteErrorResults([id], record)).rejects.toThrow(/ERROR input/);
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+    expect(await record.getResults()).toHaveLength(2);
+  },
+);

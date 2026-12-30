@@ -1,10 +1,19 @@
-import EvalResult, { asEvaluateResult } from '../models/evalResult';
+import EvalResult, { asEvaluateResult, getResultIndexKey } from '../models/evalResult';
+import { preHookInputHash, verifiedRetryRows, withPreHookInput } from './retryInputs';
 
 import type { EvaluationStore } from '../evaluator/runtime';
 import type Eval from '../models/eval';
-import type { CompletedPrompt, EvaluateResult } from '../types/index';
+import type {
+  CompletedPrompt,
+  EvaluateResult,
+  RunEvalOptions,
+  UnifiedConfig,
+  Vars,
+} from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
+  private readonly preHookInputs = new Map<string, string>();
+
   constructor(readonly evaluation: Eval) {}
 
   get id() {
@@ -31,8 +40,21 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.resultPersistenceFailed;
   }
 
+  capturePreHookInput(step: RunEvalOptions, authoredVars?: Vars, transformedVars?: Vars) {
+    const hash = preHookInputHash(step, authoredVars, transformedVars);
+    if (hash) {
+      this.preHookInputs.set(getResultIndexKey(step), hash);
+    }
+  }
+
   appendResult(result: EvaluateResult): Promise<void> {
-    return this.evaluation.addResult(result);
+    if (!this.preHookInputs.size) {
+      return this.evaluation.addResult(withPreHookInput(result));
+    }
+    const key = getResultIndexKey(result);
+    const hash = this.preHookInputs.get(key);
+    this.preHookInputs.delete(key);
+    return this.evaluation.addResult(withPreHookInput(result, hash));
   }
 
   appendPrompts(prompts: CompletedPrompt[]): Promise<void> {
@@ -51,8 +73,20 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     });
   }
 
-  readErrorIndexRows() {
-    return EvalResult.getErrorIndexRows(this.id);
+  async readErrorIndexRows(
+    steps: RunEvalOptions[],
+    selectedIds: ReadonlySet<string>,
+    override?: Partial<UnifiedConfig>,
+  ) {
+    const rows = await EvalResult.getRetryRows(this.id);
+    return verifiedRetryRows(
+      rows,
+      this.evaluation,
+      selectedIds,
+      override,
+      steps,
+      this.preHookInputs,
+    );
   }
 
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {

@@ -3,12 +3,14 @@ import path from 'node:path';
 
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enableCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { getDb } from '../../src/database/index';
 import { evalResultsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { doEval } from '../../src/node/doEval';
 import { getErrorResultIds, recalculatePromptMetrics, retryCommand } from '../../src/node/retry';
 import { EchoProvider } from '../../src/providers/echo';
 import { ResultFailureReason } from '../../src/types/index';
@@ -54,6 +56,160 @@ async function insert(evaluation: Eval, overrides: Partial<Row>[]) {
   return rows;
 }
 
+describe.each(['retry', 'eval --retry-errors'])('retry input identity in %s', (command) => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    enableCache();
+  });
+
+  const vars = { name: 'World' };
+
+  async function run(overrides: Record<string, unknown>, flags: Parameters<typeof doEval>[0] = {}) {
+    const config = path.join(directory, 'eval.json');
+    writeFileSync(
+      config,
+      JSON.stringify({
+        prompts: [prompt.raw],
+        providers: ['echo'],
+        tests: [{ vars }],
+        ...overrides,
+      }),
+    );
+    const result = await doEval(
+      { ...flags, config: [config], write: true, cache: false },
+      {},
+      undefined,
+      {},
+    );
+    expect(await getErrorResultIds(result.id)).toHaveLength(1);
+    return result;
+  }
+
+  function replay(evaluation: Eval) {
+    return command === 'retry'
+      ? retryCommand(evaluation.id, { share: false })
+      : doEval({ retryErrors: true }, {}, undefined, {});
+  }
+
+  async function expectRecovered(evaluation: Eval, output = 'Hello World') {
+    await replay(evaluation);
+    expect(await getErrorResultIds(evaluation.id)).toEqual([]);
+    expect(await evaluation.getResults()).toMatchObject([
+      { success: true, response: { output }, failureReason: NONE },
+    ]);
+  }
+
+  it('matches a configured grader label to its resolved provider', async () => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+    const result = await run({
+      providers: [{ id: 'echo', label: 'judge' }],
+      tests: [{ vars, assert: [{ type: 'equals', value: 'Hello World', provider: 'judge' }] }],
+    });
+    const [error] = await result.getResults();
+    expect(error.testCase.assert).toMatchObject([{ provider: { id: 'echo' } }]);
+    await expectRecovered(result);
+  });
+
+  it('can retry a copied evaluation with a beforeEach hook without changing the source', async () => {
+    const hook = path.join(directory, 'hook.cjs');
+    writeFileSync(
+      hook,
+      `module.exports.beforeEach = ({ test }) => ({
+        test: { ...test, vars: { ...test.vars, name: 'Hook' } }
+      });`,
+    );
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+    const source = await run({ extensions: ['file://' + hook + ':beforeEach'] });
+    const ids = await getErrorResultIds(source.id);
+    // --retry-errors selects the latest evaluation by creation timestamp.
+    vi.useFakeTimers({ toFake: ['Date'], now: source.createdAt + 1000 });
+    const copy = await source.copy();
+    vi.useRealTimers();
+    expect(await getErrorResultIds(copy.id)).toHaveLength(1);
+    await expectRecovered(copy, 'Hello Hook');
+    expect(await getErrorResultIds(source.id)).toEqual(ids);
+  });
+
+  it('replaces an unrendered timeout prompt with the successful rendered result', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async (input) => {
+      vi.advanceTimersByTime(1000);
+      return { output: input };
+    });
+    const result = await run({ evaluateOptions: { timeoutMs: 1000 } });
+    vi.useRealTimers();
+    expect(await result.getResults()).toMatchObject([
+      { error: expect.stringContaining('timed out'), prompt: { raw: prompt.raw } },
+    ]);
+    await expectRecovered(result);
+    expect(await result.getResults()).toMatchObject([{ prompt: { raw: 'Hello World' } }]);
+  });
+
+  it('rejects a different sampled input even if transformVars masks the difference', async () => {
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const result = await run(
+      {
+        tests: ['first', 'second'].map((name) => ({
+          vars: { name },
+          options: { transformVars: "({ name: 'masked' })" },
+        })),
+      },
+      { filterSample: 1, filterSampleSeed: 4 },
+    );
+    expect(result.runtimeOptions?.sampledTestIndices).toEqual([1]);
+    expect(target.mock.calls[0][0]).toBe('Hello masked');
+    const ids = await getErrorResultIds(result.id);
+    // A legacy sample without its indices would otherwise retry the first test.
+    delete result.runtimeOptions!.sampledTestIndices;
+    await result.save();
+    target.mockClear();
+    await expect(replay(result)).rejects.toThrow(/ERROR input/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(result.id)).toEqual(ids);
+  });
+
+  it('rejects a reordered array generated by the same transformVars function', async () => {
+    vi.stubEnv('RETRY_TEST_NAMES', 'A,B');
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello B' ? { error: 'offline' } : { output: input },
+      );
+    const result = await run(
+      {
+        tests: [
+          { options: { transformVars: "({ name: process.env.RETRY_TEST_NAMES.split(',') })" } },
+        ],
+      },
+      { maxConcurrency: 1 },
+    );
+    expect(target.mock.calls.map(([input]) => input)).toEqual(['Hello A', 'Hello B']);
+    const ids = await getErrorResultIds(result.id);
+    vi.stubEnv('RETRY_TEST_NAMES', 'B,A');
+    target.mockClear();
+    await expect(replay(result)).rejects.toThrow(/ERROR input/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(result.id)).toEqual(ids);
+  });
+
+  it('allows a fresh UUID from an unchanged transformVars function', async () => {
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const result = await run({
+      prompts: ['{{name}}-{{id}}'],
+      tests: [{ vars, options: { transformVars: '({ ...vars, id: context.uuid })' } }],
+    });
+    await expectRecovered(result, expect.stringMatching(/^World-[0-9a-f-]{36}$/));
+    const inputs = target.mock.calls.map(([input]) => input);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).not.toBe(inputs[1]);
+  });
+});
+
 describe('retry artifact repair', () => {
   async function prepare(names = ['World'], strip = false) {
     const jsonl = path.join(directory, 'output.JSONL');
@@ -71,6 +227,7 @@ describe('retry artifact repair', () => {
       evaluation,
       config.tests.map((testCase) => ({
         testCase,
+        prompt: { ...prompt, raw: 'Hello ' + testCase.vars.name },
         response: { output: 'private previous output' },
         error: 'old error',
         success: false,

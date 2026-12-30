@@ -922,14 +922,36 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
   }
 }
 
-/**
- * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
- *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
- */
+type ConfigResolutionMode =
+  | 'DatasetGeneration'
+  | 'AssertionGeneration'
+  | { sampledScenarios: UnifiedConfig['scenarios'] };
+
+// Unlike plain tests, saved scenarios contain only the sample. When retrying with -c,
+// find those exact cases in the replacement config before resolving their providers.
+function restoreScenarioSample(available: TestCase[], saved: TestCase[]): TestCase[] {
+  const byCase = new Map<string, TestCase[]>();
+  for (const test of available) {
+    const key = JSON.stringify(test);
+    const matches = byCase.get(key) ?? [];
+    matches.push(test);
+    byCase.set(key, matches);
+  }
+  return saved.map((test) => {
+    const match = byCase.get(JSON.stringify(test))?.pop();
+    if (!match) {
+      throw new ConfigResolutionError(
+        'A sampled scenario test is missing from the retry config. Retry without -c to use the saved selection. Existing ERROR results were preserved.',
+      );
+    }
+    return match;
+  });
+}
+
 export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: ConfigResolutionMode,
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -998,7 +1020,7 @@ async function resolveLoadedConfig(
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: ConfigResolutionMode,
   testSources?: TestSource[],
   promptBasePaths?: string[],
 ) {
@@ -1256,23 +1278,27 @@ async function resolveLoadedConfig(
         );
       }
       invariant(typeof scenario === 'object', 'scenario must be an object');
-      const filteredTests = await filterTests(
-        {
-          ...(scenario ?? {}),
-          providers: parsedProviders,
-          prompts: parsedPrompts,
-        },
-        {
-          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
-          pattern: cmdObj.filterPattern,
-          failing: cmdObj.filterFailing,
-          sample: filterSample,
-          sampleSeed:
-            filterSampleSeed === undefined
-              ? undefined
-              : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
-        },
-      );
+      const saved = typeof type === 'object' ? type.sampledScenarios?.[scenarioIndex] : undefined;
+      const filteredTests =
+        saved && typeof saved === 'object'
+          ? restoreScenarioSample(scenario.tests ?? [], saved.tests)
+          : await filterTests(
+              {
+                ...(scenario ?? {}),
+                providers: parsedProviders,
+                prompts: parsedPrompts,
+              },
+              {
+                firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
+                pattern: cmdObj.filterPattern,
+                failing: cmdObj.filterFailing,
+                sample: filterSample,
+                sampleSeed:
+                  filterSampleSeed === undefined
+                    ? undefined
+                    : deriveScenarioSampleSeed(filterSampleSeed, scenarioIndex),
+              },
+            );
       invariant(filteredTests, 'filteredTests are undefined');
       config.scenarios[scenarioIndex] = clone({
         ...scenario,

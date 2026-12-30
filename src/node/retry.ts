@@ -1,5 +1,6 @@
 import chalk from 'chalk';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import deepEqual from 'fast-deep-equal';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -9,21 +10,22 @@ import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
 import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
+import { type PromptMetrics, ResultFailureReason, type UnifiedConfig } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
   filterProviders,
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestPattern } from '../util/eval/filterTests';
+import { restoreTestSelection } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
+import { RetryInputError, verifiedRetryRows } from './retryInputs';
 
-import type { PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -73,10 +75,30 @@ async function resolveRetryConfigs(
 
   const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
   const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
+  const sampled = originalEval.runtimeOptions?.sampledTestIndices !== undefined;
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
+    ? await resolveConfigs(
+        { config: [cmdObj.config], ...filters },
+        {},
+        sampled ? { sampledScenarios: originalEval.config.scenarios } : undefined,
+      )
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  if (cmdObj.config && sampled) {
+    // Match the JSON representation stored by Eval. The loader can add optional
+    // properties such as vars: undefined that disappear when the eval is saved.
+    const { tests, scenarios, defaultTest } = configs.config;
+    const persisted = JSON.parse(JSON.stringify({ tests, scenarios, defaultTest }));
+    if (
+      !deepEqual(originalEval.config.tests, persisted.tests) ||
+      !deepEqual(originalEval.config.scenarios, persisted.scenarios) ||
+      !deepEqual(originalEval.config.defaultTest, persisted.defaultTest)
+    ) {
+      throw new ConfigResolutionError(
+        'The retry config changes the tests, defaults or scenarios of a sampled evaluation. Retry without -c to use the saved selection. Existing ERROR results were preserved.',
+      );
+    }
+  }
+  await restoreTestSelection(configs.testSuite, originalEval.runtimeOptions);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -124,39 +146,44 @@ export async function getErrorResultIds(evalId: string): Promise<string[]> {
 }
 
 /** Delete prior errors, keeping rows whose replacements failed to persist. */
-export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
+export async function deleteErrorResults(
+  resultIds: string[],
+  retried?: Eval,
+  override?: Partial<UnifiedConfig>,
+): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
-
   const db = await getDb();
-  if (retried?.resultPersistenceFailed) {
-    const { id, testIdx, promptIdx } = evalResultsTable;
-    const previous = await db
-      .select({ id, testIdx, promptIdx })
-      .from(evalResultsTable)
-      .where(inArray(id, resultIds))
-      .all();
-    resultIds = previous
-      .filter((row) => !retried.hasResultPersistenceFailure(row))
-      .map((row) => row.id);
-    if (!resultIds.length) {
-      return;
+  // Verify and delete in the same transaction. Another retry must not be
+  // able to remove or replace the evidence between those operations.
+  const deleted = await db.transaction(async (tx) => {
+    let ids = resultIds;
+    if (retried) {
+      const rows = await EvalResult.getRetryRows(retried.id, tx);
+      const errors = verifiedRetryRows(rows, retried, new Set(resultIds), override);
+      ids = errors
+        .filter((row) => row.replaced && !retried.hasResultPersistenceFailure(row))
+        .map((row) => row.id);
+      if (!ids.length) {
+        return [];
+      }
     }
-  }
-  const affectedEvals = await db
-    .selectDistinct({ evalId: evalResultsTable.evalId })
-    .from(evalResultsTable)
-    .where(inArray(evalResultsTable.id, resultIds))
-    .all();
-
-  await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
-
-  for (const { evalId } of affectedEvals) {
+    return tx
+      .delete(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+          inArray(evalResultsTable.id, sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`),
+        ),
+      )
+      .returning({ evalId: evalResultsTable.evalId });
+  });
+  for (const evalId of new Set(deleted.map((row) => row.evalId))) {
     notifyEvaluationChanged(evalId);
   }
 
-  logger.debug(`Deleted ${resultIds.length} error results from database`);
+  logger.debug(`Deleted ${deleted.length} error results from database`);
 }
 
 // Batch size of 1000 balances memory usage vs. database query overhead for large evals (40K+ results)
@@ -373,10 +400,13 @@ async function retryWithConfig(
 
     let errorRowsDeleted = false;
     try {
-      await deleteErrorResults(errorResultIds);
+      await deleteErrorResults(errorResultIds, retriedEval, cmdObj.config ? config : undefined);
       errorRowsDeleted = true;
       await recalculatePromptMetrics(retriedEval);
     } catch (cleanupError) {
+      if (cleanupError instanceof RetryInputError) {
+        throw cleanupError;
+      }
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
         error: cleanupError,

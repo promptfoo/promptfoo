@@ -179,7 +179,7 @@ promptfoo eval --filter-range :50     # first 50 tests
 
 Range is applied before `--repeat` expansion, so `--filter-range 0:5 --repeat 3` runs 15 evaluations across the same 5 tests. When combined with other filters (`--filter-pattern`, `--filter-metadata`, etc.), range slices the post-filter list.
 
-When resuming an eval, promptfoo reuses the range saved with the original run so test indices stay stable. A `--filter-range` flag passed on resume is ignored (with a warning) and other transient filters from the original run are not restored, so resume is most predictable when range was the only selection filter.
+When resuming an eval, promptfoo reuses the saved range and ignores a new `--filter-range` flag with a warning. For sampled runs, resume and retry reuse the original selection in order, even without `--filter-sample-seed`. Older runs that did not record the sample cannot reliably reproduce it.
 
 The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. It will return exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
 
@@ -458,6 +458,12 @@ Deletes a specific resource.
 ## `promptfoo retry <evalId>`
 
 Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+For sampled evals, a replacement config must preserve the tests, scenarios, defaults, and expanded variable order. If the original run used `--var`, retry without `-c` to reuse the saved values.
+
+If `transformVars` or a `beforeEach` hook generates a fresh session ID, Promptfoo checks the original inputs and the selected array or file values. Older evals with transforms or extensions may lack this information.
+
+If Promptfoo cannot match a saved error to the planned input or to a replacement left by an interrupted retry, it stops and keeps the original error. Start a new eval if the saved input cannot be verified.
 
 If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 

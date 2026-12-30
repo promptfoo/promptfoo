@@ -751,7 +751,7 @@ type PreparedPromptRecovery = {
   providerOrdinals?: number[];
 };
 
-const clonePromptConfig = Clone({ circles: true });
+const cloneInput = Clone({ circles: true });
 
 function copyPromptDefinition(prompt: Prompt): Prompt {
   return {
@@ -760,7 +760,7 @@ function copyPromptDefinition(prompt: Prompt): Prompt {
     label: prompt.label,
     display: prompt.display,
     template: prompt.template,
-    config: clonePromptConfig(prompt.config),
+    config: cloneInput(prompt.config),
     ...(prompt.function && { function: prompt.function }),
   };
 }
@@ -1081,6 +1081,7 @@ function mergeScenarioTest(
 async function prepareTestVariables(
   tests: AtomicTestCase[],
   testSuite: TestSuite,
+  authoredVars: Map<AtomicTestCase, Vars> | undefined,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
@@ -1094,6 +1095,10 @@ async function prepareTestVariables(
       continue;
     }
 
+    // A transform can mutate its input or inject new values on every invocation.
+    if (authoredVars && (testCase.options?.transformVars || inputTransformDefault)) {
+      authoredVars.set(testCase, cloneInput(testCase.vars));
+    }
     await applyInputTransform(testCase, inputTransformDefault);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
@@ -1130,6 +1135,7 @@ async function applyInputTransform(
 }
 
 async function buildRunEvalOptions({
+  captureInput,
   isProviderAllowed,
   concurrency,
   conversations,
@@ -1153,6 +1159,7 @@ async function buildRunEvalOptions({
   testSuite: TestSuite;
   tests: AtomicTestCase[];
   isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
+  captureInput?: (step: RunEvalOptions, testCase: AtomicTestCase) => void;
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
 
@@ -1160,6 +1167,7 @@ async function buildRunEvalOptions({
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
+    const start = runEvalOptions.length;
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -1179,6 +1187,12 @@ async function buildRunEvalOptions({
       testCaseIndex: index,
       testSuite,
     });
+    // Include steps that can time out before their beforeEach hook even starts.
+    if (captureInput && (testCase.options?.transformVars || testSuite.extensions?.length)) {
+      for (let i = start; i < runEvalOptions.length; i++) {
+        captureInput(runEvalOptions[i], testCase);
+      }
+    }
   }
 
   return runEvalOptions;
@@ -1807,6 +1821,7 @@ async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
+  override?: EvaluationStore['config'],
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1817,7 +1832,7 @@ async function filterCompletedResumeSteps(
     // Limit retries to the same ERROR rows selected for cleanup. Previously
     // excluded or unstarted pairs have no row and must never become eligible.
     const errorRows = store.readErrorIndexRows
-      ? await store.readErrorIndexRows()
+      ? await store.readErrorIndexRows(runEvalOptions, retryErrorResultIds, override)
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
@@ -3898,8 +3913,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
-    const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    const { filterFirstN: firstN, sampledTestIndices } = this.store.evaluation.runtimeOptions ?? {};
+    const restoredSample = cliState.resume && sampledTestIndices !== undefined;
+    if (cliState.resume && !restoredSample && firstN !== undefined && testSuite.tests) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange
@@ -3963,7 +3979,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     let tests = buildTestsFromSuite(testSuite);
-    tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    // Plain samples already include the range. With scenarios it applies after expansion.
+    if (!restoredSample || testSuite.scenarios?.length) {
+      tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    }
     // Unversioned saved runs predate declared-path matching. Error-only retries
     // have a separate, explicit allowlist of previously attempted pairs.
     const isProviderAllowed = createTestProviderFilter(
@@ -3985,7 +4004,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
+    const authoredVars =
+      this.store.persisted && this.store.capturePreHookInput
+        ? new Map<AtomicTestCase, Vars>()
+        : undefined;
+    const varNames = await prepareTestVariables(tests, testSuite, authoredVars);
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {
@@ -3993,6 +4016,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
+      captureInput:
+        authoredVars &&
+        ((step, test) => this.store.capturePreHookInput?.(step, authoredVars.get(test), test.vars)),
       isProviderAllowed,
       concurrency,
       conversations: this.conversations,
@@ -4022,6 +4048,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
+      options.restorePromptColumns === false
+        ? {
+            tests: testSuite.tests,
+            defaultTest: testSuite.defaultTest,
+            scenarios: testSuite.scenarios,
+          }
+        : undefined,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
