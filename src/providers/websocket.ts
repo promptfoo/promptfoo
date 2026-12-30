@@ -9,7 +9,7 @@ import { safeJsonStringify } from '../util/json';
 import { getProcessShim } from '../util/processShim';
 import { getNunjucksEngine } from '../util/templates';
 import { getSafeProviderId, sanitizeProviderObject } from './providerLogging';
-import { getCallerAbortError, getRequestTimeoutMs } from './shared';
+import { checkCatalogOrigin, getCallerAbortError, getRequestTimeoutMs } from './shared';
 import { normalizeResponseTransformResult } from './transformResult';
 import { parseFileTransformReference } from './transformUtils';
 
@@ -308,6 +308,7 @@ export class WebSocketProvider implements ApiProvider {
     };
     const nunjucks = getNunjucksEngine(context?.filters);
     const url = nunjucks.renderString(this.url, vars);
+    checkCatalogOrigin(this.url, url, options?.protectCatalogCredentials, this.config.headers);
     const message = nunjucks.renderString(this.config.messageTemplate, vars);
     const streamResponse = this.streamResponse == null ? undefined : await this.streamResponse;
 

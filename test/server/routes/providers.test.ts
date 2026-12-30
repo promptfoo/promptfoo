@@ -4,8 +4,9 @@ import path from 'node:path';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache } from '../../../src/cache';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
-import * as catalog from '../../../src/server/config/serverConfig';
 import { createApp } from '../../../src/server/server';
+import { setConfigDirectoryPath } from '../../../src/util/config/manage';
+import * as catalog from '../../../src/util/config/uiProviders';
 import { readWordParts } from '../../util/inputMedia';
 import { setupTestServer } from '../../util/testServer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
@@ -114,7 +115,8 @@ const bodies = () => calls.filter((c) => c.url === url).map((c) => c.body);
 it('loads valid targets from ui-providers.yml without returning credentials in config status', async () => {
   const dir = createTempDir();
   onTestFinished(() => removeTempDir(dir));
-  onTestFinished(mockProcessEnv({ PROMPTFOO_CONFIG_DIR: dir }));
+  setConfigDirectoryPath(dir);
+  onTestFinished(() => setConfigDirectoryPath(undefined));
   const local = { id: 'http', config: { apiKey: 'config-canary' } };
   fs.writeFileSync(
     path.join(dir, 'ui-providers.yml'),
@@ -124,10 +126,35 @@ it('loads valid targets from ui-providers.yml without returning credentials in c
     .get(prefix + 'config-status')
     .expect(200, { success: true, data: { hasCustomConfig: true } });
   expect(catalog.getAvailableProviders()).toEqual([{ id: 'echo' }, local]);
+  const response = await api.get(prefix).expect(200);
+  expect(response.body.data.providers).toEqual([
+    { id: expect.stringMatching(/^ui-catalog:/), label: 'Configured provider 1' },
+    { id: expect.stringMatching(/^ui-catalog:/), label: 'Configured provider 2' },
+  ]);
+  expect(response.text).not.toContain('config-canary');
+});
+
+it.each([true, false])(
+  'keeps the two routes consistent for an empty catalog (%s)',
+  async (hasCustomConfig) => {
+    vi.spyOn(catalog, 'getPublicProviderCatalog').mockReturnValue([]);
+    vi.spyOn(catalog, 'hasCustomProviderConfig').mockReturnValue(hasCustomConfig);
+    await api.get(prefix).expect(200, { success: true, data: { providers: [], hasCustomConfig } });
+    await api
+      .get(prefix + 'config-status')
+      .expect(200, { success: true, data: { hasCustomConfig } });
+  },
+);
+
+it('keeps catalog loading errors private', async () => {
+  vi.spyOn(catalog, 'getPublicProviderCatalog').mockImplementationOnce(() => {
+    throw new Error('private path');
+  });
+  await api.get(prefix).expect(500, { error: 'Failed to load providers' });
 });
 
 it('returns a public error when loading custom targets fails', async () => {
-  vi.spyOn(catalog, 'getAvailableProviders').mockImplementationOnce(() => {
+  vi.spyOn(catalog, 'hasCustomProviderConfig').mockImplementationOnce(() => {
     throw new Error('private path');
   });
   const res = await api.get(prefix + 'config-status').expect(500);

@@ -56,6 +56,7 @@ import {
   type TransformResponseContext,
 } from './httpTransforms';
 import {
+  checkCatalogOrigin,
   getRequestTimeoutMs,
   type ToolFormat,
   transformToolChoice,
@@ -1769,6 +1770,7 @@ export class HttpProvider implements ApiProvider {
 
   private async refreshOAuthTokenIfNeeded(
     vars: Record<string, any> = {},
+    protectCatalogCredentials?: boolean,
   ): Promise<CachedAuthToken> {
     if (!this.config.auth || this.config.auth.type !== 'oauth') {
       logger.debug('[HTTP Provider Auth]: No OAuth auth configured');
@@ -1804,6 +1806,7 @@ export class HttpProvider implements ApiProvider {
               : undefined,
           }
         : baseConfig;
+    checkCatalogOrigin(this.config.auth.tokenUrl, oauthConfig.tokenUrl, protectCatalogCredentials);
     const cacheKey = getOAuthTokenCacheKey(oauthConfig);
     const cachedToken = this.getValidCachedToken(cacheKey);
     if (cachedToken) {
@@ -1813,7 +1816,7 @@ export class HttpProvider implements ApiProvider {
 
     logger.debug('[HTTP Provider Auth]: Starting or waiting for OAuth token refresh');
     return this.refreshTokenWithLock(cacheKey, () =>
-      this.performTokenRefresh(oauthConfig, cacheKey),
+      this.performTokenRefresh(oauthConfig, cacheKey, protectCatalogCredentials),
     );
   }
 
@@ -1828,6 +1831,7 @@ export class HttpProvider implements ApiProvider {
       password?: string;
     },
     cacheKey: string,
+    protectCatalogCredentials?: boolean,
   ): Promise<CachedAuthToken> {
     try {
       // Prepare the token request body
@@ -1861,6 +1865,7 @@ export class HttpProvider implements ApiProvider {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: tokenRequestBody.toString(),
+        ...(protectCatalogCredentials && { redirect: 'error' }),
       };
 
       if (httpsAgent) {
@@ -2113,7 +2118,10 @@ export class HttpProvider implements ApiProvider {
    * @param vars - Variables including potential sessionId from context
    * @returns The session ID to use, or undefined if no session endpoint is configured
    */
-  private async resolveSessionId(vars: Record<string, any>): Promise<string | undefined> {
+  private async resolveSessionId(
+    vars: Record<string, any>,
+    protectCatalogCredentials?: boolean,
+  ): Promise<string | undefined> {
     if (!this.config.session || !this.sessionEndpointParser) {
       return undefined;
     }
@@ -2130,7 +2138,7 @@ export class HttpProvider implements ApiProvider {
 
     // Otherwise, fetch a new session from the endpoint
     logger.debug('[HTTP Provider Session]: Fetching new session from endpoint');
-    const newSessionId = await this.fetchSessionFromEndpoint(vars);
+    const newSessionId = await this.fetchSessionFromEndpoint(vars, protectCatalogCredentials);
     this.fetchedSessions.add(newSessionId);
     logger.debug(`[HTTP Provider Session]: Fetched new session: ${newSessionId}`);
     return newSessionId;
@@ -2139,7 +2147,10 @@ export class HttpProvider implements ApiProvider {
   /**
    * Fetches a session ID from the configured session endpoint.
    */
-  private async fetchSessionFromEndpoint(vars: Record<string, any>): Promise<string> {
+  private async fetchSessionFromEndpoint(
+    vars: Record<string, any>,
+    protectCatalogCredentials?: boolean,
+  ): Promise<string> {
     invariant(this.config.session, 'Session config should be defined');
     invariant(this.sessionEndpointParser, 'Session endpoint parser should be defined');
 
@@ -2172,6 +2183,7 @@ export class HttpProvider implements ApiProvider {
       }
     }
 
+    checkCatalogOrigin(sessionConfig.url, url, protectCatalogCredentials, headers);
     const method = sessionConfig.method || 'POST';
 
     logger.debug(`[HTTP Provider Session]: Calling session endpoint ${method} ${sanitizeUrl(url)}`);
@@ -2182,6 +2194,7 @@ export class HttpProvider implements ApiProvider {
     const fetchOptions: any = {
       method,
       headers,
+      ...(protectCatalogCredentials && { redirect: 'error' }),
     };
 
     if (body) {
@@ -2395,7 +2408,10 @@ export class HttpProvider implements ApiProvider {
     } as Record<string, any>;
 
     if (this.config.auth?.type === 'oauth') {
-      const authToken = await this.refreshOAuthTokenIfNeeded(vars);
+      const authToken = await this.refreshOAuthTokenIfNeeded(
+        vars,
+        options?.protectCatalogCredentials,
+      );
 
       if (hasOwnProperty(vars, 'token')) {
         logger.warn(
@@ -2440,7 +2456,10 @@ export class HttpProvider implements ApiProvider {
 
     // Resolve session ID from session endpoint if configured
     if (this.config.session) {
-      const resolvedSessionId = await this.resolveSessionId(vars);
+      const resolvedSessionId = await this.resolveSessionId(
+        vars,
+        options?.protectCatalogCredentials,
+      );
       if (resolvedSessionId) {
         vars.sessionId = resolvedSessionId;
       }
@@ -2516,6 +2535,7 @@ export class HttpProvider implements ApiProvider {
 
     // Template the base URL first, then construct URL with query parameters
     let url = renderedConfig.url as string;
+    checkCatalogOrigin(this.url, url, options?.protectCatalogCredentials, headers);
     if (renderedConfig.queryParams) {
       try {
         const urlObj = new URL(url);
@@ -2557,6 +2577,7 @@ export class HttpProvider implements ApiProvider {
     const httpsAgent = await this.getHttpsAgent();
     const fetchOptions: any = {
       method: renderedConfig.method,
+      ...(options?.protectCatalogCredentials && { redirect: 'error' }),
       headers: renderedConfig.headers,
       ...(options?.abortSignal && { signal: options.abortSignal }),
       ...(method !== 'GET' &&
@@ -2714,10 +2735,17 @@ export class HttpProvider implements ApiProvider {
     logTransformedPrompt(transformedPrompt, prompt, parsedRequest.headers);
 
     const protocol = this.url.startsWith('https') || this.config.useHttps ? 'https' : 'http';
-    let url = new URL(
-      parsedRequest.url,
-      `${protocol}://${parsedRequest.headers['host']}`,
-    ).toString();
+    const origin = new URL(`${protocol}://${parsedRequest.headers.host}`);
+    const rawTarget = new URL(parsedRequest.url, origin);
+    if (options?.protectCatalogCredentials) {
+      // The rendered Host can itself contain caller data. Pin it to the literal catalog header.
+      const headers = normalizeHttpLineEndings(this.config.request.trim()).split('\r\n\r\n', 1)[0];
+      const host = /^Host:[ \t]*([^\r\n]+)/im.exec(headers)?.[1].trim();
+      if (!host || host !== parsedRequest.headers.host || rawTarget.origin !== origin.origin) {
+        return { error: 'The raw request target must use the configured host.' };
+      }
+    }
+    let url = rawTarget.toString();
 
     // Remove content-length header from raw request if the user added it, it will be added by fetch with the correct value
     delete parsedRequest.headers['content-length'];
@@ -2813,6 +2841,7 @@ export class HttpProvider implements ApiProvider {
 
     const fetchOptions: any = {
       method: parsedRequest.method,
+      ...(options?.protectCatalogCredentials && { redirect: 'error' }),
       headers: parsedRequest.headers,
       ...(options?.abortSignal && { signal: options.abortSignal }),
       ...(bodyContent && { body: bodyContent }),

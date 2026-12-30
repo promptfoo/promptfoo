@@ -12,8 +12,8 @@ import {
 } from '../../redteam/commands/discover';
 import { neverGenerateRemote } from '../../redteam/remoteGeneration';
 import { ProviderSchemas } from '../../types/api/providers';
+import { getPublicProviderCatalog, hasCustomProviderConfig } from '../../util/config/uiProviders';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { getAvailableProviders } from '../config/serverConfig';
 import { sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -31,18 +31,34 @@ export const providersRouter = Router();
  * provider types to: http, websocket, python, javascript for testing custom implementations.
  *
  * Response:
- * - hasCustomConfig: Boolean indicating if ui-providers.yaml exists with providers
+ * - hasCustomConfig: Boolean indicating if a catalog file exists, even if empty
  */
 providersRouter.get('/config-status', (_req: Request, res: Response): void => {
   try {
-    const serverProviders = getAvailableProviders();
-    const hasCustomConfig = serverProviders.length > 0;
+    const hasCustomConfig = hasCustomProviderConfig();
 
     res.json(
       ProviderSchemas.ConfigStatus.Response.parse({ success: true, data: { hasCustomConfig } }),
     );
   } catch (error) {
     sendError(res, 500, 'Failed to load provider config status', error);
+  }
+});
+
+// An existing catalog stays restricted even when all entries are invalid or empty.
+providersRouter.get('/', (_req: Request, res: Response): void => {
+  try {
+    res.json(
+      ProviderSchemas.Catalog.Response.parse({
+        success: true,
+        data: {
+          providers: getPublicProviderCatalog(),
+          hasCustomConfig: hasCustomProviderConfig(),
+        },
+      }),
+    );
+  } catch (error) {
+    sendError(res, 500, 'Failed to load providers', error);
   }
 });
 

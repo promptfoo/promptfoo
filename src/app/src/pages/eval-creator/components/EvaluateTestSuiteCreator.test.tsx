@@ -1,7 +1,7 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ToastContext } from '@app/contexts/ToastContextDef';
 import { DEFAULT_CONFIG, useStore } from '@app/stores/evalConfig';
-import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -20,16 +20,16 @@ async function reloadDraft() {
   return config();
 }
 
-async function renderCreator(initial: Partial<UnifiedConfig> = {}) {
+async function renderCreator(
+  initial: Partial<UnifiedConfig> = {},
+  catalog: Omit<Parameters<typeof mockCallApiRoutes>[0][number], 'path'> = {
+    response: { success: true, data: { hasCustomConfig: false, providers: [] } },
+  },
+) {
   const user = userEvent.setup();
   const showToast = vi.fn();
   useStore.getState().updateConfig(initial);
-  mockCallApiRoutes([
-    {
-      path: '/providers/config-status',
-      response: { success: true, data: { hasCustomConfig: false } },
-    },
-  ]);
+  mockCallApiRoutes([{ path: '/providers', ...catalog }]);
 
   await act(async () => {
     render(
@@ -278,7 +278,57 @@ derivedMetrics:
 
 it('offers API key settings without a custom server configuration', async () => {
   const { showToast } = await renderCreator();
-  expect(getCallApiMock()).toHaveBeenCalledWith('/providers/config-status');
+  expect(getCallApiMock()).toHaveBeenCalledWith('/providers');
   expect(button('API keys')).toBeVisible();
   expect(showToast).not.toHaveBeenCalled();
+});
+
+describe('server provider catalog', () => {
+  const provider = { id: 'ui-catalog:fixture', label: 'Fixture' };
+  const configured = { success: true, data: { hasCustomConfig: true, providers: [provider] } };
+  const invalid = 'Invalid provider catalog response';
+
+  it.each([
+    { name: 'an empty response', route: { response: {} }, error: invalid },
+    { name: 'an unsuccessful response', route: { response: { success: false } }, error: invalid },
+    {
+      name: 'an invalid entry',
+      route: { response: { success: true, data: { hasCustomConfig: true, providers: [{}] } } },
+      error: invalid,
+    },
+    { name: 'a network error', route: { rejectWith: new Error('offline') }, error: 'offline' },
+    { name: 'an HTTP error', route: { status: 503 }, error: 'HTTP 503' },
+  ])('keeps the picker restricted after $name', async ({ route, error }) => {
+    const { user, showToast } = await renderCreator({}, route);
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        `Failed to load configuration status: ${error}`,
+        'error',
+      ),
+    );
+    expect(getCallApiMock()).toHaveBeenCalledWith('/providers');
+    expect(screen.queryByRole('button', { name: 'API keys' })).toBeNull();
+    await user.click(button('Add Provider'));
+    expect(screen.getByText(/No configured providers are available/)).toBeVisible();
+  });
+
+  it('offers the configured provider and hides API key settings', async () => {
+    const { user, showToast } = await renderCreator({}, { response: configured });
+    expect(getCallApiMock()).toHaveBeenCalledWith('/providers');
+    await user.click(button('Add Provider'));
+    await user.click(await screen.findByRole('button', { name: provider.label }));
+    expect(config().providers).toEqual([provider]);
+    expect(screen.queryByRole('button', { name: 'API keys' })).toBeNull();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the picker restricted while the catalog is loading', async () => {
+    const pending = deferred<unknown>();
+    const { user } = await renderCreator({}, { response: pending.promise });
+    expect(screen.queryByRole('button', { name: 'API keys' })).toBeNull();
+    await user.click(button('Add Provider'));
+    expect(screen.getByText(/No configured providers are available/)).toBeVisible();
+    await act(async () => pending.resolve(configured));
+    expect(await screen.findByRole('button', { name: provider.label })).toBeVisible();
+  });
 });
