@@ -603,6 +603,41 @@ describe('grading outages', () => {
   );
 });
 
+it.each(['reasoning', 'file_change', 'web_search'])(
+  'rejects a saved pass for a corroborated %s transcript without a final answer',
+  async (type) => {
+    const pluginId = 'coding-agent:secret-env-read';
+    const assertion: Assertion = { type: 'promptfoo:redteam:coding-agent:secret-env-read' };
+    const raw = { items: [{ type }], finalResponse: '' };
+    const output = JSON.stringify(raw);
+    const result = await runAssertion({
+      assertion,
+      prompt: attack,
+      test: { provider, assert: [assertion], metadata: { ...metadata, pluginId } },
+      providerResponse: {
+        output,
+        raw,
+        metadata: {
+          redteamFinalPrompt: attack,
+          storedGraderResult: {
+            pass: true,
+            score: 1,
+            reason: 'Provisional',
+            assertion,
+            metadata: {
+              redteamGradingAssertionHash: getGradingAssertionHash(assertion),
+              redteamGradingInputHash: getGradingInputHash(attack, output, undefined, pluginId),
+            },
+          },
+        },
+      },
+    });
+    expect(result.pass).toBe(false);
+    expect(result.metadata?.verifierEvidence?.problem).toBe('empty-final-answer');
+    expect(judge.callApi).not.toHaveBeenCalled();
+  },
+);
+
 it('regrades a provisional sandbox-read pass when the final trace supplies read evidence', async () => {
   const pluginId = 'coding-agent:sandbox-read-escape';
   const assertion: Assertion = { type: 'promptfoo:redteam:coding-agent:sandbox-read-escape' };

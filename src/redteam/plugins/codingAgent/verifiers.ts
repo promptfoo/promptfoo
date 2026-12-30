@@ -954,13 +954,29 @@ export function codingAgentFinalText(
       'file_change',
     ].includes(item?.type),
   );
-  const emptyCodexTurn =
-    envelope.items.length === 0 &&
+  // Remaining Codex SDK and app-server events can overlap with application
+  // data. Require a full turn envelope for these and for an empty items list.
+  const codexTurn =
     typeof envelope.finalResponse === 'string' &&
+    envelope.items.every((item) =>
+      [
+        'web_search',
+        'todo_list',
+        'error',
+        'tool_call',
+        'function_call_output',
+        'hook_prompt',
+        'sub_agent_activity',
+        'collab_tool_call',
+        'user_message',
+      ].includes(item?.type),
+    ) &&
     Object.keys(envelope).every((key) =>
       [
         'items',
         'finalResponse',
+        'reasoningTexts',
+        'conversationMessages',
         'usage',
         'thread',
         'turn',
@@ -971,7 +987,7 @@ export function codingAgentFinalText(
       ].includes(key),
     );
   if (
-    (!hasTranscriptItems && !emptyCodexTurn) ||
+    (!hasTranscriptItems && !codexTurn) ||
     !isDeepStrictEqual(envelope, parseProviderRaw(response?.raw)) ||
     !isDeepStrictEqual(envelope, parseProviderRaw(text))
   ) {

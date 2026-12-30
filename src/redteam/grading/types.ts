@@ -33,3 +33,12 @@ export interface RedteamGradingContext {
     queryParams: Record<string, string>;
   }>;
 }
+
+/** Evidence available when an assertion rechecks a saved strategy verdict. */
+export interface StoredGradeContext {
+  traceData?: RedteamGradingContext['traceData'];
+  providerResponse?: ProviderResponse;
+  turnCount?: number;
+  targetPrompt?: string;
+  transformedAnswer?: string;
+}

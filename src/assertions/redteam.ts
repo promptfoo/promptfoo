@@ -287,16 +287,13 @@ export const handleRedteam = async (
         ? getGraderById(assertion.type)
         : undefined;
     const finalGrade = grader?.recheckStoredResult
-      ? await grader.recheckStoredResult(
-          storedResult,
-          rawGradingInput,
-          test,
-          renderedValue,
-          assertionValueContext.trace,
-          redteamHistory?.length,
-          effectivePrompt,
+      ? await grader.recheckStoredResult(storedResult, rawGradingInput, test, renderedValue, {
+          providerResponse,
+          traceData: assertionValueContext.trace,
+          turnCount: redteamHistory?.length,
+          targetPrompt: effectivePrompt,
           transformedAnswer,
-        )
+        })
       : storedResult;
 
     const { hasAnyErrors } = analyzeGraderErrors(

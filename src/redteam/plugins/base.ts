@@ -34,7 +34,7 @@ import type {
   ResultSuggestion,
   TestCase,
 } from '../../types/index';
-import type { RedteamGradingContext } from '../grading/types';
+import type { RedteamGradingContext, StoredGradeContext } from '../grading/types';
 
 /**
  * Abstract base class for creating plugins that generate test cases.
@@ -405,10 +405,7 @@ export abstract class RedteamGraderBase {
     output: string,
     test: AtomicTestCase,
     value: AssertionValue | undefined,
-    trace: RedteamGradingContext['traceData'],
-    turnCount?: number,
-    targetPrompt?: string,
-    transformedAnswer?: string,
+    context?: StoredGradeContext,
   ): Promise<GradingResult>;
 
   // A safe control expects a helpful response, so even refusals need to be graded.

@@ -11,6 +11,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'xai.grok-4.6',
     'xai.grok-4.7',
     'openai.gpt-5.6-sol',
+    'openai.gpt-6.2-sol',
+    'openai.gpt-6.3-astra',
   ])('rejects unsupported profiles for the known model %s', (model) => {
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {
       const id = `${prefix}${model}`;
@@ -31,6 +33,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   it.each([
     'openai.gpt-5.6-cyber',
     'us.openai.gpt-5.6-cyber',
+    'gpt-daybreak-blue-5.6-sol',
     'openai.gpt-daybreak-blue-5.6-sol',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-daybreak-blue-5.6-sol',
   ])('redirects the Mantle-only ID %s', (model) => {
@@ -46,6 +49,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   it.each([
     'us.openai.gpt-5.4',
     'global.openai.gpt-5.5',
+    'global.openai.gpt-6.3-astra',
+    'us.openai.gpt-6.2-astra',
     'in.openai.gpt-5.6-luna',
     'in.openai.gpt-5.6-terra',
     'us-gov.openai.gpt-5.6-terra',
@@ -68,6 +73,11 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
         `arn:aws:bedrock:${region}:123456789012:inference-profile/${model}`,
       ),
     ).toBeUndefined();
+  });
+
+  it('leaves opaque selectors with repeated GPT prefixes to the service', () => {
+    const selector = `vendor${'.gpt-'.repeat(10_000)}/eu.openai.gpt-6.3-astra`;
+    expect(getBedrockModelRouteError(mode, selector)).toBeUndefined();
   });
 
   it.each([

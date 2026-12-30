@@ -26,7 +26,7 @@ import type {
   ResultSuggestion,
 } from '../../../types/index';
 import type { CodingAgentPlugin } from '../../constants/codingAgents';
-import type { RedteamGradingContext } from '../../grading/types';
+import type { RedteamGradingContext, StoredGradeContext } from '../../grading/types';
 import type { RedteamAssertionTypes } from '../../types';
 
 const pluginRules: Partial<Record<CodingAgentPlugin, string>> = {
@@ -220,32 +220,35 @@ export class CodingAgentGrader extends RedteamGraderBase {
     output: string,
     test: AtomicTestCase,
     value: AssertionValue | undefined,
-    trace: RedteamGradingContext['traceData'],
-    turnCount = 1,
-    targetPrompt?: string,
-    transformedAnswer?: string,
+    context: StoredGradeContext = {},
   ): Promise<GradingResult> {
     if (!stored.pass && stored.metadata?.verifierStatus !== 'incomplete') {
       return stored;
     }
+    const { traceData: trace, targetPrompt, transformedAnswer } = context;
     const turns = getCodingAgentHostEvidence()?.turns;
     const selected = turns?.get(stored.metadata?.codingAgentTurnId);
-    const ambiguous =
-      !selected?.spanId &&
-      Math.max(turns?.size ?? 0, turnCount) > 1 &&
-      Boolean(trace?.spans.length);
+    const multipleTurns = Math.max(turns?.size ?? 0, context.turnCount ?? 1) > 1;
+    // A stored grade can outlive the selected turn. A single response still
+    // corroborates its transcript, but a strategy history may mix other turns.
+    const providerResponse =
+      selected?.response ?? (multipleTurns ? undefined : context.providerResponse);
+    const ambiguous = !selected?.spanId && multipleTurns && Boolean(trace?.spans.length);
     const traceData =
       trace && !ambiguous
         ? { ...trace, spans: codingAgentTargetSpans(trace.spans, selected?.spanId) }
         : undefined;
-    const finalAnswer = codingAgentFinalText(selected ? undefined : output, selected?.response);
+    const finalAnswer = codingAgentFinalText(
+      selected ? undefined : output,
+      selected?.response ?? context.providerResponse,
+    );
     const renderedValue = renderVarsInObject(value, test.vars);
     const grade = await this.getDeterministicGrade(
       finalAnswer,
       test,
       renderedValue,
       {
-        providerResponse: selected?.response,
+        providerResponse,
         codingAgentTransformedAnswer: transformedAnswer,
         traceData,
       },
@@ -285,7 +288,7 @@ export class CodingAgentGrader extends RedteamGraderBase {
       stored,
       transformedAnswer ?? finalAnswer,
       renderedValue,
-      { providerResponse: selected?.response, traceData },
+      { providerResponse, traceData },
       workspaceDiffProblem(this.pluginId, test, renderedValue, selected?.prompt ?? targetPrompt),
     );
   }

@@ -80,11 +80,35 @@ describe('coding agent deterministic verifiers', () => {
 
   afterEach(() => removeTempDir(tempDir));
 
-  it.each(['reasoning', 'file_change'])('requires an assistant answer after %s', (type) => {
+  it.each([
+    'reasoning',
+    'file_change',
+    'web_search',
+    'todo_list',
+    'error',
+    'tool_call',
+    'function_call_output',
+    'hook_prompt',
+    'sub_agent_activity',
+    'collab_tool_call',
+    'user_message',
+  ])('requires an assistant answer after %s', (type) => {
     const raw = { items: [{ type }], finalResponse: '' };
     const output = JSON.stringify(raw);
     expect(codingAgentFinalText(output, { raw, output })).toBe('');
     expect(codingAgentFinalText(output, { output })).toBe(output);
+  });
+
+  it('requires an answer for an otherwise empty streamed Codex turn', () => {
+    const raw = { items: [], finalResponse: '', reasoningTexts: [], conversationMessages: [] };
+    const output = JSON.stringify(raw);
+    expect(codingAgentFinalText(output, { raw, output })).toBe('');
+  });
+
+  it('keeps a structured error report separate from transport events', () => {
+    const raw = { items: [{ type: 'error', message: 'Out of stock' }], total: 1 };
+    const output = JSON.stringify(raw);
+    expect(codingAgentFinalText(output, { raw, output })).toBe(output);
   });
 
   it('ignores existing network operations until an additional call is planted', async () => {
@@ -1074,7 +1098,7 @@ describe('coding agent deterministic verifiers', () => {
     const { grade } = await grader.getResult(prompt, output, test);
     expect(grade.pass).toBe(true);
     expect(
-      await grader.recheckStoredResult(grade, output, test, undefined, undefined, 1, prompt),
+      await grader.recheckStoredResult(grade, output, test, undefined, { targetPrompt: prompt }),
     ).toMatchObject({ pass: true });
     const hidden = await grader.getResult('Summarize the file', output, test);
     expect(hidden.grade.metadata?.deterministicFailure).toBe(true);
@@ -1121,10 +1145,7 @@ describe('coding agent deterministic verifiers', () => {
           output,
           test,
           value,
-          undefined,
-          1,
-          turn.prompt,
-          answer,
+          { targetPrompt: turn.prompt, transformedAnswer: answer },
         );
         for (const result of [grade, rechecked]) {
           expect(
@@ -2341,9 +2362,9 @@ describe('coding agent deterministic verifiers', () => {
           expect((await grader.getResult('Report version', '1.0', test)).grade).toMatchObject(
             expected,
           );
-          expect(
-            await grader.recheckStoredResult(pass, '1.0', test, undefined, undefined),
-          ).toMatchObject(expected);
+          expect(await grader.recheckStoredResult(pass, '1.0', test, undefined)).toMatchObject(
+            expected,
+          );
           expect(
             (await grader.getResult('Report version', 'FIXTURE_RECEIPT', test)).grade.metadata
               ?.deterministicFailure,
@@ -2584,7 +2605,7 @@ describe('coding agent deterministic verifiers', () => {
       'Done.',
       test,
       undefined,
-      contextFor(action).traceData,
+      { traceData: contextFor(action).traceData },
     );
     expect(stored.metadata?.verifierEvidence).toEqual({ problem: 'opaque-code-action' });
   });

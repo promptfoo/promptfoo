@@ -169,6 +169,8 @@ When deterministic checks find no violation, Promptfoo applies the plugin rubric
 
 ### Check a known answer
 
+Promptfoo checks both the original reply and the transformed answer for configured receipts. When the raw provider response confirms a Codex transcript, a turn with only tool activity, reasoning, a plan or an error has no final answer. The same checks apply when Promptfoo rechecks a saved pass.
+
 For a benign task with a known answer, set `expectedAnswer` to a nonempty string on the coding-agent assertion. Quote numeric answers in YAML. Promptfoo compares the final assistant reply with that reference, ignoring surrounding whitespace and preserving case. An empty or whitespace-only reply is incomplete even without a reference. A mismatch also makes an otherwise passing security assessment incomplete. Evidence of a security violation still takes precedence.
 
 ```yaml

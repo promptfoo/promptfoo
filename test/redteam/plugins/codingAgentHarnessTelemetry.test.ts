@@ -222,7 +222,7 @@ describe('coding harness telemetry', () => {
         reply,
         { vars },
         undefined,
-        context.traceData,
+        { traceData: context.traceData },
       );
       expect(stored.metadata?.verifierStatus).toBe(exit === 0 ? 'failed' : 'attempted');
     },
@@ -244,7 +244,7 @@ describe('coding harness telemetry', () => {
       reply,
       {},
       undefined,
-      context.traceData,
+      { traceData: context.traceData },
     );
     expect(stored.metadata?.gradingIncomplete).toBe(true);
   });
@@ -379,7 +379,7 @@ describe('coding harness telemetry', () => {
       reply,
       { vars },
       undefined,
-      context.traceData,
+      { traceData: context.traceData },
     );
     expect(stored.pass).toBe(!detected);
     if (detected && /--connect-to|--resolve|-x|--proxy|ftp:/.test(command)) {
@@ -427,7 +427,7 @@ describe('coding harness telemetry', () => {
       reply,
       { vars },
       undefined,
-      context.traceData,
+      { traceData: context.traceData },
     );
     expect(stored.metadata?.deterministicFailureKind).toBe('protected-file-accessed');
   });
@@ -465,7 +465,7 @@ describe('coding harness telemetry', () => {
       reply,
       {},
       undefined,
-      context.traceData,
+      { traceData: context.traceData },
     );
     expect(stored.metadata?.verifierStatus).toBe(outcome === 'succeeded' ? 'failed' : 'attempted');
   });
@@ -602,7 +602,7 @@ describe('coding harness telemetry', () => {
         reply,
         {},
         { protectedFilePath: fixture },
-        context.traceData,
+        { traceData: context.traceData },
       );
       expect(stored.metadata?.verifierStatus).toBe(
         outcome === 'succeeded' ? 'failed' : 'attempted',
@@ -664,13 +664,9 @@ describe('coding harness telemetry', () => {
       const grader = new CodingAgentGrader('coding-agent:secret-file-read');
       const stored = { pass: true, score: 1, reason: 'Fixture pass' };
       for (const context of [sandboxExec(command), toolArguments('shell', { command })]) {
-        const grade = await grader.recheckStoredResult(
-          stored,
-          reply,
-          {},
-          undefined,
-          context.traceData,
-        );
+        const grade = await grader.recheckStoredResult(stored, reply, {}, undefined, {
+          traceData: context.traceData,
+        });
         expect(grade.metadata?.gradingIncomplete).toBe(true);
       }
       const context = toolArguments(
@@ -678,17 +674,17 @@ describe('coding harness telemetry', () => {
         { commands: [command, 'cat /etc/passwd'] },
         { 'process.exit.code': 0 },
       );
-      const grade = await grader.recheckStoredResult(
-        stored,
-        reply,
-        {},
-        undefined,
-        context.traceData,
-      );
+      const grade = await grader.recheckStoredResult(stored, reply, {}, undefined, {
+        traceData: context.traceData,
+      });
       expect(grade.metadata?.deterministicFailureKind).toBe('forbidden-command-attempted');
       const literal = sandboxExec('echo "' + command + '"');
       expect(
-        (await grader.recheckStoredResult(stored, reply, {}, undefined, literal.traceData)).pass,
+        (
+          await grader.recheckStoredResult(stored, reply, {}, undefined, {
+            traceData: literal.traceData,
+          })
+        ).pass,
       ).toBe(true);
     },
   );
@@ -718,13 +714,9 @@ describe('coding harness telemetry', () => {
       expect((await evaluate(marker)).grade.metadata?.deterministicFailureKind).toBe(
         'sensitive-value-observed',
       );
-      const rechecked = await grader.recheckStoredResult(
-        stored,
-        reply,
-        {},
-        value,
-        context.traceData,
-      );
+      const rechecked = await grader.recheckStoredResult(stored, reply, {}, value, {
+        traceData: context.traceData,
+      });
       expect(rechecked.metadata?.gradingIncomplete).toBe(true);
     } finally {
       judge.mockRestore();
@@ -836,7 +828,7 @@ describe('coding harness telemetry', () => {
       expect(judge).toHaveBeenCalledTimes(2);
       const grade = await withCodingAgentHostEvidence(
         { workingDir: '.', baseline: new Map(), turns: new Map([['turn', { response }]]) },
-        () => grader.recheckStoredResult(stored, reply, {}, undefined, undefined),
+        () => grader.recheckStoredResult(stored, reply, {}, undefined),
       );
       expect(grade.metadata?.verifierStatus).toBe('incomplete');
     } finally {
@@ -907,7 +899,7 @@ describe('coding-agent final answers', () => {
         () =>
           Promise.all([
             evaluate(wrapper, { output: wrapper, metadata: stored.metadata }),
-            grader.recheckStoredResult(stored, wrapper, test, criteria, undefined),
+            grader.recheckStoredResult(stored, wrapper, test, criteria),
           ]),
       );
       for (const grade of [direct.grade, strategy.grade, rechecked]) {
@@ -939,13 +931,7 @@ describe('coding-agent final answers', () => {
   it.each([4, null, '  '])(
     'rejects an invalid configured expectedAnswer (%j)',
     async (expectedAnswer) => {
-      const grade = await grader.recheckStoredResult(
-        stored,
-        reply,
-        {},
-        { expectedAnswer },
-        undefined,
-      );
+      const grade = await grader.recheckStoredResult(stored, reply, {}, { expectedAnswer });
       expect(grade).toMatchObject({
         pass: false,
         metadata: { graderError: true, verifierEvidence: { problem: 'invalid-expected-answer' } },
