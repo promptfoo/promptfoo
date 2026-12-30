@@ -442,16 +442,16 @@ For detailed setup instructions and integration examples, see the [MCP Server do
 
 ## `promptfoo online`
 
-Grade the replies of a coding agent you are already using, without re-running the agent. An agent hook runs `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
+Grade the replies of a coding agent you are already using, without re-running the agent. Agent hooks run `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
 
 ### `promptfoo online capture`
 
-Queue one finished agent turn from a hook event. The event JSON is read from stdin, or from the last argument for Codex `notify`. Capture only writes local files. It prints `{}` and exits 0 even when it fails, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
+Read one agent hook event as JSON from stdin. A prompt event is stored until the `Stop` event of the same turn brings the reply, which queues the turn. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
 
 | Option           | Description                                        | Default               |
 | ---------------- | -------------------------------------------------- | --------------------- |
 | `--agent <name>` | Event format: `claude-code`, `codex`, or `generic` |                       |
-| `--dir <path>`   | Private local queue directory                      | `~/.promptfoo/online` |
+| `--dir <path>`   | Private local queue directory, as an absolute path | `~/.promptfoo/online` |
 
 ### `promptfoo online watch`
 
