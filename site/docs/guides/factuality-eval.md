@@ -109,7 +109,7 @@ To set up a simple factuality evaluation for your LLM outputs:
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 prompts:
   - |
     Please answer the following question accurately:
@@ -137,8 +137,8 @@ Factuality evaluation is especially useful for comparing how different models pe
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
   - google:gemini-3.5-flash-lite
 prompts:
@@ -213,7 +213,7 @@ Promptfoo selects the factuality grader using your configured credentials. To ch
 defaultTest:
   options:
     # Set the provider for grading factuality
-    provider: openai:gpt-5
+    provider: openai:gpt-5.5
 ```
 
 You can also override it per assertion:
@@ -228,7 +228,7 @@ assert:
 Or via the command line:
 
 ```bash
-promptfoo eval --grader openai:gpt-5
+promptfoo eval --grader openai:gpt-5.5
 ```
 
 ### Customizing Scoring Weights

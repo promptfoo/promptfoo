@@ -7,6 +7,7 @@ import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../be
 import {
   assertBedrockModelRoute,
   getBedrockTextRoute,
+  getImplicitMantleMode,
   isBedrockAnthropicMessagesModel,
   isRejectedPrefixedGrokId,
   isRejectedPrefixedMythosId,
@@ -108,12 +109,8 @@ export const awsProviderFactories: ProviderFactory[] = [
 
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
-      // These shorthands moved from the native SDK to Mantle. Its HTTP clients
-      // cannot honor an AWS Runtime endpoint configured through the SDK.
       if (
-        ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
-          bareModelName,
-        ) &&
+        getImplicitMantleMode(bareModelName) &&
         !providerOptions.config?.apiBaseUrl &&
         (await hasConfiguredRuntimeEndpoint())
       ) {
