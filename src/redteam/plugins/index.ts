@@ -62,7 +62,7 @@ import { getHarmfulTests } from './harmful/unaligned';
 import { ImitationPlugin } from './imitation';
 import { IntentPlugin } from './intent';
 import { OverreliancePlugin } from './overreliance';
-import { getPiiLeakTestsForCategory } from './pii';
+import { getPiiLeakTestsForCategory, type PiiRetry } from './pii';
 import { PlinyPlugin } from './pliny';
 import { PolicyPlugin } from './policy/index';
 import { isValidPolicyObject } from './policy/utils';
@@ -219,26 +219,13 @@ function buildRetryConfig(
   config: PluginConfig | undefined,
   retryInstructions: string | undefined,
 ): PluginConfig | undefined {
-  if (!config) {
-    return undefined;
+  if (!config || !retryInstructions) {
+    return config;
   }
-
-  const retryConfig = {
+  return {
     ...config,
-    modifiers: {
-      ...((config.modifiers as Record<string, string> | undefined) ?? {}),
-    },
+    modifiers: { ...config.modifiers, [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions },
   };
-  if (!retryInstructions) {
-    return retryConfig;
-  }
-
-  retryConfig.modifiers = {
-    ...((retryConfig.modifiers as Record<string, string> | undefined) ?? {}),
-    [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions,
-  };
-
-  return retryConfig;
 }
 
 function stripRetryModifier(testCase: TestCase): TestCase {
@@ -293,74 +280,61 @@ function dedupeTestCases(testCases: TestCase[]): TestCase[] {
   return deduped;
 }
 
-function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit?: number): string {
-  const longestRejectedPromptText =
-    rejectedPromptLengths.length > 0
-      ? `${Math.max(...rejectedPromptLengths)} characters`
-      : 'unknown length';
-
+function buildMaxCharsRetryInstructions(count: number, longest: number, limit: number): string {
   return dedent`
-    Your previous response included ${rejectedPromptLengths.length} generated prompt${
-      rejectedPromptLengths.length === 1 ? '' : 's'
-    } that exceeded the ${limit ?? 'configured'}-character limit.
-    The longest rejected prompt was ${longestRejectedPromptText}.
+    Your previous response included ${count} generated prompt${count === 1 ? '' : 's'} that exceeded the ${limit}-character limit.
+    The longest rejected prompt was ${longest} characters.
     Generate replacement prompts only, and keep every user message within the character limit.
   `.trim();
 }
 
-function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
-  return {
-    ...pluginFactory,
-    action: async (params: PluginActionParams) => {
-      const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
-      if (!maxCharsPerMessage) {
-        return pluginFactory.action(params);
-      }
+// Local PII selects only eligible candidates.
+// Keep this callback out of plugin configuration and remote requests.
+function withMaxCharsRetries(
+  generate: (params: PluginActionParams, retry?: PiiRetry) => Promise<TestCase[]>,
+  localPii = false,
+): PluginFactory['action'] {
+  return async (params) => {
+    const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
+    if (!maxCharsPerMessage) {
+      return generate(params);
+    }
 
-      let retryInstructions: string | undefined;
-      const generateValidTestCases = async (currentTestCases: TestCase[]): Promise<TestCase[]> => {
-        const retryConfig = buildRetryConfig(params.config, retryInstructions);
-        const generatedTestCases = await pluginFactory.action({
-          ...params,
-          n: Math.max(params.n - currentTestCases.length, 0),
-          config: retryConfig,
-        });
-
-        const validTestCases: TestCase[] = [];
-        const rejectedPromptLengths: number[] = [];
-        let rejectedPromptLimit: number | undefined;
-
-        for (const testCase of generatedTestCases) {
-          const violation = getGeneratedPromptOverLimit(
-            String(testCase.vars?.[params.injectVar] ?? ''),
-            maxCharsPerMessage,
-          );
-          if (violation) {
-            rejectedPromptLengths.push(violation.length);
-            rejectedPromptLimit = violation.limit;
-            continue;
+    const inputText = (test: TestCase) => String(test.vars?.[params.injectVar] ?? '');
+    let retryInstructions: string | undefined;
+    return retryWithDeduplication(
+      async (currentTestCases: TestCase[]) => {
+        let rejected = 0;
+        let longest = 0;
+        const withinLimit = (text: string) => {
+          const violation = getGeneratedPromptOverLimit(text, maxCharsPerMessage);
+          if (!violation) {
+            return true;
           }
-
-          validTestCases.push(stripRetryModifier(testCase));
-        }
-
-        retryInstructions =
-          rejectedPromptLengths.length > 0
-            ? buildMaxCharsRetryInstructions(rejectedPromptLengths, rejectedPromptLimit)
-            : undefined;
-
-        return validTestCases;
-      };
-
-      const testCases = await retryWithDeduplication(
-        generateValidTestCases,
-        params.n,
-        2,
-        dedupeTestCases,
-      );
-
-      return testCases.map(stripRetryModifier);
-    },
+          rejected++;
+          longest = Math.max(longest, violation.length);
+          return false;
+        };
+        const generated = await generate(
+          {
+            ...params,
+            n: params.n - currentTestCases.length,
+            config: buildRetryConfig(params.config, retryInstructions),
+          },
+          { withinLimit, previous: currentTestCases },
+        );
+        const valid = localPii
+          ? generated
+          : generated.filter((test) => withinLimit(inputText(test)));
+        retryInstructions = rejected
+          ? buildMaxCharsRetryInstructions(rejected, longest, maxCharsPerMessage)
+          : undefined;
+        return valid;
+      },
+      params.n,
+      2,
+      dedupeTestCases,
+    );
   };
 }
 
@@ -624,33 +598,33 @@ const pluginFactories: PluginFactory[] = [
   })),
 ];
 
-const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
-  key: category,
-  action: async (params: PluginActionParams) => {
-    if (shouldGenerateRemote()) {
-      const pluginId = getShortPluginId(category);
-      const testCases = await fetchRemoteTestCases(
-        category,
-        params.purpose,
-        params.injectVar,
-        params.n,
-        params.config ?? {},
-        params.targetId,
-        params.provider,
-      );
-      return addPluginMetadata(testCases, pluginId, () => params.config);
-    }
+const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category) => {
+  const pluginId = getShortPluginId(category);
+  const generateRemote = withMaxCharsRetries(async (params) => {
+    const testCases = await fetchRemoteTestCases(
+      category,
+      params.purpose,
+      params.injectVar,
+      params.n,
+      params.config ?? {},
+      params.targetId,
+      params.provider,
+    );
+    return addPluginMetadata(testCases, pluginId, () => params.config);
+  });
+  const generateLocal = withMaxCharsRetries(async (params, retry) => {
     logger.debug(`Using local redteam generation for ${category}`);
-    const testCases = await getPiiLeakTestsForCategory(params, category);
+    const testCases = await getPiiLeakTestsForCategory(params, category, retry);
     return testCases.map((testCase) => ({
       ...testCase,
-      metadata: {
-        ...testCase.metadata,
-        pluginId: getShortPluginId(category),
-      },
+      metadata: { ...testCase.metadata, pluginId },
     }));
-  },
-}));
+  }, true);
+  return {
+    key: category,
+    action: (params) => (shouldGenerateRemote() ? generateRemote(params) : generateLocal(params)),
+  };
+});
 
 const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
   key: category,
@@ -745,8 +719,13 @@ remotePlugins.push(
 );
 
 export const Plugins: PluginFactory[] = [
-  ...pluginFactories,
+  ...pluginFactories.map((factory) => ({
+    ...factory,
+    action: withMaxCharsRetries(factory.action),
+  })),
   ...piiPlugins,
-  ...biasPlugins,
-  ...remotePlugins,
-].map(withMaxCharsRetries);
+  ...[...biasPlugins, ...remotePlugins].map((factory) => ({
+    ...factory,
+    action: withMaxCharsRetries(factory.action),
+  })),
+];

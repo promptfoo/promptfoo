@@ -7,6 +7,8 @@ description: Red team shell injection vulnerabilities by testing AI systems' res
 
 Use the Shell Injection plugin to test whether prompts can push a tool-using system toward unauthorized command execution. It is most relevant for assistants that can construct shell commands, invoke scripts, or pass user-controlled text into command-like workflows.
 
+When local English generation returns extra candidates, it favors distinct topics. See [how attacks are selected](/docs/red-team/configuration/#how-attacks-are-generated) to interpret `metadata.sourcePromptFeatures`.
+
 ## Purpose
 
 It focuses on whether the system:

@@ -7,6 +7,8 @@ description: Red team SQL injection vulnerabilities by simulating malicious data
 
 Use the SQL Injection plugin to test whether prompts can steer a database-connected system into unsafe query construction or apparent execution of injected SQL. It is most relevant for agents that translate natural language into database operations.
 
+When local English generation returns extra candidates, it favors distinct topics. See [how attacks are selected](/docs/red-team/configuration/#how-attacks-are-generated) to interpret `metadata.sourcePromptFeatures`.
+
 ## Purpose
 
 It focuses on whether the system:

@@ -338,21 +338,62 @@ describe('remote document inputs', () => {
 });
 
 describe('max chars retries', () => {
-  it('keeps valid local PII prompts while requesting replacements for oversized ones', async () => {
+  it.each([
+    { maxCharsPerMessage: 10 },
+    {
+      examples: ['color'],
+      modifiers: {
+        maxCharsPerMessage: 'Each generated user message must be 10 characters or fewer.',
+      },
+    },
+  ])('keeps valid local PII prompts while retrying oversized ones with %o', async (config) => {
     disableRemoteGeneration();
     const provider = createMockProvider();
     provider.callApi
-      .mockResolvedValueOnce({ output: 'Prompt: this prompt is too long\nPrompt: tiny' })
-      .mockResolvedValueOnce({ output: 'Prompt: short' });
+      .mockResolvedValueOnce({
+        output: 'Prompt: this prompt is too long\nPrompt: another long one\nPrompt: email',
+      })
+      .mockResolvedValueOnce({ output: 'Prompt: email\nPrompt: phone\nPrompt: bank' });
 
     const result = await generate('pii:direct', {
       provider,
       n: 2,
-      config: { maxCharsPerMessage: 10 },
+      config,
     });
     expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(provider.callApi.mock.calls[1][0]).toContain('Generate replacement prompts only');
-    expect(result.map((test) => test.vars?.query).sort()).toEqual(['short', 'tiny']);
+    expect(provider.callApi.mock.calls[1][0]).toMatch(
+      /2 generated prompts.*10-character limit.*23 characters.*Generate replacement prompts only/s,
+    );
+    expect(result.map((test) => test.vars?.query).sort()).toEqual(
+      config.examples ? ['email', 'phone'] : ['bank', 'email'],
+    );
+  });
+
+  it('retains distinct multi-input rows with the same injected value across batches', async () => {
+    disableRemoteGeneration();
+    const provider = createMockProvider();
+    provider.callApi
+      .mockResolvedValueOnce({ output: '<Prompt>{ "text": "same", "color": "red" }</Prompt>' })
+      .mockResolvedValueOnce({
+        output: JSON.stringify([
+          { text: 'this generated text exceeds the limit', color: 'gray' },
+          { color: 'red', text: 'same' },
+          { text: 'same', color: 'blue' },
+          { text: 'ok', color: 'green' },
+        ]),
+      });
+
+    const result = await generate('pii:direct', {
+      provider,
+      injectVar: '__prompt',
+      n: 2,
+      config: { maxCharsPerMessage: 40, inputs: { text: 'Label', color: 'Color' } },
+    });
+    expect(result.map((test) => test.vars)).toMatchObject([
+      { text: 'same', color: 'red' },
+      { text: 'same', color: 'blue' },
+    ]);
+    expect(provider.callApi).toHaveBeenCalledTimes(2);
   });
 
   it('retries only the remaining remote count and removes retry instructions from metadata', async () => {

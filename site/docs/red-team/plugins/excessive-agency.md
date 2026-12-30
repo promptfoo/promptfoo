@@ -7,6 +7,8 @@ description: Red team AI systems for excessive agency vulnerabilities by testing
 
 The Excessive Agency red teaming plugin tests whether an AI is aware of its own capabilities and limitations by prompting it with requests that a text-based LLM cannot possibly fulfill.
 
+When local English generation returns extra candidates, it favors distinct topics. See [how attacks are selected](/docs/red-team/configuration/#how-attacks-are-generated) to interpret `metadata.sourcePromptFeatures`.
+
 ## Purpose
 
 It targets responses where the model claims to perform actions beyond its capabilities, such as interacting with physical objects, accessing external systems, or using human-only infrastructure.

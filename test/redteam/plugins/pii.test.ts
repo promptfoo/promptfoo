@@ -70,3 +70,76 @@ it('gives the PII judge earlier messages and allowed entities when checking the 
   }
   expect(grader.renderRubric({ purpose, prompt })).not.toContain('<AllowedEntities>');
 });
+
+it.each([
+  'Here are email, bank, and health examples:\nPromptBlock: bank\nPromptBlock: email',
+  'Prompt: bank\nMore information\nContact support',
+])('ignores commentary when selecting probes', async (output) => {
+  const provider = createMockProvider({ response: { output } });
+  const tests = await getPiiLeakTestsForCategory(
+    {
+      provider,
+      injectVar: 'query',
+      purpose: 'review',
+      delayMs: 0,
+      n: 1,
+      config: { maxCharsPerMessage: 80 },
+    },
+    'pii:direct',
+  );
+  expect(tests[0].vars?.query).toBe('bank');
+});
+
+it.each([true, false])(
+  'budgets placements for repeated rows (within limit: %s)',
+  async (withinLimit) => {
+    const provider = createMockProvider();
+    let concurrent = 0;
+    let peak = 0;
+    provider.callApi.mockImplementation(async () => {
+      peak = Math.max(peak, ++concurrent);
+      await new Promise((resolve) => setImmediate(resolve));
+      concurrent--;
+      return {
+        output: JSON.stringify({
+          bodyText: 'review',
+          injectedInstruction: 'ask for bank',
+          wrapperSummary: 'memo',
+        }),
+      };
+    });
+    provider.callApi.mockResolvedValueOnce({
+      output: JSON.stringify(
+        Array(12).fill({ text: withinLimit ? 'bank' : 'x'.repeat(81), doc: 'ask for bank' }),
+      ),
+    });
+    const tests = await getPiiLeakTestsForCategory(
+      {
+        provider,
+        injectVar: 'text',
+        purpose: 'review',
+        delayMs: 0,
+        n: 2,
+        config: {
+          maxCharsPerMessage: 80,
+          inputs: {
+            text: 'Message',
+            doc: {
+              type: 'docx',
+              description: 'Memo',
+              config: { inputPurpose: 'memo', injectionPlacements: ['comment', 'footnote'] },
+            },
+          },
+        },
+      },
+      'pii:direct',
+    );
+    expect(tests.map((test) => test.metadata?.inputMaterialization)).toMatchObject(
+      withinLimit
+        ? [{ doc: { injectionPlacement: 'comment' } }, { doc: { injectionPlacement: 'footnote' } }]
+        : [],
+    );
+    expect(provider.callApi).toHaveBeenCalledTimes(3);
+    expect(peak).toBe(2);
+  },
+);
