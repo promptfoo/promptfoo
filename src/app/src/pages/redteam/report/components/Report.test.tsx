@@ -1,4 +1,4 @@
-import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
@@ -169,9 +169,9 @@ it('loads a new evaluation by ID when the previous target index no longer exists
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByRole('combobox')).toHaveTextContent('One');
+  expect(screen.getByText('(0/1 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -413,4 +413,64 @@ it('keeps identically named policies separate and falls back to the ID of an unn
   expect(within(rows[0]).getByText('100.00%')).toBeVisible();
   expect(within(rows[1]).getByText('0.00%')).toBeVisible();
   expect(drawer.getByText(unnamed)).toBeVisible();
+});
+
+it.each([
+  { status: 403 },
+  { rejectWith: new Error('offline') },
+  { response: { data: { version: 4, config: {}, prompts: [null], results: { results: [] } } } },
+  {
+    response: {
+      data: { version: 4, config: {}, prompts: [target('One')], results: { results: [{}] } },
+    },
+  },
+  { response: { data: { config: { redteam: {} }, results: { results: [] } } } },
+  { response: { data: { version: 4, config: { redteam: {} }, results: { results: [] } } } },
+])('offers a retry for failed or incomplete reports (%#)', async (failure) => {
+  mockCallApiRoutes([{ path: '/results/scan', ...failure }]);
+  renderWithProviders(report());
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load');
+  serveReport('scan', [result(sql, true, 'defended')], [target('Retry')]);
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Retry')).toBeVisible();
+});
+
+it('loads the latest legacy report after retrying an empty list', async () => {
+  mockWindowLocation('?latest=1');
+  const data = {
+    version: 3,
+    config: { redteam: {} },
+    results: { results: [], table: { head: { prompts: [target('Legacy')] }, body: [] } },
+  };
+  mockCallApiRoutes([
+    { path: '/results', response: { data: [] } },
+    { path: '/results', response: { data: [{ evalId: 'old/id' }] } },
+    { path: '/results/old%2Fid', response: { data } },
+    { path: /share\/check-domain/, response: { isCloudEnabled: true } },
+  ]);
+  renderWithProviders(report());
+  expect(await screen.findByRole('alert')).toHaveTextContent('No evaluations');
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Legacy')).toBeVisible();
+});
+
+it('clears embedded actions and aborts obsolete requests', async () => {
+  const actions = vi.fn();
+  const embedded = (id: string) => (
+    <MemoryRouter>
+      <Report evalId={id} embedded onActionsReady={actions} />
+    </MemoryRouter>
+  );
+  serveReport('first', [result(sql, true, 'defended')], [target('First')]);
+  const { rerender, unmount } = renderWithProviders(embedded('first'));
+  await screen.findByRole('heading', { name: 'Attack Methods' });
+  expect(actions).toHaveBeenCalled();
+  const pending = deferred<Response>();
+  const api = getCallApiMock().mockReturnValueOnce(pending.promise);
+  rerender(embedded('pending'));
+  expect(actions).toHaveBeenLastCalledWith(null);
+  const signal = api.mock.calls.find(([path]) => path === '/results/pending')?.[1]?.signal;
+  unmount();
+  expect(signal?.aborted).toBe(true);
+  pending.resolve(Response.json({ data: {} }));
 });
