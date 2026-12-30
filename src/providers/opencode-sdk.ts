@@ -1705,7 +1705,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
     workingDir: string | undefined,
     abortSignal?: AbortSignal,
   ): Promise<OpenCodeSessionHandle> {
-
     if (!this.client || !this.opencodeModule) {
       throw new Error('OpenCode SDK client is not initialized');
     }
@@ -1991,7 +1990,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
 
     if (this.opencodeModule.apiVersion === 'v2') {
       return this.buildV2PromptParameters(config, session.id, prompt);
-
     }
 
     const promptBody = this.buildPromptBody(config, prompt);
@@ -2636,11 +2634,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
         try {
           await this.ensureClient(config, context?.traceparent);
           this.assertServerWorkspace(config, inIsolatedWorkspace);
-          session = await this.getOrCreateSession(
-            config,
-            workingDir,
-            callOptions?.abortSignal,
-          );
+          session = await this.getOrCreateSession(config, workingDir, callOptions?.abortSignal);
 
           if (callOptions?.abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted before it started' };
@@ -2684,7 +2678,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
           return providerResponse;
         } finally {
           if (session?.ephemeral) {
-
             try {
               await this.deleteSession(session);
             } catch (err) {
