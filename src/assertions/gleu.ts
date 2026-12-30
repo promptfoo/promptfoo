@@ -1,7 +1,4 @@
-import invariant from '../util/invariant';
-import { countNGrams, getNGrams } from './ngrams';
-
-import type { AssertionParams, GradingResult } from '../types/index';
+import { countNGrams, countOverlap, ngramGrader } from './ngrams';
 
 function tokenizeForGleu(text: string): string[] {
   const words = text
@@ -65,9 +62,10 @@ export function calculateGleuScore(
     return 0;
   }
 
-  // Reuse candidate counts without sharing clipped counts between references.
-  const orders = new Map<number, { total: number; counts: Map<string, number> }>();
-  const referenceScores = references.map((reference) => {
+  const orders =
+    references.length > 1 ? new Map<number, ReturnType<typeof countNGrams>>() : undefined;
+  let best = 0;
+  for (const reference of references) {
     const referenceWords = tokenizeForGleu(reference);
 
     // For identical strings, return 1 directly
@@ -82,80 +80,24 @@ export function calculateGleuScore(
     let longerTextTotal = 0;
 
     // Consider all n-gram orders from minN to maxN
-    for (let n = minN; n <= maxN; n++) {
-      let order = orders.get(n);
-      if (!order) {
-        const grams = getNGrams(candidateWords, n);
-        order = { total: grams.length, counts: countNGrams(grams) };
-        if (references.length > 1) {
-          orders.set(n, order);
-        }
+    const last = Math.min(maxN, Math.max(candidateWords.length, referenceWords.length));
+    for (let n = Math.max(minN, 1); n <= last; n++) {
+      let output = orders?.get(n);
+      if (!output) {
+        output = countNGrams(candidateWords, n);
+        orders?.set(n, output);
       }
-
-      const referenceNGrams = getNGrams(referenceWords, n);
-      const referenceCounts = countNGrams(referenceNGrams);
-      for (const [gram, count] of order.counts) {
-        matchCount += Math.min(count, referenceCounts.get(gram) ?? 0);
-      }
-
-      // The longer text has at least as many n-grams at every order.
-      longerTextTotal += Math.max(order.total, referenceNGrams.length);
+      const target = countNGrams(referenceWords, n);
+      matchCount += countOverlap(output.counts, target.counts);
+      longerTextTotal += Math.max(output.total, target.total);
     }
 
-    return longerTextTotal === 0 ? 0 : matchCount / longerTextTotal;
-  });
-
-  return Math.max(...referenceScores);
+    // The minimum of precision and recall uses the larger denominator.
+    if (longerTextTotal) {
+      best = Math.max(best, matchCount / longerTextTotal);
+    }
+  }
+  return best;
 }
 
-/**
- * Handles GLEU (Google-BLEU) score calculation and evaluation for assertions.
- * GLEU is a variant of BLEU that correlates better with human judgments on sentence-level evaluation.
- *
- * Use cases for GLEU:
- * - For sentence-level evaluation where BLEU might give unintuitive results
- * - When you want to balance both precision and recall in your evaluation
- * - When working with multiple valid references
- * - When human correlation is particularly important
- *
- * @param {AssertionParams} params - The parameters for GLEU score evaluation
- * @param {Object} params.assertion - The assertion configuration object
- * @param {boolean} params.inverse - Whether to invert the pass condition
- * @param {string} params.outputString - The candidate string to evaluate
- * @param {string|string[]} params.renderedValue - The reference string(s) to compare against
- * @param {string} params.provider - The provider name (unused)
- * @param {Object} params.test - The test case data (unused)
- * @returns {GradingResult} Object containing:
- *   - pass: boolean indicating if assertion passed
- *   - score: GLEU score (0-1)
- *   - reason: explanation of the result
- *   - assertion: original assertion config
- * @throws {Error} If renderedValue is not a string or array of strings
- */
-export function handleGleuScore({
-  assertion,
-  inverse,
-  outputString,
-  renderedValue,
-}: AssertionParams): GradingResult {
-  // Validate inputs
-  invariant(
-    typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
-    '"gleu" assertion must have a string or array of strings value',
-  );
-
-  const threshold = assertion.threshold ?? 0.5;
-  const references = Array.isArray(renderedValue) ? renderedValue : [renderedValue];
-  const score = calculateGleuScore(outputString, references);
-  const pass = score >= threshold !== inverse;
-
-  return {
-    pass,
-    score: inverse ? 1 - score : score,
-    reason: pass
-      ? 'Assertion passed'
-      : `GLEU score ${score.toFixed(4)} is ${inverse ? 'greater than or equal to' : 'less than'} threshold ${threshold}`,
-    assertion,
-  };
-}
+export const handleGleuScore = ngramGrader('gleu', calculateGleuScore);

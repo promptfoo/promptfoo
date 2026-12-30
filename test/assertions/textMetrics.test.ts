@@ -222,6 +222,7 @@ describe('GLEU', () => {
   it('scores zero if neither text has n-grams of the requested order', () => {
     expect(calculateGleuScore('a', ['b'], 0, 0)).toBe(0);
     expect(calculateGleuScore('a', ['b'], 2, 2)).toBe(0);
+    expect(calculateGleuScore('a', Array(150_000).fill('a'))).toBe(1);
   });
 });
 
