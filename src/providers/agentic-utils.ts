@@ -13,9 +13,10 @@ import path from 'path';
 import dedent from 'dedent';
 import { getCache, isCacheEnabled } from '../cache';
 import logger from '../logger';
+import { type ApiProvider, liveFileAdapter, type ProviderResponse } from '../types/providers';
 import { safeResolve } from '../util/pathUtils';
 
-import type { ApiProvider, ProviderResponse } from '../types/index';
+export { liveFileAdapter };
 
 /**
  * Whether a provider runs a coding-agent runtime rather than a plain model API.

@@ -23,7 +23,7 @@ import {
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
-import { resolveAgenticWorkingDir } from '../agentic-utils';
+import { liveFileAdapter, resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { clearRepositoryEnv, isAgentWorkspace } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
@@ -3235,6 +3235,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       metadata,
       raw: JSON.stringify(raw),
       sessionId: threadHandle.threadId,
+      ...liveFileAdapter('codex'),
     };
   }
 

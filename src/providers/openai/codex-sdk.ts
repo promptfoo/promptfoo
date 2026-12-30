@@ -28,7 +28,7 @@ import {
 } from '../../util/fetch/errors';
 import { getPackageVersion } from '../../util/packageVersion';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
-import { resolveAgenticWorkingDir } from '../agentic-utils';
+import { liveFileAdapter, resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
@@ -2489,6 +2489,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         Boolean(resolvedConfig.codex_path_override),
       ),
       metadata: this.buildCodexResponseMetadata(turn.items, skillRootPrefixes),
+      ...liveFileAdapter('codex'),
       raw: JSON.stringify(turn),
       sessionId,
     };

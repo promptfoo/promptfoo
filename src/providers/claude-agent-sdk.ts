@@ -28,6 +28,7 @@ import {
   cacheResponse,
   getCachedResponse,
   initializeAgenticCache,
+  liveFileAdapter,
   resolveAgenticWorkingDir,
 } from './agentic-utils';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
@@ -2545,6 +2546,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 : finalMsg.structured_output;
             const response: ProviderResponse = {
               output,
+              ...liveFileAdapter('claude'),
               tokenUsage,
               cost,
               raw,
