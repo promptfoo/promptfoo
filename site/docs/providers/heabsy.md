@@ -1,7 +1,8 @@
 ---
 title: Heabsy
 sidebar_label: Heabsy
-description: Configure Heabsy chat models in promptfoo using the OpenAI-compatible provider, with reasoning settings and token limits.
+sidebar_position: 60
+description: Configure Heabsy chat models in promptfoo using the OpenAI-compatible provider, with a dedicated API key, reasoning settings, and limits on output tokens.
 ---
 
 # Heabsy
