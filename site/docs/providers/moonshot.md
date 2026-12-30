@@ -25,6 +25,7 @@ Both `moonshot:<model>` and `moonshot:chat:<model>` resolve to the chat completi
 
 Moonshot's lineup rotates over time — call the [list models API](https://platform.kimi.ai/docs/api/list-models) (`GET https://api.moonshot.ai/v1/models`) for the live set. As of writing:
 
+- [Kimi K3.2 Flash](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart) uses `kimi-k3.2-flash`. See the [JSON grading example](#grade-json-with-kimi-k32-flash).
 - **Kimi K3 — flagship thinking model, 1M context:** `kimi-k3` (released July 2026). Always-on reasoning, native image and video understanding, and a top-level `reasoning_effort` control (see below).
 - **Kimi K2 — thinking models, 256k context:** `kimi-k2.6`, `kimi-k2.5`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`. These reason before answering and emit a separate reasoning stream (see below).
 - **Moonshot v1 — legacy generation models:** `moonshot-v1-8k`, `moonshot-v1-32k`, `moonshot-v1-128k` (context-length variants) and the vision variants `moonshot-v1-8k-vision-preview` / `moonshot-v1-32k-vision-preview` / `moonshot-v1-128k-vision-preview`; existing accounts may also see the auto-router `moonshot-v1-auto` in the list-models API. The `moonshot-v1` series and `kimi-k2.5` are closed to newly registered users and sunset platform-wide on August 31, 2026.
@@ -100,6 +101,23 @@ tests:
 ```
 
 A runnable comparison lives in [examples/provider-moonshot](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-moonshot).
+
+### Grade JSON with Kimi K3.2 Flash
+
+K3.2 Flash always reasons. Leave sampling parameters unset. This example reduces effort from `max` to `medium` and checks the final answer against a [JSON Schema](/docs/configuration/expected-outputs/deterministic/#is-json).
+
+```yaml
+providers:
+  - id: moonshot:kimi-k3.2-flash
+    config:
+      reasoning_effort: medium
+      showThinking: false
+prompts: ['Return the sum of 2 and 3 as JSON with a single numeric field named sum.']
+tests:
+  - assert:
+      - type: is-json
+        value: { const: { sum: 5 } }
+```
 
 ## API Details
 

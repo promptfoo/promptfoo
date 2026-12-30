@@ -165,12 +165,12 @@ describe('Moonshot requests', () => {
   it('renders effort for an effective K3 model, rejecting it for a K2 or generation model', async () => {
     const provider = await load('moonshot:chat:kimi-k2.6', { reasoning_effort: '{{ effort }}' });
     await provider.callApi('hello', {
-      ...context({ passthrough: { model: 'kimi-k3-private' } }),
-      vars: { effort: 'low' },
+      ...context({ passthrough: { model: 'kimi-k3.2-flash' } }),
+      vars: { effort: 'medium' },
     });
     expect(await sent().json()).toMatchObject({
-      model: 'kimi-k3-private',
-      reasoning_effort: 'low',
+      model: 'kimi-k3.2-flash',
+      reasoning_effort: 'medium',
     });
 
     const k3 = await load(moonshot, { reasoning_effort: 'max' });
@@ -182,21 +182,30 @@ describe('Moonshot requests', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it('omits injected defaults on K2 and accepts explicit overrides including forced reasoning', async () => {
-    const provider = await load('moonshot:chat:kimi-k2.6');
+  it.each(['kimi-k2.6', 'kimi-k3.2-flash'])('omits injected defaults for %s', async (model) => {
+    const provider = await load(`moonshot:${model}`);
     await provider.callApi('hello');
-    const body = await sent().json();
-    expect(body).toMatchObject({ model: 'kimi-k2.6' });
-    for (const field of [
-      'temperature',
-      'top_p',
-      'presence_penalty',
-      'frequency_penalty',
-      'max_tokens',
-      'max_completion_tokens',
-    ]) {
-      expect(body).not.toHaveProperty(field);
-    }
+    expect(await sent().json()).toEqual({ model, messages: [{ role: 'user', content: 'hello' }] });
+  });
+
+  it('keeps Flash reasoning separate from the documented JSON answer', async () => {
+    const provider = await load('moonshot:kimi-k3.2-flash', {
+      reasoning_effort: 'medium',
+      showThinking: false,
+    });
+    send.mockResolvedValueOnce(
+      Response.json({
+        choices: [
+          { message: { reasoning_content: 'Adding', content: '{"sum":5}' }, finish_reason: 'stop' },
+        ],
+      }),
+    );
+    expect((await provider.callApi('Add 2 and 3')).output).toBe('{"sum":5}');
+    expect(await sent().json()).toMatchObject({ reasoning_effort: 'medium' });
+  });
+
+  it('accepts explicit K2 overrides including forced reasoning', async () => {
+    const provider = await load('moonshot:chat:kimi-k2.6');
     await provider.callApi(
       'hello',
       context({ temperature: 1, max_tokens: 2048, passthrough: { reasoning_effort: 'max' } }),
