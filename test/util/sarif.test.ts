@@ -93,6 +93,14 @@ function failedAssertion(
 }
 
 describe('createSarifLog', () => {
+  it.each([
+    ['1.2.3', '1.2.3'],
+    ['0.0.0-development', undefined],
+  ] as const)('reports the tool version for %s', async (promptfooVersion, expected) => {
+    const log = await createSarifLog(new Eval({}), { promptfooVersion });
+    expect(log.runs[0].tool.driver.semanticVersion).toBe(expected);
+  });
+
   beforeAll(async () => {
     await runDbMigrations();
   });

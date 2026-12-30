@@ -34,7 +34,7 @@ import {
   SUPPORTED_OUTPUT_FILE_FORMATS,
 } from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
-import { writeSarifOutput } from './sarif';
+import { createSarifLog } from './sarif';
 import { getNunjucksEngine } from './templates';
 
 import type Eval from '../models/eval';
@@ -590,7 +590,11 @@ async function writeReport(
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
   } else if (outputExtension === 'sarif') {
-    await writeSarifOutput(outputPath, evalRecord, { configPath: options.configPath });
+    const log = await createSarifLog(evalRecord, {
+      configPath: options.configPath,
+      promptfooVersion: VERSION,
+    });
+    await fsPromises.writeFile(outputPath, `${JSON.stringify(log, null, 2)}\n`);
   } else if (outputExtension === 'csv') {
     // Use streamEvalCsv for memory-efficient CSV generation
     // This produces the same format as WebUI CSV exports

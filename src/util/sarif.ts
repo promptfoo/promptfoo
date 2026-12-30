@@ -1,8 +1,6 @@
-import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 
 import { globSync, hasMagic } from 'glob/raw';
-import { VERSION } from '../constants';
 import {
   displayNameOverrides,
   riskCategorySeverityMap,
@@ -82,6 +80,7 @@ interface SarifLog {
 interface SarifOutputOptions {
   /** Config file the results are anchored to. GitHub code scanning only shows results with a location. */
   configPath?: string;
+  promptfooVersion?: string;
 }
 
 // GitHub code scanning reads `security-severity` as a CVSS-style score:
@@ -396,8 +395,8 @@ export async function createSarifLog(
     rules: [...rules.values()].sort((a, b) => a.id.localeCompare(b.id)),
   };
   // Leave out the dev fallback version; it would be misleading in code scanning.
-  if (VERSION && VERSION !== '0.0.0-development') {
-    driver.semanticVersion = VERSION;
+  if (options.promptfooVersion && options.promptfooVersion !== '0.0.0-development') {
+    driver.semanticVersion = options.promptfooVersion;
   }
 
   return {
@@ -410,15 +409,6 @@ export async function createSarifLog(
       },
     ],
   };
-}
-
-export async function writeSarifOutput(
-  outputPath: string,
-  evalRecord: Eval,
-  options: SarifOutputOptions = {},
-): Promise<void> {
-  const log = await createSarifLog(evalRecord, options);
-  await fsPromises.writeFile(outputPath, `${JSON.stringify(log, null, 2)}\n`);
 }
 
 /**
