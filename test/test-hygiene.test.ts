@@ -69,6 +69,13 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Symlink and filesystem FIFO protection exercises the POSIX credential writer',
   },
   {
+    file: 'providers/muse-code.test.ts',
+    kind: 'skipIf',
+    linePattern:
+      /^it\.skipIf\(process\.platform === 'win32'\)\('excludes workspace executable symlinks'/,
+    reason: 'File symlink creation on Windows requires elevated privileges or Developer Mode',
+  },
+  {
     file: 'providers/claude-agent-sdk.test.ts',
     kind: 'skipIf',
     linePattern: /^describe\.skipIf\(process\.platform === 'win32'\)\('bundled Bash permissions'/,

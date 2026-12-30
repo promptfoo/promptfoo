@@ -396,6 +396,8 @@ it.each([
 it.each([
   'exec:node ./provider.js',
   'openinterpreter',
+  'muse-code',
+  'muse-code:muse-spark-1.2',
   'openai:transcription:whisper-1',
   'openai:codex-app-server',
   'openai:agents:demo',

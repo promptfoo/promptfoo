@@ -70,6 +70,18 @@ describe('agent-rubric assertions', () => {
     expect(schema).toMatchObject({ required: ['pass', 'score', 'reason'] });
   });
 
+  it('grades with Muse Code under a custom provider ID', async () => {
+    const provider = await loadApiProvider('muse-code', { options: { id: 'comparison' } });
+    vi.spyOn(provider, 'callApi').mockResolvedValue({
+      output: '{"pass":true,"score":1,"reason":"file found"}',
+    });
+    await expect(grade({ ...criterion, provider })).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+      metadata: { agentProvider: 'comparison' },
+    });
+  });
+
   it('sends the rendered evidence to the configured Claude agent despite conflicting variables', async () => {
     const call = vi.spyOn(ClaudeCodeSDKProvider.prototype, 'callApi').mockResolvedValue({
       output: '{"pass":true,"score":0.75,"reason":"file found"}',

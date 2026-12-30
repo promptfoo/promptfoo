@@ -4,6 +4,7 @@ import path from 'node:path';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
+import { isAgenticGradingProvider, isAgenticProvider } from '../../src/providers/agentic-utils';
 import {
   getGoogleProviderRoute,
   isFoundationModelProvider,
@@ -298,6 +299,35 @@ describe('OpenAI model lifecycle', () => {
       expect(http).not.toHaveBeenCalled();
     },
   );
+});
+
+it.each([
+  ['muse-code', undefined],
+  ['muse-code:muse-spark-1.2', undefined],
+  ['muse-code:muse-spark-1.2', 'comparison'],
+] as const)('loads Muse Code with its native model and optional custom ID', async (path, id) => {
+  const { MuseCodeProvider } = await import('../../src/providers/muse-code');
+  const provider = await loadApiProvider(
+    path,
+    id ? { options: { id, config: { model: 'ignored' } } } : {},
+  );
+  if (!(provider instanceof MuseCodeProvider)) {
+    throw new Error('Expected Muse Code');
+  }
+  try {
+    expect(provider.id()).toBe(id ?? path);
+    expect(provider.config.model).toBe(path.split(':')[1]);
+    expect(isAgenticProvider(provider)).toBe(true);
+    expect(isAgenticGradingProvider(provider)).toBe(true);
+  } finally {
+    await provider.shutdown();
+  }
+});
+
+it('keeps Muse Code separate from Meta model IDs and similar prefixes', async () => {
+  const factory = (await getProviderFactories('muse-code')).find((f) => f.test('muse-code'))!;
+  expect(factory.test('meta:muse-spark-1.2')).toBe(false);
+  expect(factory.test('muse-code-other')).toBe(false);
 });
 
 describe('Provider Registry', () => {

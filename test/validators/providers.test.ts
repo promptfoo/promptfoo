@@ -21,7 +21,11 @@ const callable = {
 };
 
 it('preserves a callable provider and its opt-in cancellation capability through the provider union', () => {
-  const provider = { ...callable, supportsEmbeddingCancellation: true };
+  const provider = {
+    ...callable,
+    supportsAgenticGrading: true,
+    supportsEmbeddingCancellation: true,
+  };
   expect(ProviderSchema.parse(provider)).toEqual(provider);
   expect(ApiProviderSchema.parse(callable)).not.toHaveProperty('supportsEmbeddingCancellation');
   expect(
