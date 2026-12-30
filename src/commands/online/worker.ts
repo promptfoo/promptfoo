@@ -31,12 +31,14 @@ async function move(id: string, from: string, to: string): Promise<boolean> {
   }
 }
 
+const remove = (file: string) => retryWhileLocked(() => fs.rm(file, { force: true }));
+
 /** Prompts whose turn never finished and temporary files of interrupted writes. */
 async function removeStale(folder: string, pattern: RegExp): Promise<void> {
   for (const file of (await fs.readdir(folder)).filter((name) => pattern.test(name))) {
     const stat = await fs.stat(path.join(folder, file)).catch(() => undefined);
     if (stat && Date.now() - stat.mtimeMs > STALE_MS) {
-      await fs.rm(path.join(folder, file), { force: true });
+      await remove(path.join(folder, file));
     }
   }
 }
@@ -124,9 +126,8 @@ export async function runOnlineWorker(options: {
         await move(id, processing, failed);
       } else {
         // This reply replaces an earlier one of the same turn that could not be graded.
-        for (const folder of [failed, processing]) {
-          await retryWhileLocked(() => fs.rm(path.join(folder, `${id}.json`), { force: true }));
-        }
+        await remove(path.join(failed, `${id}.json`));
+        await remove(path.join(processing, `${id}.json`));
       }
     }
     claimed.clear();

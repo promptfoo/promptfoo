@@ -51,16 +51,16 @@ describe('atomic online record replacement', () => {
   );
 
   it.each([
-    ['EPERM', 8],
-    ['ENOENT', 1],
-  ] as const)('bounds retries for %s and retains the previous record', async (code, attempts) => {
+    ['EPERM', [20, 40, 80, 160, 320, 640, 1280]],
+    ['ENOENT', []],
+  ])('bounds retries for %s and retains the previous record', async (code, waits) => {
     const file = path.join(directory, 'state.json');
     await writeJson(file, { value: 'old' });
     vi.mocked(fs.rename).mockClear();
     vi.mocked(fs.rename).mockRejectedValue(Object.assign(new Error('cannot replace'), { code }));
     await expect(writeJson(file, { value: 'new' })).rejects.toMatchObject({ code });
-    expect(fs.rename).toHaveBeenCalledTimes(attempts);
-    expect(timers.setTimeout).toHaveBeenCalledTimes(attempts - 1);
+    expect(vi.mocked(timers.setTimeout).mock.calls).toEqual(waits.map((ms) => [ms]));
+    expect(fs.rename).toHaveBeenCalledTimes(waits.length + 1);
     expect(await readJson(file)).toEqual({ value: 'old' });
     expect(await fs.readdir(directory)).toEqual(['state.json']);
   });
