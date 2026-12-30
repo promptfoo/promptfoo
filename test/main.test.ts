@@ -51,21 +51,17 @@ describe('CLI startup', () => {
     return file;
   }
 
-  it('applies argv env files before telemetry and keeps the same selection through the action', async () => {
+  it('loads layered files before any telemetry and keeps the same selection through the action', async () => {
     const first = env('first', 'PROMPTFOO_CONFIG_DIR=' + dir + '\nPF_ENV_SEQUENCE=first');
     const second = env('second', 'PF_ENV_LAYER=middle\nPF_ENV_SEQUENCE=second');
     const last = env('last', 'PF_ENV_SEQUENCE=last');
     const argv = ['--env-path=' + first, '--env-file', second + ',' + last, 'test'];
-    const startup: unknown[] = [];
-    vi.spyOn(telemetry, 'initialize').mockImplementation(() => {
-      startup.push([
-        getConfigDirectoryPath(),
-        process.env.PF_ENV_LAYER,
-        process.env.PF_ENV_SEQUENCE,
-      ]);
-    });
+    const init = vi.spyOn(telemetry, 'initialize');
     setupEnvFilesFromArgv(argv);
-    expect(startup).toEqual([[dir, 'middle', 'last']]);
+    expect(getConfigDirectoryPath()).toBe(dir);
+    expect(process.env.PF_ENV_LAYER).toBe('middle');
+    expect(process.env.PF_ENV_SEQUENCE).toBe('last');
+    expect(init).not.toHaveBeenCalled();
     env('last', 'PF_ENV_SEQUENCE=changed');
     const program = new Command().name('promptfoo').exitOverride();
     let selected: string | undefined;
@@ -78,7 +74,7 @@ describe('CLI startup', () => {
   });
 
   it('ignores empty paths, option tokens and everything after the separator', () => {
-    const init = vi.spyOn(telemetry, 'initialize').mockImplementation(() => {});
+    const init = vi.spyOn(telemetry, 'initialize');
     setupEnvFilesFromArgv([
       '--env-file=',
       '--env-path',
@@ -88,7 +84,7 @@ describe('CLI startup', () => {
       env('ignored', 'PF_ENV_SEQUENCE=ignored'),
     ]);
     expect(process.env.PF_ENV_SEQUENCE).toBeUndefined();
-    expect(init).toHaveBeenCalledOnce();
+    expect(init).not.toHaveBeenCalled();
   });
 
   it('passes inherited verbosity, layered files and the positional model to the nested action', async () => {

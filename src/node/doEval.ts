@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
-import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt, isCI, parseEnvBool } from '../envars';
 import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
@@ -113,6 +113,7 @@ function runtimeTagsForEval(
 async function resolveReplayConfigs(
   evalRecord: Eval,
   action: 'resuming' | 'retrying errors for',
+  loadConfigEnv: Parameters<typeof resolveConfigs>[3],
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
   const providerFilterOptions = getPersistedProviderFilterOptions(
     evalRecord.runtimeOptions?.providerFilter,
@@ -139,7 +140,12 @@ async function resolveReplayConfigs(
     };
   }
 
-  const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  const configs = await resolveConfigs(
+    providerFilterOptions,
+    replayConfig,
+    undefined,
+    loadConfigEnv,
+  );
   await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
@@ -305,6 +311,23 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+function applyEnvFile(
+  envPath: CommandLineOptions['envPath'],
+  overrides: EnvOverrides,
+  cli: boolean,
+) {
+  // A suite or later file may opt out but cannot revoke an earlier opt-out.
+  const key = 'PROMPTFOO_DISABLE_TELEMETRY';
+  const disabled = parseEnvBool(overrides[key]) || parseEnvBool(process.env[key]);
+  setupEnv(envPath, { processEnv: overrides });
+  if (disabled) {
+    overrides[key] = 'true';
+  }
+  if (cli) {
+    Object.assign(process.env, overrides);
+  }
+}
+
 export async function doEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
@@ -312,8 +335,8 @@ export async function doEval(
   evaluateOptions: InternalEvaluateOptions,
   useEnvironmentDelay = false,
 ): Promise<Eval> {
-  const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
-  setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
+  const envFileOverrides: EnvOverrides = {};
+  applyEnvFile(cmdObj.envPath, envFileOverrides, isCliEventSource(evaluateOptions));
   return cliState.withEnvFileOverrides(envFileOverrides, () =>
     doEvalWithEnv(
       cmdObj,
@@ -331,12 +354,12 @@ async function doEvalWithEnv(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
-  envFileOverrides: EnvOverrides | undefined,
+  envFileOverrides: EnvOverrides,
   useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
-  const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
+  const initialEnvFileOverrides = { ...envFileOverrides };
 
   const configArgs = Array.isArray(cmdObj.config)
     ? cmdObj.config
@@ -378,7 +401,7 @@ async function doEvalWithEnv(
 
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
-    envFileOverrides: EnvOverrides | undefined,
+    envFileOverrides: EnvOverrides,
     cmdObj: Partial<CommandLineOptions & Command>,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
@@ -390,13 +413,12 @@ async function doEvalWithEnv(
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
-    telemetry.record('command_used', {
-      name: 'eval - started',
-      watch: Boolean(cmdObj.watch),
-      // Only set when redteam is enabled for sure, because we don't know if config is loaded yet
-      ...(Boolean(defaultConfig.redteam) && { isRedteam: true }),
-    });
-
+    const loadConfigEnv = (envPath: NonNullable<CommandLineOptions['envPath']>) => {
+      if (cmdObj.envPath?.length) {
+        return;
+      }
+      applyEnvFile(envPath, envFileOverrides, isCliInvocation);
+    };
     if (cmdObj.write) {
       await runDbMigrations();
     }
@@ -503,7 +525,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'resuming'));
+      } = await resolveReplayConfigs(resumeEval, 'resuming', loadConfigEnv));
     } else if (retryErrors) {
       // Check if --no-write is set with --retry-errors
       if (cmdObj.write === false) {
@@ -547,7 +569,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'retrying errors for'));
+      } = await resolveReplayConfigs(resumeEval, 'retrying errors for', loadConfigEnv));
     } else {
       ({
         config,
@@ -555,7 +577,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, undefined, loadConfigEnv));
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.
@@ -593,11 +615,11 @@ async function doEvalWithEnv(
       );
     }
 
-    // Phase 2: Load environment from config files if not already set via CLI
-    if ((!cmdObj.envPath || cmdObj.envPath.length === 0) && commandLineOptions?.envPath) {
-      logger.debug(`Loading additional environment from config: ${commandLineOptions.envPath}`);
-      setupEnv(commandLineOptions.envPath, { processEnv: envFileOverrides });
-    }
+    telemetry.record('command_used', {
+      name: 'eval - started',
+      watch: Boolean(cmdObj.watch),
+      ...(Boolean(config?.redteam) && { isRedteam: true }),
+    });
 
     warnIfRedteamConfigHasNoTests(config, testSuite);
 
@@ -1326,10 +1348,7 @@ async function doEvalWithEnv(
   const runEvaluation = async (initialization?: boolean) => {
     // Each watch run keeps its inputs, resolved environment and providers through cleanup.
     const runEnv: EnvOverrides = {};
-    const runEnvFileOverrides =
-      initialization || !initialEnvFileOverrides
-        ? envFileOverrides
-        : { ...initialEnvFileOverrides };
+    const runEnvFileOverrides = initialization ? envFileOverrides : { ...initialEnvFileOverrides };
     const runCommand = { ...cmdObj };
     const runDefaults = { ...defaultConfig };
     const runOptions = { ...evaluateOptions };
