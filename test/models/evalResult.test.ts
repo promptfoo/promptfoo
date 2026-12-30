@@ -38,6 +38,14 @@ async function batch(input: EvaluateResult) {
   return reload(row);
 }
 
+it('keeps large images inline when constructing a result without persistence', async () => {
+  const data = `data:image/png;base64,${Buffer.alloc(2048, 1).toString('base64')}`;
+  const response = { output: 'Image', images: [{ data, mimeType: 'image/png' }] };
+  const row = await create({ response }, false);
+  expect(row.response).toMatchObject(response);
+  expect(row.response?.images?.[0].blobRef).toBeUndefined();
+});
+
 it('loads a large test selection without exceeding the SQLite variable limit', async () => {
   const save = (id: string, testIdx: number) =>
     EvalResult.createFromEvaluateResult(id, createEvaluateResult({ testIdx }));
