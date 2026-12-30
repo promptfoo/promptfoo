@@ -1,3 +1,4 @@
+import { DECISION_MODELS } from './decisionModels';
 import {
   GEMINI_4_LIVE_MODEL,
   GEMINI_4_LIVE_TRANSLATE_MODEL,
@@ -248,7 +249,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     vertexRegionalPremium: 1.1,
   },
   // Gemini Decisions bills only input tokens, including the questions.
-  ...modelsWithCost(['gemini-decision-1'], { input: 0.1 / 1e6, output: 0 }),
+  ...modelsWithCost([DECISION_MODELS.google], { input: 0.1 / 1e6, output: 0 }),
+  {
+    id: DECISION_MODELS.vertex,
+    vertexCost: { input: 0.1 / 1e6, output: 0, priorityMultiplier: 1.8 },
+    vertexRegionalPremium: 1.1,
+  },
 
   // Fairwind allowlisted Vertex model; the Flash introductory discount does not apply.
   {
