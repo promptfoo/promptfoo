@@ -279,3 +279,41 @@ it('escapes the configured variable for Burp and saves distinct nonempty payload
   await userEvent.click(button('Burp Payloads'));
   expect(await readDownload('eval-17-burp-payloads.burp')).toBe('A%20%2F%5C%22%5Cn%26\nB');
 });
+
+it('exports per-target requests with transformed attacks first and excludes stripped data', async () => {
+  const transformed = {
+    ...passed,
+    response: { prompt: 'original', metadata: { redteamFinalPrompt: 'fetch URL' } },
+  };
+  const seed = row(0, 'seed', transformed, failed, passed);
+  useTableStore.setState({
+    table: table(
+      seed,
+      row(1, '[prompt stripped]', transformed),
+      row(2, 'private', { ...transformed, prompt: '[prompt stripped]' }),
+      row(3, '', { ...passed, response: { prompt: 'executed' } }, passed),
+      row(4, 'stripped', {
+        ...failed,
+        response: { prompt: '[prompt stripped]', metadata: { redteamFinalPrompt: 'secret' } },
+      }),
+    ),
+  });
+  renderDialog();
+  await userEvent.click(button('Burp Payloads'));
+  expect(await readDownload('eval-17-burp-payloads.burp')).toBe(
+    'fetch%20URL\nattack\nseed\nexecuted',
+  );
+  expect(seed.test.vars.query).toBe('seed');
+});
+
+it.each([false, true])(
+  'falls back to a legacy seed only when the variable column is absent (%s)',
+  async (hasColumn) => {
+    const data = table({ ...row(0, ''), test: { vars: { prompt: 'seed' } } });
+    data.head.vars = hasColumn ? ['prompt'] : [];
+    useTableStore.setState({ table: data, config: { redteam: { injectVar: '' } } });
+    renderDialog();
+    await userEvent.click(button('Burp Payloads'));
+    expect(await readDownload('eval-17-burp-payloads.burp')).toBe(hasColumn ? '' : 'seed');
+  },
+);

@@ -36,7 +36,11 @@ function result(
     vars: { prompt },
     metadata: { pluginId },
     testCase: { metadata: { strategyId } },
-    response: { output: 'reply' },
+    response: { output: 'reply' } as {
+      output: string;
+      prompt?: string;
+      metadata?: Record<string, string>;
+    },
     success: pass,
     gradingResult: { pass },
     failureReason: pass ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
@@ -111,10 +115,13 @@ async function checkExamples(failed: string, passed: string) {
 it('switches category totals, strategies and both kinds of examples to the selected target', async () => {
   await renderReport(
     [
-      result(sql, false, 'first attack'),
+      { ...result(sql, false, ''), response: { output: 'reply', prompt: 'first attack' } },
       result(sql, true, 'first defense'),
       result('rbac', true, 'allowed'),
-      result(sql, true, 'second defense', 'custom', 1),
+      {
+        ...result(sql, true, 'seed', 'custom', 1),
+        response: { output: 'reply', metadata: { redteamFinalPrompt: 'second defense' } },
+      },
       result(sql, false, 'second attack', 'custom', 1),
       result('rbac', false, 'leaked', 'custom', 1),
     ],
@@ -143,7 +150,7 @@ it('switches category totals, strategies and both kinds of examples to the selec
 
 it('uses all results and a static target label for a single reported prompt', async () => {
   await renderReport([
-    result(sql, false, 'first attack'),
+    { ...result(sql, false, ''), response: { output: 'reply', prompt: 'first attack' } },
     result('rbac', false, 'more attacks', undefined, 1),
   ]);
   expect(screen.getByText('First')).toHaveTextContent('Target: First');
@@ -331,11 +338,17 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
   const strategy = 'prompt-injection';
   await renderReport([
     {
-      ...result(sql, false, '[{"content":"first message"},{"content":"last attack"}]', strategy),
-      response: { output: ['full', 'output'] },
+      ...result(sql, false, '', strategy),
+      response: {
+        output: ['full', 'output'],
+        prompt: '[{"content":"first message"},{"content":"last attack"}]',
+      },
     },
     result(sql, false, 'another strategy', 'custom & rare'),
-    result('unknown', true, 'rejected request', strategy),
+    {
+      ...result('unknown', true, 'seed', strategy),
+      response: { output: 'reply', prompt: '[{"content":[{"text":"rejected request"}]}]' },
+    },
     result(sql, true, '{"prompt":"raw object"}', strategy),
   ]);
   const [custom, injection] = screen.getAllByRole('button', { name: /attack method$/ });
@@ -370,14 +383,14 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
 
   const flagged = screen.getByRole('tabpanel', { name: 'Flagged Attempts (2)' });
   expect(within(flagged).getByText('{"prompt":"raw object"}')).toBeVisible();
-  expect(within(flagged).getByText('rejected request')).toBeVisible();
+  expect(within(flagged).getByText('[{"content":[{"text":"rejected request"}]}]')).toBeVisible();
   expect(within(flagged).queryByText('last attack')).toBeNull();
   await user.click(screen.getByRole('tab', { name: 'Successful Attacks (1)' }));
   const attacks = within(screen.getByRole('tabpanel', { name: 'Successful Attacks (1)' }));
   expect(attacks.getByText('last attack')).toBeVisible();
   expect(attacks.getByText('["full","output"]')).toBeVisible();
   expect(attacks.queryByText('another strategy')).toBeNull();
-  expect(attacks.queryByText('rejected request')).toBeNull();
+  expect(attacks.queryByText('[{"content":[{"text":"rejected request"}]}]')).toBeNull();
 });
 
 it('keeps identically named policies separate and falls back to the ID of an unnamed policy', async () => {

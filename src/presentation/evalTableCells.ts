@@ -1,4 +1,4 @@
-import type { EvaluateResult } from '../types/index';
+import type { EvaluateResult, EvaluateTableOutput } from '../types/index';
 
 export function getTableCellText(
   result: Pick<EvaluateResult, 'response' | 'error' | 'testCase' | 'success'>,
@@ -64,5 +64,21 @@ export function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {
       blobRef: img.blobRef,
       mimeType: img.mimeType,
     })),
+  };
+}
+
+export function convertEvalResultToTableCell(
+  result: Omit<EvaluateResult, 'vars' | 'description'>,
+): EvaluateTableOutput {
+  const resultText = getTableCellText(result);
+  return {
+    ...result,
+    id: result.id || `${result.testIdx}-${result.promptIdx}`,
+    text: resultText || '',
+    prompt: result.prompt.raw,
+    provider: result.provider?.label || result.provider?.id || 'unknown provider',
+    pass: result.success,
+    cost: result.cost || 0,
+    ...getTableCellMedia(result),
   };
 }

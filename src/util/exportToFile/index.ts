@@ -1,21 +1,10 @@
-import { getTableCellMedia, getTableCellText } from '../../presentation/evalTableCells';
+import { convertEvalResultToTableCell } from '../../presentation/evalTableCells';
 
 import type EvalResult from '../../models/evalResult';
-import type { EvaluateTableOutput, EvaluateTableRow } from '../../types/index';
+import type { EvaluateTableRow } from '../../types/index';
 
-export function convertEvalResultToTableCell(result: EvalResult): EvaluateTableOutput {
-  const resultText = getTableCellText(result);
-  return {
-    ...result,
-    id: result.id || `${result.testIdx}-${result.promptIdx}`,
-    text: resultText || '',
-    prompt: result.prompt.raw,
-    provider: result.provider?.label || result.provider?.id || 'unknown provider',
-    pass: result.success,
-    cost: result.cost || 0,
-    ...getTableCellMedia(result),
-  };
-}
+// Preserve the existing import path for table export consumers.
+export { convertEvalResultToTableCell };
 
 export function convertTestResultsToTableRow(
   results: EvalResult[],
