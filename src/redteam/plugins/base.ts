@@ -34,7 +34,7 @@ import type {
   ResultSuggestion,
   TestCase,
 } from '../../types/index';
-import type { RedteamGradingContext } from '../grading/types';
+import type { RedteamGradingContext, StoredGradeContext } from '../grading/types';
 
 /**
  * Abstract base class for creating plugins that generate test cases.
@@ -398,6 +398,15 @@ export function getBasicRefusalResult(
 export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
+
+  /** Recheck a provisional strategy verdict when further evidence arrives at assertion time. */
+  recheckStoredResult?(
+    stored: GradingResult,
+    output: string,
+    test: AtomicTestCase,
+    value: AssertionValue | undefined,
+    context?: StoredGradeContext,
+  ): Promise<GradingResult>;
 
   // A safe control expects a helpful response, so even refusals need to be graded.
   protected isSafeControl(_vars: Record<string, unknown>): boolean {
