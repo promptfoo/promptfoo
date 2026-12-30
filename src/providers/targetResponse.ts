@@ -27,6 +27,18 @@ export function getTargetResponseHandler(provider: TargetProvider) {
   return context?.targetProvider === provider ? context.onTargetResponse : undefined;
 }
 
+/** A request count alone does not make an empty retry completed work. */
+export function hasCompletedAccounting({ cost, tokenUsage: usage }: ProviderResponse): boolean {
+  return [
+    cost,
+    usage?.total,
+    usage?.prompt,
+    usage?.completion,
+    usage?.cached,
+    ...Object.values(usage?.completionDetails ?? {}),
+  ].some((value) => (value ?? 0) > 0);
+}
+
 /**
  * Keep fresh deliveries when cancellation interrupts handoff or cache publication.
  * Normalize locally without starting callbacks or further requests after cancellation.
@@ -60,7 +72,10 @@ export function getTargetFetchObserver<T>(provider: TargetProvider, signal?: Abo
         // Invalid provider data must not replace the caller's cancellation reason.
         return;
       }
-      if (completed && !completed.error && completed.output !== undefined) {
+      if (
+        completed &&
+        ((!completed.error && completed.output !== undefined) || hasCompletedAccounting(completed))
+      ) {
         publish(prompt, completed);
       }
     },

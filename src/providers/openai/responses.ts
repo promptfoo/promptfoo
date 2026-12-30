@@ -49,7 +49,11 @@ import {
   throwIfAborted,
   withResponseCacheMetadata,
 } from '../shared';
-import { callTargetDelegate, getTargetResponseHandler } from '../targetResponse';
+import {
+  callTargetDelegate,
+  getTargetResponseHandler,
+  hasCompletedAccounting,
+} from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { OpenAiGenericProvider, type OpenAiRequestAuthentication, resolveOpenAiApiUrl } from '.';
 import {
@@ -1990,16 +1994,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 { ...config, functionToolCallbacks: undefined },
                 { body, multiAgent, latencyMs },
               ));
-            const usage = completed.tokenUsage;
-            const hasCompletedAccounting = [
-              completed.cost,
-              usage?.total,
-              usage?.prompt,
-              usage?.completion,
-              usage?.cached,
-              ...Object.values(usage?.completionDetails ?? {}),
-            ].some((value) => (value ?? 0) > 0);
-            if (!completed.error || completed.output !== undefined || hasCompletedAccounting) {
+            if (
+              !completed.error ||
+              completed.output !== undefined ||
+              hasCompletedAccounting(completed)
+            ) {
               onCompletedTarget(completed);
             }
           }

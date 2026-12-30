@@ -68,7 +68,7 @@ import {
   transformToolChoice,
   transformTools,
 } from './shared';
-import { getTargetResponseHandler } from './targetResponse';
+import { getTargetResponseHandler, hasCompletedAccounting } from './targetResponse';
 import { normalizeResponseTransformResult } from './transformResult';
 import { loadTransformModule, parseFileTransformReference } from './transformUtils';
 
@@ -2490,16 +2490,11 @@ export class HttpProvider implements ApiProvider {
         isCallerAbortError(error, options?.abortSignal, { requireReasonMatch: true })
       ) {
         const completed = await preparedResult;
-        const usage = completed.tokenUsage;
-        const hasCompletedAccounting = [
-          completed.cost,
-          usage?.total,
-          usage?.prompt,
-          usage?.completion,
-          usage?.cached,
-          ...Object.values(usage?.completionDetails ?? {}),
-        ].some((value) => (value ?? 0) > 0);
-        if (!completed.error || completed.output !== undefined || hasCompletedAccounting) {
+        if (
+          !completed.error ||
+          completed.output !== undefined ||
+          hasCompletedAccounting(completed)
+        ) {
           onTargetResponse(prompt, completed);
         }
       }

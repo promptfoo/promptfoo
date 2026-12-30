@@ -668,7 +668,11 @@ export async function withTargetResponseAggregation(
           },
           invoke,
         );
-        const childRetains = responseRetains.get(response) ?? [];
+        // Host evidence annotates a clone after reporting the original child response.
+        const reportedResponse =
+          getCodingAgentHostEvidence()?.turns?.get(response.metadata?.codingAgentTurnId)
+            ?.response ?? response;
+        const childRetains = responseRetains.get(reportedResponse) ?? [];
         return {
           response,
           include() {

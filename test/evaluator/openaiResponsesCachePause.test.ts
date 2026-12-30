@@ -289,6 +289,29 @@ describeCancellationEvaluator('Responses completed body and cache publication pa
     });
   });
 
+  it('retains Azure reasoning tokens spent before the output limit even without text', async () => {
+    const body = {
+      ...completedResponse([]),
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+    };
+    respondWith(body, 200, azureUrl);
+    const target = new AzureResponsesProvider('writer', { config: azureConfig });
+    const canonical = await target.callApi(promptText);
+    delete canonical.latencyMs;
+    expect(canonical).toMatchObject({
+      error: expect.any(String),
+      finishReason: 'length',
+      tokenUsage: { total: 5, numRequests: 1 },
+    });
+    const suite = suiteFor(target);
+    await withPausedPublication(suite, async (record) => {
+      await expectRetained(record, canonical);
+      await resumeWithoutReplay(suite, record);
+      expect(requests).toBe(2);
+    });
+  });
+
   it('retains an uncached completion delivered immediately before a pause', async () => {
     respondWith(completion, 200, completionUrl);
     const target = new OpenAiCompletionProvider('writer', { config: completionConfig });
@@ -308,6 +331,11 @@ describeCancellationEvaluator('Responses completed body and cache publication pa
   it.each([
     { name: 'malformed completion', azure: false, body: { choices: [{}] } },
     { name: 'malformed Azure response', azure: true, body: { output: null } },
+    {
+      name: 'request-only Azure error',
+      azure: true,
+      body: { ...completedResponse([]), status: 'incomplete', usage: { total_tokens: 0 } },
+    },
     {
       name: 'queued Azure response',
       azure: true,

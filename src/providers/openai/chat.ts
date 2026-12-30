@@ -33,7 +33,7 @@ import {
   transformToolChoice,
   waitForPromiseWithAbort,
 } from '../shared';
-import { getTargetResponseHandler } from '../targetResponse';
+import { getTargetResponseHandler, hasCompletedAccounting } from '../targetResponse';
 import {
   extractProviderResponseAttributes,
   type GenAISpanContext,
@@ -1232,17 +1232,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           const choiceError = getChoiceError(preparedCompletion.data);
           if (choiceError) {
             const completed = getChoiceErrorResponse(preparedCompletion.data, choiceError);
-            const usage = completed.tokenUsage;
-            // An empty retry must not become a completed target from its request count.
-            const hasCompletedAccounting = [
-              completed.cost,
-              usage?.total,
-              usage?.prompt,
-              usage?.completion,
-              usage?.cached,
-              ...Object.values(usage?.completionDetails ?? {}),
-            ].some((value) => (value ?? 0) > 0);
-            if (hasCompletedAccounting) {
+            if (hasCompletedAccounting(completed)) {
               onCompletedTarget(completed);
             }
             throwIfAborted(signal);

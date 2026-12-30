@@ -8,6 +8,10 @@ import Eval from '../../src/models/eval';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../src/redteam/plugins/codingAgent/hostEvidence';
 import AuthoritativeMarkupInjectionProvider from '../../src/redteam/providers/authoritativeMarkupInjection';
 import BestOfNProvider from '../../src/redteam/providers/bestOfN';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
@@ -113,6 +117,14 @@ const fixtures = [
   },
 ] as const;
 
+const hostFixtures = fixtures
+  .filter((fixture) => 'nested' in fixture)
+  .map((fixture) => ({
+    ...fixture,
+    name: `${fixture.name} with coding-agent host evidence`,
+    host: true,
+  }));
+
 describeCancellationEvaluator('explicit composite error aggregates', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
@@ -128,7 +140,7 @@ describeCancellationEvaluator('explicit composite error aggregates', () => {
     enableCache();
   });
 
-  it.each(fixtures)('retains $name once without replay', async (fixture) => {
+  it.each([...fixtures, ...hostFixtures])('retains $name once without replay', async (fixture) => {
     const controller = new AbortController();
     const reason = new Error('Pause in completed composite target delay');
     const completed = createDeferred<void>();
@@ -210,7 +222,10 @@ describeCancellationEvaluator('explicit composite error aggregates', () => {
       tests: [{}],
     };
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    const pending = evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const evidence: CodingAgentHostEvidence = { workingDir: process.cwd(), baseline: new Map() };
+    const run = () =>
+      evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const pending = 'host' in fixture ? withCodingAgentHostEvidence(evidence, run) : run();
     try {
       await Promise.race([
         completed.promise,
@@ -221,6 +236,9 @@ describeCancellationEvaluator('explicit composite error aggregates', () => {
       controller.abort(reason);
       await pending;
       expect(returned?.error).toBe(terminal.error);
+      if ('host' in fixture) {
+        expect(evidence.turns?.size).toBe(fixture.kind === 'markup' ? 1 : 2);
+      }
       const rows = await record.getResults();
       expect(rows).toHaveLength(1);
       expect(rows[0].success).toBe(false);

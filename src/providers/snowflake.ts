@@ -24,7 +24,7 @@ import {
   throwIfAborted,
   waitForPromiseWithAbort,
 } from './shared';
-import { getTargetResponseHandler } from './targetResponse';
+import { getTargetResponseHandler, hasCompletedAccounting } from './targetResponse';
 import type OpenAI from 'openai';
 
 import type {
@@ -207,17 +207,7 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
             { ...preparedResponse, deleteFromCache: undefined },
             config,
           );
-          const usage = completed.tokenUsage;
-          // A request count alone does not make an empty retry completed work.
-          const hasCompletedAccounting = [
-            completed.cost,
-            usage?.total,
-            usage?.prompt,
-            usage?.completion,
-            usage?.cached,
-            ...Object.values(usage?.completionDetails ?? {}),
-          ].some((value) => (value ?? 0) > 0);
-          if (!completed.error || hasCompletedAccounting) {
+          if (!completed.error || hasCompletedAccounting(completed)) {
             onTargetResponse(prompt, completed);
           }
         }
