@@ -50,7 +50,6 @@ export async function gradeTurns(
   config: Awaited<ReturnType<typeof loadOnlineConfig>>,
   signal?: AbortSignal,
 ) {
-  const literalVars = [...new Set([...(config.grading.options?.literalVars ?? []), 'input'])];
   const result = await evaluateWithSource(
     {
       description: config.description,
@@ -72,9 +71,17 @@ export async function gradeTurns(
         .sort(([, a], [, b]) => a.capturedAt.localeCompare(b.capturedAt))
         .map(([onlineEventId, { agent, sessionId, turnId, capturedAt, input }]) => ({
           ...config.grading,
-          options: { ...config.grading.options, literalVars },
           vars: { ...config.grading.vars, input },
-          metadata: { online: true, onlineEventId, agent, sessionId, turnId, capturedAt },
+          metadata: {
+            online: true,
+            onlineEventId,
+            agent,
+            sessionId,
+            turnId,
+            capturedAt,
+            // The captured prompt is text, never a file reference, a list or a template.
+            __promptfoo: { literalVars: ['input'] },
+          },
         })),
       // Lets `promptfoo share` recognize an eval of private agent turns.
       metadata: { online: true },

@@ -115,7 +115,10 @@ end`;
         type: 'ruby',
         value: 'context["vars"]["secret"] == output && "{{secret}}" == "{" + "{secret}}"',
       },
-      test: { vars: { secret: 'private-marker' }, options: { literalVars: ['secret'] } },
+      test: {
+        vars: { secret: 'private-marker' },
+        metadata: { __promptfoo: { literalVars: ['secret'] } },
+      },
       providerResponse: { output: 'private-marker' },
     });
     expect(result).toMatchObject({ pass: true, score: 1 });

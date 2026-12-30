@@ -1334,10 +1334,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, [
-          ...(getLiteralVarNames(testCase) ?? []),
-          ...(testCase.options?.literalVars ?? []),
-        ]);
+      : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);

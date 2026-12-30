@@ -100,7 +100,7 @@ describe('online grading', () => {
       defaultTest: {
         assert: [{ type: 'contains', value: 'ok' }],
         vars: { input: 'wrong', rubric: 'reference' },
-        options: { literalVars: ['rubric', 'input'] },
+        metadata: { onlineEventId: 'wrong', __promptfoo: { literalVars: [] } },
       },
     });
     return gradeTurns(turns, await loadOnlineConfig('/trusted/grading.yaml'));
@@ -119,15 +119,25 @@ describe('online grading', () => {
     expect(suite.outputPath).toBeUndefined();
     expect(options).toMatchObject({ eventSource: 'online', cache: false, maxConcurrency: 1 });
     const tests = suite.tests as AtomicTestCase[];
+    // The captured prompt replaces the configured one and is marked as text, whatever the
+    // configuration says.
     expect(tests).toEqual(
-      ['earlier', 'later'].map((id) =>
-        expect.objectContaining({
+      ['earlier', 'later'].map((onlineEventId) => {
+        const { agent, sessionId, turnId, capturedAt, input } = turns.get(onlineEventId)!;
+        return {
           assert: [{ type: 'contains', value: 'ok' }],
-          vars: { input: `request ${turns.get(id)!.turnId}`, rubric: 'reference' },
-          options: { literalVars: ['rubric', 'input'] },
-          metadata: expect.objectContaining({ online: true, onlineEventId: id, sessionId: 's' }),
-        }),
-      ),
+          vars: { input, rubric: 'reference' },
+          metadata: {
+            online: true,
+            onlineEventId,
+            agent,
+            sessionId,
+            turnId,
+            capturedAt,
+            __promptfoo: { literalVars: ['input'] },
+          },
+        };
+      }),
     );
     const provider = (suite.providers as ApiProvider[])[0];
     const reply = (test?: AtomicTestCase) =>

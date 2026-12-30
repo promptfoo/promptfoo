@@ -1,5 +1,6 @@
 import async from 'async';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvInt } from '../envars';
 import { handleConversationRelevance } from '../external/assertions/deepeval';
 import { matchesConversationRelevance } from '../external/matchers/deepeval';
@@ -541,10 +542,10 @@ async function runAssertionInternal({
         );
       }
     } else if (
-      !test.options?.literalVars?.length ||
-      !['javascript', 'python', 'ruby'].includes(getAssertionBaseType(assertion))
+      !getLiteralVarNames(test)?.length ||
+      !['javascript', 'python', 'ruby'].includes(baseType)
     ) {
-      // Scripts with runtime text receive variables through their context.
+      // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {

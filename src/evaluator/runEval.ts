@@ -282,7 +282,7 @@ function mergeProviderPromptConfig(
   promptConfig: Prompt['config'],
   testOptions: AtomicTestCase['options'],
 ): Prompt['config'] {
-  const { repeat: _repeat, literalVars: _literalVars, ...providerOptions } = testOptions ?? {};
+  const { repeat: _repeat, ...providerOptions } = testOptions ?? {};
   return {
     ...(promptConfig ?? {}),
     ...providerOptions,
@@ -441,17 +441,15 @@ async function renderRunEvalPrompt({
     promptForRender.raw = outcome.raw;
   }
   const literalVars = getLiteralVarNames(test);
-  // Generated rows name their literal vars in metadata, test authors in options.literalVars.
-  const textVars = [...(literalVars ?? []), ...(test.options?.literalVars ?? [])];
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite), ...textVars]
-    : textVars;
+    ? [getRedteamInjectVar(test, promptForRender, testSuite), ...(literalVars ?? [])]
+    : literalVars;
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
     filters,
     provider,
-    skipRenderVars.length ? skipRenderVars : undefined,
+    skipRenderVars,
     { literalFunctionResult: Boolean(literalVars?.length) },
   );
   if (outcome?.requireExactOwner && renderedPrompt !== outcome.message) {

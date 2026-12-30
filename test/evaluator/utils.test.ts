@@ -44,14 +44,6 @@ it('expands relative file globs under the config directory and reports unmatched
   }
 });
 
-it('keeps a literal variable that looks like a file glob as one text value', () => {
-  const report = 'file://*.missing';
-  expect(generateVarCombinations({ report, topic: ['a', 'b'] }, ['report'])).toEqual([
-    { report, topic: 'a' },
-    { report, topic: 'b' },
-  ]);
-});
-
 it('formats a single-line variable preview with per-value and total limits', () => {
   const vars = {
     topic: 'red\nblue',

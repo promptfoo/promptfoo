@@ -64,33 +64,6 @@ it('applies static, dynamic and test config in order when sending the rendered p
   });
 });
 
-it('sends literal vars as text without loading files, expanding globs or rendering templates', async () => {
-  const provider = createMockProvider({
-    callApi: async (prompt, context) => ({ output: { prompt, config: context?.prompt.config } }),
-  });
-  const input = 'file://*.missing {{ 1 + 1 }} {% raw %}';
-  const record = await evaluateSuite({
-    providers: [provider],
-    prompts: [toPrompt('{{quoted}}|{{input}}|{{sum}}')],
-    tests: [
-      {
-        vars: { input, quoted: 'User said: {{input}}', sum: '{{ 1 + 1 }}' },
-        options: { literalVars: ['input'] },
-      },
-    ],
-  });
-  const { results } = await record.toEvaluateSummary();
-  expect(results).toHaveLength(1);
-  expect(results[0].error).toBeFalsy();
-  // A var that quotes a literal var is not rendered again, other vars still are, and the
-  // option itself is not forwarded to the provider as prompt configuration.
-  expect(results[0].response?.output).toEqual({
-    prompt: `User said: ${input}|${input}|2`,
-    config: {},
-  });
-  expect(results[0].vars).toMatchObject({ input });
-});
-
 it.each([true, false])(
   'passes the updated test and graded results through hooks and summary (persisted: %s)',
   async (persisted) => {

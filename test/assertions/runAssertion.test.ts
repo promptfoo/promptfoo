@@ -611,7 +611,10 @@ describe('runAssertion', () => {
     });
 
     it('runs a script value as written in a test with literal vars and still renders other values', async () => {
-      const test = { vars: { input: 'answer' }, options: { literalVars: ['input'] } };
+      const test = {
+        vars: { input: 'answer' },
+        metadata: { __promptfoo: { literalVars: ['input'] } },
+      };
       const script = await runAssertion({
         assertion: {
           type: 'javascript',
