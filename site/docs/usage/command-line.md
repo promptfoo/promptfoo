@@ -41,6 +41,9 @@ The `promptfoo` command line utility includes these command groups:
   - `logs [file]`
   - `logs list`
 - `mcp` - Start a Model Context Protocol (MCP) server to expose promptfoo tools to AI agents and development environments.
+- `online` - Grade live coding agent turns captured by agent hooks.
+  - `online capture`
+  - `online watch`
 - `optimize` - Improve one configured prompt against one configured provider.
 - `scan-model` - Scan ML models for security vulnerabilities.
 - `show [id]` - Show details of a specific resource (eval, prompt, or dataset).
@@ -260,7 +263,7 @@ If you've used `PROMPTFOO_CONFIG_DIR` to override the promptfoo output directory
 
 ## `promptfoo share [id]` {#promptfoo-share-evalid}
 
-Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit.
+Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit. An eval recorded by [`promptfoo online watch`](#promptfoo-online) is only shared when its ID is given.
 
 | Option        | Description                         |
 | ------------- | ----------------------------------- |
@@ -436,6 +439,35 @@ The MCP server provides 14 tools for AI agents:
 - **`read_logs`** - Read promptfoo log file contents with filtering options
 
 For detailed setup instructions and integration examples, see the [MCP Server documentation](/docs/integrations/mcp-server).
+
+## `promptfoo online`
+
+Grade the replies of a coding agent you are already using, without re-running the agent. An agent hook runs `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
+
+### `promptfoo online capture`
+
+Queue one finished agent turn from a hook event. The event JSON is read from stdin, or from the last argument for Codex `notify`. Capture only writes local files. It prints `{}` and exits 0 even when it fails, so a hook cannot block the agent, and records failures in `capture-errors.log` in the queue directory.
+
+| Option           | Description                                        | Default               |
+| ---------------- | -------------------------------------------------- | --------------------- |
+| `--agent <name>` | Event format: `claude-code`, `codex`, or `generic` |                       |
+| `--dir <path>`   | Private local queue directory                      | `~/.promptfoo/online` |
+
+### `promptfoo online watch`
+
+Grade queued turns and save them as evals.
+
+| Option                | Description                                          | Default               |
+| --------------------- | ---------------------------------------------------- | --------------------- |
+| `-c, --config <path>` | Configuration whose `defaultTest` grades every turn  |                       |
+| `--dir <path>`        | Private local queue directory                        | `~/.promptfoo/online` |
+| `--once`              | Grade the turns that are queued now and exit         |                       |
+| `--retry-errors`      | First queue again the turns that could not be graded |                       |
+| `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
+
+A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval.
+
+See the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals) for the hook configuration and for where captured text is stored.
 
 ## `promptfoo show <id>`
 
