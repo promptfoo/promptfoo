@@ -308,12 +308,7 @@ export interface AzureImageOptions extends AzureCompletionOptions {
  * Valid Azure Sora video dimensions as width x height strings
  */
 export type AzureVideoSize =
-  | '480x480'
-  | '854x480'
-  | '720x720'
-  | '1280x720'
-  | '1080x1080'
-  | '1920x1080';
+  '480x480' | '854x480' | '720x720' | '1280x720' | '1080x1080' | '1920x1080';
 
 /**
  * Valid Azure Sora video durations in seconds
@@ -324,13 +319,7 @@ export type AzureVideoDuration = 5 | 10 | 15 | 20;
  * Azure video job status values
  */
 export type AzureVideoStatus =
-  | 'queued'
-  | 'preprocessing'
-  | 'running'
-  | 'processing'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled';
+  'queued' | 'preprocessing' | 'running' | 'processing' | 'succeeded' | 'failed' | 'cancelled';
 
 /**
  * Azure video inpainting item for image-to-video

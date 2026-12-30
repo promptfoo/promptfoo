@@ -50,6 +50,15 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
     return { ...this.openclawConfig, gateway_url: this.gatewayUrl };
   }
 
+  get retainsSession(): boolean {
+    return (
+      Boolean(this.openclawConfig.session_key) ||
+      Object.keys(this.openclawConfig.headers ?? {}).some(
+        (key) => key.toLowerCase() === 'x-openclaw-session-key',
+      )
+    );
+  }
+
   id(): string {
     return `openclaw:tools:${this.toolName}`;
   }
