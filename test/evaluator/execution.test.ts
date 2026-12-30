@@ -78,6 +78,20 @@ describe('evaluator execution control', () => {
     expect(record.results).toMatchObject([{ success: true, response: { output: 'Test prompt' } }]);
   });
 
+  it('keeps generated media inline when an evaluation has no persisted row', async () => {
+    const data = Buffer.alloc(2048, 1).toString('base64');
+    const response = {
+      output: 'Generated speech',
+      audio: { data, format: 'wav' },
+    };
+    const provider = createMockProvider({ response });
+    const record = new Eval({});
+    await evaluate(singleStep(provider), record, {});
+    expect(record.persisted).toBe(false);
+    expect(record.results).toMatchObject([{ success: true, response }]);
+    expect(record.results[0].response?.audio?.blobRef).toBeUndefined();
+  });
+
   it('keeps raw SVG text available to llm-rubric judges while indexing media metadata', async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
     const provider = createMockProvider({ response: { output: svg } });

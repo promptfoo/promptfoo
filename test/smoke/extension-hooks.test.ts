@@ -12,33 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, checkBuiltCli, runCli } from './runCli';
 
-// Path to the built CLI binary
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-extension-hooks');
-
-/**
- * Helper to run the CLI and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 60000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
-}
 
 function findPythonPath(): string | undefined {
   const candidates: Array<[string, string[]]> = [];
@@ -66,9 +42,7 @@ const PYTHON_PATH = findPythonPath();
 
 describe('Extension Hook Smoke Tests', () => {
   beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
+    checkBuiltCli();
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   });
 
@@ -79,7 +53,7 @@ describe('Extension Hook Smoke Tests', () => {
   it.skipIf(!PYTHON_PATH)(
     'executes a Python prompt function when a Python extension hook returns its context (issue #9653)',
     () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/python-prompt-with-extension.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'python-prompt-with-extension.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'python-prompt-with-extension-output.json');
 
       const { exitCode } = runCli(
@@ -95,7 +69,7 @@ describe('Extension Hook Smoke Tests', () => {
           '--no-progress-bar',
         ],
         {
-          cwd: path.join(FIXTURES_DIR, 'configs'),
+          cwd: CONFIGS_DIR,
           env: {
             PROMPTFOO_CONFIG_DIR: OUTPUT_DIR,
             PROMPTFOO_PYTHON: PYTHON_PATH,

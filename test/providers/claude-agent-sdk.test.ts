@@ -27,7 +27,7 @@ import { getTraceStore } from '../../src/tracing/store';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
-import { message, streamed, textResponse } from './anthropic/wireMessage';
+import { message, streamed } from './anthropic/wireMessage';
 import { receiveHttp } from './http/receiver';
 import { installTracerSpy } from './openai/tracing';
 import type {
@@ -162,12 +162,13 @@ type StreamFrame =
 
 function assistant(
   content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-  fields: Partial<SDKAssistantMessage> = {},
+  { messageId, ...fields }: Partial<SDKAssistantMessage> & { messageId?: string } = {},
 ): Partial<SDKAssistantMessage> {
   return {
     type: 'assistant',
     parent_tool_use_id: null,
     message: {
+      id: messageId,
       role: 'assistant',
       content,
       model: 'claude-sonnet-4-20250514',
@@ -2241,13 +2242,18 @@ describe('ClaudeCodeSDKProvider', () => {
           const commands =
             mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
           const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
+          const reply = message([
+            { type: 'text', text: 'Task' },
+            { type: 'text', text: '42' },
+            { type: 'text', text: 'done' },
+          ]);
           let turns = 0;
           const { origin } = await receiveHttp(async (req, res) => {
             if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
               res.writeHead(404).end();
               return;
             }
-            const frame = ++turns === 1 ? message(tools, 'tool_use') : textResponse('done');
+            const frame = ++turns === 1 ? message(tools, 'tool_use') : reply;
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.end(await streamed(frame).text());
           });
@@ -2287,7 +2293,8 @@ describe('ClaudeCodeSDKProvider', () => {
             max_turns: 2,
           }).callApi('Run the tool');
           expect(result.error).toBeUndefined();
-          expect(result.output).toBe('done');
+          // Promptfoo grades the CLI result, which used to contain only the last text block.
+          expect(result.output).toMatch(/^Task\s*42\s*done$/);
           const calls = result.metadata?.toolCalls;
           expect(calls).toHaveLength(commands.length);
           expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
@@ -3085,6 +3092,39 @@ describe('ClaudeCodeSDKProvider', () => {
             source: 'tool',
           },
         ]);
+      });
+
+      it('counts assistant frames that share a message ID as one turn', async () => {
+        const spans = installTracerSpy();
+        // Frame order recorded from a live run: both responses are split, and
+        // tool results and the other agent's frames arrive between the pieces.
+        const main = { messageId: 'msg_1' };
+        const child = { messageId: 'msg_2', parent_tool_use_id: 'task' };
+        await callWithMessages([
+          assistant([{ type: 'text', text: 'Checking files' }], main),
+          assistant([toolUse('task', 'Task', { prompt: 'Find tests' })], main),
+          assistant([toolUse('glob', 'Glob', { pattern: '*.test.ts' })], child),
+          assistant([toolUse('read', 'Read', { file_path: 'src.ts' })], main),
+          user([toolResult('glob', 'tests.ts')], { parent_tool_use_id: 'task' }),
+          assistant([toolUse('grep', 'Grep', { pattern: 'describe' })], child),
+          user([toolResult('grep', 'tests.ts:1')], { parent_tool_use_id: 'task' }),
+          user([toolResult('read', 'source'), toolResult('task', 'found')]),
+          assistant([{ type: 'text', text: 'Done' }], { messageId: 'msg_3' }),
+          success('Done'),
+        ]);
+
+        const turns = spans.filter((span) => span.name.startsWith('gen_ai.turn '));
+        expect(turns.map((span) => span.attributes['gen_ai.turn.index'])).toEqual([1, 2, 3]);
+        expect(turns[1].attributes['gen_ai.turn.parent_tool_use_id']).toBe('task');
+        const tools = spans.filter((span) => span.attributes['gen_ai.tool.call.id']);
+        expect(
+          Object.fromEntries(
+            tools.map(({ attributes }) => [
+              attributes['gen_ai.tool.call.id'],
+              attributes['gen_ai.turn.index'],
+            ]),
+          ),
+        ).toEqual({ task: 1, glob: 2, read: 1, grep: 2 });
       });
 
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {

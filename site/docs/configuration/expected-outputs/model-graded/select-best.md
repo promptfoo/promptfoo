@@ -68,7 +68,7 @@ prompts:
   - 'Write a very concise, funny tweet about {{topic}}'
   - 'Compose a tweet about {{topic}} that will go viral'
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 tests:
   - vars:
       topic: 'artificial intelligence'
@@ -89,7 +89,7 @@ Like other model-graded assertions, you can override the default grader:
 1. Using the CLI:
 
    ```sh
-   promptfoo eval --grader openai:gpt-5-mini
+   promptfoo eval --grader openai:gpt-5.4-mini
    ```
 
 2. Using test options:
@@ -97,7 +97,7 @@ Like other model-graded assertions, you can override the default grader:
    ```yaml
    defaultTest:
      options:
-       provider: openai:gpt-5-mini
+       provider: openai:gpt-5.4-mini
    ```
 
 3. Using assertion-level override:
@@ -105,7 +105,7 @@ Like other model-graded assertions, you can override the default grader:
    assert:
      - type: select-best
        value: 'choose the most engaging response'
-       provider: openai:gpt-5-mini
+       provider: openai:gpt-5.4-mini
    ```
 
 Resuming with redacted grader credentials requires a matching provider ID and nonsecret configuration. If a hook changed the grader’s settings or selected a runtime provider that cannot be reloaded, supply the matching grader configuration or rerun the eval.
