@@ -27,6 +27,9 @@ export default defineConfig({
       '@docusaurus/ExecutionEnvironment': require.resolve(
         '@docusaurus/core/lib/client/exports/ExecutionEnvironment.js',
       ),
+      '@docusaurus/Link': fileURLToPath(
+        new URL('./src/test/docusaurusLinkStub.tsx', import.meta.url),
+      ),
       '@theme/Error': fileURLToPath(
         new URL('./src/test/mermaidBrowserRuntime.tsx', import.meta.url),
       ),

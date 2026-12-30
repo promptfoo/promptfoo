@@ -1,3 +1,4 @@
+import { deferred } from '@app/tests/apiMocks';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -41,12 +42,8 @@ it('selects the current name and requires a nonblank change for a rename', async
 
 it('allows copying with the proposed name and locks the dialog until the copy succeeds', async () => {
   const props = defaults();
-  let finish!: () => void;
-  props.onConfirm.mockReturnValue(
-    new Promise<void>((resolve) => {
-      finish = resolve;
-    }),
-  );
+  const { promise, resolve: finish } = deferred<void>();
+  props.onConfirm.mockReturnValue(promise);
   render(
     <ConfirmEvalNameDialog
       {...props}
