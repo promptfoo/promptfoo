@@ -1694,6 +1694,51 @@ describe('Vertex Claude', () => {
     },
   );
 
+  it.each([
+    ['end_turn', ''],
+    ['max_tokens', ''],
+    ['end_turn', 'Verdict: '],
+  ])(
+    'grades only the final Claude answer with %s and prefix "%s" on fresh and cached responses',
+    async (stop_reason, prefix) => {
+      const { runAssertion } = await import('../../../src/assertions/index');
+      const verdict = prefix + '{"pass":false,"reason":"final answer"}';
+      const payload = {
+        content: [
+          { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
+          { type: 'text', text: verdict },
+        ],
+        stop_reason,
+        usage: { input_tokens: 10, output_tokens: 5 },
+      };
+      reply(payload);
+      const judge = new VertexChatProvider('claude-sonnet-4-6', {
+        config: { region: 'global', showThinking: true },
+      });
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'robin' },
+        });
+        if (stop_reason === 'max_tokens' || prefix) {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        } else {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'final answer' });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary.output).toContain('Considering...');
+      expect(ordinary.output).toContain(verdict);
+    },
+  );
+
   it('returns Claude refusal details on fresh and cached partial answers', async () => {
     reply({
       content: [{ type: 'text', text: 'Partial response' }],

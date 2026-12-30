@@ -633,8 +633,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     // Between-tool progress is visible even though it needs no up-front thinking budget.
     const showThinking =
-      effectiveConfig.showThinking ??
-      (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
+      !context?.binaryRubric &&
+      (effectiveConfig.showThinking ??
+        (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools'));
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;

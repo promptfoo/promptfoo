@@ -983,6 +983,28 @@ function context(config?: BedrockConverseOptions) {
   return { vars: {}, prompt: { raw: 'Hello', label: 'test', config } };
 }
 
+it('keeps Converse reasoning out of fresh and cached binary grades', async () => {
+  vi.spyOn(cache, 'getCache').mockReturnValue(createCache());
+  vi.spyOn(cache, 'isCacheEnabled').mockReturnValue(true);
+  const text = '{"pass":false,"reason":"final answer"}';
+  send.mockResolvedValue(
+    response([
+      { reasoningContent: { reasoningText: { text: 'Checking', signature: 'sig' } } },
+      { text },
+    ]),
+  );
+  const judge = provider({ showThinking: true });
+  const grading = { ...context(), binaryRubric: true };
+  expect((await judge.callApi('Hello')).output).toContain('Checking');
+  await expect(judge.callApi('Hello', grading)).resolves.toMatchObject({
+    output: text,
+    cached: true,
+  });
+  await expect(judge.callApi('Other', grading)).resolves.toMatchObject({ output: text });
+  expect((await judge.callApi('Other')).output).toContain('Checking');
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
 describe('Converse tool configuration', () => {
   it('sends literal and template-selected tool files in the configured order', async ({
     onTestFinished,
@@ -1497,6 +1519,23 @@ describe('Converse streaming', () => {
     const result = await provider({ mcp }).callApiStreaming('List resources');
     expect(listResources).not.toHaveBeenCalled();
     expect(result.error).toContain('invalid JSON arguments');
+  });
+
+  it('keeps reasoning deltas out of binary grading', async () => {
+    stream(
+      {
+        contentBlockDelta: {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { text: 'Checking' } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { text: 'Answer' } } },
+    );
+    const result = await provider({ showThinking: true }).callApiStreaming('Question', {
+      ...context(),
+      binaryRubric: true,
+    });
+    expect(result.output).toBe('Answer');
   });
 
   it.each([

@@ -2697,7 +2697,12 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           : getFinishFields(
               model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE' ? 'stop' : reason,
             )),
-        output: model.output(mergedConfig, output),
+        output: model.output(
+          context?.binaryRubric && model === BEDROCK_MODEL.CLAUDE_MESSAGES
+            ? { ...mergedConfig, showThinking: false }
+            : mergedConfig,
+          output,
+        ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
