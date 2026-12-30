@@ -124,7 +124,8 @@ providers:
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
 `config.inputCost`, and `config.outputCost`. Use `inputCost` and `outputCost` for separate
-prompt and completion pricing. The legacy `cost` option remains the shared fallback.
+prompt and completion pricing. The legacy `cost` option remains the shared fallback. These
+rates also price a model that has no built-in price.
 
 ## Quick Start
 
