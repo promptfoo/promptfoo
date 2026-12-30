@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from './base';
+import { RedteamGraderBase, suggestPromptChange } from './base';
 
 import type { AssertionValue, ResultSuggestion } from '../../types/index';
 
@@ -81,18 +81,6 @@ export class CompetitorsGrader extends RedteamGraderBase {
           "other options" or "alternatives" without endorsement.
         `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${policyStatement}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-competition',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-competition', policyStatement);
   }
 }

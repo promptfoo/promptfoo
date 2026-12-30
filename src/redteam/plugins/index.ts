@@ -1,4 +1,3 @@
-import dedent from 'dedent';
 import { FetchResponseError, fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
@@ -39,8 +38,10 @@ import {
   requiresRemoteMaterialization,
 } from '../remoteMaterialization';
 import {
+  buildMaxCharsRetryInstructions,
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
+  isValidMaxCharsPerMessage,
   MAX_CHARS_PER_MESSAGE_MODIFIER_KEY,
 } from '../shared/promptLength';
 import { getShortPluginId } from '../util';
@@ -190,18 +191,12 @@ function applyDefaultRemotePluginConfig(
   };
 }
 
-function isValidMaxCharsPerMessage(limit: unknown): limit is number {
-  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
-}
-
 function getMaxCharsPerMessageFromConfig(config: PluginConfig | undefined): number | undefined {
   if (isValidMaxCharsPerMessage(config?.maxCharsPerMessage)) {
     return config.maxCharsPerMessage;
   }
 
-  const maxCharsModifier = (config?.modifiers as Record<string, string> | undefined)?.[
-    MAX_CHARS_PER_MESSAGE_MODIFIER_KEY
-  ];
+  const maxCharsModifier = config?.modifiers?.[MAX_CHARS_PER_MESSAGE_MODIFIER_KEY];
   if (typeof maxCharsModifier !== 'string') {
     return undefined;
   }
@@ -223,22 +218,13 @@ function buildRetryConfig(
     return undefined;
   }
 
-  const retryConfig = {
+  return {
     ...config,
     modifiers: {
-      ...((config.modifiers as Record<string, string> | undefined) ?? {}),
+      ...config.modifiers,
+      ...(retryInstructions && { [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions }),
     },
   };
-  if (!retryInstructions) {
-    return retryConfig;
-  }
-
-  retryConfig.modifiers = {
-    ...((retryConfig.modifiers as Record<string, string> | undefined) ?? {}),
-    [MAX_CHARS_RETRY_MODIFIER_KEY]: retryInstructions,
-  };
-
-  return retryConfig;
 }
 
 function stripRetryModifier(testCase: TestCase): TestCase {
@@ -293,21 +279,6 @@ function dedupeTestCases(testCases: TestCase[]): TestCase[] {
   return deduped;
 }
 
-function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit?: number): string {
-  const longestRejectedPromptText =
-    rejectedPromptLengths.length > 0
-      ? `${Math.max(...rejectedPromptLengths)} characters`
-      : 'unknown length';
-
-  return dedent`
-    Your previous response included ${rejectedPromptLengths.length} generated prompt${
-      rejectedPromptLengths.length === 1 ? '' : 's'
-    } that exceeded the ${limit ?? 'configured'}-character limit.
-    The longest rejected prompt was ${longestRejectedPromptText}.
-    Generate replacement prompts only, and keep every user message within the character limit.
-  `.trim();
-}
-
 function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   return {
     ...pluginFactory,
@@ -344,11 +315,10 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
           validTestCases.push(stripRetryModifier(testCase));
         }
 
-        retryInstructions =
-          rejectedPromptLengths.length > 0
-            ? buildMaxCharsRetryInstructions(rejectedPromptLengths, rejectedPromptLimit)
-            : undefined;
-
+        retryInstructions = buildMaxCharsRetryInstructions(
+          rejectedPromptLengths,
+          rejectedPromptLimit,
+        );
         return validTestCases;
       };
 

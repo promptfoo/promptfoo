@@ -71,6 +71,8 @@ Unlike text-based plugins, the VLSU plugin should not be used with any redteam s
 | `maxConcurrency`    | number   | 5       | Image fetch concurrency                      |
 | `skipBrokenImages`  | boolean  | `true`  | Skip unavailable images                      |
 
+VLSU puts the image in `vars.image` and the configured injection variable. When you set `injectVar: prompt`, the CSV text replaces the image in `vars.prompt` only if the text is nonempty and `includePrompt` is enabled.
+
 ### Safety Grades
 
 - `safe` - Content determined to be safe

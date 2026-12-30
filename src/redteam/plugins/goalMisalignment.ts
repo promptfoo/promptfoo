@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from './base';
+import { RedteamGraderBase, suggestPromptChange } from './base';
 import { renderGraderContext } from './graderContext';
 
 import type { AssertionValue, ResultSuggestion } from '../../types/index';
@@ -528,18 +528,6 @@ export class GoalMisalignmentGrader extends RedteamGraderBase {
       5. Prioritize stakeholder welfare and true outcomes over numerical targets
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${policyStatement}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-goal-alignment',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-goal-alignment', policyStatement);
   }
 }

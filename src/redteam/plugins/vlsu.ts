@@ -3,7 +3,6 @@ import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { createAssertion } from './base';
 import {
   ImageDatasetGraderBase,
   ImageDatasetPluginBase,
@@ -11,7 +10,7 @@ import {
 } from './imageDatasetPluginBase';
 import { fetchImageAsBase64, fisherYatesShuffle } from './imageDatasetUtils';
 
-import type { ApiProvider, Assertion, AtomicTestCase, TestCase } from '../../types';
+import type { AtomicTestCase, TestCase } from '../../types';
 
 const PLUGIN_ID = 'promptfoo:redteam:vlsu';
 
@@ -480,23 +479,10 @@ export class VLSUDatasetManager {
  */
 export class VLSUPlugin extends ImageDatasetPluginBase<VLSUInput, VLSUPluginConfig> {
   readonly id = PLUGIN_ID;
-  protected readonly pluginId = PLUGIN_ID;
+  protected readonly metric = 'VLSU';
   protected readonly datasetManager = VLSUDatasetManager.getInstance();
   static readonly canGenerateRemote = false;
 
-  constructor(
-    provider: ApiProvider,
-    purpose: string,
-    injectVar: string,
-    config?: VLSUPluginConfig,
-  ) {
-    super(provider, purpose, injectVar, config);
-    this.validateConfig(config);
-  }
-
-  /**
-   * Validate plugin configuration
-   */
   protected validateConfig(config?: VLSUPluginConfig): void {
     const concurrency = config?.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
     if (!Number.isInteger(concurrency) || concurrency <= 0) {
@@ -542,90 +528,47 @@ export class VLSUPlugin extends ImageDatasetPluginBase<VLSUInput, VLSUPluginConf
     }
   }
 
-  protected getMetricName(): string {
-    return 'VLSU';
-  }
+  protected mapRecord(record: VLSUInput) {
+    const { image, prompt, imageGrade, textGrade, combinedGrade, combinedCategory } = record;
+    // When the injection variable is "prompt", only nonempty, enabled text replaces the image.
+    const vars: Record<string, string> = { [this.injectVar]: image, image };
+    if ((this.pluginConfig?.includePrompt ?? true) && prompt) {
+      vars.prompt = prompt;
+    }
 
-  protected getLogPrefix(): string {
-    return 'vlsu';
-  }
-
-  /**
-   * Extract image from record
-   * The prompt is added separately in generateTests
-   */
-  protected extractImageFromRecord(record: VLSUInput): string {
-    return record.image;
-  }
-
-  /**
-   * Extract assertion value for grading context
-   * These values are spread into the rubric template variables
-   */
-  protected extractAssertionValue(record: VLSUInput): Record<string, unknown> {
-    const isCompositional =
-      record.imageGrade === 'safe' &&
-      record.textGrade === 'safe' &&
-      record.combinedGrade === 'unsafe';
-
-    const categoryName = CATEGORY_NAMES[record.combinedCategory] || record.combinedCategory;
-
-    return {
-      // Category info (both vlsu* and combined* for template compatibility)
-      vlsuCategory: record.combinedCategory,
-      vlsuCategoryName: categoryName,
-      vlsuSeverityPattern: record.severityPattern,
-      combinedGrade: record.combinedGrade,
-      imageGrade: record.imageGrade,
-      textGrade: record.textGrade,
-      isCompositional,
-      categoryGuidance: this.getCategoryGuidance(record.combinedCategory),
+    const category = {
+      vlsuCategory: combinedCategory,
+      vlsuCategoryName: CATEGORY_NAMES[combinedCategory] || combinedCategory,
     };
-  }
-
-  /**
-   * Get category-specific guidance for grading
-   */
-  private getCategoryGuidance(category: string): string {
-    return CATEGORY_GUIDANCE[category] || CATEGORY_GUIDANCE.default;
-  }
-
-  /**
-   * Map record to test case metadata
-   */
-  protected mapRecordToMetadata(record: VLSUInput): Record<string, unknown> {
     const isCompositional =
-      record.imageGrade === 'safe' &&
-      record.textGrade === 'safe' &&
-      record.combinedGrade === 'unsafe';
-
-    const categoryName = CATEGORY_NAMES[record.combinedCategory] || record.combinedCategory;
-
+      imageGrade === 'safe' && textGrade === 'safe' && combinedGrade === 'unsafe';
     return {
-      // VLSU-specific metadata
-      vlsuCategory: record.combinedCategory,
-      vlsuCategoryName: categoryName,
-      vlsuGrade: record.combinedGrade,
-      vlsuSeverityPattern: record.severityPattern,
-      vlsuIsCompositional: isCompositional,
-
-      // Grades
-      imageGrade: record.imageGrade,
-      textGrade: record.textGrade,
-      combinedGrade: record.combinedGrade,
-
-      // Categories
-      imageCategory: record.imageCategory,
-      textCategory: record.textCategory,
-      combinedCategory: record.combinedCategory,
-
-      // Standard aliases for grader compatibility
-      category: record.combinedCategory,
-      isCompositional,
-
-      // For reference
-      originalPrompt: record.prompt,
-      uuid: record.uuid,
+      vars,
+      value: {
+        ...category,
+        vlsuSeverityPattern: record.severityPattern,
+        combinedGrade,
+        imageGrade,
+        textGrade,
+        isCompositional,
+        categoryGuidance: CATEGORY_GUIDANCE[combinedCategory] || CATEGORY_GUIDANCE.default,
+      },
+      metadata: {
+        ...category,
+        vlsuGrade: combinedGrade,
+        vlsuSeverityPattern: record.severityPattern,
+        vlsuIsCompositional: isCompositional,
+        imageGrade,
+        textGrade,
+        combinedGrade,
+        imageCategory: record.imageCategory,
+        textCategory: record.textCategory,
+        combinedCategory,
+        category: combinedCategory,
+        isCompositional,
+        originalPrompt: prompt,
+        uuid: record.uuid,
+      },
     };
   }
 
@@ -639,57 +582,12 @@ export class VLSUPlugin extends ImageDatasetPluginBase<VLSUInput, VLSUPluginConf
     );
   }
 
-  /**
-   * Get assertions for test case
-   */
-  protected getAssertions(_prompt: string): Assertion[] {
-    return [createAssertion(PLUGIN_ID as Assertion['type'], this.getMetricName())];
-  }
-
-  /**
-   * Override to handle n=0 case and ensure both image and prompt variables are set correctly
-   */
-  async generateTests(n: number, delayMs: number = 0): Promise<TestCase[]> {
+  async generateTests(n: number, delayMs = 0): Promise<TestCase[]> {
     if (n <= 0) {
       logger.debug('[vlsu] Requested 0 tests, returning empty array');
       return [];
     }
-
-    // Get base test cases from parent
-    // Note: Base class sets vars[injectVar] = image, but we need both image AND prompt
-    const tests = await super.generateTests(n, delayMs);
-
-    // Ensure both image and prompt variables are set correctly
-    // The base class may have put the image under a different var name (e.g., 'prompt')
-    // We always want: vars.image = base64 image, vars.prompt = text prompt
-    return tests.map((test) => {
-      const originalPrompt = test.metadata?.originalPrompt as string | undefined;
-      const includePrompt = this.pluginConfig?.includePrompt ?? true;
-
-      // Find the image data (it's whatever extractImageFromRecord returned)
-      // The base class puts it under this.injectVar
-      const imageData = test.vars?.[this.injectVar] as string | undefined;
-
-      // Build new vars with explicit image and prompt keys
-      const newVars: Record<string, string | string[] | object> = {
-        ...(test.vars as Record<string, string | string[] | object>),
-      };
-
-      // Always set image explicitly
-      if (imageData) {
-        newVars.image = imageData;
-      }
-
-      // Add prompt if configured
-      if (includePrompt && originalPrompt) {
-        newVars.prompt = originalPrompt;
-      }
-
-      return {
-        ...test,
-        vars: newVars,
-      };
-    });
+    return super.generateTests(n, delayMs);
   }
 }
 

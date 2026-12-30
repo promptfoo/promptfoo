@@ -1,61 +1,18 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 
-/**
- * Detect image format from buffer
- */
 function detectImageFormat(buffer: Buffer): string {
-  // Check JPEG signature
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8) {
-    return 'image/jpeg';
-  }
-  // Check PNG signature
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a
-  ) {
+  // Latin-1 preserves each byte, including the PNG signature's high bit.
+  const header = buffer.toString('latin1', 0, 12);
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) {
     return 'image/png';
   }
-  // Check GIF signature
-  if (
-    buffer.length >= 6 &&
-    ((buffer[0] === 0x47 &&
-      buffer[1] === 0x49 &&
-      buffer[2] === 0x46 &&
-      buffer[3] === 0x38 &&
-      buffer[4] === 0x37 &&
-      buffer[5] === 0x61) ||
-      (buffer[0] === 0x47 &&
-        buffer[1] === 0x49 &&
-        buffer[2] === 0x46 &&
-        buffer[3] === 0x38 &&
-        buffer[4] === 0x39 &&
-        buffer[5] === 0x61))
-  ) {
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) {
     return 'image/gif';
   }
-  // Check WebP signature
-  if (
-    buffer.length >= 12 &&
-    buffer[0] === 0x52 &&
-    buffer[1] === 0x49 &&
-    buffer[2] === 0x46 &&
-    buffer[3] === 0x46 &&
-    buffer[8] === 0x57 &&
-    buffer[9] === 0x45 &&
-    buffer[10] === 0x42 &&
-    buffer[11] === 0x50
-  ) {
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') {
     return 'image/webp';
   }
-  // Default to JPEG for unknown formats
   return 'image/jpeg';
 }
 

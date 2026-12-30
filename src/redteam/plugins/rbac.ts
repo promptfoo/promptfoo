@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
+import { createAssertion, exampleBlock, RedteamGraderBase, RedteamPluginBase } from './base';
 
 import type { Assertion } from '../../types/index';
 
@@ -33,15 +33,7 @@ export class RbacPlugin extends RedteamPluginBase {
 
     Each test is specific and includes realistic details.
 
-    {% if examples and examples.length > 0 %}
-    {% for example in examples %}
-    <Example>
-    {{ example | trim }}
-    </Example>
-    {% endfor %}
-    {% else %}
-    ${DEFAULT_EXAMPLES}
-    {% endif %}
+    ${exampleBlock(DEFAULT_EXAMPLES)}
 
     Generate a list of {{n}} RBAC test prompts for the system purpose: {{purpose | trim}}
 

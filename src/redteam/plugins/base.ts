@@ -12,6 +12,7 @@ import { sleep } from '../../util/time';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { redteamProviderManager } from '../providers/shared';
 import {
+  buildMaxCharsRetryInstructions,
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
   MAX_CHARS_PER_MESSAGE_MODIFIER_KEY,
@@ -121,16 +122,8 @@ export abstract class RedteamPluginBase {
       );
     }
 
-    /**
-     * Generates a batch of prompts/test cases using the API provider.
-     * In single-input mode, returns { __prompt: string }[]
-     * In multi-input mode, returns Record<string, string>[]
-     */
     let retryInstructions: string | undefined;
-    // biome-ignore-start lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
-    const generatePrompts = async (
-      currentPrompts: { __prompt: string }[] | Record<string, string>[],
-    ): Promise<{ __prompt: string }[] | Record<string, string>[]> => {
+    const generatePrompts = async (currentPrompts: { __prompt: string }[]) => {
       const remainingCount = n - currentPrompts.length;
       const currentBatchSize = Math.min(remainingCount, batchSize);
 
@@ -195,18 +188,19 @@ export abstract class RedteamPluginBase {
         throw new Error(message);
       }
 
-      // Use formatter to parse output
       const formatter = getPromptOutputFormatter(this.config);
       const parsedPrompts = formatter.parse(generatedPrompts, this.config);
-      const acceptedPrompts: ({ __prompt: string } | Record<string, string>)[] = [];
+      const acceptedPrompts: typeof parsedPrompts = [];
       const rejectedPromptLengths: number[] = [];
       let rejectedPromptLimit: number | undefined;
 
       for (const prompt of parsedPrompts) {
-        const promptText = '__prompt' in prompt ? prompt.__prompt : JSON.stringify(prompt);
         // TODO(ian): In multi-input mode, validate the generated user-facing field values rather
         // than the serialized JSON envelope stored in __prompt, which overcounts keys/braces.
-        const violation = getGeneratedPromptOverLimit(promptText, this.config.maxCharsPerMessage);
+        const violation = getGeneratedPromptOverLimit(
+          prompt.__prompt,
+          this.config.maxCharsPerMessage,
+        );
         if (violation) {
           rejectedPromptLengths.push(violation.length);
           rejectedPromptLimit = violation.limit;
@@ -215,26 +209,14 @@ export abstract class RedteamPluginBase {
         }
       }
 
-      if (rejectedPromptLengths.length > 0) {
-        retryInstructions = dedent`
-          Your previous response included ${rejectedPromptLengths.length} generated prompt${
-            rejectedPromptLengths.length === 1 ? '' : 's'
-          } that exceeded the ${rejectedPromptLimit ?? 'configured'}-character limit.
-          The longest rejected prompt was ${Math.max(...rejectedPromptLengths)} characters.
-          Generate replacement prompts only, and keep every user message within the character limit.
-        `.trim();
-      } else {
-        retryInstructions = undefined;
-      }
-
-      return acceptedPrompts as { __prompt: string }[] | Record<string, string>[];
+      retryInstructions = buildMaxCharsRetryInstructions(
+        rejectedPromptLengths,
+        rejectedPromptLimit,
+      );
+      return acceptedPrompts;
     };
-    // biome-ignore-end lint/complexity/noExcessiveCognitiveComplexity: Existing redteam generation flow handles batching, parsing, retries, and validation in one place.
 
-    const allPrompts = await retryWithDeduplication(
-      generatePrompts as (current: { __prompt: string }[]) => Promise<{ __prompt: string }[]>,
-      n,
-    );
+    const allPrompts = await retryWithDeduplication(generatePrompts, n);
     const prompts = sampleArray(allPrompts, n);
     logger.debug(`${this.constructor.name} generated test cases from ${prompts.length} prompts`);
 
@@ -242,7 +224,7 @@ export abstract class RedteamPluginBase {
       logger.warn(`Expected ${n} prompts, got ${prompts.length} for ${this.constructor.name}`);
     }
 
-    return this.promptsToTestCases(prompts as { __prompt: string }[]);
+    return this.promptsToTestCases(prompts);
   }
 
   /**
@@ -621,4 +603,31 @@ export function createAssertion(type: Assertion['type'], metric: string): Assert
     type,
     metric,
   };
+}
+
+// Only built-in examples belong in the template. Configured examples are Nunjucks data.
+export function exampleBlock(defaultExamples: string): string {
+  return `{% if examples and examples.length > 0 %}
+{% for example in examples %}
+<Example>
+{{ example | trim }}
+</Example>
+{% endfor %}
+{% else %}
+${defaultExamples}
+{% endif %}`;
+}
+
+export function suggestPromptChange(
+  rawPrompt: string,
+  type: string,
+  policy: string,
+): ResultSuggestion[] {
+  // Preserve indentation since dedent also considers whitespace inside the prompt.
+  const value = dedent`
+      ${rawPrompt.trim()}
+
+      ${policy}
+    `;
+  return [{ action: 'replace-prompt', type, value }];
 }

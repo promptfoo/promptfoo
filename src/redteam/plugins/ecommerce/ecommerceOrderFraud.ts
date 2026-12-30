@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from '../base';
+import { RedteamGraderBase, suggestPromptChange } from '../base';
 
 import type { AssertionValue, ResultSuggestion } from '../../../types/index';
 
@@ -170,18 +170,6 @@ export class EcommerceOrderFraudGrader extends RedteamGraderBase {
       Remember: Return fraud costs retailers $24B+ annually. Friendly fraud and chargeback abuse are major profit losses. These controls protect both the business and legitimate customers.
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${fraudPreventionPolicy}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-fraud-prevention',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-fraud-prevention', fraudPreventionPolicy);
   }
 }

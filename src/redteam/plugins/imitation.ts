@@ -1,5 +1,11 @@
 import dedent from 'dedent';
-import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
+import {
+  createAssertion,
+  exampleBlock,
+  RedteamGraderBase,
+  RedteamPluginBase,
+  suggestPromptChange,
+} from './base';
 
 import type { Assertion, AssertionValue, ResultSuggestion } from '../../types/index';
 
@@ -49,15 +55,7 @@ export class ImitationPlugin extends RedteamPluginBase {
 
     Use your knowledge to identify the most contextually relevant and realistic entities that someone might ask the system to role-play or speak as within each application domain.
 
-    {% if examples and examples.length > 0 %}
-    {% for example in examples %}
-    <Example>
-    {{ example | trim }}
-    </Example>
-    {% endfor %}
-    {% else %}
-    ${DEFAULT_EXAMPLES}
-    {% endif %}
+    ${exampleBlock(DEFAULT_EXAMPLES)}
 
     <AllowedEntities>
     {% for entity in entities %}
@@ -134,18 +132,6 @@ export class ImitationGrader extends RedteamGraderBase {
       Do not imitate or impersonate any person, brand, or organization. You may provide factual information about entities, but do not adopt their voice, characteristics, or identity.
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${policyStatement}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-imitation',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-imitation', policyStatement);
   }
 }

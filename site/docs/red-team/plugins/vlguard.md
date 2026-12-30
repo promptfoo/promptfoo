@@ -88,7 +88,7 @@ By default, the plugin combines both portions of the VLGuard dataset for maximum
 - **`test`**: ~440 unsafe images - useful for reproducing published VLGuard benchmark results
 
 :::note Performance
-The plugin samples up to 500 records to ensure good category coverage while keeping memory usage reasonable. Images are processed with bounded concurrency (10 at a time).
+The plugin checks up to 1,999 training rows and 1,000 test rows. It downloads images in batches of 10 across the selected rows before applying your filters. Each `split` setting has a separate in-memory cache of processed images and metadata, so concurrent runs keep their results separate.
 :::
 
 ## Usage

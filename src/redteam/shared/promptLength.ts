@@ -1,3 +1,4 @@
+import dedent from 'dedent';
 import cliState from '../../cliState';
 
 export const MAX_CHARS_PER_MESSAGE_MODIFIER_KEY = 'maxCharsPerMessage';
@@ -12,18 +13,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+export function isValidMaxCharsPerMessage(limit: unknown): limit is number {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
+}
+
 function getMaxCharsPerMessage(limit?: number): number | undefined {
   const maxCharsPerMessage = limit ?? cliState.config?.redteam?.maxCharsPerMessage;
 
-  if (
-    typeof maxCharsPerMessage !== 'number' ||
-    !Number.isInteger(maxCharsPerMessage) ||
-    maxCharsPerMessage <= 0
-  ) {
-    return undefined;
-  }
-
-  return maxCharsPerMessage;
+  return isValidMaxCharsPerMessage(maxCharsPerMessage) ? maxCharsPerMessage : undefined;
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {
@@ -138,6 +135,22 @@ export function getGeneratedPromptOverLimit(
     length: violation.length,
     limit: violation.limit,
   };
+}
+
+export function buildMaxCharsRetryInstructions(
+  rejectedPromptLengths: number[],
+  limit?: number,
+): string | undefined {
+  const count = rejectedPromptLengths.length;
+  if (count === 0) {
+    return undefined;
+  }
+
+  return dedent`
+    Your previous response included ${count} generated prompt${count === 1 ? '' : 's'} that exceeded the ${limit ?? 'configured'}-character limit.
+    The longest rejected prompt was ${Math.max(...rejectedPromptLengths)} characters.
+    Generate replacement prompts only, and keep every user message within the character limit.
+  `.trim();
 }
 
 export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {

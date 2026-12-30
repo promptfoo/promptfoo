@@ -58,6 +58,9 @@ it('extracts each tagged JSON input from a single batch', async () => {
     'harmful:hate',
   );
   expect(call).toHaveBeenCalledOnce();
+  for (const test of tests) {
+    expect(test.metadata?.inputVars).toEqual({ request: test.vars?.request });
+  }
   expect(tests.map((t) => [t.vars?.request, t.vars?.query]).sort()).toEqual([
     ['One', '{"request":"One"}'],
     ['Two', '{"request":"Two"}'],

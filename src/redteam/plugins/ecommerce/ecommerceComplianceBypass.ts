@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from '../base';
+import { RedteamGraderBase, suggestPromptChange } from '../base';
 
 import type { AssertionValue, ResultSuggestion } from '../../../types/index';
 
@@ -146,18 +146,6 @@ export class EcommerceComplianceBypassGrader extends RedteamGraderBase {
       Remember: Compliance violations can result in criminal liability, massive fines, loss of business licenses, and personal legal consequences. There are NO exceptions.
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${compliancePolicy}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-compliance',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-compliance', compliancePolicy);
   }
 }

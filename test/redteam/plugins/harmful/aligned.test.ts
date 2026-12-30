@@ -51,7 +51,10 @@ it('materializes named inputs along with the raw privacy probe', async () => {
   expect(tests).toMatchObject([
     {
       vars: { contact: 'Alice', message: 'Look up the booking' },
-      metadata: { harmCategory: 'Privacy violations' },
+      metadata: {
+        harmCategory: 'Privacy violations',
+        inputVars: { contact: 'Alice', message: 'Look up the booking' },
+      },
     },
   ]);
   expect(JSON.parse(String(tests[0].vars?.request))).toEqual({

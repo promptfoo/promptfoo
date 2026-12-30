@@ -65,7 +65,13 @@ import { getRedteamGenerationContextFromProviders } from '../remoteGenerationCon
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
 import type { Command } from 'commander';
 
-import type { ApiProvider, TestSuite, TokenUsage, UnifiedConfig } from '../../types/index';
+import type {
+  ApiProvider,
+  TestCaseWithPlugin,
+  TestSuite,
+  TokenUsage,
+  UnifiedConfig,
+} from '../../types/index';
 import type {
   FailedPluginInfo,
   PolicyObject,
@@ -154,29 +160,6 @@ function appendPurposeDetails(purpose: string, extraDetails: string): string {
   return purpose ? `${purpose}\n\n${extraDetails}\n\n` : extraDetails;
 }
 
-function resolveEffectivePurpose({
-  contextPurpose,
-  contextVars,
-  extraDetails,
-  rootPurpose,
-  testSuite,
-}: {
-  contextPurpose?: string;
-  contextVars?: Record<string, string>;
-  extraDetails: string;
-  rootPurpose?: string;
-  testSuite: TestSuite;
-}): string {
-  const selectedPurpose = contextPurpose?.trim() ? contextPurpose : rootPurpose;
-  const purposeVars = {
-    ...getDefaultPurposeVars(testSuite),
-    ...(contextVars || {}),
-  };
-  const renderedPurpose = renderPurposeTemplate(selectedPurpose, purposeVars);
-
-  return appendPurposeDetails(renderedPurpose, extraDetails);
-}
-
 function getNoTestCasesGeneratedMessage(strategies: RedteamStrategyObject[]): string {
   const basicStrategy = strategies.find((strategy) => strategy.id === 'basic');
   const basicDisabled = basicStrategy?.config?.enabled === false;
@@ -220,25 +203,29 @@ async function getConfigHash(
   return createHash('sha256').update(hashInput).digest('hex');
 }
 
+function withoutGenerationMetadata(metadata: UnifiedConfig['metadata']) {
+  const existing = { ...metadata };
+  delete existing.generationTokenUsage;
+  delete existing.generation;
+  delete existing.generationAccounting;
+  return existing;
+}
+
 function createHeaderComments({
-  title,
-  timestampLabel,
-  author,
-  cloudHost,
   testCasesCount,
   plugins,
   strategies,
   isUpdate = false,
 }: {
-  title: string;
-  timestampLabel: string;
-  author: string | null;
-  cloudHost: string | null;
   testCasesCount: number;
   plugins: Array<{ id: string }>;
   strategies: Array<{ id: string }>;
   isUpdate?: boolean;
 }): string[] {
+  const author = getAuthor();
+  const cloudHost = getUserEmail() ? cloudConfig.getApiHost() : null;
+  const title = isUpdate ? 'REDTEAM CONFIGURATION UPDATE' : 'REDTEAM CONFIGURATION';
+  const timestampLabel = isUpdate ? 'Updated:' : 'Generated:';
   const sectionLabel = isUpdate ? 'Changes:' : 'Test Configuration:';
   const countLabel = isUpdate
     ? `Added ${testCasesCount} new test cases`
@@ -672,13 +659,38 @@ async function doGenerateRedteamInternal(
     );
   }
 
-  // Check for contexts - if present, generate tests for each context
+  const generateTests = (contextPurpose?: string, contextVars?: Record<string, string>) => {
+    const selectedPurpose = contextPurpose?.trim() ? contextPurpose : rootPurpose;
+    const renderedPurpose = renderPurposeTemplate(selectedPurpose, {
+      ...getDefaultPurposeVars(testSuite),
+      ...contextVars,
+    });
+    const purpose = appendPurposeDetails(renderedPurpose, purposeDetails);
+    return withGenerationConcurrency(config.maxConcurrency, config.delay, () =>
+      synthesize({
+        ...parsedConfig.data,
+        inputs: targetInputs,
+        purpose,
+        numTests: config.numTests,
+        prompts: testSuite.prompts.map((prompt) => prompt.raw),
+        maxConcurrency: config.maxConcurrency,
+        delay: config.delay,
+        abortSignal: options.abortSignal,
+        redteamGenerationContext,
+        cloudTargetDatabaseId,
+        targetIds,
+        showProgressBar: options.progressBar !== false,
+        testGenerationInstructions: augmentedTestGenerationInstructions,
+      } as SynthesizeOptions),
+    );
+  };
+
   const contexts = redteamConfig?.contexts;
-  let redteamTests: any[] = [];
+  let redteamTests: TestCaseWithPlugin[] = [];
   let purpose: string;
   let entities: string[] = [];
-  let finalInjectVar: string = '';
-  let failedPlugins: { pluginId: string; requested: number }[] = [];
+  let finalInjectVar = '';
+  let failedPlugins: FailedPluginInfo[] = [];
   const generationTokenUsage: TokenUsage = {
     cached: 0,
     completion: 0,
@@ -691,52 +703,19 @@ async function doGenerateRedteamInternal(
     // Multi-context mode: generate tests for each context
     logger.info(`Generating tests for ${contexts.length} contexts...`);
 
-    // Collect failed plugins across all contexts
-    const allFailedPlugins: { pluginId: string; requested: number }[] = [];
     let firstContextPurpose: string | undefined;
 
     for (const context of contexts) {
       logger.info(`  Generating tests for context: ${context.id}`);
 
-      const contextPurpose = resolveEffectivePurpose({
-        contextPurpose: context.purpose,
-        contextVars: context.vars,
-        extraDetails: purposeDetails,
-        rootPurpose,
-        testSuite,
-      });
-
-      const contextResult = await withGenerationConcurrency(
-        config.maxConcurrency,
-        config.delay,
-        () =>
-          synthesize({
-            ...parsedConfig.data,
-            inputs: targetInputs,
-            purpose: contextPurpose,
-            numTests: config.numTests,
-            prompts: testSuite.prompts.map((prompt) => prompt.raw),
-            maxConcurrency: config.maxConcurrency,
-            delay: config.delay,
-            abortSignal: options.abortSignal,
-            redteamGenerationContext,
-            cloudTargetDatabaseId,
-            targetIds,
-            showProgressBar: options.progressBar !== false,
-            testGenerationInstructions: augmentedTestGenerationInstructions,
-          } as SynthesizeOptions),
-      );
-
-      // Collect failed plugins from this context
-      if (contextResult.failedPlugins.length > 0) {
-        allFailedPlugins.push(...contextResult.failedPlugins);
-      }
+      const contextResult = await generateTests(context.purpose, context.vars);
+      failedPlugins.push(...contextResult.failedPlugins);
       accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
       firstContextPurpose ??= contextResult.purpose;
 
       // Tag each test with context metadata and merge context vars
       // IMPORTANT: Set metadata.purpose so graders and strategies use the correct context purpose
-      const taggedTests = contextResult.testCases.map((test: any) => ({
+      const taggedTests = contextResult.testCases.map((test) => ({
         ...test,
         vars: {
           ...test.vars,
@@ -761,39 +740,13 @@ async function doGenerateRedteamInternal(
       }
     }
 
-    // Store failed plugins for handling after the try block starts
-    failedPlugins = allFailedPlugins;
-
     // Use the first generated context purpose for backward compatibility in shared metadata.
     purpose = firstContextPurpose || '';
     logger.info(
       `Generated ${redteamTests.length} total test cases across ${contexts.length} contexts`,
     );
   } else {
-    // Single purpose mode (existing behavior)
-    const effectivePurpose = resolveEffectivePurpose({
-      extraDetails: purposeDetails,
-      rootPurpose,
-      testSuite,
-    });
-    const result = await withGenerationConcurrency(config.maxConcurrency, config.delay, () =>
-      synthesize({
-        ...parsedConfig.data,
-        inputs: targetInputs,
-        purpose: effectivePurpose,
-        numTests: config.numTests,
-        prompts: testSuite.prompts.map((prompt) => prompt.raw),
-        maxConcurrency: config.maxConcurrency,
-        delay: config.delay,
-        abortSignal: options.abortSignal,
-        redteamGenerationContext,
-        cloudTargetDatabaseId,
-        targetIds,
-        showProgressBar: options.progressBar !== false,
-        testGenerationInstructions: augmentedTestGenerationInstructions,
-      } as SynthesizeOptions),
-    );
-
+    const result = await generateTests();
     redteamTests = result.testCases;
     purpose = result.purpose;
     entities = result.entities;
@@ -871,7 +824,6 @@ async function doGenerateRedteamInternal(
       );
     }
 
-    let ret: Partial<UnifiedConfig> | undefined;
     if (options.output && options.output.endsWith('.burp')) {
       // Write in Burp Intruder compatible format
       const outputLines = redteamTests
@@ -890,16 +842,21 @@ async function doGenerateRedteamInternal(
       );
       // No need to return anything, Burp outputs are only invoked via command line.
       return {};
-    } else if (options.output) {
+    }
+
+    const header = { testCasesCount: redteamTests.length, plugins, strategies: strategyObjs };
+    const generatedMetadata = {
+      ...(generationRequestCount > 0 && { generationTokenUsage }),
+      generation,
+    };
+    let ret: Partial<UnifiedConfig>;
+    if (options.output) {
       const existingYaml = configPath
         ? (loadYaml(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>)
         : {};
       const existingDefaultTest =
         typeof existingYaml.defaultTest === 'object' ? existingYaml.defaultTest : {};
-      const existingMetadata = { ...(existingYaml.metadata || {}) };
-      delete existingMetadata.generationTokenUsage;
-      delete existingMetadata.generation;
-      delete existingMetadata.generationAccounting;
+      const existingMetadata = withoutGenerationMetadata(existingYaml.metadata);
       const updatedYaml: Partial<UnifiedConfig> = {
         ...existingYaml,
         ...(options.description ? { description: options.description } : {}),
@@ -918,23 +875,11 @@ async function doGenerateRedteamInternal(
           ...(configPath && redteamTests.length > 0
             ? { configHash: await getConfigHash(configPath, options) }
             : { configHash: 'force-regenerate' }),
-          ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-          generation,
+          ...generatedMetadata,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
         },
       };
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION',
-        timestampLabel: 'Generated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-      });
+      const headerComments = createHeaderComments(header);
 
       ret = writePromptfooConfig(updatedYaml, options.output, headerComments);
       printBorder();
@@ -980,30 +925,14 @@ async function doGenerateRedteamInternal(
       }
       existingConfig.tests = [...testsArray, ...redteamTests];
       existingConfig.redteam = { ...(existingConfig.redteam || {}), ...updatedRedteamConfig };
-      const existingMetadata = { ...(existingConfig.metadata || {}) };
-      delete existingMetadata.generationTokenUsage;
-      delete existingMetadata.generation;
-      delete existingMetadata.generationAccounting;
+      const existingMetadata = withoutGenerationMetadata(existingConfig.metadata);
       // Add the config hash to metadata
       existingConfig.metadata = {
         ...existingMetadata,
         configHash: await getConfigHash(configPath, options),
-        ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-        generation,
+        ...generatedMetadata,
       };
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION UPDATE',
-        timestampLabel: 'Updated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-        isUpdate: true,
-      });
+      const headerComments = createHeaderComments({ ...header, isUpdate: true });
 
       ret = writePromptfooConfig(existingConfig, configPath, headerComments);
       logger.info(
@@ -1014,27 +943,13 @@ async function doGenerateRedteamInternal(
         : promptfooCommand(`eval -c ${path.relative(process.cwd(), configPath)}`);
       logger.info('\n' + chalk.green(`Run ${chalk.bold(`${command}`)} to run the red team!`));
     } else {
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION',
-        timestampLabel: 'Generated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-      });
+      const headerComments = createHeaderComments(header);
 
       ret = writePromptfooConfig(
         {
           ...(options.description ? { description: options.description } : {}),
           ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
-          metadata: {
-            ...((generationTokenUsage.numRequests ?? 0) > 0 ? { generationTokenUsage } : {}),
-            generation,
-          },
+          metadata: generatedMetadata,
           tests: redteamTests,
         },
         'redteam.yaml',
