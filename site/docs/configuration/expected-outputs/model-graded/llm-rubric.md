@@ -349,7 +349,7 @@ assert:
     value: The answer addresses the original request.
 ```
 
-The grader must return one JSON object with a boolean `pass` and a nonblank string `reason`. A literal `true` passes the direct assertion, and a literal `false` passes the negated assertion. Invalid verdicts and provider errors fail both with `metadata.graderError`. This mode uses the configured or default grading provider and derives a score of 0 or 1 from the verdict. The matcher ignores the returned score and the assertion threshold. Providers such as OpenAI Decisions and Gemini Decisions still apply their own threshold to produce the boolean verdict.
+The grader must return one JSON object with a boolean `pass` and a nonblank string `reason`. A literal `true` passes the direct assertion, and a literal `false` passes the negated assertion. Invalid verdicts, incomplete responses and provider errors fail both with `metadata.graderError`. Promptfoo rejects duplicate top-level keys when it receives the original JSON text. It cannot detect duplicates that the provider has already collapsed into an object. This mode uses the configured or default grading provider and derives a score of 0 or 1 from the verdict. The matcher ignores the returned score and the assertion threshold. Providers such as OpenAI Decisions and Gemini Decisions still apply their own threshold to produce the boolean verdict.
 
 ## Pass vs. Score Semantics
 

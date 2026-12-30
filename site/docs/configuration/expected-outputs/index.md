@@ -205,7 +205,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [similar](/docs/configuration/expected-outputs/similar)                                              | Embeddings and cosine similarity are above a threshold                           |
 | [classifier](/docs/configuration/expected-outputs/classifier)                                        | Run LLM output through a classifier                                              |
 | [moderation](/docs/configuration/expected-outputs/moderation)                                        | Check output against safety policies and include provider-reported usage metrics |
-| [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio against a rubric with a compatible model            |
+| [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio with a scored or strict binary rubric               |
 | [agent-rubric](/docs/configuration/expected-outputs/model-graded/agent-rubric)                       | Grade with a coding agent that can inspect files and run tools                   |
 | [search-rubric](/docs/configuration/expected-outputs/model-graded/search-rubric)                     | Grade against a rubric using web search                                          |
 | [g-eval](/docs/configuration/expected-outputs/model-graded/g-eval)                                   | Chain-of-thought evaluation based on custom criteria using the G-Eval framework  |

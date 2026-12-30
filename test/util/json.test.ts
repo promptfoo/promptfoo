@@ -5,12 +5,21 @@ import {
   extractFirstJsonObject,
   extractJsonObjects,
   orderKeys,
+  parseJsonObjectWithUniqueKeys,
   safeJsonStringify,
   summarizeEvaluateResultForLogging,
 } from '../../src/util/json';
 import { createEvaluateResult } from '../factories/eval';
 
 describe('json utilities', () => {
+  it('checks top-level keys without counting punctuation in strings or nested values', () => {
+    const value = { reason: 'said "yes": [ { } ]', details: [{ pass: 'other' }], pass: true };
+    expect(parseJsonObjectWithUniqueKeys(JSON.stringify(value))).toEqual(value);
+    expect(parseJsonObjectWithUniqueKeys('{"p\\u0061ss":true,"pass":false}')).toBeUndefined();
+    expect(parseJsonObjectWithUniqueKeys('[{"pass":false}]')).toBeUndefined();
+    expect(parseJsonObjectWithUniqueKeys('{"pass":')).toBeUndefined();
+  });
+
   describe('safeJsonStringify', () => {
     it('pretty prints when requested', () => {
       expect(safeJsonStringify({ a: 1 }, true)).toBe('{\n  "a": 1\n}');

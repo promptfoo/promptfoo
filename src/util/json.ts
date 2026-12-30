@@ -219,6 +219,41 @@ function findJsonStringEnd(str: string, start: number): number {
   return -1;
 }
 
+/** Parse a JSON object, rejecting duplicate keys at its top level. */
+export function parseJsonObjectWithUniqueKeys(text: string): Record<string, unknown> | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return undefined;
+  }
+
+  // JSON.parse collapses repeated keys, including equivalent Unicode escapes.
+  // Count the original members, skipping strings and nested containers.
+  let depth = 0;
+  let members = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      const end = findJsonStringEnd(text, i + 1);
+      if (end === -1) {
+        return undefined;
+      }
+      i = end - 1;
+    } else if (char === '{' || char === '[') {
+      depth++;
+    } else if (char === '}' || char === ']') {
+      depth--;
+    } else if (char === ':' && depth === 1) {
+      members++;
+    }
+  }
+  return members === Object.keys(parsed).length ? (parsed as Record<string, unknown>) : undefined;
+}
+
 type JsonContainer = {
   start: number;
   close: '}' | ']';

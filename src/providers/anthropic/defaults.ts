@@ -111,7 +111,13 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
           error: `Anthropic LLM rubric grader - incomplete grade_output call\n\n${result.output}`,
         };
       }
-      return { ...result, output: input };
+      // This adapter consumes the forced grade_output call as the final verdict.
+      return {
+        ...result,
+        output: input,
+        ...(context?.binaryRubric &&
+          result.finishReason === 'tool_calls' && { finishReason: 'stop' }),
+      };
     } catch (err) {
       return {
         ...result,

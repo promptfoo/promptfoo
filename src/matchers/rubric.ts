@@ -11,7 +11,7 @@ import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
-import { extractJsonObjects, safeJsonStringify } from '../util/json';
+import { extractJsonObjects, parseJsonObjectWithUniqueKeys, safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
@@ -876,14 +876,26 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
-function parseBinaryRubricVerdict(output: unknown): { pass: boolean; reason: string } | undefined {
-  if (typeof output === 'string') {
-    try {
-      output = JSON.parse(output);
-    } catch {
-      return undefined;
-    }
+function parseBinaryRubricVerdict(
+  response: ProviderResponse,
+): { pass: boolean; reason: string } | undefined {
+  const finish = response.finishReason?.trim().toLowerCase();
+  const status = response.metadata?.responseStatus;
+  // A callback can return verdict-shaped text without a final assistant answer.
+  const items = response.raw?.output;
+  if (
+    response.isRefusal ||
+    response.guardrails?.flagged ||
+    (finish && !['stop', 'completed', 'end_turn', 'stop_sequence'].includes(finish)) ||
+    (status && status !== 'completed') ||
+    (Array.isArray(items) && items.some((item) => item?.type === 'function_call'))
+  ) {
+    return undefined;
   }
+  const output =
+    typeof response.output === 'string'
+      ? parseJsonObjectWithUniqueKeys(response.output)
+      : response.output;
   if (!output || typeof output !== 'object' || Array.isArray(output)) {
     return undefined;
   }
@@ -963,7 +975,7 @@ function readRubricVerdict(
   configuredThreshold?: Assertion['threshold'],
 ): RubricVerdict {
   if (binary) {
-    const parsed = parseBinaryRubricVerdict(response.output);
+    const parsed = parseBinaryRubricVerdict(response);
     if (!parsed) {
       return {
         failure: graderFailureFromResponse(

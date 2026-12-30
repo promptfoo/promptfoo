@@ -5,6 +5,19 @@ describe('run_assertion', () => {
   const session = mcpSession();
   const output = 'answer';
 
+  it('preserves binary grading when passing a rubric to the evaluator', async () => {
+    const assertion = {
+      type: 'not-llm-rubric',
+      gradingMode: 'binary',
+      value: 'Matches the request',
+      provider: 'echo',
+    };
+    const data = await session.call('run_assertion', { output, assertion });
+    expect(data.assertion.gradingMode).toBe('binary');
+    expect(data.result).toMatchObject({ pass: false, score: 0 });
+    expect(data.result.componentResults[0].metadata.graderError).toBe(true);
+  });
+
   it.each([
     ['cost', 0, true],
     ['cost', 0.01, true],

@@ -218,8 +218,32 @@ describe('llm-rubric assertions', () => {
       [{ pass: false, reason: 'array' }],
       '{"pass":false,"reason":"one"} {"pass":true,"reason":"two"}',
       'Verdict: {"pass":false,"reason":"prefixed"}',
+      '{"pass":true,"pass":false,"reason":"contradiction"}',
+      '{"p\\u0061ss":true,"pass":false,"reason":"escaped key"}',
+      '{"pass":false,"reason":"one","reason":"two"}',
     ])('fails both directions for invalid output %j', async (output) => {
       const provider = createMockProvider({ response: { output } });
+      for (const assertion of [direct, inverse]) {
+        await expect(grade(assertion, provider)).resolves.toMatchObject({
+          pass: false,
+          score: 0,
+          metadata: { graderError: true },
+        });
+      }
+    });
+
+    it.each([
+      { finishReason: 'length' },
+      { finishReason: 'max_tokens' },
+      { finishReason: 'content_filter' },
+      { finishReason: 'tool_calls' },
+      { isRefusal: true },
+      { metadata: { responseStatus: 'incomplete' } },
+      { raw: { output: [{ type: 'function_call', status: 'completed' }] } },
+    ])('rejects non-final grader output in both directions for %j', async (fields) => {
+      const provider = createMockProvider({
+        response: { output: '{"pass":false,"reason":"unfinished"}', ...fields },
+      });
       for (const assertion of [direct, inverse]) {
         await expect(grade(assertion, provider)).resolves.toMatchObject({
           pass: false,
