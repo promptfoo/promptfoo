@@ -78,6 +78,8 @@ providers:
     config:
       apiBaseUrl: https://console.nace.ai/v1
       apiKeyEnvar: NACE_API_KEY
+      headers:
+        OpenAI-Organization: ''
       questions:
         - type: predicate
           name: duplicate_charge
