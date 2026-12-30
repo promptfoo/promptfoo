@@ -511,6 +511,8 @@ describe('package manifests', () => {
       'code-scan-action/package.json',
       'examples/config-websockets/basic/test-server/package.json',
       'examples/config-websockets/streaming/server/package.json',
+      'examples/openai-agents-basic/package.json',
+      'examples/openai-agents-advanced/package.json',
       'examples/provider-http/auth-signature/package.json',
       'examples/provider-http/auth-signature-jks/package.json',
       'examples/provider-http/auth-signature-pfx/package.json',
