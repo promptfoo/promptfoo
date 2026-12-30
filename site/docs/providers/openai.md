@@ -1136,7 +1136,9 @@ Promptfoo sends the generated audio to this grader and requests a text grade. Te
 
 Realtime function definitions have top-level `name`, `description`, and `parameters`. Promptfoo also accepts nested Chat-style definitions and converts them. A `functionCallHandler` can return results to the model; validate the tool name and arguments before any side effects.
 
-Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Multi-turn evals use `test.metadata.conversationId` to identify the conversation. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime) for message formats, session management, and a function handler.
+Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Set `test.metadata.conversationId` to reuse a connection across turns in the same eval and prompt column. Different conversations can run in parallel. Changing the endpoint or connection headers starts a fresh session. Omit the ID or set `maintainContext: false` for independent requests. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime).
+
+After a tool call, assertions see the model's final answer. The provider response includes tool results in `metadata.functionCallResults` and token usage across all rounds. If a round omits usage, the provider reports only known tokens and leaves the cost unset.
 
 Failed, incomplete, and cancelled Realtime responses return the server status or reason as an error. Promptfoo executes tool calls only on a completed turn.
 

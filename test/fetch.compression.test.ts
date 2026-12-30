@@ -131,6 +131,16 @@ async function tunnel(target: Server, encrypted = false) {
   return { url: encrypted ? url.replace('127.0.0.1', 'localhost') : url, authorizations };
 }
 
+it('rejects an untrusted hosted login even with insecure provider TLS enabled', async () => {
+  const { url, authorizations } = await tunnel(secure('untrusted'));
+  vi.stubEnv('HTTPS_PROXY', url);
+  vi.stubEnv('PROMPTFOO_INSECURE_SSL', 'true');
+  await expect(fetchWithProxy('https://promptfoo.openai.com/api/v1/users/me')).rejects.toThrow(
+    'fetch failed',
+  );
+  expect(authorizations).toHaveLength(1);
+});
+
 it('selects the proxy per request using its scheme and NO_PROXY', async () => {
   const direct = new URL(await listen(secure('direct'), 'https'));
   direct.username = 'user';

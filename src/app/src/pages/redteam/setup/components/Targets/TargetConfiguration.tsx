@@ -126,9 +126,6 @@ export default function TargetConfiguration({ onNext, onBack }: TargetConfigurat
           onExtensionsChange={(extensions) => updateConfig('extensions', extensions)}
           setError={(error) => setValidationError(error)}
           validateAll={shouldValidate}
-          onValidate={() => {
-            // Validation errors will be displayed through the handleError function
-          }}
           onValidationRequest={handleValidationRequest}
           providerType={providerType}
         />
