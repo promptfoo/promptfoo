@@ -33,18 +33,27 @@ describe('agent workspace cache fingerprints', () => {
     await fs.rm(workingDir, { recursive: true, force: true });
   });
 
-  const cacheOptions = () => ({ cacheKeyPrefix: 'test-agent', workingDir });
+  async function openCache(prompt: string) {
+    const cache = await initializeAgenticCache(
+      { cacheKeyPrefix: 'test-agent', workingDir },
+      { prompt },
+    );
+    if (!cache) {
+      throw new Error('caching is disabled');
+    }
+    return cache;
+  }
 
   it('invalidates an existing response when a nested empty directory is created', async () => {
-    const before = await initializeAgenticCache(cacheOptions(), { prompt: 'List directories' });
+    const before = await openCache('List directories');
     await cacheResponse(before, { output: 'nested' });
     expect(await getCachedResponse(before)).toMatchObject({ output: 'nested', cached: true });
 
     await fs.mkdir(path.join(workingDir, 'nested', 'new-directory'));
-    const after = await initializeAgenticCache(cacheOptions(), { prompt: 'List directories' });
+    const after = await openCache('List directories');
     expect(after.cacheKey).not.toBe(before.cacheKey);
     expect(await getCachedResponse(after)).toBeUndefined();
-    expect(entries.has(before.cacheKey!)).toBe(true);
+    expect(entries.has(before.cacheKey)).toBe(true);
   });
 
   it('detects deletion and renaming of nested empty directories', async () => {
@@ -89,24 +98,30 @@ describe('agent workspace cache fingerprints', () => {
     expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
   });
 
-  it('disables caching for untracked symbolic-link targets', async () => {
-    const target = path.join(workingDir, 'nested');
-    await fs.writeFile(path.join(target, 'input.txt'), 'target');
+  it('keeps caching a workspace that contains links and notices a link that moves', async () => {
+    const nested = path.join(workingDir, 'nested');
+    await fs.mkdir(path.join(workingDir, 'first'));
+    await fs.mkdir(path.join(workingDir, 'second'));
+    const link = path.join(nested, 'linked');
     // Directory junctions also work on Windows without symlink privileges.
-    await fs.symlink(target, path.join(workingDir, 'linked-input'), 'junction');
-    expect(await initializeAgenticCache(cacheOptions(), { prompt: 'Read linked-input' })).toEqual({
-      shouldReadCache: false,
-      shouldWriteCache: false,
-    });
+    await fs.symlink(path.join(workingDir, 'first'), link, 'junction');
+    await fs.symlink(path.join(workingDir, 'missing'), path.join(nested, 'broken'), 'junction');
+
+    const before = await openCache('Read linked');
+    expect((await openCache('Read linked')).cacheKey).toBe(before.cacheKey);
+
+    await fs.rm(link);
+    await fs.symlink(path.join(workingDir, 'second'), link, 'junction');
+    expect((await openCache('Read linked')).cacheKey).not.toBe(before.cacheKey);
   });
 
   it('retains cache reuse for an unchanged ordinary workspace', async () => {
     const file = path.join(workingDir, 'nested', 'input.txt');
     await fs.writeFile(file, 'same input');
-    const before = await initializeAgenticCache(cacheOptions(), { prompt: 'Read input' });
+    const before = await openCache('Read input');
     await cacheResponse(before, { output: 'same input' });
     await fs.readFile(file, 'utf8');
-    const after = await initializeAgenticCache(cacheOptions(), { prompt: 'Read input' });
+    const after = await openCache('Read input');
     expect(after.cacheKey).toBe(before.cacheKey);
     expect(await getCachedResponse(after)).toMatchObject({ output: 'same input', cached: true });
   });
