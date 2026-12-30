@@ -34,6 +34,38 @@ it.each(['', undefined])('rejects an empty or missing scalar value (%j)', async 
   );
 });
 
+it.each([
+  ['contains-any', 'I have never been to France.', false],
+  ['contains-all', 'France, Paris and Lyon', false],
+  ['not-contains-any', 'France', true],
+  ['contains-any', 'I live in Lyon, France.', true],
+] as const)('%s keeps commas inside array var items for %j', async (type, output, pass) => {
+  const result = await runAssertion({
+    assertion: { type, value: '{{ cities }}' },
+    test: { vars: { cities: ['Paris, France', 'Lyon, France'] } },
+    providerResponse: { output },
+  });
+  expect(result.pass).toBe(pass);
+});
+
+it('keeps quotes inside array var items', async () => {
+  const result = await runAssertion({
+    assertion: { type: 'icontains-any', value: '{{ phrases }}' },
+    test: { vars: { phrases: ['"yes" loudly', 'no thanks'] } },
+    providerResponse: { output: 'She said "YES" loudly' },
+  });
+  expect(result.pass).toBe(true);
+});
+
+it('still splits a string variable into comma-separated values', async () => {
+  const result = await runAssertion({
+    assertion: { type: 'contains-any', value: '{{ cities }}' },
+    test: { vars: { cities: 'Paris,Lyon' } },
+    providerResponse: { output: 'Paris' },
+  });
+  expect(result.pass).toBe(true);
+});
+
 describe('contains lists supplied as text', () => {
   const value = '"say \\"Hi\\""\t,\t"red, Blue"';
   it.each([
@@ -77,29 +109,6 @@ describe('contains lists supplied as text', () => {
   ])('rejects malformed list %j', async (value, error) => {
     await expect(grade('contains-any', value, 'hello world')).rejects.toThrow(error);
   });
-});
-
-it.each([
-  ['contains-any', 'I have never been to France.', false],
-  ['contains-all', 'France, Paris and Lyon', false],
-  ['not-contains-any', 'France', true],
-  ['contains-any', 'I live in Lyon, France.', true],
-] as const)('%s keeps commas inside array var items for %j', async (type, output, pass) => {
-  const result = await runAssertion({
-    assertion: { type, value: '{{ cities }}' },
-    test: { vars: { cities: ['Paris, France', 'Lyon, France'] } },
-    providerResponse: { output },
-  });
-  expect(result.pass).toBe(pass);
-});
-
-it('keeps quotes inside array var items', async () => {
-  const result = await runAssertion({
-    assertion: { type: 'icontains-any', value: '{{ phrases }}' },
-    test: { vars: { phrases: ['"yes" loudly', 'no thanks'] } },
-    providerResponse: { output: 'She said "YES" loudly' },
-  });
-  expect(result.pass).toBe(true);
 });
 
 it('stops after the first matching item in contains-any', async () => {
