@@ -33,7 +33,7 @@ import {
   getOutputFileFormat,
   SUPPORTED_OUTPUT_FILE_FORMATS,
 } from './outputFormats';
-import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
+import { portableRuntimeOptions, sanitizeConfigForOutput } from './sanitizer';
 import { getNunjucksEngine } from './templates';
 
 import type Eval from '../models/eval';
@@ -445,7 +445,7 @@ export async function createOutputData(
     metadata: createOutputMetadata(evalRecord),
     ...(evalRecord.vars?.length > 0 && { vars: [...evalRecord.vars] }),
     ...(evalRecord.runtimeOptions && {
-      runtimeOptions: sanitizeRuntimeOptions(evalRecord.runtimeOptions),
+      runtimeOptions: portableRuntimeOptions(evalRecord.runtimeOptions),
     }),
     ...(traces && traces.length > 0 && { traces: projectTracesForOutput(traces, stripFlags) }),
   };

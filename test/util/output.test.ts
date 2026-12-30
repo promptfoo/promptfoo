@@ -587,6 +587,15 @@ it('exports the result rows and explains why traces are missing when the trace s
   expect(warning).toHaveBeenCalledWith(expect.stringContaining('trace store unavailable'));
 });
 
+it('retains prepared historical cases locally without exporting them', async () => {
+  const plan = { version: 1 as const, cases: [] };
+  const record = await Eval.create({}, [], { runtimeOptions: { exactHistoricalReplay: plan } });
+  expect((await Eval.findById(record.id))?.runtimeOptions?.exactHistoricalReplay).toEqual(plan);
+  expect(JSON.parse(await artifact('json', record)).runtimeOptions).toEqual({
+    exactHistoricalReplayRequired: true,
+  });
+});
+
 it('stores the provider filter and exports replay options without live handles', async () => {
   const replay = { cache: false, providerFilter: 'selected-target' };
   const record = await Eval.create({}, [], {

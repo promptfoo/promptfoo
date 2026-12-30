@@ -336,6 +336,13 @@ export function isSecretEnvVarName(name: string): boolean {
  */
 export function sanitizeRuntimeOptions(
   options?: EvalRuntimeOptions,
+  stripFlags?: {
+    shouldStripTestVars?: boolean;
+    shouldStripMetadata?: boolean;
+    shouldStripPromptText?: boolean;
+    shouldStripResponseOutput?: boolean;
+    shouldStripGradingResult?: boolean;
+  },
 ): EvalRuntimeOptions | undefined {
   if (!options) {
     return undefined;
@@ -353,7 +360,41 @@ export function sanitizeRuntimeOptions(
     }
   }
 
+  if (sanitized.exactHistoricalReplay) {
+    if (
+      stripFlags?.shouldStripTestVars ||
+      stripFlags?.shouldStripMetadata ||
+      stripFlags?.shouldStripPromptText ||
+      stripFlags?.shouldStripResponseOutput ||
+      stripFlags?.shouldStripGradingResult
+    ) {
+      delete sanitized.exactHistoricalReplay;
+    } else {
+      sanitized.exactHistoricalReplay = sanitizeObject(sanitized.exactHistoricalReplay, {
+        context: 'prepared exact historical selection',
+        sanitizeUrls: true,
+        maxDepth: Number.POSITIVE_INFINITY,
+        throwOnError: true,
+      });
+    }
+  }
+
   return sanitized;
+}
+
+/** Keep prepared cases and their local execution settings out of portable records. */
+export function portableRuntimeOptions(
+  options?: EvalRuntimeOptions,
+): EvalRuntimeOptions | undefined {
+  if (!options) {
+    return undefined;
+  }
+  const { exactHistoricalReplay, ...portable } = options;
+  if (exactHistoricalReplay !== undefined) {
+    // An imported copy must fail closed on replay instead of running different cases.
+    portable.exactHistoricalReplayRequired = true;
+  }
+  return sanitizeRuntimeOptions(portable);
 }
 
 /**
