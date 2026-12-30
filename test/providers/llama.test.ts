@@ -59,6 +59,32 @@ it('reports a null completion as an error', async () => {
   expect(result.output).toBeUndefined();
 });
 
+it.each([
+  ['limit', 'length'],
+  ['eos', 'stop'],
+  ['word', 'stop'],
+])('reports native %s and caches token usage', async (stop_type, finishReason) => {
+  http.mockResolvedValueOnce(
+    Response.json({ content: 'answer', stop_type, tokens_evaluated: 12, tokens_predicted: 0 }),
+  );
+  const provider = new LlamaProvider('model');
+  expect(await provider.callApi('prompt')).toMatchObject({
+    finishReason,
+    tokenUsage: { prompt: 12, completion: 0, total: 12 },
+  });
+  expect(await provider.callApi('prompt')).toMatchObject({
+    finishReason,
+    tokenUsage: { cached: 12, numRequests: 0 },
+  });
+  expect(http).toHaveBeenCalledOnce();
+});
+it('does not invent usage or a final reason', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'answer', stop_type: 'none' }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.tokenUsage).toBeUndefined();
+  expect(result.finishReason).toBeUndefined();
+});
+
 it('strips trailing slashes from LLAMA_BASE_URL', async () => {
   http.mockResolvedValueOnce(Response.json({ content: 'answer' }));
   const provider = new LlamaProvider('model', {

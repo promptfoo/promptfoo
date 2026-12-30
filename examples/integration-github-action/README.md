@@ -1,38 +1,7 @@
-# integration-github-action (GitHub Action)
+# integration-github-action (GitHub Actions smoke test)
 
-You can run this example with:
+Retrieve the published example with `npx promptfoo@latest init --example integration-github-action`. Review `standalone-action.yaml`, copy it into `.github/workflows/` on your default branch and select **Run workflow** in GitHub Actions.
 
-```bash
-npx promptfoo@latest init --example integration-github-action
-cd integration-github-action
-```
+The job installs a pinned CLI version from npm and evaluates a literal Echo config. It checks the runner setup without a repository checkout, API keys, or a model call. It does not grade changes to prompts. Update the CLI pin when you test a new release.
 
-This folder contains a standalone GitHub Action that runs **promptfoo** when a pull request modifies prompts.
-
-## Prerequisites
-
-- GitHub repository with Actions enabled
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) on the GitHub runner
-- API keys for LLM providers set as repository secrets:
-  - `OPENAI_API_KEY` - Get from [OpenAI API keys page](https://platform.openai.com/api-keys)
-  - `ANTHROPIC_API_KEY` - Get from [Anthropic Console](https://console.anthropic.com/) (optional)
-
-### Setting up GitHub Secrets:
-
-1. Go to your repository → Settings → Secrets and variables → Actions
-2. Click "New repository secret"
-3. Add `OPENAI_API_KEY` with your OpenAI API key as the value
-4. Repeat for other provider keys as needed
-
-## Usage
-
-Edit [standalone-action.yaml](./standalone-action.yaml) as needed and add it to your repository's `.github/workflows/` directory. The action will automatically run when pull requests modify prompt files.
-
-## Expected Results
-
-When triggered, the action will:
-
-- Install promptfoo in the GitHub runner environment
-- Run evaluations on the modified prompts
-- Post results as PR comments or check results
-- Fail the check if evaluations don't meet configured thresholds
+Promptfoo configurations can execute code. Only run trusted configs in jobs with access to credentials. See the [GitHub Actions integration guide](https://www.promptfoo.dev/docs/integrations/github-action/) for other workflows.

@@ -175,7 +175,7 @@ assert:
 
 ### Contains-JSON
 
-The `contains-json` assertion checks if the LLM output contains a valid JSON structure.
+The `contains-json` assertion checks if the LLM output contains a valid JSON structure. Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
 
 Example:
 
@@ -256,7 +256,7 @@ The assertion uses multiple indicators to detect HTML:
 - HTML comments (e.g., `<!-- comment -->`)
 - DOCTYPE declarations
 
-This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses.
+This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses. A common tag name such as `a` or `p` only counts as a tag when it is followed by whitespace, `/`, `>` or the end of the output, so code like `if (b<a) { return c>d; }` or `Map<Input, Output>` is not treated as HTML.
 
 ### Is-Html
 
@@ -295,7 +295,7 @@ assert:
 
 Fenced SQL can use an optional `sql` language tag. MySQL backtick-quoted identifiers, such as ``SELECT `id` FROM `users`;``, are supported inside the fence.
 
-See [`is-sql`](#is-sql) for advanced usage, including specific database types and allowlists for tables and columns.
+See [`is-sql`](#is-sql) for parser installation, database types, and allowlists for tables and columns.
 
 ### Cost
 
@@ -307,8 +307,8 @@ Example:
 
 ```yaml
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
 assert:
   # Pass if the LLM call costs less than $0.001
   - type: cost
@@ -550,11 +550,21 @@ assert:
   - type: is-sql
 ```
 
-To use this assertion, you need to install the `node-sql-parser` package. You can install it using npm:
+SQL assertions require the optional `node-sql-parser` package. Install it with the same package manager and in the same location as Promptfoo. With npm, use one of these commands.
 
 ```bash
-npm install node-sql-parser
+npm install promptfoo node-sql-parser@^5.4.0
+# For a global npm installation
+npm install -g promptfoo node-sql-parser@^5.4.0
 ```
+
+For a one-off eval, run this command from an empty directory outside an existing npm project, using an absolute config path:
+
+```bash
+npx --package=promptfoo --package=node-sql-parser@^5.4.0 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml
+```
+
+If either package is already installed in your project, use the local install command above so both packages are available together.
 
 You can optionally set a `databaseType` in the `value` to determine the specific database syntax that your LLM output will be validated against. The default database syntax is MySQL. For a complete and up-to-date list of supported database syntaxes, please refer to the [node-sql-parser documentation](https://github.com/taozhi8833998/node-sql-parser?tab=readme-ov-file#supported-database-sql-syntax).  
 The supported database syntax list:
@@ -637,7 +647,7 @@ Example with MCP tools:
 
 ```yaml
 providers:
-  - id: openai:responses:gpt-5
+  - id: openai:responses:gpt-5.5
     config:
       tools:
         - type: mcp
@@ -658,9 +668,9 @@ tests:
 
 The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wiki/F-score) comparing the set of tools called by the LLM against an expected set of tools. This metric is useful for evaluating agentic LLM applications where you want to measure how accurately the model selects the right tools.
 
-`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold.
+`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
 
-This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
+This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
@@ -692,8 +702,9 @@ Example:
 
 ```yaml
 providers:
-  - id: openai:gpt-4.1
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:
@@ -1104,18 +1115,26 @@ Comparing scores across models may not be meaningful, unless the models have bee
 
 #### perplexity-score
 
-`perplexity-score` is a supported metric similar to `perplexity`, except it is normalized between 0 and 1 and inverted, meaning larger numbers are better.
+`perplexity-score` computes `1 / (1 + perplexity)`. Higher scores mean lower perplexity, with a maximum score of 0.5.
 
-This makes it easier to include in an aggregate promptfoo score, as higher scores are usually better. In this example, we compare perplexity across multiple GPTs:
+To compare two GPT-5.4 models, disable reasoning and request token log probabilities from the Responses API.
 
 ```yaml
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - id: openai:responses:gpt-5.4-mini
+    config:
+      reasoning: { effort: none }
+      include: [message.output_text.logprobs]
+      passthrough: { top_logprobs: 1 }
+  - id: openai:responses:gpt-5.4
+    config:
+      reasoning: { effort: none }
+      include: [message.output_text.logprobs]
+      passthrough: { top_logprobs: 1 }
 tests:
   - assert:
       - type: perplexity-score
-        threshold: 0.5 # optional
+        threshold: 0.25 # optional
   # ...
 ```
 
@@ -1138,7 +1157,7 @@ assert:
 The `trace-span-count` assertion counts the number of spans in a trace that match a given pattern and checks if the count is within specified bounds. This is useful for validating that expected operations occurred in your LLM application.
 
 :::note
-Trace assertions require tracing to be enabled in your evaluation. See the [tracing documentation](/docs/tracing/) for setup instructions.
+Trace assertions require tracing to be enabled in your evaluation. With `--no-write`, assertions read spans from memory. Match HTTP spans by method, route, or another stable attribute. Promptfoo masks credentials in URL attributes before assertions run. See the [tracing documentation](/docs/tracing/) for setup instructions.
 
 If trace data is not available, the assertion will throw an error rather than failing, indicating that the assertion could not be evaluated.
 :::
@@ -1197,7 +1216,7 @@ assert:
       max: 2000
 ```
 
-A span must match both `pattern` and every attribute. Attribute keys are literal, including dots; values use case-sensitive exact equality without glob matching or type conversion. Values must be strings, booleans, or finite numbers. Missing attributes do not match, while an empty object adds no restriction. Duration percentiles and error percentages use only the selected spans. If matching spans must exist, include a `trace-span-count` assertion with `min: 1`; duration and error assertions retain their existing behavior when no spans match.
+A span must match both `pattern` and every attribute. Attribute keys are literal, including dots; values use case-sensitive exact equality without glob matching or type conversion. Values must be strings, booleans, or finite numbers. Non-finite trace attributes are stored as canonical strings; use `"NaN"`, `"Infinity"`, or `"-Infinity"` to match them. Missing attributes do not match, while an empty object adds no restriction. Duration percentiles and error percentages use only the selected spans. If matching spans must exist, include a `trace-span-count` assertion with `min: 1`; duration and error assertions retain their existing behavior when no spans match.
 
 ### Trace-Span-Duration
 
@@ -1569,13 +1588,17 @@ Use it for translation or other tasks where a reference answer exists and some w
 For additional context, read about the metric on [Wikipedia](https://en.wikipedia.org/wiki/METEOR).
 
 :::info Installation Required
-METEOR requires the optional `natural` package. Install it before using METEOR assertions:
+METEOR requires `natural`, which is not included in the default installation. Install it with Promptfoo in your project:
 
 ```bash
-npm install natural@^8.2.6
+npm install promptfoo natural@^8.2.6
 ```
 
-If the package is not installed, METEOR assertions return a failed result (`pass: false`, `score: 0`) with installation instructions in the reason.
+For a global installation, use the same package manager for both packages. With npm, run `npm install -g promptfoo natural@^8.2.6`.
+
+For a one-off eval, run `npx --package=promptfoo --package=natural@^8.2.6 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml` from an empty directory outside an npm project. If either package is installed locally, use the project installation command above.
+
+If `natural` is missing or outside the supported `^8.2.6` range, METEOR assertions return `pass: false` and `score: 0`, with installation instructions in the reason. Other assertions work normally.
 :::
 
 #### How METEOR Works
@@ -1585,7 +1608,7 @@ METEOR evaluates text by:
 1. Matching unigrams (words) between the generated text and reference(s) using:
    - Exact matches (surface forms)
    - Word stems (e.g., "running" → "run")
-   - Semantic meanings
+   - WordNet synonyms
 2. Computing a final score (0.0 to 1.0) based on:
    - Unigram precision (accuracy of matched words)
    - Unigram recall (coverage of reference words)
@@ -1599,7 +1622,7 @@ assert:
     value: hello world # Reference text to compare against
 ```
 
-By default, METEOR uses a threshold of 0.5. Scores range from 0.0 (no match) to 1.0 (perfect match).
+By default, METEOR uses a threshold of 0.5. Scores range from 0 to 1. Identical short texts can score below 1 because the fragmentation penalty still applies.
 
 #### Custom Threshold
 
@@ -1780,7 +1803,7 @@ tests:
 
 ```yaml
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     config:
       max_output_tokens: 32 # Very short limit
 tests:
@@ -1795,7 +1818,7 @@ tests:
 
 ```yaml
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     config:
       tools:
         - type: function
@@ -1825,7 +1848,7 @@ tests:
 
 **Currently Supported Providers:**
 
-- **OpenAI and OpenAI-compatible providers** (GPT-3.5, GPT-4, Azure OpenAI, etc.)
+- **OpenAI and OpenAI-compatible providers** (GPT-5.4 mini, GPT-5.5, Azure OpenAI, etc.)
 - **Anthropic** (Claude models)
 - **Vercel AI Gateway** (models accessed through the `vercel:` provider)
 
@@ -2090,7 +2113,7 @@ prompts:
   - 'Write a very concise, funny tweet about {{topic}}'
   - 'Compose a tweet about {{topic}} that will go viral'
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 tests:
   - vars:
       topic: 'artificial intelligence'
@@ -2105,7 +2128,7 @@ Example with custom grader:
 assert:
   - type: select-best
     value: 'choose the most engaging response'
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 ### Word Count

@@ -1,13 +1,8 @@
 import { createHmac } from 'crypto';
 
-import {
-  fetchWithCache,
-  getAbortSignalScopedKey,
-  getCache,
-  getScopedCacheKey,
-  isCacheEnabled,
-} from '../../cache';
+import { getAbortSignalScopedKey, getCache, getScopedCacheKey, isCacheEnabled } from '../../cache';
 import logger from '../../logger';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { appendOpenAiApiPath, assertOpenAiApiModel, RETIRED_OPENAI_MODEL_IDS } from './util';
@@ -197,6 +192,7 @@ function getModerationCacheKey(
               .map((key) => [key, hashModerationCacheValue(headers[key])]),
           )
         : undefined,
+    restrictAuthRedirects: 'provider',
   };
 
   return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${identity.apiKey ? getOpenAIModerationAuthCacheNamespace(identity.apiKey) : 'no-api-key'}:${hashModerationCacheValue(content)}`;
@@ -296,7 +292,7 @@ export class OpenAiModerationProvider
       const { data, status, statusText } = await fetchOpenAIModerationWithDedupe(
         getAbortSignalScopedKey(getScopedCacheKey(cacheKey), abortSignal),
         async () =>
-          fetchWithCache<OpenAIModerationResponse>(
+          fetchProviderApi<OpenAIModerationResponse>(
             appendOpenAiApiPath(this.getApiUrl(), 'moderations'),
             {
               method: 'POST',

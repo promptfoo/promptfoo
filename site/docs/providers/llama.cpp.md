@@ -7,6 +7,8 @@ description: "Execute quantized LLMs efficiently on CPUs using llama.cpp's optim
 
 The `llama` provider connects to the HTTP server bundled with [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
+The native response supplies prompt and completion token counts when available. For `finish-reason` assertions, `stop_type: eos` and `word` map to `stop`, while `limit` maps to `length`.
+
 ## Configuration
 
 To use the `llama` provider, specify `llama` as the provider in your `promptfooconfig.yaml` file.

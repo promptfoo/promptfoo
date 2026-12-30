@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
 import {
   assertOpenAiApiModel,
+  calculateOpenAICost,
   failApiCall,
+  isCustomOpenAiEndpoint,
   OPENAI_CHAT_MODELS,
   OPENAI_DEEP_RESEARCH_MODELS,
   OPENAI_REALTIME_MODELS,
@@ -57,6 +59,18 @@ describe('model lifecycle', () => {
     'gpt-4o-audio-preview-2025-06-03',
     'gpt-4o-mini-audio-preview',
     'gpt-5-chat-latest',
+    'gpt-5',
+    'gpt-5-2025-08-07',
+    'gpt-5-mini',
+    'gpt-5-mini-2025-08-07',
+    'gpt-5-nano',
+    'gpt-5-nano-2025-08-07',
+    'gpt-5-pro',
+    'gpt-5-pro-2025-10-06',
+    'o3',
+    'o3-2025-04-16',
+    'o3-pro',
+    'o3-pro-2025-06-10',
     'codex-mini-latest',
     'gpt-5.1-chat-latest',
     'gpt-audio-mini-2025-10-06',
@@ -105,6 +119,21 @@ describe('model lifecycle', () => {
     expect(getModelPricing('openai', model)?.input).toBeGreaterThan(0);
   });
 
+  it.each([
+    'api.openai.com.',
+    'mtls.api.openai.com',
+    'mtls-eu.api.openai.com.',
+    'mtls-us.api.openai.com',
+    'westus.privatelink.api.openai.com',
+    'privatelink.enterprise.unified-1.api.openai.com',
+    'privatelink.enterprise.unified-2.api.openai.com',
+  ])('checks shutdowns on the native host %s', (host) => {
+    expect(isCustomOpenAiEndpoint(`https://${host}/v1`)).toBe(false);
+    expect(() => assertOpenAiApiModel('gpt-5', `https://${host}/v1`)).toThrow(/retired/);
+    expect(() => assertOpenAiApiModel('gpt-5.5', `https://${host}/v1`)).not.toThrow();
+    expect(() => assertOpenAiApiModel('gpt-5', `https://${host}.example/v1`)).not.toThrow();
+  });
+
   it('allows explicit gpt-5-chat even after hiding it from discovery', () => {
     const model = 'gpt-5-chat';
     expect(chat).not.toContain(model);
@@ -130,7 +159,8 @@ describe('model lifecycle', () => {
   it('keeps current and announced models in the Chat catalog until shutdown', () => {
     expect(chat).toEqual(
       expect.arrayContaining([
-        'gpt-5-2025-08-07',
+        'gpt-5.4-mini',
+        'gpt-5.4-nano',
         'gpt-5.5',
         'gpt-5.5-2026-04-23',
         'gpt-5.6',
@@ -224,7 +254,7 @@ describe('catalog prices available to custom providers', () => {
     [2, 12, 4, 18, ['gpt-5.6-terra']],
     [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
     [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
-    [8, 40, 16, 60, ['gpt-6.2-astra']],
+    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare']],
   ] as const)(
     'returns %s/%s and %s/%s above 272K for %j',
     (input, output, longInput, longOutput, models) => {
@@ -264,4 +294,17 @@ it.each([
     new Headers(),
   );
   expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
+});
+
+it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
+  expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'chat-latest')).toBe(true);
+  for (const [input, output] of [
+    [1000, 500],
+    [300_000, 1000],
+  ] as const) {
+    expect(calculateOpenAICost('chat-latest', {}, input, output)).toBeCloseTo(
+      (input * 5 + output * 30) / 1e6,
+      10,
+    );
+  }
 });

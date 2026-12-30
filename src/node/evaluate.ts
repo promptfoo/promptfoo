@@ -6,23 +6,22 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  * Run an evaluation test suite.
  *
  * This is the main entry point for programmatic evaluation. It executes all tests
- * against all providers, runs assertions, and returns a comprehensive summary.
+ * against all providers, runs assertions, and returns an eval record.
  *
  * @param testSuite Configuration containing prompts, providers, tests, and metadata
- * @param testSuite.prompts Array of prompts (strings or file paths)
- * @param testSuite.providers Array of provider configurations (e.g., 'openai:gpt-4')
- * @param testSuite.tests Array of test cases with variables and assertions
- * @param testSuite.sharing Optional sharing configuration
- * @param testSuite.writeLatestResults Whether to persist results to database
+ * @param testSuite.prompts Array of prompt strings, objects, functions, or file references
+ * @param testSuite.providers Provider ID, function, instance, or array of provider configurations
+ * @param testSuite.tests Optional inline tests, test file references, or test generator configuration
+ * @param testSuite.sharing Optional sharing configuration for persisted evals
+ * @param testSuite.outputPath Local paths (format selected by extension) or Google Sheets URLs with write access
+ * @param testSuite.writeLatestResults Set true to save the eval in the local database
  *
  * @param options Optional evaluation settings
- * @param options.cache Whether to use cached provider responses (default: true)
- * @param options.outputPath File path(s) for saving results (JSON format)
- * @param options.maxConcurrency Max parallel provider calls (default: 10)
- * @param options.onTestComplete Callback invoked after each test completes
- * @param options.nunjucksFilters Custom Nunjucks template filters
+ * @param options.cache Set false to bypass cached provider responses for this call
+ * @param options.maxConcurrency Maximum number of eval rows to run concurrently
+ * @param options.progressCallback Receives progress counts, row context and aggregate metrics
  *
- * @returns Eval record with persisted results and helper methods such as `toEvaluateSummary()`
+ * @returns Eval record. Call `toEvaluateSummary()` to read the completed results.
  *
  * @example Basic usage
  * ```typescript
@@ -45,15 +44,17 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  *
  * @example With output file and caching disabled
  * ```typescript
+ * import { evaluate } from 'promptfoo';
+ *
  * const evalRecord = await evaluate(
  *   {
- *     prompts: ['prompts.txt'],
- *     providers: ['openai:gpt-5.6', 'anthropic:claude-opus-5'],
- *     tests: testCases
+ *     prompts: ['Hello {{name}}'],
+ *     providers: ['echo'],
+ *     tests: [{ vars: { name: 'Sam' } }],
+ *     outputPath: 'eval-results.json',
  *   },
  *   {
  *     cache: false,
- *     outputPath: 'eval-results.json',
  *     maxConcurrency: 5
  *   }
  * );
