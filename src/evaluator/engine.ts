@@ -1807,6 +1807,7 @@ async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
+  override?: EvaluationStore['config'],
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1817,7 +1818,7 @@ async function filterCompletedResumeSteps(
     // Limit retries to the same ERROR rows selected for cleanup. Previously
     // excluded or unstarted pairs have no row and must never become eligible.
     const errorRows = store.readErrorIndexRows
-      ? await store.readErrorIndexRows()
+      ? await store.readErrorIndexRows(runEvalOptions, retryErrorResultIds, override)
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
@@ -4026,6 +4027,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
+      options.restorePromptColumns === false
+        ? {
+            tests: testSuite.tests,
+            defaultTest: testSuite.defaultTest,
+            scenarios: testSuite.scenarios,
+          }
+        : undefined,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

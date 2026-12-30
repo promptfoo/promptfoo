@@ -64,6 +64,7 @@ import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
+import { RetryInputError } from './retryInputs';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
@@ -1029,6 +1030,9 @@ async function doEvalWithEnv(
           await deleteErrorResults(cliState._retryErrorResultIds, ret);
           await recalculatePromptMetrics(ret);
         } catch (cleanupError) {
+          if (cleanupError instanceof RetryInputError) {
+            throw cleanupError;
+          }
           logger.warn('Could not finish retry cleanup', { error: cleanupError });
         }
       }

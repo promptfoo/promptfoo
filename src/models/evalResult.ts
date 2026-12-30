@@ -234,6 +234,41 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
+  /** Read inputs only for ERROR cells, including any replacements left by interrupted retries. */
+  static async getRetryRows(
+    evalId: string,
+    tx?: Pick<Awaited<ReturnType<typeof getDb>>, 'select'>,
+  ) {
+    const db = tx ?? (await getDb());
+    const { id, testIdx, promptIdx, testCase, prompt, provider, failureReason } = evalResultsTable;
+    return (
+      db
+        .select({
+          id,
+          testIdx,
+          promptIdx,
+          testCase,
+          failureReason,
+          promptLabel: sql<string | null>`json_extract(${prompt}, '$.label')`,
+          providerId: sql<string | null>`json_extract(${provider}, '$.id')`,
+          providerLabel: sql<string | null>`json_extract(${provider}, '$.label')`,
+        })
+        .from(evalResultsTable)
+        .where(
+          and(
+            eq(evalResultsTable.evalId, evalId),
+            sql`(${testIdx}, ${promptIdx}) IN (
+            SELECT ${testIdx}, ${promptIdx} FROM ${evalResultsTable}
+            WHERE ${evalResultsTable.evalId} = ${evalId} AND ${failureReason} = ${ResultFailureReason.ERROR}
+          )`,
+          ),
+        )
+        // Several writes may share the same second-resolution timestamp.
+        .orderBy(sql`rowid`)
+        .all()
+    );
+  }
+
   /** Only the identifiers needed to scope retries and clean up replaced errors. */
   static async getErrorIndexRows(evalId: string) {
     const db = await getDb();

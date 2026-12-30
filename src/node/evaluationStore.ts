@@ -1,8 +1,14 @@
 import EvalResult, { asEvaluateResult } from '../models/evalResult';
+import { verifiedRetryRows } from './retryInputs';
 
 import type { EvaluationStore } from '../evaluator/runtime';
 import type Eval from '../models/eval';
-import type { CompletedPrompt, EvaluateResult } from '../types/index';
+import type {
+  CompletedPrompt,
+  EvaluateResult,
+  RunEvalOptions,
+  UnifiedConfig,
+} from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
   constructor(readonly evaluation: Eval) {}
@@ -51,8 +57,13 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     });
   }
 
-  readErrorIndexRows() {
-    return EvalResult.getErrorIndexRows(this.id);
+  async readErrorIndexRows(
+    steps: RunEvalOptions[],
+    selectedIds: ReadonlySet<string>,
+    override?: Partial<UnifiedConfig>,
+  ) {
+    const rows = await EvalResult.getRetryRows(this.id);
+    return verifiedRetryRows(rows, this.evaluation, selectedIds, override, steps);
   }
 
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {
