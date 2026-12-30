@@ -221,6 +221,7 @@ describe('online worker', () => {
       }
       if (polls === 3) {
         controller.abort();
+        throw new Error('The operation was aborted'); // As the real timer does when stopped.
       }
     });
     const watching = { ...options(), once: false, interval: 250, signal: controller.signal };
