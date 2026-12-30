@@ -494,8 +494,9 @@ describe('Anthropic Messages SDK transport', () => {
 
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
-        vi.setTimerTickMode('nextTimerAsync');
-        const result = await provider.callApi('ping');
+        const pending = provider.callApi('ping');
+        await vi.runAllTimersAsync();
+        const result = await pending;
         expect(fetchSpy).toHaveBeenCalledTimes(attempts);
         if (maxRetries === undefined) {
           expect(result.output).toBe('pong');
@@ -504,6 +505,8 @@ describe('Anthropic Messages SDK transport', () => {
           expect(result.output).toBeUndefined();
         }
       } finally {
+        // Finish span exports so the next test can flush the shared tracer.
+        await vi.runOnlyPendingTimersAsync();
         vi.useRealTimers();
       }
     },
