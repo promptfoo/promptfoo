@@ -68,6 +68,21 @@ describe('trajectory:tool-used', () => {
     });
   });
 
+  it.each([
+    ['delete_order', 0, type, true],
+    ['delete_order', 2, type, true],
+    ['search_orders', 0, type, false],
+    ['search*', 1, type, false],
+    ['search*', 2, type, true],
+    ['delete_order', 0, inverse, false],
+    ['search_orders', 0, inverse, true],
+  ] as const)('checks %s max %s with %s', async (pattern, max, kind, pass) => {
+    expect(await runTraceAssertion({ type: kind, value: { pattern, max } }, trace)).toMatchObject({
+      pass,
+      score: Number(pass),
+    });
+  });
+
   it('counts only matching tool calls and includes both bounds', async () => {
     const pattern = 'search*';
     const result = await runTraceAssertion({ type, value: { pattern, min: 2, max: 2 } }, trace);
