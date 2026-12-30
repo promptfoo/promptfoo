@@ -161,12 +161,10 @@ export function calculateCost(
   completionTokens: number | undefined,
   models: ProviderModel[],
 ): number | undefined {
+  // A model with no catalog price is billed at the rates in its config.
   const cost = models.find((m) => m.id === modelName)?.cost;
-  if (!cost) {
-    return undefined;
-  }
   const rates =
-    cost.longContext && (promptTokens ?? 0) > cost.longContext.threshold ? cost.longContext : cost;
+    cost?.longContext && (promptTokens ?? 0) > cost.longContext.threshold ? cost.longContext : cost;
   return calculateCachedTokenCost(rates, config, promptTokens, completionTokens);
 }
 
@@ -292,10 +290,7 @@ export function isPromptfooSampleTarget(provider: ApiProvider) {
  * Providers transform this to their native format.
  */
 export type OpenAIToolChoice =
-  | 'auto'
-  | 'none'
-  | 'required'
-  | { type: 'function'; function: { name: string } };
+  'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
 
 export type ToolChoiceFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
 

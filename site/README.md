@@ -1,6 +1,6 @@
 # Website
 
-This website is built using [Docusaurus 2](https://docusaurus.io/), a modern static website generator.
+This website is built using [Docusaurus 3](https://docusaurus.io/).
 
 ### Installation
 
@@ -16,6 +16,8 @@ npm start
 
 This command starts a local development server and opens up a browser window. Most changes are reflected live without having to restart the server.
 
+Before starting or building, the site refreshes statistics from GitHub and npm APIs. If the refresh fails, it uses stored fallback figures. A GitHub token in the environment may be sent to GitHub for that request.
+
 ### Build
 
 ```sh
@@ -28,8 +30,8 @@ This command generates static content into the `build` directory and can be serv
 
 This website includes a custom Docusaurus plugin that generates two files during the build process:
 
-1. `llms-full.txt` - A concatenated file containing all content from all markdown and MDX files in the docs directory, separated by dividers
-2. `llms.txt` - A structured index of all documentation pages with titles, paths, and descriptions
+1. `llms-full.txt` - Concatenated Markdown and MDX source from the docs directory, separated by dividers. It reads source files directly and may include nonpublished or protected files, so review the output before publishing it.
+2. `llms.txt` - An index of `/docs/` routes with titles inferred from their paths. It does not include page descriptions.
 
 These files are generated to support LLM-based tools that need to analyze or search through the documentation.
 
