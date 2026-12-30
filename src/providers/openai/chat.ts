@@ -68,8 +68,8 @@ import {
   formatOpenAiError,
   getOpenAiChatChoiceError,
   getOpenAiEffectiveServiceTier,
+  getOpenAiGatewayErrorCodes,
   getOpenAiGatewayErrorType,
-  getOpenAiGatewayProviderCode,
   getOpenAiPartialOutput,
   getOpenAiPolicyRefusal,
   getTokenUsage,
@@ -98,15 +98,26 @@ export type OpenAiChatCompletionCostData = Partial<
 >;
 
 export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_limit' | undefined {
-  const providerCode = getOpenAiGatewayProviderCode(data);
-  if (providerCode && DEFINITIVE_BILLING_ERROR_CODES.has(providerCode.toLowerCase())) {
+  const codes = getOpenAiGatewayErrorCodes(data);
+  if (
+    codes.some(
+      (code) => typeof code === 'string' && DEFINITIVE_BILLING_ERROR_CODES.has(code.toLowerCase()),
+    ) ||
+    (isOpenAiErrorOnlyResponse(data) && data.error.message.includes('Quota exceeded:'))
+  ) {
     return 'quota';
   }
-  return getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ? 'rate_limit' : undefined;
+  if (
+    getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ||
+    (isOpenAiErrorOnlyResponse(data) && codes.some((code) => code === 429 || code === '429'))
+  ) {
+    return 'rate_limit';
+  }
+  return undefined;
 }
 
 export function isChatErrorThrottle(data: unknown): boolean {
-  return isOpenAiErrorOnlyResponse(data) && isRateLimitOrQuotaMessage(data.error.message);
+  return isOpenAiErrorOnlyResponse(data) && isRateLimitOrQuotaMessage(formatOpenAiError(data));
 }
 
 // A gateway can return HTTP 200 with a throttle in the body. A caller can

@@ -3,8 +3,10 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
+  headerReceiptTimes,
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
+  recordHeaderReceipt,
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
 import {
@@ -39,6 +41,26 @@ import type {
 } from '../types/providers';
 import type { OpenAiChatCompletionCostData } from './openai/chat';
 import type { OpenAiBillingConfig } from './openai/config';
+
+// Error-only responses previously exposed no headers. Keep just the scheduler's
+// timing and balance fields, retaining the original receipt time for relative resets.
+function quotaHeaders(headers?: Record<string, string>) {
+  if (!headers) {
+    return {};
+  }
+  const filtered = Object.fromEntries(
+    Object.entries(headers).filter(([key]) =>
+      /^(?:retry-after(?:-ms)?|(?:x-)?ratelimit-(?:limit|remaining|reset)(?:-requests|-tokens)?|anthropic-ratelimit-(?:requests|tokens)-(?:limit|remaining|reset))$/i.test(
+        key,
+      ),
+    ),
+  );
+  const receivedAt = headerReceiptTimes.get(headers);
+  if (receivedAt !== undefined) {
+    recordHeaderReceipt(filtered, receivedAt);
+  }
+  return filtered;
+}
 
 // OpenRouter's canonical error_type vocabulary (see
 // https://openrouter.ai/docs/api_reference/errors-and-debugging). The
@@ -358,7 +380,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           error,
           metadata: {
             ...(rateLimitKind ? { rateLimitKind } : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
+            http: { status, statusText, headers: quotaHeaders(responseHeaders) },
           },
         };
       }

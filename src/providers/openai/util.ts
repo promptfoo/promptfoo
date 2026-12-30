@@ -124,13 +124,13 @@ export function getOpenAiGatewayErrorType(data: unknown): string | undefined {
   ].find((value): value is string => typeof value === 'string' && value.length > 0);
 }
 
-export function getOpenAiGatewayProviderCode(data: unknown): string | undefined {
+export function getOpenAiGatewayErrorCodes(data: unknown): unknown[] {
   const root = getRecord(data);
   const response = getRecord(root?.response) ?? root;
   const error = getRecord(response?.error) ?? getOpenAiChatChoiceError(response)?.error;
   const metadata = getRecord(error?.metadata);
-  const code = metadata?.provider_code ?? error?.code;
-  return typeof code === 'string' ? code : undefined;
+  // A gateway can add its own code without replacing the upstream billing failure.
+  return [metadata?.provider_code, error?.code, error?.type];
 }
 
 export function getOpenAiPartialOutput(output: unknown, jsonSchema: boolean): unknown {
