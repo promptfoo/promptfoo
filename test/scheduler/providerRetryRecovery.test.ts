@@ -258,6 +258,80 @@ describe('scheduler recovery outside provider transport retries', () => {
     },
   );
 
+  describe.each([false, true])('initial Anthropic throttle (stream=%s)', (stream) => {
+    function refused(fields: Record<string, unknown>, headers: Record<string, string> = {}) {
+      const body = { error: { type: 'rate_limit_error', message: 'Slow down', ...fields } };
+      const response = stream ? event('error', body) : Response.json(body, { status: 429 });
+      for (const [name, value] of Object.entries(headers)) {
+        response.headers.set(name, value);
+      }
+      return response;
+    }
+
+    it.each([
+      { header: 'retry-after', value: '180', delay: 180_000 },
+      { header: 'retry-after', value: '1', delay: 1_000 },
+      { header: 'retry-after', value: 'Wed, 01 Jan 2025 00:00:02 GMT', delay: 2_000 },
+      { header: 'retry-after-ms', value: '250', delay: 250 },
+    ])('waits $delay ms for $header', async ({ header, value, delay }) => {
+      vi.setSystemTime(new Date('2025-01-01T00:00:00Z'));
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      const sent: number[] = [];
+      fetch.mockImplementation(async () => {
+        sent.push(Date.now());
+        if (sent.length === 1) {
+          return refused({ details: { error_code: 'ramp_limit_exceeded' } }, { [header]: value });
+        }
+        return stream ? streamed(textResponse()) : Response.json(textResponse());
+      });
+      const result = await call('anthropic:messages:claude-sonnet-4-6', { stream });
+      expect(result.output).toBe('ok');
+      expect(sent).toHaveLength(2);
+      expect(sent[1] - sent[0]).toBe(delay);
+    });
+
+    it('exposes only validated retry timing from gateway headers', async () => {
+      reply(
+        refused(
+          {},
+          {
+            'retry-after-ms': '1 secret',
+            'retry-after': '15',
+            'set-cookie': 'session=private',
+            authorization: 'Bearer private',
+          },
+        ),
+      );
+      const result = await call('anthropic:messages:claude-sonnet-4-6', { stream, maxRetries: 0 });
+      expect(result.metadata).toEqual({
+        rateLimitKind: 'rate_limit',
+        headers: { 'retry-after': '15' },
+      });
+    });
+
+    it.each([
+      { metadata: { provider_code: 'contract_spend_limit_reached' } },
+      { metadata: { provider_code: 'insufficient_quota' } },
+      { metadata: { provider_code: 'quota_exceeded' } },
+      { details: { error_code: 'enforced_spend_limit_reached' } },
+      { details: { error_code: 402 } },
+      { type: 'billing_error' },
+    ])('rejects a gateway 429 masking billing failure %j', async (fields) => {
+      reply(refused({ code: 429, ...fields }, { 'retry-after': '1' }));
+      const result = await call('anthropic:messages:claude-sonnet-4-6', { stream });
+      expect(result.error).toContain('Slow down');
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result.metadata?.rateLimitKind).toBe('quota');
+    });
+  });
+
+  it('does not replay a flat Anthropic gateway 429 reporting exhausted credits', async () => {
+    reply(Response.json({ code: 429, type: 'credit_balance_exhausted' }, { status: 429 }));
+    const result = await call('anthropic:messages:claude-sonnet-4-6');
+    expect(result.metadata?.rateLimitKind).toBe('quota');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { reason: 'temporary throttle', message: 'Too many requests', retry: true },
     {
@@ -355,22 +429,25 @@ describe('scheduler recovery outside provider transport retries', () => {
     },
   );
 
-  it('honors the Anthropic retry veto before acceptance too', async () => {
-    reply(
-      Response.json(
-        { error: { type: 'rate_limit_error', message: 'Rate limit exceeded' } },
-        {
-          status: 429,
-          headers: { 'x-should-retry': 'false' },
-        },
-      ),
-      textResponse('unexpected'),
-    );
-    const result = await call('anthropic:messages:claude-sonnet-4-6');
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(result.error).toContain('Rate limit exceeded');
-    expect(result.error).not.toContain('billed');
-  });
+  it.each(['false', 'False'])(
+    'honors the Anthropic retry veto (%s) before acceptance too',
+    async (veto) => {
+      reply(
+        Response.json(
+          { error: { type: 'rate_limit_error', message: 'Rate limit exceeded' } },
+          {
+            status: 429,
+            headers: { 'x-should-retry': veto },
+          },
+        ),
+        textResponse('unexpected'),
+      );
+      const result = await call('anthropic:messages:claude-sonnet-4-6');
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result.error).toContain('Rate limit exceeded');
+      expect(result.error).not.toContain('billed');
+    },
+  );
 
   it('returns the reply from a new Assistant run after polling reports a throttle', async () => {
     const first = { id: 'run-1', thread_id: 'thread-1' };

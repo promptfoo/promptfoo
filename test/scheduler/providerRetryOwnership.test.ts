@@ -7,6 +7,7 @@ import { OpenAiAgentsApiProvider } from '../../src/providers/openai/agents-api';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { fetchWithRetries } from '../../src/util/fetch';
+import { textResponse } from '../providers/anthropic/wireMessage';
 import { mockGoogleMedia, serviceAccount } from '../providers/google/mediaFixtures';
 import { mockHttp } from '../providers/mockHttp';
 import { scheduledCalls } from './scheduledCalls';
@@ -223,9 +224,11 @@ describe('provider operation retry ownership', () => {
 
   it.each([
     { maxRetries: 0, expectedPosts: 1 },
-    { maxRetries: 1, expectedPosts: 4 },
+    { maxRetries: 1, expectedPosts: 2 },
+    { maxRetries: 3, expectedPosts: 4 },
+    { maxRetries: undefined, expectedPosts: 4 },
   ])(
-    'applies maxRetries=$maxRetries separately to the Anthropic SDK and scheduler',
+    'lets only the scheduler retry an initial Anthropic 429 (maxRetries=$maxRetries)',
     async ({ maxRetries, expectedPosts }) => {
       fetch.mockImplementation(async () => throttled());
 
@@ -235,8 +238,26 @@ describe('provider operation retry ownership', () => {
       expect(result.error).toContain('429');
       expect(fetch).toHaveBeenCalledTimes(expectedPosts);
       expect(Object.values(getRegistry().getMetrics())[0]).toMatchObject({
-        retriedRequests: maxRetries,
+        retriedRequests: expectedPosts - 1,
       });
+    },
+  );
+
+  it.each([false, true])(
+    'retains Anthropic SDK 429 recovery outside the scheduler (caller observer=%s)',
+    async (observe) => {
+      fetch.mockResolvedValueOnce(throttled()).mockResolvedValueOnce(Response.json(textResponse()));
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'fixture', maxRetries: 1 },
+      });
+      const pending = provider.callApi(
+        'direct',
+        undefined,
+        observe ? { onResponseHeaders: vi.fn() } : undefined,
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await pending).output).toBe('ok');
+      expect(fetch).toHaveBeenCalledTimes(2);
     },
   );
 

@@ -15,9 +15,9 @@ import {
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import {
-  extractRateLimitErrorCode,
   isHardQuotaCode,
   isTransientRateLimitCode,
+  shouldDeferRateLimitRetry,
 } from '../../util/fetch/errors';
 import {
   maybeLoadResponseFormatFromExternalFile,
@@ -108,26 +108,133 @@ async function finalMessageWithStreamedStopDetails(
     : finalMessage;
 }
 
-function initialThrottle(err: APIError, error: string): ProviderResponse {
-  // Reject gateway codes that contradict the type, including numeric HTTP errors.
-  const gateway = (err.error as { error?: { code?: unknown } } | undefined)?.error?.code;
-  for (const code of [err.errorCode, extractRateLimitErrorCode(err.error), gateway]) {
-    if (code == null || code === '429' || code === 429 || code === 'ramp_limit_exceeded') {
+// A gateway can reflect a credential into the request ID seen by the SDK and tracing.
+function isSafeRequestId(id: string, headers: Headers, apiKey?: string): boolean {
+  return (
+    /^[a-zA-Z0-9_-]{1,63}$/.test(id) &&
+    !/^(?:sk-|key-|AKIA|AIza)/.test(id) &&
+    id !== apiKey &&
+    !Array.from(headers.values()).some((value) => value === id || value === `Bearer ${id}`)
+  );
+}
+
+// One guard per call, shared across all its HTTP attempts and tool turns.
+function messageRetryGuard(
+  shouldStream: boolean,
+  observer: CallApiOptionsParams['onResponseHeaders'],
+  apiKey?: string,
+) {
+  const state: { accepted: boolean; deferredThrottle: boolean; acceptedRequestId?: string } = {
+    accepted: false,
+    deferredThrottle: false,
+  };
+  const middleware: Middleware = async (request, next) => {
+    state.acceptedRequestId = undefined;
+    const response = await next(request);
+    const retry = response.headers.get('x-should-retry');
+    const veto = retry?.toLowerCase() === 'false';
+    // The scheduler owns only initial 429s. Direct calls and continuation
+    // requests still need the SDK to retry the individual HTTP request.
+    state.deferredThrottle =
+      !state.accepted && !veto && shouldDeferRateLimitRetry(response.status, observer);
+    const requestId = response.headers.get('request-id');
+    const unsafeId = requestId !== null && !isSafeRequestId(requestId, request.headers, apiKey);
+    if (response.ok) {
+      state.accepted = true;
+      if (requestId && !unsafeId) {
+        state.acceptedRequestId = requestId;
+      }
+    }
+    const preventRetry = state.deferredThrottle || veto || (response.ok && !shouldStream);
+    if (!unsafeId && (!preventRetry || retry === 'false')) {
+      return response;
+    }
+    // Fetch headers are immutable. Pass the same unread body to the SDK with a
+    // retry veto so a broken connection or body timeout can't replay a paid turn.
+    const guarded = new Response(response.body, response);
+    if (preventRetry) {
+      guarded.headers.set('x-should-retry', 'false');
+    }
+    if (unsafeId) {
+      guarded.headers.delete('request-id');
+    }
+    return guarded;
+  };
+  return { middleware, state };
+}
+
+// Provider metadata can be persisted. Never copy arbitrary gateway headers or
+// malformed header values into it, even when the SDK exposes the full response.
+function retryHeaders(headers?: Headers): Record<string, string> | undefined {
+  const ms = headers?.get('retry-after-ms');
+  if (ms && /^\d+$/.test(ms) && Number.isSafeInteger(Number(ms))) {
+    return { 'retry-after-ms': String(Number(ms)) };
+  }
+  const after = headers?.get('retry-after');
+  if (after && /^\d+$/.test(after) && Number.isSafeInteger(Number(after) * 1000)) {
+    return { 'retry-after': String(Number(after)) };
+  }
+  if (after && Number.isFinite(Date.parse(after)) && new Date(after).toUTCString() === after) {
+    return { 'retry-after': after };
+  }
+  return undefined;
+}
+
+function initialThrottle(err: APIError, error: string): ProviderResponse | undefined {
+  // A gateway can report code 429 alongside a more specific billing failure.
+  // The SDK's errorCode accessor omits numeric codes such as 402.
+  type ErrorCodes = {
+    type?: unknown;
+    code?: unknown;
+    details?: { error_code?: unknown };
+    metadata?: { provider_code?: unknown };
+  };
+  const body = err.error as (ErrorCodes & { error?: ErrorCodes }) | undefined;
+  const codes = [
+    err.type,
+    body?.type === 'error' ? undefined : body?.type,
+    body?.code,
+    body?.details?.error_code,
+    body?.metadata?.provider_code,
+    body?.error?.code,
+    body?.error?.details?.error_code,
+    body?.error?.metadata?.provider_code,
+  ];
+  let conflictingCode = false;
+  for (const code of codes) {
+    if (code == null || code === 429 || code === '429') {
       continue;
     }
-    const name = typeof code === 'string' ? code : undefined;
-    if (isHardQuotaCode(name) || name?.endsWith('_spend_limit_reached')) {
+    const name = typeof code === 'string' ? code.toLowerCase() : undefined;
+    if (
+      code === 402 ||
+      name === '402' ||
+      name === 'billing_error' ||
+      isHardQuotaCode(name) ||
+      name?.endsWith('_spend_limit_reached')
+    ) {
       return { error, metadata: { rateLimitKind: 'quota' } };
     }
-    if (!isTransientRateLimitCode(name)) {
-      return { error, metadata: { rateLimitRetryable: false } };
+    if (name !== 'ramp_limit_exceeded' && !isTransientRateLimitCode(name)) {
+      conflictingCode = true;
     }
   }
-  const quota =
+  if (err.status !== 429 && err.type !== 'rate_limit_error') {
+    return undefined;
+  }
+  if (
+    typeof err.apiMessage === 'string' &&
     /\b(?:quota exceeded|exceeded your current quota|reached your configured usage limit)\b/i.test(
-      err.apiMessage ?? '',
-    );
-  return { error, metadata: { rateLimitKind: quota ? 'quota' : 'rate_limit' } };
+      err.apiMessage,
+    )
+  ) {
+    return { error, metadata: { rateLimitKind: 'quota' } };
+  }
+  if (conflictingCode) {
+    return { error, metadata: { rateLimitRetryable: false } };
+  }
+  const headers = retryHeaders(err.headers);
+  return { error, metadata: { rateLimitKind: 'rate_limit', ...(headers && { headers }) } };
 }
 
 /** The request parameters as sent, which can differ from the config (defaults, dropped params). */
@@ -1235,24 +1342,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
 
     const responses: Anthropic.Messages.Message[] = [];
-    let accepted = false;
     let streamStarted = false;
-    const preventResend: Middleware = async (request, next) => {
-      const response = await next(request);
-      if (!response.ok) {
-        return response;
-      }
-      accepted = true;
-      // Streams are never replayed by the SDK, but the scheduler still needs the veto.
-      if (shouldStream || response.headers.get('x-should-retry') === 'false') {
-        return response;
-      }
-      // Fetch headers are immutable. Pass the same unread body to the SDK with a
-      // retry veto so a broken connection or body timeout can't replay a paid turn.
-      const guarded = new Response(response.body, response);
-      guarded.headers.set('x-should-retry', 'false');
-      return guarded;
-    };
+    const { state, middleware } = messageRetryGuard(
+      shouldStream,
+      options?.onResponseHeaders,
+      this.apiKey,
+    );
     try {
       const signal = options?.abortSignal;
       const requestOptions = {
@@ -1260,7 +1355,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(signal && { signal }),
         ...this.traceRequestOptions(span, !!context?.traceparent),
       };
-      requestOptions.middleware = [...(requestOptions.middleware ?? []), preventResend];
+      requestOptions.middleware = [...(requestOptions.middleware ?? []), middleware];
       const initialMessage = await this.sendMessage(
         params,
         requestOptions,
@@ -1347,25 +1442,39 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     } catch (err) {
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
       const lastResponse = responses[responses.length - 1];
+      const { accepted, acceptedRequestId, deferredThrottle } = state;
       const api = err instanceof APIError ? err : undefined;
-      const veto = api?.headers?.get('x-should-retry')?.toLowerCase() === 'false';
-      if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
+      const veto =
+        !deferredThrottle && api?.headers?.get('x-should-retry')?.toLowerCase() === 'false';
+      const typedError = api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim();
+      if (typedError) {
         const status = api.status ? `, status ${api.status}` : '';
         error = `API call error: ${api.apiMessage}${status}, type ${api.type}`;
-        // HTTP 200 opens the stream. A refusal before message_start can
-        // still reject the first turn, just like an initial HTTP 429.
-        const refused = accepted ? shouldStream && !streamStarted : api.status === 429;
-        if (!veto && !lastResponse && refused && api.type === 'rate_limit_error') {
-          return initialThrottle(api, error);
+      }
+      // HTTP 200 opens the stream. A typed refusal before message_start can
+      // still reject the first turn, just like an initial HTTP 429.
+      const refused = accepted ? shouldStream && !streamStarted && typedError : api?.status === 429;
+      if (api && !veto && !lastResponse && refused) {
+        const throttle = initialThrottle(api, error);
+        if (throttle) {
+          return throttle;
         }
       }
       if (accepted) {
         error += ' An accepted Messages request may already have been billed.';
+        if (acceptedRequestId) {
+          error += ` Request ID: ${acceptedRequestId}.`;
+        }
       }
       return {
         error,
         // A scheduler retry would repeat all completed turns and tool calls too.
-        ...((accepted || lastResponse || veto) && { metadata: { rateLimitRetryable: false } }),
+        ...((accepted || lastResponse || veto) && {
+          metadata: {
+            rateLimitRetryable: false,
+            ...(acceptedRequestId && { requestId: acceptedRequestId }),
+          },
+        }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
