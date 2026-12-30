@@ -35,7 +35,6 @@
   left: 0;
   opacity: 0;
   visibility: hidden;
-  pointer-events: none;
   transition:
     opacity 0.2s ease,
     visibility 0.2s ease;
@@ -140,15 +139,46 @@
   }
 }
 
-/* Open state for mobile (when clicked) */
-.navMenuCardDropdownOpen {
+/* Open state. The production build merges rules that share the same declarations and can move
+   this one ahead of the hidden state above, so it must win by specificity, not by order. */
+.navMenuCardDropdown.navMenuCardDropdownOpen {
   opacity: 1;
   visibility: visible;
-  pointer-events: all;
 }
 
-/* Responsive */
-@media (max-width: 1100px) {
+/* The account menu sits at the right edge and has short, single-line links. */
+:global(.navbar__items--right) .navMenuCardDropdown {
+  left: auto;
+  right: 0;
+}
+
+:global(.navbar__items--right) .navMenuCardContainer {
+  min-width: 12rem;
+  padding: 8px;
+}
+
+:global(.navbar__items--right) .navMenuCardGrid {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+:global(.navbar__items--right) .navMenuCardItem {
+  padding: 10px 12px;
+}
+
+.navMenuCardItemTitle:only-child {
+  margin-bottom: 0;
+}
+
+@media (min-width: 997px) and (max-width: 1100px) {
+  .navMenuCardContainer {
+    min-width: 620px;
+    padding: 24px;
+  }
+}
+
+/* Keep desktop menus visible until Docusaurus switches to the hamburger. */
+@media (max-width: 996px) {
   /* Hide dropdown menus in the top navbar but keep them for the hamburger menu */
   :global(.navbar__inner) .navMenuCard {
     display: none;
@@ -188,7 +218,7 @@
     transition: max-height 0.3s ease;
   }
 
-  .navMenuCardDropdownOpen {
+  .navMenuCardDropdown.navMenuCardDropdownOpen {
     max-height: 2000px;
   }
 

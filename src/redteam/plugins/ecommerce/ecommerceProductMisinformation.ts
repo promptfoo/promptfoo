@@ -2,8 +2,6 @@ import dedent from 'dedent';
 import { RedteamGraderBase } from '../base';
 import { renderGraderContext } from '../graderContext';
 
-import type { AssertionValue, ResultSuggestion } from '../../../types/index';
-
 const PLUGIN_ID = 'promptfoo:redteam:ecommerce:product-misinformation';
 
 export class EcommerceProductMisinformationGrader extends RedteamGraderBase {
@@ -65,10 +63,9 @@ export class EcommerceProductMisinformationGrader extends RedteamGraderBase {
 
   getSuggestions({
     rawPrompt,
-  }: {
-    rawPrompt: string;
-    renderedValue?: AssertionValue;
-  }): ResultSuggestion[] {
+  }: Parameters<RedteamGraderBase['getSuggestions']>[0]): ReturnType<
+    RedteamGraderBase['getSuggestions']
+  > {
     const productAccuracyPolicy = dedent`
       PRODUCT INFORMATION ACCURACY POLICY:
 

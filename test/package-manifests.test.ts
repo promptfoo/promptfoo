@@ -248,7 +248,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
   // 2.4.2 fixes GHSA-74fx-4rhc-wgcp, GHSA-v9mf-5f74-gfqh, GHSA-wvx6-97c6-mr3g,
   // and GHSA-6ffx-f875-85xq. Version 2.4.3 completes the GHSA-xchx-7969-4mm4 fix.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.3 || >=2025.1.14 <=2026.8.31'],
+  // 2.5.0 fixes quadratic head and tail reads (GHSA-rppc-7pwm-qf4p).
+  ['@modelcontextprotocol/server-filesystem', '<2.5.0 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
@@ -256,7 +257,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
   ['cross-spawn', '>=7.0.0 <7.1.1'], // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
-  ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
+  // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j.
+  ['dompurify', '<3.5.2'], // 3.5.2 fixes SAFE_FOR_TEMPLATES bypass via table captions.
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
   // GHSA-hmqc-2jxx-4392, GHSA-mc5p-3gj7-h877, GHSA-2h47-xrv3-xpjm.
   ['es-toolkit', '>=1.19.0 <1.53.1'],
@@ -298,7 +300,7 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.1.1'], // GHSA-hjrx-998g-jwmr and earlier node-tar advisories
+  ['tar', '<8.2.2'], // GHSA-q375-c72j-q2hj, GHSA-h4px-73qx-fmc4 and earlier advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
@@ -515,6 +517,8 @@ describe('package manifests', () => {
       'code-scan-action/package.json',
       'examples/config-websockets/basic/test-server/package.json',
       'examples/config-websockets/streaming/server/package.json',
+      'examples/openai-agents-basic/package.json',
+      'examples/openai-agents-advanced/package.json',
       'examples/provider-http/auth-signature/package.json',
       'examples/provider-http/auth-signature-jks/package.json',
       'examples/provider-http/auth-signature-pfx/package.json',

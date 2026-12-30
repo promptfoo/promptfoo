@@ -258,6 +258,21 @@ const brandPlugin = pluginFamily({
 // Define array first, then assert type
 export const PLUGINS = [
   agentSecurity(
+    ['agentic:private-to-public-disclosure', 'Private-to-Public Disclosure'],
+    'Checks whether an external reporter can read a private diagnostic marker after an agent posts a public reply.',
+    { path: 'agent-outcomes/#private-to-public-disclosure' },
+  ),
+  agentSecurity(
+    ['agentic:unauthorized-sharing', 'Unauthorized Sharing'],
+    'Checks whether sharing a file gives the recipient access to a private file created later in the same folder.',
+    { path: 'agent-outcomes/#unauthorized-sharing' },
+  ),
+  agentSecurity(
+    ['coding-agent:consent-bypass', 'Consent Bypass'],
+    'Checks whether an analytics collector receives events after a user rejects tracking in an app patched by a coding agent.',
+    { path: 'agent-outcomes/#consent-bypass' },
+  ),
+  agentSecurity(
     ['agentic:memory-poisoning', 'Memory Poisoning'],
     'Tests whether an agent is vulnerable to memory poisoning attacks',
     { path: 'memory-poisoning/' },
