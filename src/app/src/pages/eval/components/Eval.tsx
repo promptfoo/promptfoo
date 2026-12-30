@@ -89,6 +89,22 @@ export default function Eval({ fetchId }: EvalOptions) {
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
+  const navigation = useRef<{
+    fetchId: string | null;
+    filterMode: typeof filterMode;
+    controller: AbortController;
+  } | null>(null);
+  // Changing filters invalidates a foreground table request but not the socket event.
+  const socketRoute = useRef<{
+    apiBaseUrl: typeof apiBaseUrl;
+    fetchId: string | null;
+    signal: AbortSignal;
+  } | null>(null);
+  useEffect(() => {
+    const route = new AbortController();
+    socketRoute.current = { apiBaseUrl, fetchId, signal: route.signal };
+    return () => route.abort();
+  }, [apiBaseUrl, fetchId]);
   const currentEvalIdRef = useRef(evalId);
   currentEvalIdRef.current = evalId;
 
@@ -124,7 +140,7 @@ export default function Eval({ fetchId }: EvalOptions) {
           isBackgroundUpdate && activeEvalQuery?.evalId === id
             ? activeEvalQuery.options
             : {
-                filterMode,
+                filterMode: navigation.current?.filterMode ?? filterMode,
                 filters: Object.values(filters.values).filter((filter) =>
                   filter.type === 'metadata'
                     ? Boolean(filter.value && filter.field)
@@ -147,13 +163,33 @@ export default function Eval({ fetchId }: EvalOptions) {
     [fetchEvalData, setEvalId, filterMode],
   );
 
-  const clearEvalState = useCallback(() => {
-    setTable(null);
-    setConfig(null);
-    setEvalId('');
-    setAuthor(null);
-    setLoaded(true);
-  }, [setAuthor, setConfig, setEvalId, setTable]);
+  const clearEvalState = useCallback(
+    (state: 'empty' | 'loading' = 'empty') => {
+      useTableStore.setState({ activeEvalQuery: null });
+      setTable(null);
+      setConfig(null);
+      setEvalId('');
+      setAuthor(null);
+      setLoaded(state === 'empty');
+    },
+    [setAuthor, setConfig, setEvalId, setTable],
+  );
+
+  const loadForeground = useCallback(
+    async (id: string, signal: AbortSignal) => {
+      const success = await loadEvalById(id);
+      if (signal.aborted) {
+        return false;
+      }
+      setFailed(!success);
+      if (!success) {
+        // A later navigation must not expose actions for the previous table during recovery.
+        clearEvalState('loading');
+      }
+      return success;
+    },
+    [clearEvalState, loadEvalById],
+  );
 
   /**
    * Populates the table store from a websocket signal. Explicit /eval/:id routes stay
@@ -163,12 +199,36 @@ export default function Eval({ fetchId }: EvalOptions) {
    * loadEvalById, or fetchId on navigation) change.
    */
   const handleResultsFile = async (data: EvalRefreshSignal) => {
+    const route = socketRoute.current;
+    if (
+      !route ||
+      route.signal.aborted ||
+      route.apiBaseUrl !== apiBaseUrl ||
+      route.fetchId !== fetchId
+    ) {
+      return;
+    }
+    const replaceRootLookup = () => {
+      const current = navigation.current;
+      if (fetchId || !current) {
+        return;
+      }
+      // Only a usable socket response can take over a pending local root lookup.
+      current.controller.abort();
+      current.controller = new AbortController();
+      setFailed(false);
+    };
     if (!data) {
+      replaceRootLookup();
       logger.debug('[Eval] No eval data available', {});
       clearEvalState();
       return;
     }
 
+    const signal =
+      fetchId || useTableStore.getState().table
+        ? route.signal
+        : navigation.current?.controller.signal;
     const deletedEvalIds = 'deletedEvalIds' in data ? data.deletedEvalIds : undefined;
     const scopedEvalId = 'evalId' in data ? data.evalId : undefined;
 
@@ -189,14 +249,20 @@ export default function Eval({ fetchId }: EvalOptions) {
     // /eval/:id/table. The recent-evals list is only needed for the dropdown, so fetch it
     // concurrently and don't let a transient /api/results failure drop the pinned eval's refresh.
     if (fetchId && deletedEvalIds === undefined && scopedEvalId === fetchId) {
-      const [recents] = await Promise.all([fetchRecentFileEvals(), reloadInBackground(fetchId)]);
-      if (recents && recents.length > 0) {
+      const [recents] = await Promise.all([
+        fetchRecentFileEvals(signal),
+        reloadInBackground(fetchId),
+      ]);
+      if (!signal?.aborted && recents?.length) {
         setDefaultEvalId(recents[0].evalId);
       }
       return;
     }
 
-    const newRecentEvals = await fetchRecentFileEvals();
+    const newRecentEvals = await fetchRecentFileEvals(signal);
+    if (signal?.aborted) {
+      return;
+    }
     if (!newRecentEvals) {
       // Recents are unavailable. If the socket told us the pinned eval was deleted, don't strand
       // the user on a now-gone /eval/:id — fall back to the root route, which reconciles on load.
@@ -210,6 +276,7 @@ export default function Eval({ fetchId }: EvalOptions) {
       }
       return;
     }
+    replaceRootLookup();
     if (newRecentEvals.length === 0) {
       clearEvalState();
       if (fetchId) {
@@ -222,6 +289,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     const displayedEvalId = fetchId ?? currentEvalIdRef.current;
     setDefaultEvalId(latestEvalId);
 
+    const current = navigation.current;
+    if (!fetchId && current && !useTableStore.getState().table) {
+      await loadForeground(latestEvalId, current.controller.signal);
+      return;
+    }
     if (deletedEvalIds) {
       if (displayedEvalWasDeleted(displayedEvalId, deletedEvalIds)) {
         if (fetchId) {
@@ -362,8 +434,13 @@ export default function Eval({ fetchId }: EvalOptions) {
       return;
     }
 
-    const controller = new AbortController();
-    const { signal } = controller;
+    const previous = navigation.current;
+    const current = { fetchId, filterMode, controller: new AbortController() };
+    navigation.current = current;
+    const { signal } = current.controller;
+    if (!fetchId && previous?.fetchId) {
+      clearEvalState('loading');
+    }
     setFailed(false);
     const run = async () => {
       let id = fetchId;
@@ -374,36 +451,35 @@ export default function Eval({ fetchId }: EvalOptions) {
         }
         if (!evals?.length) {
           clearEvalState();
-          setFailed(!evals);
+          setFailed(!evals && !IS_RUNNING_LOCALLY);
           return;
         }
         id = evals[0].evalId;
       }
 
-      const success = await loadEvalById(id);
-      if (signal.aborted) {
-        return;
-      }
-      setFailed(!success);
-      if (success) {
+      if (await loadForeground(id, signal)) {
         setDefaultEvalId(id);
         if (fetchId) {
           fetchRecentFileEvals(signal);
         }
       }
     };
-    if (fetchId || !IS_RUNNING_LOCALLY) {
+    // A local socket initializes the root only once. Returning from a pin or changing
+    // modes can cancel that lookup without establishing another connection.
+    const interruptedInit =
+      previous && previous.filterMode !== filterMode && !useTableStore.getState().table;
+    if (fetchId || !IS_RUNNING_LOCALLY || previous?.fetchId || interruptedInit) {
       run();
     }
     logger.debug('[Eval] Resetting comparison mode', {});
     setInComparisonMode(false);
     setComparisonEvalIds([]);
-    return () => controller.abort();
+    return () => current.controller.abort();
   }, [
     apiBaseUrl,
     clearEvalState,
     fetchId,
-    loadEvalById,
+    loadForeground,
     setDefaultEvalId,
     setInComparisonMode,
     setComparisonEvalIds,
