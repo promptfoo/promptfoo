@@ -10,15 +10,17 @@ import type { CallApiContextParams, ProviderResponse } from '../types/index';
 
 // A request body can start with a helper declaration. Nested callbacks in a
 // value (e.g. an object containing a map call) aren't transform handlers.
-function inlineInvocation(source: string, args: string): string | undefined {
+function inlineExpression(source: string, args: string): string | undefined {
   if (!source.startsWith('(') && !/^function\b/.test(source)) {
     return;
   }
-  const call = `(${source})(${args})`;
+  // A trailing line comment must end before we close the expression.
+  const expression = `(${source}\n)`;
+  const call = `${expression}(${args})`;
   const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
   try {
     // Match the runtime function scope, including lexical new.target.
-    const wrapper = parseExpressionAt(`function(){return (${source});}`, 0, {
+    const wrapper = parseExpressionAt(`function(){return ${expression};}`, 0, {
       ecmaVersion: 'latest',
     });
     const statement = wrapper.type === 'FunctionExpression' && wrapper.body.body[0];
@@ -30,10 +32,13 @@ function inlineInvocation(source: string, args: string): string | undefined {
     ) {
       return call;
     }
+    if (!legacy) {
+      return expression;
+    }
     // Preserve existing bound handlers and factories, but never call a
     // container. Member calls must retain the receiver of the method.
-    if (legacy && value && value.type !== 'MemberExpression' && value.type !== 'ChainExpression') {
-      return `(fn => typeof fn === "function" ? fn(${args}) : fn)((${source}))`;
+    if (value && value.type !== 'MemberExpression' && value.type !== 'ChainExpression') {
+      return `(fn => typeof fn === "function" ? fn(${args}) : fn)(${expression})`;
     }
   } catch {
     // Leave statement bodies and syntax errors to the existing evaluator.
@@ -93,7 +98,7 @@ export async function createTransformResponse(
     );
   } else if (typeof parser === 'string') {
     const trimmedParser = parser.trim();
-    const invocation = inlineInvocation(trimmedParser, 'json, text, context');
+    const expression = inlineExpression(trimmedParser, 'json, text, context');
     return (data, text, context) => {
       try {
         // Add process parameter for ESM compatibility - allows process.mainModule.require to work
@@ -102,12 +107,12 @@ export async function createTransformResponse(
           'text',
           'context',
           'process',
-          `try { return ${invocation ?? `(${trimmedParser})`}; } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
+          `try { return ${expression ?? `(${trimmedParser})`}; } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
         );
         const processShim = getProcessShim();
         const resp: unknown = transformFn(data || null, text, context || undefined, processShim);
 
-        return invocation ? synchronousResponse(resp) : normalizeResponseTransformResult(resp);
+        return expression ? synchronousResponse(resp) : normalizeResponseTransformResult(resp);
       } catch (err) {
         logger.error(
           `[Http Provider] Error in response transform: ${String(err)}. Data: ${safeJsonStringify(data)}. Text: ${text}. Context: ${safeJsonStringify(context)}.`,
@@ -149,22 +154,21 @@ export async function createTransformRequest(
     );
   } else if (typeof transform === 'string') {
     const trimmedTransform = transform.trim();
-    const invocation = inlineInvocation(trimmedTransform, 'prompt, vars, context');
+    const expression = inlineExpression(trimmedTransform, 'prompt, vars, context');
+    const body =
+      !expression && /\breturn\b/.test(trimmedTransform)
+        ? trimmedTransform
+        : `return ${expression ?? `(${trimmedTransform})`};`;
     return async (prompt, vars, context) => {
       try {
-        let body: string;
-        if (invocation) {
-          body = `try { return ${invocation}; } catch(e) { throw new Error('Transform failed: ' + e.message) }`;
-        } else {
-          // Check if it contains a return statement
-          const hasReturn = /\breturn\b/.test(trimmedTransform);
-          // Use as function body if it has return statements; otherwise wrap the expression.
-          body = hasReturn
-            ? `try { ${trimmedTransform} } catch(e) { throw new Error('Transform failed: ' + e.message); }`
-            : `try { return (${trimmedTransform}); } catch(e) { throw new Error('Transform failed: ' + e.message); }`;
-        }
         // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-        const transformFn = new Function('prompt', 'vars', 'context', 'process', body);
+        const transformFn = new Function(
+          'prompt',
+          'vars',
+          'context',
+          'process',
+          `try { ${body}\n } catch(e) { throw new Error('Transform failed: ' + e.message); }`,
+        );
 
         const processShim = getProcessShim();
         return await transformFn(prompt, vars, context || undefined, processShim);

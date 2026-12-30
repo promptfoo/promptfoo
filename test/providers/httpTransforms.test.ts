@@ -105,6 +105,7 @@ it.each([
   ['parenthesis in literal', '(json, text = "(") => json.data'],
   ['named function', 'function parse(json) { return json.data; }'],
   ['wrapped arrow', '((json) => json.data)'],
+  ['arrow with a final line comment', '(\n json\n) => json.data // value'],
   ['arrow with a trailing comment', '(json) => json.data /* value */'],
 ])('invokes a %s response handler', async (_, source) => {
   const parser = await createTransformResponse(source);
@@ -123,6 +124,10 @@ it('keeps nested arrows inside a response object', async () => {
 it.each([
   ['multiline arrow', '(\n  prompt,\n  vars\n) => { return { text: prompt.toUpperCase() } }'],
   ['parenthesis in literal', '(prompt, vars = ")") => ({ text: prompt.toUpperCase() })'],
+  [
+    'named function with line comment',
+    'function build(prompt) {return {text: prompt.toUpperCase()}} // end',
+  ],
   ['named function', 'function build(prompt) { return { text: prompt.toUpperCase() } }'],
 ])('invokes a %s request handler', async (_, source) => {
   const transform = await createTransformRequest(source);
@@ -136,6 +141,13 @@ it('keeps nested arrows inside a request object', async () => {
   );
   const result = await transform('hello', { items: ['a', 'b'] });
   expect(result).toEqual({ text: 'hello', items: ['A', 'B'] });
+});
+
+it('returns a request object even when its nested callback contains return', async () => {
+  const send = await createTransformRequest(
+    '({\n items: vars.items.map((item) => { return item.toUpperCase() })\n})',
+  );
+  expect(await send('hello', { items: ['a'] })).toEqual({ items: ['A'] });
 });
 
 it('keeps a named helper declaration in a request body', async () => {
