@@ -65,6 +65,8 @@ For [Clairic](https://developers.cloudflare.com/workers-ai/models/clairic/) and
 `state` and typed `fields`. The [ticket routing example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-decision-models)
 compares their enum predictions with SubQ Snap and ScaleDown Toolcall.
 
+For [Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/), use the HTTP provider. POST to `/accounts/{account_id}/ai/run/@cf/cloudflare/clef-2` with `model: clef-2`, `state` and [typed questions](https://developers.cloudflare.com/workers-ai/concepts/decision-models/). Read the predictions from `result.answers`.
+
 ## Provider Types
 
 Use the `chat` or `embedding` provider type for the documented endpoints. The legacy `completion` type is described below.

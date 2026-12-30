@@ -344,7 +344,7 @@ const providerCatalog: ProviderTypeOption[] = [
   {
     value: 'ai21',
     label: 'AI21 Labs',
-    description: 'Jamba and Jurassic models',
+    description: 'Jamba chat models',
     tag: 'providers',
     defaultId: 'ai21:jamba-large',
     editor: 'custom',
@@ -396,7 +396,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Amazon SageMaker',
     description: 'Custom model endpoints on AWS',
     tag: 'providers',
-    defaultId: 'sagemaker:your-endpoint-name',
+    defaultId: 'sagemaker:custom:your-endpoint-name',
     editor: 'custom',
   },
   {
@@ -468,7 +468,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'AI/ML API',
     description: 'Access 300+ AI models',
     tag: 'providers',
-    defaultId: 'aimlapi:gpt-4o',
+    defaultId: 'aimlapi:chat:openai/gpt-6-luna',
     editor: 'custom',
   },
   {

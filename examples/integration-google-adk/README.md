@@ -46,7 +46,7 @@ npx promptfoo@latest eval -c promptfooconfig.workflow.yaml --no-cache
 npx promptfoo@latest view
 ```
 
-The source defaults to `gemini-2.5-flash` with ADK 2.x.
+The source defaults to `gemini-3.5-flash-lite` with ADK 2.x.
 
 ADK 2.9.2 still supports `SequentialAgent`, but deprecates it in favor of
 `Workflow`. This example retains the original sequential-agent trace contract;
