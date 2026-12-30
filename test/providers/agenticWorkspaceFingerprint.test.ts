@@ -45,7 +45,7 @@ describe('agent workspace fingerprint', () => {
     expect(await fingerprint()).toBe(before);
   });
 
-  it('changes when the permissions of a file change', async () => {
+  it('changes when a file becomes read-only', async () => {
     const script = path.join(nested, 'tool.sh');
     await fs.writeFile(script, '#!/bin/sh\necho ready\n', { mode: 0o644 });
     const before = await fingerprint();
@@ -54,15 +54,13 @@ describe('agent workspace fingerprint', () => {
     await fs.chmod(script, 0o644);
   });
 
-  // Windows has no directory permissions to change.
-  it.skipIf(process.platform === 'win32')(
-    'changes when the permissions of a directory change',
-    async () => {
-      const before = await fingerprint();
-      await fs.chmod(nested, 0o700);
-      expect(await fingerprint()).not.toBe(before);
-    },
-  );
+  it('changes when a directory becomes read-only', async () => {
+    const before = await fingerprint();
+    await fs.chmod(nested, 0o555);
+    const readOnly = await fingerprint();
+    await fs.chmod(nested, 0o755);
+    expect(readOnly).not.toBe(before);
+  });
 
   it('changes when a file is rewritten and its modification time is restored', async () => {
     const file = path.join(nested, 'input.txt');
