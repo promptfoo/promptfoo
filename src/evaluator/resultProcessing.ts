@@ -14,7 +14,9 @@ import { safeJsonStringify } from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
+  projectAssertionSchemas,
   REDACTED,
+  SchemaDiagnostics,
   sanitizeObject,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
@@ -26,6 +28,7 @@ import type {
   AtomicTestCase,
   EnvOverrides,
   EvaluateResult,
+  EvaluateTable,
   Prompt,
   ProviderOptions,
   ProviderResponse,
@@ -234,10 +237,11 @@ export function projectTestCase(
     : projectedTestCase;
 }
 
-/** Map only grading assertion providers and component results. */
-function mapGradingResultProviderRefs<T>(
+/** Project grading assertions and nested component assertions without changing live grades. */
+function mapGradingAssertions<T>(
   gradingResult: T,
-  mapProvider: (provider: unknown) => unknown,
+  mapAssertion: (assertion: unknown) => unknown,
+  projectFields?: (projected: Record<string, unknown>) => void,
 ): T {
   const visited = new WeakMap<object, Record<string, unknown>>();
   const project = (value: unknown): unknown => {
@@ -252,8 +256,9 @@ function mapGradingResultProviderRefs<T>(
     const projected = { ...result };
     visited.set(result, projected);
     if (result.assertion) {
-      projected.assertion = mapTestProviderRefs(result.assertion, mapProvider);
+      projected.assertion = mapAssertion(result.assertion);
     }
+    projectFields?.(projected);
     if (Array.isArray(result.componentResults)) {
       projected.componentResults = result.componentResults.map(project);
     }
@@ -262,11 +267,98 @@ function mapGradingResultProviderRefs<T>(
   return project(gradingResult) as T;
 }
 
-/** Project assertion providers only, preserving grading details and unrelated metadata. */
 export function projectGradingResult<T>(gradingResult: T, stripPromptText: boolean): T {
   return stripPromptText
-    ? mapGradingResultProviderRefs(gradingResult, stripProviderPromptSelectors)
+    ? mapGradingAssertions(gradingResult, stripTestProviderPromptSelectors)
     : gradingResult;
+}
+
+function createResultSchemaProjection() {
+  const diagnostics = new SchemaDiagnostics();
+  const pending: (() => void)[] = [];
+  const projectAssertion = <T>(assertion: T): T =>
+    projectAssertionSchemas(assertion, assertion, diagnostics);
+
+  function projectDiagnostic(record: Record<string, unknown>, key: 'error' | 'reason') {
+    const value = record[key];
+    if (typeof value === 'string') {
+      pending.push(() => {
+        record[key] = diagnostics.sanitize(value);
+      });
+    }
+  }
+
+  function project<T extends object>(result: T): T {
+    const row = { ...result } as Record<string, unknown>;
+    const test = asRecord(row.testCase);
+    if (Array.isArray(test?.assert)) {
+      row.testCase = { ...test, assert: projectAssertion(test.assert) };
+    }
+    if (row.gradingResult) {
+      row.gradingResult = mapGradingAssertions(row.gradingResult, projectAssertion, (projected) => {
+        const metadata = asRecord(projected.metadata);
+        if (projected.assertion && metadata?.renderedAssertionValue != null) {
+          const rendered = {
+            type: asRecord(projected.assertion)?.type,
+            value: metadata.renderedAssertionValue,
+          };
+          projected.metadata = {
+            ...metadata,
+            renderedAssertionValue: projectAssertion(rendered).value,
+          };
+        }
+        projectDiagnostic(projected, 'reason');
+      });
+    }
+    projectDiagnostic(row, 'error');
+    return row as T;
+  }
+
+  return {
+    project,
+    // A sibling or a later legacy cell can supply a schema missing from this result.
+    finish: () => pending.forEach((sanitize) => sanitize()),
+  };
+}
+
+export function projectResultSchemas<T extends object>(result: T): T {
+  const projection = createResultSchemaProjection();
+  const projected = projection.project(result);
+  projection.finish();
+  return projected;
+}
+
+export function projectLegacyTableSchemas(table: EvaluateTable): EvaluateTable {
+  if (!Array.isArray(table?.body)) {
+    return table;
+  }
+  return {
+    ...table,
+    body: table.body.map((row) => {
+      if (!row) {
+        return row;
+      }
+      const projection = createResultSchemaProjection();
+      const test = projection.project({ testCase: row.test }).testCase;
+      const outputs = Array.isArray(row.outputs)
+        ? row.outputs.map((cell) => cell && projection.project(cell))
+        : undefined;
+      projection.finish();
+      outputs?.forEach((output, index) => {
+        if (!output) {
+          return;
+        }
+        const cell = row.outputs[index];
+        // Older table cells can display the diagnostic in place of a missing response.
+        if (cell.text && cell.text === cell.error) {
+          output.text = output.error ?? cell.text;
+        } else if (cell.text && cell.text === cell.gradingResult?.reason) {
+          output.text = output.gradingResult?.reason ?? cell.text;
+        }
+      });
+      return { ...row, test, outputs: outputs ?? row.outputs };
+    }),
+  };
 }
 
 // Removes circular references from the provider object and ensures consistent format
@@ -418,9 +510,11 @@ export function serializeResultProviderRefs<T extends object>(result: T): T {
     };
   }
   if (record.gradingResult) {
-    projected.gradingResult = mapGradingResultProviderRefs(record.gradingResult, serializeProvider);
+    projected.gradingResult = mapGradingAssertions(record.gradingResult, (assertion) =>
+      mapTestProviderRefs(assertion, serializeProvider),
+    );
   }
-  return projected as T;
+  return projectResultSchemas(projected) as T;
 }
 
 /**
@@ -477,6 +571,14 @@ export function sanitizeForDbWithSecrets<T>(obj: T): T {
     // match the behavior of `sanitizeConfigForOutput` in `src/util/output.ts`.
     maxDepth: Number.POSITIVE_INFINITY,
   }) as T;
+}
+
+export function sanitizeResultTestCase(testCase: AtomicTestCase): AtomicTestCase {
+  const sanitized = sanitizeForDbWithSecrets(testCase);
+  if (Array.isArray(sanitized?.assert)) {
+    sanitized.assert = projectAssertionSchemas(sanitized.assert, testCase.assert);
+  }
+  return sanitized;
 }
 
 // Headers that may carry credentials, session state, or PII / org-level identifiers
@@ -978,10 +1080,11 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
 
   return {
     ...result,
+    ...(typeof artifactResult.error === 'string' && { error: artifactResult.error }),
     ...(artifactResult.testCase
       ? {
           testCase: projectTestCase(
-            sanitizeForDbWithSecrets(artifactResult.testCase as AtomicTestCase),
+            sanitizeResultTestCase(artifactResult.testCase as AtomicTestCase),
             {
               stripMetadata: shouldStripMetadata,
               stripVars: shouldStripTestVars,
