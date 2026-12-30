@@ -155,3 +155,21 @@ it('keeps inherited enumerable config values through provider config and runtime
     label: 'world',
   });
 });
+
+it('renders callback paths without evaluating functions or inherited getters', () => {
+  const callback = vi.fn();
+  const inherited = vi.fn();
+  const prototype = Object.defineProperty({}, 'inherited', { enumerable: true, get: inherited });
+  const input = {
+    functionToolCallbacks: Object.assign(Object.create(prototype), {
+      path: 'file://{{ env.TEST_ENV_VAR }}/{{ name }}.js',
+      callback,
+    }),
+  };
+  const rendered = renderEnvOnlyInObject(input, { TEST_ENV_VAR: 'tools' });
+  expect(renderVarsInObject(rendered, { name: 'lookup' })).toEqual({
+    functionToolCallbacks: { path: 'file://tools/lookup.js', callback },
+  });
+  expect(callback).not.toHaveBeenCalled();
+  expect(inherited).not.toHaveBeenCalled();
+});

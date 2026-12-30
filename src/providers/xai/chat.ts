@@ -3,6 +3,7 @@ import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { preserveResponseHeadersObserverErrorResponse } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
+import { isSafeCost, isSafeTokenCount } from '../billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { assertChatHasNoResponseHistory } from '../openai/routing';
 import { serializeProvider } from '../serialization';
@@ -671,6 +672,14 @@ export function calculateXAICost(
     serviceTier?: XAIServiceTier;
   },
 ): number | undefined {
+  if (
+    !isSafeTokenCount(promptTokens) ||
+    (completionTokens !== undefined && !isSafeTokenCount(completionTokens)) ||
+    (reasoningTokens !== undefined && !isSafeTokenCount(reasoningTokens))
+  ) {
+    return undefined;
+  }
+
   const completion = completionTokens ?? 0;
   // Default (Responses API / OpenAI convention): completion tokens already include
   // reasoning tokens; bill completion at the output rate and fall back to reasoning
@@ -681,9 +690,8 @@ export function calculateXAICost(
       ? completion
       : (reasoningTokens ?? 0);
   if (
-    promptTokens == null ||
-    billableOutputTokens < 0 ||
-    (promptTokens <= 0 && billableOutputTokens === 0)
+    !isSafeTokenCount(billableOutputTokens) ||
+    (promptTokens === 0 && billableOutputTokens === 0)
   ) {
     return undefined;
   }
@@ -719,9 +727,9 @@ export function calculateXAICost(
   const billableCachedTokens = clampCachedTokens(cachedTokens, promptTokens);
   const uncachedPromptTokens = promptTokens - billableCachedTokens;
   if (
-    (uncachedPromptTokens > 0 && inputCost === undefined) ||
-    (billableCachedTokens > 0 && cacheReadCost === undefined) ||
-    (billableOutputTokens > 0 && outputCost === undefined)
+    (uncachedPromptTokens > 0 && !isSafeCost(inputCost)) ||
+    (billableCachedTokens > 0 && !isSafeCost(cacheReadCost)) ||
+    (billableOutputTokens > 0 && !isSafeCost(outputCost))
   ) {
     return undefined;
   }
@@ -740,7 +748,8 @@ export function calculateXAICost(
       `inputCost=${inputCostTotal}, outputCost=${outputCostTotal}`,
   );
 
-  return inputCostTotal + outputCostTotal;
+  const total = inputCostTotal + outputCostTotal;
+  return isSafeCost(total) ? total : undefined;
 }
 
 export function calculateXAIUsageCost(
@@ -773,7 +782,7 @@ export function calculateXAIUsageCost(
 export function getXAICostInUsd(usage?: { cost_in_usd_ticks?: number }): number | undefined {
   if (
     typeof usage?.cost_in_usd_ticks !== 'number' ||
-    !Number.isFinite(usage.cost_in_usd_ticks) ||
+    !Number.isSafeInteger(usage.cost_in_usd_ticks) ||
     usage.cost_in_usd_ticks < 0
   ) {
     return undefined;
