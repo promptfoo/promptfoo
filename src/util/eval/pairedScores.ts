@@ -1,17 +1,38 @@
 import { createSeededRandom } from '../seededRandom';
 
-interface ScoreRow {
+interface SavedOutcome {
+  failureReason: number;
+  success?: boolean;
+  error?: string | null;
+  response?: { error?: string };
+  gradingResult?: { pass: boolean } | null;
+}
+
+interface ScoreRow extends SavedOutcome {
   promptIdx: number;
   testIdx: number;
   score: number;
-  failureReason: number;
   repeatGroupId?: string;
 }
 
-// Persisted ResultFailureReason.ERROR, as in repeatStability.ts.
+// Persisted ResultFailureReason codes, as in repeatStability.ts.
+const ASSERT_FAILURE_REASON = 1;
 const ERROR_FAILURE_REASON = 2;
 const DRAWS = 2000;
 const SEED = 42;
+
+function hasExecutionError(row: SavedOutcome) {
+  if (row.failureReason === ERROR_FAILURE_REASON || row.response?.error) {
+    return true;
+  }
+  // Migration 0011 defaulted older failures to NONE. Keep graded assertions,
+  // but do not silently turn a timeout or an unclassified failure into a zero.
+  return (
+    row.failureReason !== ASSERT_FAILURE_REASON &&
+    row.gradingResult?.pass !== false &&
+    (row.success === false || Boolean(row.error))
+  );
+}
 
 // Linear interpolation between order statistics, including both endpoints.
 function percentile(sorted: number[], p: number) {
@@ -80,10 +101,7 @@ async function collectPairs(
       if (pair[side] !== undefined) {
         throw new Error(`Duplicate result for test ${row.testIdx}, column ${row.promptIdx}.`);
       }
-      pair[side] =
-        row.failureReason === ERROR_FAILURE_REASON || !Number.isFinite(row.score)
-          ? null
-          : row.score;
+      pair[side] = hasExecutionError(row) || !Number.isFinite(row.score) ? null : row.score;
       pairs.set(row.testIdx, pair);
     }
   }
