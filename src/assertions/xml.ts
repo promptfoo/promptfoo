@@ -10,63 +10,20 @@ type XmlTag =
 
 type OpenXmlTag = { name: string; start: number };
 type XmlCandidate = { start: number; end: number; parentStart?: number };
-type XmlValidationResult = { isValid: boolean; reason: string; isWellFormed: boolean };
 
-function getLastOpenTag(stack: OpenXmlTag[]): OpenXmlTag | undefined {
-  return stack.length > 0 ? stack[stack.length - 1] : undefined;
-}
-
-function getCodePointLength(codePoint: number): number {
-  return codePoint > 0xffff ? 2 : 1;
-}
-
-function isXmlNameStartCodePoint(codePoint: number | undefined): codePoint is number {
-  return (
-    codePoint !== undefined &&
-    (codePoint === 0x3a ||
-      codePoint === 0x5f ||
-      (codePoint >= 0x41 && codePoint <= 0x5a) ||
-      (codePoint >= 0x61 && codePoint <= 0x7a) ||
-      (codePoint >= 0xc0 && codePoint <= 0xd6) ||
-      (codePoint >= 0xd8 && codePoint <= 0xf6) ||
-      (codePoint >= 0xf8 && codePoint <= 0x2ff) ||
-      (codePoint >= 0x370 && codePoint <= 0x37d) ||
-      (codePoint >= 0x37f && codePoint <= 0x1fff) ||
-      (codePoint >= 0x200c && codePoint <= 0x200d) ||
-      (codePoint >= 0x2070 && codePoint <= 0x218f) ||
-      (codePoint >= 0x2c00 && codePoint <= 0x2fef) ||
-      (codePoint >= 0x3001 && codePoint <= 0xd7ff) ||
-      (codePoint >= 0xf900 && codePoint <= 0xfdcf) ||
-      (codePoint >= 0xfdf0 && codePoint <= 0xfffd) ||
-      (codePoint >= 0x10000 && codePoint <= 0xeffff))
-  );
-}
-
-function isXmlNameCodePoint(codePoint: number | undefined): codePoint is number {
-  return (
-    isXmlNameStartCodePoint(codePoint) ||
-    codePoint === 0x2d ||
-    codePoint === 0x2e ||
-    (codePoint !== undefined && codePoint >= 0x30 && codePoint <= 0x39) ||
-    codePoint === 0xb7 ||
-    (codePoint !== undefined && codePoint >= 0x300 && codePoint <= 0x36f) ||
-    (codePoint !== undefined && codePoint >= 0x203f && codePoint <= 0x2040)
-  );
-}
+// XML 1.0 (Fifth Edition), productions [4] and [4a]. Sticky matching starts
+// exactly at the tag name and reports the end in UTF-16 code units.
+const nameStart =
+  ':A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff' +
+  '\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd' +
+  '\u{10000}-\u{effff}';
+const nameChar = `${nameStart}.0-9\u00b7\u0300-\u036f\u203f-\u2040-`;
+const xmlName = new RegExp(`[${nameStart}][${nameChar}]*`, 'uy');
 
 function readXmlName(input: string, start: number): { name: string; end: number } | undefined {
-  const firstCodePoint = input.codePointAt(start);
-  if (!isXmlNameStartCodePoint(firstCodePoint)) {
-    return undefined;
-  }
-
-  let end = start + getCodePointLength(firstCodePoint);
-  for (let codePoint = input.codePointAt(end); isXmlNameCodePoint(codePoint); ) {
-    end += getCodePointLength(codePoint);
-    codePoint = input.codePointAt(end);
-  }
-
-  return { name: input.slice(start, end), end };
+  xmlName.lastIndex = start;
+  const match = xmlName.exec(input);
+  return match ? { name: match[0], end: xmlName.lastIndex } : undefined;
 }
 
 function hasDoctypeInternalSubset(doctype: string): boolean {
@@ -270,6 +227,12 @@ function findDeclarationEnd(input: string, start: number): number {
 
     if (char === '"' || char === "'") {
       quote = char;
+    } else if (char === '<' && bracketDepth > 0) {
+      if (input.startsWith('<!--', i)) {
+        i = findDelimitedDeclarationEnd(input, i + 4, '-->');
+      } else if (input.startsWith('<?', i)) {
+        i = findProcessingInstructionEnd(input, i);
+      }
     } else if (char === '[') {
       bracketDepth++;
     } else if (char === ']' && bracketDepth > 0) {
@@ -338,21 +301,15 @@ function readXmlTag(input: string, start: number): XmlTag | undefined {
   };
 }
 
-function orderXmlCandidates(candidates: XmlCandidate[]): XmlCandidate[] {
-  const ordered: XmlCandidate[] = [];
-  const seen = new Set<string>();
+function groupXmlCandidates(candidates: XmlCandidate[]): XmlCandidate[][] {
   const byParent = new Map<number | undefined, XmlCandidate[]>();
   const candidateStarts = new Set(candidates.map((candidate) => candidate.start));
 
-  const addCandidate = (candidate: XmlCandidate) => {
-    const key = `${candidate.start}:${candidate.end}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      ordered.push(candidate);
-    }
-  };
-
   for (const candidate of candidates) {
+    // A complete parent supplies the root for its descendants' required paths.
+    if (candidate.parentStart !== undefined && candidateStarts.has(candidate.parentStart)) {
+      continue;
+    }
     const siblings = byParent.get(candidate.parentStart);
     if (siblings) {
       siblings.push(candidate);
@@ -361,39 +318,27 @@ function orderXmlCandidates(candidates: XmlCandidate[]): XmlCandidate[] {
     }
   }
 
-  for (const [parentStart, siblings] of byParent.entries()) {
-    if (siblings.length <= 1 || (parentStart !== undefined && candidateStarts.has(parentStart))) {
-      continue;
-    }
-
-    siblings.sort((a, b) => a.start - b.start || a.end - b.end);
-    addCandidate({
-      start: siblings[0].start,
-      end: siblings[siblings.length - 1].end,
-      parentStart,
-    });
-  }
-
-  const maximalCandidates = candidates
-    .filter(
-      (candidate) =>
-        candidate.parentStart === undefined || !candidateStarts.has(candidate.parentStart),
-    )
-    .sort((a, b) => a.start - b.start || b.end - a.end);
-
-  for (const candidate of maximalCandidates) {
-    addCandidate(candidate);
-  }
-
-  return ordered;
+  // Siblings are already in source order because extraction records each at its closing tag.
+  return Array.from(byParent.values());
 }
 
-function extractXmlCandidates(outputString: string): XmlCandidate[] {
+function extractXmlCandidates(outputString: string): XmlCandidate[][] {
   const stack: OpenXmlTag[] = [];
   const candidates: XmlCandidate[] = [];
+  let prologStart: number | undefined;
 
   for (let i = 0; i < outputString.length; i++) {
-    if (outputString[i] !== '<') {
+    const char = outputString[i];
+    if (char !== '<') {
+      // XML 1.1 also normalizes NEL and line separator to line breaks.
+      if (
+        prologStart !== undefined &&
+        !isXmlWhitespace(char) &&
+        char !== '\u0085' &&
+        char !== '\u2028'
+      ) {
+        prologStart = undefined;
+      }
       continue;
     }
 
@@ -402,24 +347,36 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
       continue;
     }
 
-    if (tag.kind === 'opening') {
+    if (tag.kind === 'declaration') {
+      if (
+        outputString.startsWith('<!DOCTYPE', i) ||
+        (outputString.startsWith('<?', i) &&
+          readXmlName(outputString, i + 2)?.name.toLowerCase() === 'xml')
+      ) {
+        // An earlier unclosed tag can leave the next document inside the scanner's stack.
+        prologStart ??= i;
+      }
+    } else if (tag.kind === 'opening') {
+      const start = prologStart ?? tag.start;
+      prologStart = undefined;
       if (tag.selfClosing) {
         candidates.push({
-          start: tag.start,
+          start,
           end: tag.end + 1,
-          parentStart: getLastOpenTag(stack)?.start,
+          parentStart: stack[stack.length - 1]?.start,
         });
       } else {
-        stack.push({ name: tag.name, start: tag.start });
+        stack.push({ name: tag.name, start });
       }
     } else if (tag.kind === 'closing') {
-      const openTag = getLastOpenTag(stack);
+      prologStart = undefined;
+      const openTag = stack[stack.length - 1];
       if (openTag?.name === tag.name) {
         stack.pop();
         candidates.push({
           start: openTag.start,
           end: tag.end + 1,
-          parentStart: getLastOpenTag(stack)?.start,
+          parentStart: stack[stack.length - 1]?.start,
         });
       } else {
         stack.length = 0;
@@ -429,99 +386,35 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
     i = tag.end;
   }
 
-  return orderXmlCandidates(candidates);
+  return groupXmlCandidates(candidates);
 }
 
 function hasElementPath(value: unknown, path: string[]): boolean {
-  let current = value;
-
   for (const key of path) {
-    if (current === null || typeof current !== 'object') {
+    if (
+      value === null ||
+      typeof value !== 'object' ||
+      !Object.hasOwn(value, key) ||
+      (Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key))
+    ) {
       return false;
     }
-
-    if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || String(index) !== key) {
-        return false;
-      }
-
-      if (current[index] === undefined) {
-        return false;
-      }
-
-      current = current[index];
-      continue;
-    }
-
-    const record = current as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, key) || record[key] === undefined) {
-      return false;
-    }
-
-    current = record[key];
+    value = (value as Record<string, unknown>)[key];
   }
-
-  return true;
+  return value !== undefined;
 }
 
-function getMissingElements(parsedXml: unknown, requiredElements: string[] | undefined): string[] {
-  if (!requiredElements || requiredElements.length === 0) {
-    return [];
-  }
-
-  return requiredElements.filter((element) => {
-    const path = element.split('.');
-    return !hasElementPath(parsedXml, path);
-  });
+function checkPaths(document: Record<string, unknown>, required: string[] = []) {
+  const missing = required.filter((path) => !hasElementPath(document, path.split('.')));
+  return missing.length
+    ? { isValid: false, reason: `XML is missing required elements: ${missing.join(', ')}` }
+    : { isValid: true, reason: 'XML is valid and contains all required elements' };
 }
 
-function validateXmlCandidate(xmlString: string, requiredElements?: string[]): XmlValidationResult {
-  const parser = new XMLParser({
-    allowBooleanAttributes: true,
-    ignoreAttributes: false,
-    parseAttributeValue: true,
-    parseTagValue: true,
-    // Required paths use XML names; own-property checks prevent inherited matches.
-    onDangerousProperty: (name) => name,
-  });
-
-  try {
-    const parsedXml = parser.parse(xmlString);
-    const missingElements = getMissingElements(parsedXml, requiredElements);
-
-    if (missingElements.length > 0) {
-      return {
-        isValid: false,
-        reason: `XML is missing required elements: ${missingElements.join(', ')}`,
-        isWellFormed: true,
-      };
-    }
-
-    return {
-      isValid: true,
-      reason: 'XML is valid and contains all required elements',
-      isWellFormed: true,
-    };
-  } catch (err) {
-    return {
-      isValid: false,
-      reason: `XML parsing failed: ${(err as Error).message}`,
-      isWellFormed: false,
-    };
-  }
-}
-
-export function validateXml(
-  xmlString: string,
-  requiredElements?: string[],
-): { isValid: boolean; reason: string } {
+function parseDocument(xmlString: string): Record<string, unknown> | string {
   // XMLParser.parse() is a lenient data extractor, so validate the entire
   // document with a well-formedness parser before extracting its values.
-  // contains-xml intentionally remains lenient because it accepts fragments
-  // embedded in otherwise non-XML output.
   let unsupportedReason: string | undefined;
-  let doctypeParseError: string | undefined;
   let standalone = false;
   try {
     const parser = new SaxesParser({ xmlns: true });
@@ -534,56 +427,75 @@ export function validateXml(
         throw new Error(unsupportedReason);
       }
       if (!isWellFormedDoctype(doctype)) {
-        doctypeParseError = 'Malformed DOCTYPE declaration';
-        throw new Error(doctypeParseError);
+        throw new Error('Malformed DOCTYPE declaration');
       }
       if (hasDoctypeExternalSubset(doctype) && !standalone) {
         preserveExternalEntityReferences(parser);
       }
     });
     parser.write(xmlString).close();
+    return new XMLParser({
+      ignoreAttributes: false,
+      parseAttributeValue: true,
+      onDangerousProperty: (name) => name,
+    }).parse(xmlString);
   } catch (err) {
     // A populated `unsupportedReason` is a deliberate policy rejection, not a
     // parse failure, so report it without the "XML parsing failed" prefix.
     if (unsupportedReason) {
-      return { isValid: false, reason: unsupportedReason };
+      return unsupportedReason;
     }
-    const message = doctypeParseError ?? (err instanceof Error ? err.message : String(err));
-    return { isValid: false, reason: `XML parsing failed: ${message}` };
+    const message = err instanceof Error ? err.message : String(err);
+    return `XML parsing failed: ${message}`;
   }
-  const result = validateXmlCandidate(xmlString, requiredElements);
-  return { isValid: result.isValid, reason: result.reason };
+}
+
+export function validateXml(
+  xmlString: string,
+  requiredElements?: string[],
+): { isValid: boolean; reason: string } {
+  const document = parseDocument(xmlString);
+  return typeof document === 'string'
+    ? { isValid: false, reason: document }
+    : checkPaths(document, requiredElements);
 }
 
 export function containsXml(
   outputString: string,
   requiredElements?: string[],
 ): { isValid: boolean; reason: string } {
-  const xmlCandidates = extractXmlCandidates(outputString);
-  const wellFormedContainers: XmlCandidate[] = [];
+  const candidateGroups = extractXmlCandidates(outputString);
 
-  if (xmlCandidates.length === 0) {
+  if (candidateGroups.length === 0) {
     return { isValid: false, reason: 'No XML content found in the output' };
   }
 
-  for (const xmlCandidate of xmlCandidates) {
-    if (
-      wellFormedContainers.some(
-        (container) => xmlCandidate.start >= container.start && xmlCandidate.end <= container.end,
-      )
-    ) {
-      continue;
+  for (const candidates of candidateGroups) {
+    // Parse each document with its own prolog and namespaces. Combine only
+    // successfully extracted roots, preserving indexed paths for repeated roots.
+    const roots: Record<string, unknown> = Object.create(null);
+    for (const { start, end } of candidates) {
+      const document = parseDocument(outputString.slice(start, end));
+      if (typeof document === 'string') {
+        continue;
+      }
+      if (!requiredElements?.length) {
+        return checkPaths(document);
+      }
+      for (const [key, value] of Object.entries(document)) {
+        const previous = roots[key];
+        if (Array.isArray(previous)) {
+          previous.push(value);
+        } else {
+          roots[key] = key in roots ? [previous, value] : value;
+        }
+      }
     }
-
-    const { isValid, isWellFormed, reason } = validateXmlCandidate(
-      outputString.slice(xmlCandidate.start, xmlCandidate.end),
-      requiredElements,
-    );
-    if (isValid) {
-      return { isValid: true, reason };
-    }
-    if (isWellFormed) {
-      wellFormedContainers.push(xmlCandidate);
+    if (Object.keys(roots).length) {
+      const result = checkPaths(roots, requiredElements);
+      if (result.isValid) {
+        return result;
+      }
     }
   }
 

@@ -241,3 +241,42 @@ it.each(['"one\'two"', '"one > two /> three"', '"one\ttwo"', '""'])(
     );
   },
 );
+
+it.each([
+  '<root attr=unquoted/>',
+  '<root enabled/>',
+  '<root attr="1" attr="2"/>',
+  '<root><!-- bad -- comment --></root>',
+  '<root>&undefined;</root>',
+  '<root>\u0001</root>',
+  '<p:root/>',
+  '<root xmlns:xml="wrong"/>',
+  '<root xmlns:a="urn:x" xmlns:b="urn:x" a:id="1" b:id="2"/>',
+  '<!DOCTYPE root [<!ENTITY text "data">]><root/>',
+  '<unclosed> <!DOCTYPE root [<!-- ] --><!ENTITY text "data">]><root/>',
+  '<!DOCTYPE root [<?instruction ]?><!ENTITY text "data">]><root/>',
+])('rejects malformed or unsupported fragments in prose: %s', async (xml) => {
+  expect((await grade('contains-xml', 'Before ' + xml + ' after')).pass).toBe(false);
+});
+
+it('combines valid siblings even when another cannot be parsed or extracted', async () => {
+  const xml = '<root><a/></root> & <bad enabled/> <constructor/> prose <root><b/></root>';
+  expect((await grade('contains-xml', xml, ['root.0.a', 'root.1.b'])).pass).toBe(true);
+  expect((await grade('contains-xml', xml, ['root.a'])).pass).toBe(false);
+  expect((await grade('contains-xml', xml, ['bad'])).pass).toBe(false);
+});
+
+it.each(['\n', '\u0085', '\u2028'])(
+  'keeps prologs and namespaces local (%j)',
+  async (lineBreak) => {
+    const xml =
+      'Prose <unclosed> <?xml-stylesheet?> <?xml version="1.1"?>' +
+      lineBreak +
+      '<!-- source --><a xmlns:p="urn:p"><p:x>&#x1;</p:x></a> ' +
+      '<!DOCTYPE html SYSTEM "entities.dtd"><html>&nbsp;</html> <b>&nbsp;</b> <p:c/>';
+    expect((await grade('contains-xml', xml, ['a.p:x', 'html'])).pass).toBe(true);
+    for (const invalid of ['b', 'p:c']) {
+      expect((await grade('contains-xml', xml, [invalid])).pass).toBe(false);
+    }
+  },
+);

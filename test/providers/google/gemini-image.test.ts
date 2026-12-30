@@ -886,3 +886,20 @@ it('preserves a Flash Image estimate on replay and excludes thought images', asy
   }
   expect(http).toHaveBeenCalledOnce();
 });
+
+it.each([false, true])('only Studio can reuse image responses (vertexai: %s)', async (vertexai) => {
+  const provider = await load({ vertexai, apiKey: 'key' });
+  await withCacheEnabled(true, async () => {
+    await provider.callApi('Draw');
+    for (const policy of [
+      {},
+      { debug: true },
+      { bustCache: false, debug: true },
+      { bustCache: true },
+    ]) {
+      const response = await provider.callApi('Draw', { ...context(), ...policy });
+      expect(response.error).toBeUndefined();
+      expect(Boolean(response.cached)).toBe(!vertexai && !(policy.bustCache ?? policy.debug));
+    }
+  });
+});
