@@ -25,6 +25,10 @@ function hasExecutionError(row: SavedOutcome) {
   if (row.failureReason === ERROR_FAILURE_REASON || row.response?.error) {
     return true;
   }
+  // Manual ratings update the grade and success but can leave an old error message.
+  if (row.success && row.gradingResult?.pass) {
+    return false;
+  }
   // Migration 0011 defaulted older failures to NONE. Keep graded assertions,
   // but do not silently turn a timeout or an unclassified failure into a zero.
   return (
