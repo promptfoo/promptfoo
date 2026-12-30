@@ -1,7 +1,7 @@
-import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
-import { ellipsize } from '../../util/text';
+import { sanitizeUrl } from '../../util/sanitizer';
+import { fetchProviderApi } from '../fetch';
+import { formatImageOutput } from '../mediaOutput';
 import { getRequestTimeoutMs } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -12,8 +12,10 @@ import {
   formatOpenAiError,
   hasSensitiveOpenAiCachePath,
   hasSensitiveOpenAiCacheString,
+  isSensitiveCacheHeader,
 } from './util';
 
+import type { FetchWithCacheResult } from '../../cache';
 import type { EnvOverrides } from '../../types/env';
 import type {
   CallApiContextParams,
@@ -722,13 +724,7 @@ export function formatOutput(
       return { error: `No image URL found in response: ${JSON.stringify(data)}` };
     }
 
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')');
-    const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
-
-    return `![${ellipsizedPrompt}](${url})`;
+    return formatImageOutput(prompt, url);
   }
 }
 
@@ -878,14 +874,11 @@ export async function callOpenAiImageApi(
     hasSensitiveUrl = true;
   }
 
-  const isSensitiveHeader = (key: string) =>
-    isSecretField(key) ||
-    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key);
   const hasSensitiveHeader = Object.entries(headers).some(
-    ([key, value]) => value.trim().length > 0 && isSensitiveHeader(key),
+    ([key, value]) => value.trim().length > 0 && isSensitiveCacheHeader(key),
   );
   const hasSensitiveHeaderValue = Object.entries(headers).some(
-    ([key, value]) => !isSensitiveHeader(key) && hasSensitiveOpenAiCacheString(value),
+    ([key, value]) => !isSensitiveCacheHeader(key) && hasSensitiveOpenAiCacheString(value),
   );
   const serializedBody = JSON.stringify(body);
   // Edit references may be private inputs or account-scoped file IDs.
@@ -898,9 +891,7 @@ export async function callOpenAiImageApi(
     (!sendsToOpenAiApi && hasSensitiveHeader);
   const request = { method: 'POST', headers, body: serializedBody };
 
-  return bustCache
-    ? await fetchWithCache(url, request, timeout, 'json', true)
-    : await fetchWithCache(url, request, timeout);
+  return fetchProviderApi(url, request, timeout, 'json', bustCache);
 }
 
 export async function processApiResponse(
