@@ -7,6 +7,7 @@ import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
@@ -293,27 +294,20 @@ export async function fetchWithProxy(
     return fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   }
 
-  const tlsOptions: ConnectionOptions = {
-    rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
-  };
-
-  // Support custom CA certificates
-  const caCertPath = getEnvString('PROMPTFOO_CA_CERT_PATH');
-  if (caCertPath) {
-    try {
-      const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
-      const ca = await fsPromises.readFile(resolvedPath, 'utf8');
-      tlsOptions.ca = ca;
-      if (logEnabled) {
-        logger.debug(`Using custom CA certificate from ${resolvedPath}`);
-      }
-    } catch (e) {
-      if (logEnabled) {
-        logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
-      }
-    }
+  // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
+  const isHosted = isHostedOrigin(finalUrlString);
+  // A 307/308 would forward a private upload body even if fetch stripped Authorization.
+  if (isHosted && finalOptions.body) {
+    finalOptions.redirect ??= 'error';
   }
-  const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
+  const tlsOptions: ConnectionOptions = {
+    rejectUnauthorized: isHosted || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
+  };
+  const caCertPath = !isHosted && getEnvString('PROMPTFOO_CA_CERT_PATH');
+  if (caCertPath) {
+    tlsOptions.ca = await readCustomCa(caCertPath, logEnabled);
+  }
+  const proxyUrl = getProxyForUrl(finalUrlString);
 
   if (proxyUrl && logEnabled) {
     logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
@@ -325,6 +319,21 @@ export async function fetchWithProxy(
     return await fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   } finally {
     releaseAgent(agent);
+  }
+}
+
+async function readCustomCa(caCertPath: string, logEnabled: boolean) {
+  try {
+    const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
+    const ca = await fsPromises.readFile(resolvedPath, 'utf8');
+    if (logEnabled) {
+      logger.debug(`Using custom CA certificate from ${resolvedPath}`);
+    }
+    return ca;
+  } catch (e) {
+    if (logEnabled) {
+      logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
+    }
   }
 }
 

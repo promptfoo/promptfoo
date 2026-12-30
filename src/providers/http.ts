@@ -16,7 +16,10 @@ import {
   HttpTokenEstimationInputSchema,
 } from '../contracts/providerConfig/http';
 import { HttpAuthSchema } from '../contracts/providerConfig/httpAuth';
-import { HttpSignatureAuthSchema } from '../contracts/providerConfig/httpSignature';
+import {
+  getHttpSignatureType,
+  HttpSignatureAuthSchema,
+} from '../contracts/providerConfig/httpSignature';
 import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -94,99 +97,62 @@ export function escapeJsonVariables(vars: Record<string, any>): Record<string, a
   );
 }
 
-function legacySignatureType(auth: Record<string, unknown>) {
-  if (auth.privateKeyPath || auth.privateKey) {
-    return 'pem';
+// Map generic certificate uploads without overriding format-specific credentials.
+function preprocessSignatureAuthConfig(signatureAuth: any) {
+  if (!signatureAuth || signatureAuth.enabled === false) {
+    return undefined;
   }
-  if (auth.keystorePath || auth.keystoreContent) {
-    return 'jks';
-  }
-  if (auth.pfxPath || auth.pfxContent || (auth.certPath && auth.keyPath)) {
-    return 'pfx';
-  }
-}
 
-function signatureTypeFromFilename(certificateFilename: string) {
-  const name = certificateFilename.toLowerCase();
-  if (name.endsWith('.pfx') || name.endsWith('.p12')) {
-    return 'pfx';
-  }
-  if (name.endsWith('.jks')) {
-    return 'jks';
-  }
-  if (name.endsWith('.pem') || name.endsWith('.key')) {
-    return 'pem';
-  }
-}
-
-// Cloud uploads use generic certificate fields. Only this mapping infers a type from a filename.
-function preprocessSignatureAuthConfig(signatureAuth: any): any {
-  if (!signatureAuth) {
+  const { certificateContent, certificatePassword, certificateFilename, ...auth } = signatureAuth;
+  auth.type ||= getHttpSignatureType(signatureAuth);
+  if (!auth.type) {
+    if (certificateContent || certificatePassword || certificateFilename) {
+      throw new Error(
+        `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
+      );
+    }
     return signatureAuth;
   }
 
-  const { certificateContent, certificatePassword, certificateFilename, type, ...processedAuth } =
-    signatureAuth;
-  const detectedType =
-    type ||
-    (certificateFilename && signatureTypeFromFilename(certificateFilename)) ||
-    legacySignatureType(signatureAuth);
-
-  if (!detectedType) {
-    if (!certificateContent && !certificatePassword && !certificateFilename) {
-      return signatureAuth;
-    }
-    throw new Error(
-      `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
-    );
-  }
-
-  processedAuth.type = detectedType;
-  switch (detectedType) {
+  switch (auth.type) {
     case 'pfx':
-      if (certificateContent && !processedAuth.pfxContent) {
-        processedAuth.pfxContent = certificateContent;
+      if (certificateContent) {
+        auth.pfxContent ||= certificateContent;
       }
-      if (certificatePassword != null && processedAuth.pfxPassword == null) {
-        processedAuth.pfxPassword = certificatePassword;
+      if (certificatePassword != null) {
+        auth.pfxPassword ??= certificatePassword;
       }
-      if (certificateFilename && !processedAuth.pfxPath) {
-        // Store filename for reference, though content takes precedence
-        processedAuth.certificateFilename = certificateFilename;
+      if (certificateFilename && !auth.pfxPath) {
+        auth.certificateFilename = certificateFilename;
       }
       break;
-
     case 'jks':
-      if (certificateContent && !processedAuth.keystoreContent) {
-        processedAuth.keystoreContent = certificateContent;
+      if (certificateContent) {
+        auth.keystoreContent ||= certificateContent;
       }
-      if (certificatePassword && !processedAuth.keystorePassword) {
-        processedAuth.keystorePassword = certificatePassword;
+      if (certificatePassword) {
+        auth.keystorePassword ||= certificatePassword;
       }
-      if (certificateFilename && !processedAuth.keystorePath) {
-        processedAuth.certificateFilename = certificateFilename;
+      if (certificateFilename && !auth.keystorePath) {
+        auth.certificateFilename = certificateFilename;
       }
       break;
-
     case 'pem':
-      if (certificateContent && !processedAuth.privateKey) {
-        // For PEM, the certificate content is the private key
-        processedAuth.privateKey = Buffer.from(certificateContent, 'base64').toString('utf8');
+      if (certificateContent) {
+        auth.privateKey ||= Buffer.from(certificateContent, 'base64').toString('utf8');
       }
-      // PEM doesn't typically have a password, but store it if provided
       if (certificatePassword) {
-        processedAuth.certificatePassword = certificatePassword;
+        auth.certificatePassword = certificatePassword;
       }
       if (certificateFilename) {
-        processedAuth.certificateFilename = certificateFilename;
+        auth.certificateFilename = certificateFilename;
       }
       break;
-
     default:
-      throw new Error(`[Http Provider] Unknown certificate type: ${detectedType}`);
+      throw new Error(`[Http Provider] Unknown certificate type: ${auth.type}`);
   }
 
-  return processedAuth;
+  return auth;
 }
 
 /**
@@ -308,6 +274,39 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
   }
 }
 
+async function readJksEntry(
+  content: string | undefined,
+  file: string | undefined,
+  password: string,
+  keyAlias?: string,
+) {
+  const jks = await import('jks-js').catch(() => {
+    throw new Error(
+      `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
+    );
+  });
+  let data: Buffer;
+  if (content) {
+    data = Buffer.from(content, 'base64');
+  } else if (file) {
+    data = await fs.readFile(safeResolve(cliState.basePath || '', file));
+  } else {
+    throw new Error('JKS keystore content or path is required');
+  }
+  const keystore: Record<string, { cert?: string; key?: string }> = jks.toPem(data, password);
+  const aliases = Object.keys(keystore);
+  if (!aliases.length) {
+    throw new Error('No certificates found in JKS file');
+  }
+  const alias = keyAlias || aliases.find((name) => keystore[name]?.key) || aliases[0];
+  if (!aliases.includes(alias)) {
+    throw new Error(
+      `Alias '${alias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
+    );
+  }
+  return { entry: keystore[alias], alias };
+}
+
 function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
   if (typeof pfx !== 'string') {
     return pfx;
@@ -375,7 +374,7 @@ export async function generateSignature(
     // resolved; no secret material is recorded here.
     let keySource: string;
 
-    switch (signatureAuth.type || legacySignatureType(signatureAuth)) {
+    switch (getHttpSignatureType(signatureAuth)) {
       case 'pem': {
         if (signatureAuth.privateKeyPath) {
           const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.privateKeyPath);
@@ -408,46 +407,12 @@ export async function generateSignature(
           );
         }
 
-        // Use eval to avoid TypeScript static analysis of the dynamic import
-        const jksModule = await import('jks-js').catch(() => {
-          throw new Error(
-            `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-          );
-        });
-
-        const jks = jksModule as any;
-        let keystoreData: Buffer;
-
-        if (signatureAuth.keystoreContent || signatureAuth.certificateContent) {
-          // Use base64 encoded content from database
-          const content = signatureAuth.keystoreContent || signatureAuth.certificateContent;
-          logger.debug(`[Signature Auth] Loading JKS from base64 content`);
-          keystoreData = Buffer.from(content, 'base64');
-        } else if (signatureAuth.keystorePath) {
-          // Use file path (existing behavior)
-          const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.keystorePath);
-          keystoreData = await fs.readFile(resolvedPath);
-        } else {
-          throw new Error(
-            'JKS keystore content or path is required. Provide keystoreContent/certificateContent or keystorePath',
-          );
-        }
-
-        const keystore = jks.toPem(keystoreData, keystorePassword);
-
-        const aliases = Object.keys(keystore);
-        if (aliases.length === 0) {
-          throw new Error('No certificates found in JKS file');
-        }
-
-        const targetAlias = signatureAuth.keyAlias || aliases[0];
-        const entry = keystore[targetAlias];
-
-        if (!entry) {
-          throw new Error(
-            `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-          );
-        }
+        const { entry, alias: targetAlias } = await readJksEntry(
+          signatureAuth.keystoreContent || signatureAuth.certificateContent,
+          signatureAuth.keystorePath,
+          keystorePassword,
+          signatureAuth.keyAlias,
+        );
 
         if (!entry.key) {
           throw new Error('No private key found for the specified alias in JKS file');
@@ -628,24 +593,8 @@ const TlsCertificateSchema = HttpTlsFieldsSchema.strip()
     rejectUnauthorized: z.boolean().prefault(true),
   })
   .refine(
-    (data) => {
-      // Ensure that if cert is provided, key is also provided (and vice versa)
-      const hasCert = data.cert || data.certPath;
-      const hasKey = data.key || data.keyPath;
-      const hasPfx = data.pfx || data.pfxPath;
-
-      // If using PFX, don't need separate cert/key
-      if (hasPfx) {
-        return true;
-      }
-
-      // If using cert/key, both must be provided
-      if (hasCert || hasKey) {
-        return hasCert && hasKey;
-      }
-
-      return true;
-    },
+    ({ cert, certPath, key, keyPath, pfx, pfxPath }) =>
+      Boolean(pfx || pfxPath) || Boolean(cert || certPath) === Boolean(key || keyPath),
     {
       error:
         'Both certificate and key must be provided for client certificate authentication (unless using PFX)',
@@ -702,7 +651,51 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
   tokenEstimation: TokenEstimationConfigSchema.optional(),
   auth: HttpAuthSchema.optional(),
   signatureAuth: HttpSignatureAuthSchema.optional().transform(preprocessSignatureAuthConfig),
-  tls: TlsCertificateSchema.optional(),
+  // Older editors retained inactive credentials. Never send an identity the
+  // user switched off or let a stale PFX override the selected client key.
+  tls: z.preprocess((tls, ctx) => {
+    if (!tls || typeof tls !== 'object') {
+      return tls;
+    }
+    const {
+      enabled,
+      certificateType,
+      jksContent,
+      jksPath,
+      keyAlias,
+      cert,
+      certPath,
+      key,
+      keyPath,
+      pfx,
+      pfxPath,
+      passphrase,
+      ...server
+    } = tls as Record<string, unknown>;
+    if (enabled === false) {
+      return undefined;
+    }
+    if (!certificateType && !jksContent && !jksPath) {
+      return tls;
+    }
+    if (certificateType === 'none') {
+      return server;
+    }
+    if ((!certificateType || certificateType === 'jks') && (jksContent || jksPath)) {
+      return { ...server, jksContent, jksPath, keyAlias, passphrase };
+    }
+    if ((certificateType === 'pfx' || certificateType === 'pkcs12') && (pfx || pfxPath)) {
+      return { ...server, pfx, pfxPath, passphrase };
+    }
+    if (certificateType === 'pem' && (cert || certPath || key || keyPath)) {
+      return { ...server, cert, certPath, key, keyPath, passphrase };
+    }
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide the selected TLS client certificate or choose No Client Certificate.',
+    });
+    return z.NEVER;
+  }, TlsCertificateSchema.optional()),
 });
 
 export interface HttpProviderConfig extends z.output<typeof HttpProviderConfigSchema> {
@@ -1470,7 +1463,7 @@ async function createHttpsAgent(
 ): Promise<Dispatcher> {
   const tlsOptions: https.AgentOptions = {};
   const basePath = cliState.basePath || '';
-  const usingJks = Boolean((tlsConfig as any).jksPath || (tlsConfig as any).jksContent);
+  const usingJks = Boolean(tlsConfig.jksPath || tlsConfig.jksContent);
 
   // Kick off all independent file reads in parallel. JKS and cert/key are
   // mutually exclusive, so at most we read CA + cert + key + PFX concurrently.
@@ -1508,70 +1501,24 @@ async function createHttpsAgent(
   // Handle JKS certificates for TLS (extract cert and key)
   if (usingJks) {
     try {
-      const jksModule = await import('jks-js').catch(() => {
-        throw new Error(
-          `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-        );
-      });
-      const jks = jksModule as any;
-
-      const keystorePassword =
-        (tlsConfig as any).keystorePassword ||
-        tlsConfig.passphrase ||
-        getEnvString('PROMPTFOO_JKS_PASSWORD');
-
+      const keystorePassword = tlsConfig.passphrase || getEnvString('PROMPTFOO_JKS_PASSWORD');
       if (!keystorePassword) {
         throw new Error(
           'JKS keystore password is required for TLS. Provide it via passphrase or PROMPTFOO_JKS_PASSWORD environment variable',
         );
       }
 
-      let keystoreData: Buffer;
-      if ((tlsConfig as any).jksContent) {
-        logger.debug(`[HTTP Provider] Loading JKS from base64 content for TLS`);
-        keystoreData = Buffer.from((tlsConfig as any).jksContent, 'base64');
-      } else if ((tlsConfig as any).jksPath) {
-        const resolvedPath = safeResolve(basePath, (tlsConfig as any).jksPath);
-        logger.debug(`[HTTP Provider] Loading JKS from file for TLS: ${resolvedPath}`);
-        keystoreData = await fs.readFile(resolvedPath);
-      } else {
-        throw new Error('JKS content or path is required');
-      }
-
-      const keystore = jks.toPem(keystoreData, keystorePassword);
-      const aliases = Object.keys(keystore);
-
-      if (aliases.length === 0) {
-        throw new Error('No certificates found in JKS file');
-      }
-
-      const targetAlias = (tlsConfig as any).keyAlias || aliases[0];
-      const entry = keystore[targetAlias];
-
-      if (!entry) {
-        throw new Error(
-          `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-        );
-      }
-
-      // Extract certificate and key from JKS entry
-      if (entry.cert) {
-        tlsOptions.cert = entry.cert;
-        logger.debug(
-          `[HTTP Provider] Extracted certificate from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (entry.key) {
-        tlsOptions.key = entry.key;
-        logger.debug(
-          `[HTTP Provider] Extracted private key from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (!tlsOptions.cert || !tlsOptions.key) {
+      const { entry } = await readJksEntry(
+        tlsConfig.jksContent,
+        tlsConfig.jksPath,
+        keystorePassword,
+        tlsConfig.keyAlias,
+      );
+      if (!entry.cert || !entry.key) {
         throw new Error('Failed to extract both certificate and key from JKS file');
       }
+      tlsOptions.cert = entry.cert;
+      tlsOptions.key = entry.key;
     } catch (err) {
       logger.error(`[HTTP Provider] Failed to load JKS certificate for TLS: ${String(err)}`);
       throw new Error(`Failed to load JKS certificate: ${String(err)}`);
