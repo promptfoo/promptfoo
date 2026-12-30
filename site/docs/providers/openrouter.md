@@ -1,6 +1,6 @@
 ---
 sidebar_label: OpenRouter
-description: "Access 300+ models through OpenRouter's unified API gateway with configurable routing, proxy support, and OpenAI-compatible requests"
+description: 'Find new models in the OpenRouter catalog, choose the right API endpoint, and configure reasoning, routing, and cost reporting for promptfoo evals.'
 ---
 
 # OpenRouter
@@ -14,54 +14,49 @@ description: "Access 300+ models through OpenRouter's unified API gateway with c
 
 ## Popular current models
 
-OpenRouter's catalog changes quickly. These are popular model IDs that work well as starting points. Context lengths are from the OpenRouter catalog — check [OpenRouter Models](https://openrouter.ai/models) (or `GET /api/v1/models`) for live values.
+Prefix any Chat Completions ID in [OpenRouter’s catalog](https://openrouter.ai/models?order=newest) with `openrouter:`. Keep aliases (`~`) and suffixes (`:free`) intact. For repeatable comparisons, use a versioned ID.
 
-| Model ID                                                                                                   | Context (tokens) | Good for                           |
-| ---------------------------------------------------------------------------------------------------------- | ---------------: | ---------------------------------- |
-| [openai/gpt-6.2-astra](https://openrouter.ai/openai/gpt-6.2-astra)                                         |        1,050,000 | Complex reasoning and coding       |
-| [openai/gpt-6.2-sol](https://openrouter.ai/openai/gpt-6.2-sol)                                             |        1,050,000 | Multistep agent workflows          |
-| [anthropic/claude-opus-5.5](https://openrouter.ai/anthropic/claude-opus-5.5)                               |        1,000,000 | Long-running agentic workflows     |
-| [openai/gpt-6-luna](https://openrouter.ai/openai/gpt-6-luna)                                               |        1,050,000 | Fast, lower-cost OpenAI evals      |
-| [anthropic/claude-haiku-4.5](https://openrouter.ai/anthropic/claude-haiku-4.5)                             |          200,000 | Lower-latency Claude runs          |
-| [google/gemini-2.5-pro](https://openrouter.ai/google/gemini-2.5-pro)                                       |        1,048,576 | Reasoning-heavy tasks              |
-| [google/gemini-2.5-flash](https://openrouter.ai/google/gemini-2.5-flash)                                   |        1,048,576 | Fast multimodal and general chat   |
-| [meta-llama/llama-4-maverick](https://openrouter.ai/meta-llama/llama-4-maverick)                           |        1,048,576 | Popular open-weight frontier model |
-| [deepseek/deepseek-v3.2](https://openrouter.ai/deepseek/deepseek-v3.2)                                     |          163,840 | Cost-efficient reasoning and tools |
-| [mistralai/mistral-small-3.2-24b-instruct](https://openrouter.ai/mistralai/mistral-small-3.2-24b-instruct) |          131,072 | Compact Mistral general use        |
-| [qwen/qwen3-32b](https://openrouter.ai/qwen/qwen3-32b)                                                     |          131,072 | Strong open multilingual model     |
+Check the catalog’s `expiration_date` and the [provider endpoints for the exact ID](https://openrouter.ai/api/v1/models/google/gemini-helium/endpoints). An empty endpoint list means no public route was advertised. Dates can differ by variant and from the original developer’s API.
 
-For the full catalog of 300+ models and pricing, visit [OpenRouter Models](https://openrouter.ai/models).
+Use [jq](https://jqlang.org/) to list the 20 newest text-output chat IDs with no announced expiration.
+
+```sh
+curl -fsSL 'https://openrouter.ai/api/v1/models?output_modalities=all' |
+  jq -r '[.data[] | select(.endpoints | index("/api/v1/chat/completions"))
+                  | select(.architecture.output_modalities == ["text"] and .expiration_date == null)]
+         | sort_by(-.created) | .[:20][] | "openrouter:" + .id'
+```
+
+Listing dates can differ from release dates. Check `supported_parameters` and required inputs such as `tools`. Batch-only IDs (`:batch`) require an asynchronous API.
 
 ## Basic Configuration
 
-The `openrouter:<model>` provider uses Chat Completions.
-
-For Responses, use `openai:responses:openai/gpt-6.2-sol` with `apiBaseUrl: https://openrouter.ai/api/v1` and `apiKeyEnvar: OPENROUTER_API_KEY` in its config. OpenRouter Responses is stateless. Replay the conversation for each request.
-
-OpenRouter also offers `openai/gpt-6.2-astra-pro` and `openai/gpt-6.2-sol-pro`. These gateway model IDs select pro reasoning mode. [OpenRouter's OpenAI catalog](https://openrouter.ai/openai/)
+Compare two models on one prompt. `omitDefaults` skips default sampling and token limits. `showThinking: false` grades only the answer.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: openrouter:openai/gpt-6.2-sol
-    config:
-      reasoning_effort: medium
-      max_completion_tokens: 1000
-
-  - id: openrouter:anthropic/claude-opus-5
+  - id: openrouter:google/gemini-helium
     config:
       omitDefaults: true
-      max_tokens: 2000
-
-  - id: openrouter:google/gemini-2.5-flash
+      showThinking: false
+  - id: openrouter:mistralai/mistral-5-flash
     config:
-      temperature: 0.7
-      max_tokens: 4000
+      omitDefaults: true
+      showThinking: false
+
+prompts:
+  - 'Which planet is closest to the Sun? Reply with only its name.'
+
+tests:
+  - assert:
+      - type: icontains
+        value: Mercury
 ```
 
-If you route OpenRouter traffic through a proxy or OpenRouter-compatible gateway, set `apiBaseUrl` in the provider config. Precedence is `config.apiBaseUrl` → the hardcoded OpenRouter default (`https://openrouter.ai/api/v1`); the generic OpenAI `OPENAI_API_BASE_URL` / `OPENAI_BASE_URL` env fallbacks are not consulted for this provider.
+[OpenRouter’s GPT models](https://openrouter.ai/openai/) include IDs such as `openai/gpt-6.2-sol-pro` that select pro reasoning mode.
 
-The same pattern applies to `apiKeyEnvar` — set it to read your API key from a custom environment variable name (default `OPENROUTER_API_KEY`).
+For a proxy, override `apiBaseUrl` and, if needed, `apiKeyEnvar`. The `openrouter:` provider ignores `OPENAI_API_BASE_URL` and `OPENAI_BASE_URL`.
 
 ```yaml
 providers:
@@ -73,7 +68,7 @@ providers:
 
 ## Cost reporting
 
-By default, promptfoo uses the [reported `usage.cost`](https://openrouter.ai/docs/cookbook/administration/usage-accounting) as the charge to your OpenRouter account. This also applies to the generic OpenAI Chat and Responses providers at `https://openrouter.ai/api/v1`, `https://eu.openrouter.ai/api/v1`, and `https://us.openrouter.ai/api/v1`. Check the regional host's `/api/v1/models` endpoint for model availability. [OpenRouter in-region routing](https://openrouter.ai/blog/announcements/us-in-region-routing/)
+By default, promptfoo uses the [reported `usage.cost`](https://openrouter.ai/docs/cookbook/administration/usage-accounting) as the charge to your OpenRouter account. This also applies to the generic OpenAI Chat, Responses, and transcription providers at `https://openrouter.ai/api/v1`, `https://eu.openrouter.ai/api/v1`, and `https://us.openrouter.ai/api/v1`. Check the regional host's `/api/v1/models` endpoint for model availability. [OpenRouter in-region routing](https://openrouter.ai/blog/announcements/us-in-region-routing/)
 
 Missing or invalid charges remain unknown. Reported upstream amounts remain separate metadata fields.
 
@@ -101,11 +96,67 @@ OpenRouter can report a [provider error alongside partial output](https://openro
 
 ## Features
 
-- Access to 300+ models through a single API
-- Mix free and paid models in your evaluations
-- Support for text and multimodal (vision) models
-- Compatible with OpenAI API format
-- Pay-as-you-go pricing
+The `openrouter:<model>` shorthand uses Chat Completions. For other OpenAI-compatible endpoints, set `apiBaseUrl: https://openrouter.ai/api/v1` and `apiKeyEnvar: OPENROUTER_API_KEY`.
+
+| Task             | Provider ID                             | Requirements                                                                                                              |
+| ---------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Responses        | `openai:responses:openai/gpt-6.3-astra` | Replay the conversation on each request.                                                                                  |
+| Text embeddings  | `openai:embedding:<ID>`                 | Choose a model that lists `/api/v1/embeddings`.                                                                           |
+| Speech synthesis | `openai:tts:<ID>`                       | Choose a supported [voice and binary format](https://openrouter.ai/api/v1/audio/speech/models). Maximum 4,096 characters. |
+| Transcription    | `openai:transcription:<ID>`             | Supply a [recording up to 25 MB](https://openrouter.ai/docs/guides/overview/multimodal/stt).                              |
+
+For image and music outputs such as Nano Banana 3 and Lyria 4, use [Google AI Studio](./google.md).
+
+### Transcribe a recording
+
+The prompt supplies the path to an audio file, which Promptfoo uploads to the provider.
+
+```yaml
+providers:
+  - id: openai:transcription:microsoft/mai-transcribe-2.5
+    config:
+      apiBaseUrl: https://openrouter.ai/api/v1
+      apiKeyEnvar: OPENROUTER_API_KEY
+prompts:
+  - ./recording.wav
+```
+
+Promptfoo requests JSON by default. To get timestamps, choose a model that supports `verbose_json` in the [transcription catalog](https://openrouter.ai/api/v1/audio/transcriptions/models) and set `timestamp_granularities: [word]`.
+
+### Rerank documents
+
+Use the [HTTP provider](./http.md) for [OpenRouter Rerank](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/rag). This example checks whether the highest-scoring document has index 1. Document indices start at zero.
+
+```yaml
+providers:
+  - id: https://openrouter.ai/api/v1/rerank
+    label: Cohere Rerank 5 Fast via OpenRouter
+    config:
+      method: POST
+      headers:
+        Authorization: 'Bearer {{env.OPENROUTER_API_KEY}}'
+        Content-Type: application/json
+      body:
+        model: cohere/rerank-5-fast
+        query: '{{prompt}}'
+        documents:
+          - 'To cancel a subscription, open Settings and choose Billing.'
+          - 'To recover a forgotten password, use the reset link on the sign-in page.'
+        top_n: 1
+      transformResponse: json.results
+
+prompts:
+  - '{{question}}'
+
+tests:
+  - vars:
+      question: How do I get back into my account if I forgot my password?
+    assert:
+      - type: javascript
+        value: |
+          const ranked = typeof output === 'string' ? JSON.parse(output) : output;
+          return ranked.length === 1 && ranked[0].index === 1 && Number.isFinite(ranked[0].relevance_score);
+```
 
 ## Structured content parts
 
@@ -132,15 +183,15 @@ tests:
 
 ## Thinking/Reasoning Models
 
-For GPT-6 Sol and Luna, set `reasoning_effort` or `passthrough.reasoning`. Choose either a named effort or a token budget (`passthrough.reasoning.max_tokens`).
+For models that accept `reasoning_effort`, set it in the provider config. For models that support OpenRouter's nested [reasoning options](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens), set `passthrough.reasoning.effort` or `passthrough.reasoning.max_tokens`. Choose either an effort or a token budget.
 
-For multi-turn Chat requests, OpenRouter supports changing effort through a [`configuration_update` on an empty system or developer message](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gpt-6#chat-completions-api). This is an OpenRouter extension; native OpenAI Chat Completions does not support it.
+For multi-turn GPT-6 Chat requests, OpenRouter supports changing effort through a [`configuration_update` on an empty system or developer message](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gpt-6#chat-completions-api). This extension is specific to OpenRouter.
 
-Some models like Gemini 2.5 Pro include thinking tokens in their responses. You can control whether these are shown using the `showThinking` parameter:
+When an upstream returns reasoning text, set `showThinking: false` to exclude it from the output.
 
 ```yaml
 providers:
-  - id: openrouter:google/gemini-2.5-pro
+  - id: openrouter:google/gemini-helium
     config:
       showThinking: false # Hide thinking content from output (default: true)
 ```

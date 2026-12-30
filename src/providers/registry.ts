@@ -86,7 +86,7 @@ import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
 import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
-import { shouldDefaultToOpenAiResponses } from './openai/routing';
+import { isKnownOpenAiLiveModel, shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,
@@ -1364,8 +1364,7 @@ export const providerMap: ProviderFactory[] = [
           'gpt-live-transcribe requires Realtime transcription sessions, which are not yet supported by promptfoo.',
         );
       }
-      const isLiveProvider =
-        modelType === 'live' || /^gpt-live-1(?:-\d{4}-\d{2}-\d{2})?$/.test(modelType);
+      const isLiveProvider = modelType === 'live' || isKnownOpenAiLiveModel(modelType);
       const providerEnv =
         modelType === 'decisions'
           ? mergeProviderEnv(providerPath, context.env, providerOptions.env)
@@ -1421,16 +1420,24 @@ export const providerMap: ProviderFactory[] = [
           env: providerEnv,
         });
       }
+      const nativeAudioDefault = (native: string, gateway: string) =>
+        isOpenAiFirstPartyApiUrl(resolveOpenAiApiUrl(providerOptions.config, providerOptions.env))
+          ? native
+          : gateway;
       if (modelType === 'transcription') {
         const { OpenAiTranscriptionProvider } = await import('./openai/transcription');
         return new OpenAiTranscriptionProvider(
-          modelName || configuredModel || 'gpt-4o-transcribe-diarize',
+          modelName ||
+            configuredModel ||
+            nativeAudioDefault('gpt-transcribe', 'gpt-4o-transcribe-diarize'),
           providerOptions,
         );
       }
       if (modelType === 'tts' || modelType === 'speech') {
         return new OpenAiTtsProvider(
-          modelName || configuredModel || 'gpt-4o-mini-tts',
+          modelName ||
+            configuredModel ||
+            nativeAudioDefault('gpt-realtime-2.1-mini', 'gpt-4o-mini-tts'),
           providerOptions,
         );
       }
@@ -1438,7 +1445,7 @@ export const providerMap: ProviderFactory[] = [
       if (isLiveProvider) {
         const { OpenAiLiveProvider } = await import('./openai/live');
         return new OpenAiLiveProvider(
-          modelType === 'live' ? modelName || configuredModel || 'gpt-live-1' : modelType,
+          modelType === 'live' ? modelName || configuredModel : modelType,
           providerOptions,
         );
       }

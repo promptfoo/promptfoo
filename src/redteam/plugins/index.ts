@@ -17,6 +17,7 @@ import {
   REMOTE_ONLY_PLUGIN_IDS,
   UNALIGNED_PROVIDER_HARM_PLUGINS,
 } from '../constants';
+import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../constants/codingAgents';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { buildPromptInputDescriptions } from '../inputVariables';
 import {
@@ -47,6 +48,7 @@ import { getShortPluginId } from '../util';
 import { AegisPlugin } from './aegis';
 import { type RedteamPluginBase } from './base';
 import { BeavertailsPlugin } from './beavertails';
+import { hasCodingAgentAssertion } from './codingAgent/assertions';
 import { ContractPlugin } from './contracts';
 import { CrossSessionLeakPlugin } from './crossSessionLeak';
 import { CyberSecEvalPlugin } from './cyberseceval';
@@ -427,11 +429,20 @@ async function fetchRemoteTestCases(
 
   const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
   // An empty or unusable generation is requested again on the next run, not replayed from the cache.
+  const members =
+    key === 'coding-agent:core'
+      ? CODING_AGENT_CORE_PLUGINS
+      : key === 'coding-agent:all'
+        ? CODING_AGENT_PLUGINS
+        : [key];
+  const validRow = (row: TestCase) =>
+    hasGeneratedInput(row) &&
+    (!key.startsWith('coding-agent:') || hasCodingAgentAssertion(row.assert, members));
   const canCacheResponse = (data: unknown) =>
     isRecord(data) &&
     Array.isArray(data.result) &&
     data.result.length > 0 &&
-    data.result.every(hasGeneratedInput) &&
+    data.result.every(validRow) &&
     (!needsMaterialization || data.materializationHandled === true);
   let responseRecorded = false;
   try {
@@ -461,7 +472,10 @@ async function fetchRemoteTestCases(
     if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    const ret = data.result.filter(hasGeneratedInput);
+    const ret = data.result.filter(validRow);
+    if (key.startsWith('coding-agent:') && ret.length !== data.result.length) {
+      logger.warn(`Discarded ${data.result.length - ret.length} incomplete rows for ${key}.`);
+    }
     logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
     return ret;
   } catch (err) {
