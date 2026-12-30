@@ -136,7 +136,7 @@ providers:
   - id: opencode:sdk
     config:
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
       format:
         type: json_schema
         schema:
@@ -262,7 +262,7 @@ Configure your preferred default model in OpenCode's global configuration:
 }
 ```
 
-OpenCode's `model` setting uses the full `provider/model-id` format, such as `openai/gpt-4o` or `ollama/llama3`. Use the provider key and model ID configured on your OpenCode server, including any model path segments.
+OpenCode's `model` setting uses the full `provider/model-id` format, such as `openai/gpt-6.1-terra` or `ollama/llama3`. Use the provider key and model ID configured on your OpenCode server, including any model path segments.
 
 ## Tools and Permissions
 
