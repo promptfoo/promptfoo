@@ -8,7 +8,12 @@ import {
   isCacheEnabled,
 } from '../cache';
 import logger from '../logger';
-import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
 import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
@@ -562,17 +567,18 @@ export class MistralChatCompletionProvider implements ApiProvider {
       ...context?.prompt?.config,
     };
 
+    const spanContext: GenAISpanContext = {
+      system: 'mistral',
+      operationName: 'chat',
+      model: this.modelName,
+      providerId: this.id(),
+      temperature: config?.temperature,
+      topP: config?.top_p,
+      maxTokens: config?.max_tokens,
+      ...getSpanTestContext(context),
+    };
     return withGenAISpan(
-      {
-        system: 'mistral',
-        operationName: 'chat',
-        model: this.modelName,
-        providerId: this.id(),
-        temperature: config?.temperature,
-        topP: config?.top_p,
-        maxTokens: config?.max_tokens,
-        ...getSpanTestContext(context),
-      },
+      spanContext,
       () => this.callApiInternal(prompt, context, config),
       extractGenAIResponse,
     );

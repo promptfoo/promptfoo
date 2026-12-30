@@ -114,7 +114,7 @@ Set the grader provider explicitly to use the same grader across runs.
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 
 tests:
   - description: 'Model-graded quality check'

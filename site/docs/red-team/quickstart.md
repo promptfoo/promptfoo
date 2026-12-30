@@ -244,7 +244,7 @@ prompts:
   # - file://path/to/prompt.txt
 
 targets:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     label: 'travel-agent-mini'
 ```
 

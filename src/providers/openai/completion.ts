@@ -1,6 +1,10 @@
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
+import {
+  extractProviderResponseAttributes,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../../tracing/genaiTracer';
 import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
@@ -123,9 +127,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         presencePenalty: asNumber(body.presence_penalty),
         frequencyPenalty: asNumber(body.frequency_penalty),
         evalId: context?.evaluationId,
-        testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-        promptLabel: context?.prompt?.label,
-        traceparent: context?.traceparent,
+        ...getSpanTestContext(context),
         requestBody: prompt,
       },
       () => this.callApiInternal(body, context, callApiOptions?.abortSignal),

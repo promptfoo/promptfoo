@@ -818,7 +818,7 @@ def call_api(prompt, options, context):
         'https://api.openai.com/v1/chat/completions',
         headers={'Authorization': f'Bearer {api_key}'},
         json={
-            'model': 'gpt-5',
+            'model': 'gpt-5.5',
             'messages': [{
                 'role': 'user',
                 'content': [
