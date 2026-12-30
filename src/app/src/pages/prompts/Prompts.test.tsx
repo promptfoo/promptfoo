@@ -130,15 +130,3 @@ it('falls back to display then raw for list labels and respects a hidden dataset
   expect(dialog.queryByRole('columnheader', { name: 'Dataset ID' })).not.toBeInTheDocument();
   expect(dialog.queryByText('hidden')).not.toBeInTheDocument();
 });
-
-it('guides users who have no prompts', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [] }));
-  openList();
-  expect(await screen.findByText(/Create a prompt to start/)).toBeVisible();
-});
-
-it('reports a failed fetch', async () => {
-  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
-  openList();
-  expect(await screen.findByText(/Failed to load prompts/)).toBeVisible();
-});

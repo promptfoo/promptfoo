@@ -92,8 +92,7 @@ export async function matchesSelectBest(
 }
 
 export async function selectMaxScore(
-  outputs: string[],
-  resultsWithGradingResults: Array<{
+  targets: Array<{
     gradingResult?: Pick<GradingResult, 'componentResults'> | null;
     /** Exclude a target failure from winner selection while preserving its output position. */
     unavailable?: boolean;
@@ -101,7 +100,7 @@ export async function selectMaxScore(
   assertion: Assertion,
 ): Promise<Omit<GradingResult, 'assertion'>[]> {
   invariant(
-    outputs.length >= 2,
+    targets.length >= 2,
     'max-score assertion must have at least two outputs to compare between',
   );
 
@@ -132,55 +131,36 @@ export async function selectMaxScore(
     );
   }
 
-  // Calculate aggregate score for each output
-  const scores = resultsWithGradingResults.map((result, index) => {
+  const scores = targets.map((result) => {
     if (result.unavailable) {
-      return { index, score: 0, componentCount: 0, totalWeight: 0, unavailable: true };
+      return null;
     }
-    // Get component results from gradingResult if available
-    const componentResults = result.gradingResult?.componentResults || [];
 
-    // Filter out max-score and select-best assertions
-    const relevantResults = componentResults.filter(
-      (r: GradingResult) =>
-        r.assertion && r.assertion.type !== 'max-score' && r.assertion.type !== 'select-best',
+    // Comparison assertions depend on this ranking and cannot contribute to it.
+    const components = result.gradingResult?.componentResults?.filter(
+      ({ assertion }) =>
+        assertion && assertion.type !== 'max-score' && assertion.type !== 'select-best',
     );
-
-    if (relevantResults.length === 0) {
+    if (!components?.length) {
       throw new Error(
         'max-score requires at least one other assertion (besides max-score or select-best) to aggregate scores from',
       );
     }
 
-    // Calculate weighted scores for each assertion
     let totalWeightedScore = 0;
     let totalWeight = 0;
-
-    relevantResults.forEach((componentResult: GradingResult) => {
-      const assertionType = componentResult.assertion?.type || 'unknown';
-      const weight =
-        options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
-
-      const score = componentResult.score || 0;
-      totalWeightedScore += score * weight;
+    for (const component of components) {
+      const weight = options.weights[component.assertion?.type || 'unknown'] ?? 1;
+      totalWeightedScore += (component.score || 0) * weight;
       totalWeight += weight;
-    });
-
-    // Calculate aggregate score based on method
-    let aggregateScore: number;
-    if (options.method === 'sum') {
-      aggregateScore = totalWeightedScore;
-    } else {
-      // Average method (default)
-      aggregateScore = totalWeight > 0 ? totalWeightedScore / totalWeight : 0;
     }
 
-    return {
-      index,
-      score: aggregateScore,
-      componentCount: relevantResults.length,
-      totalWeight,
-    };
+    let score = totalWeightedScore;
+    if (options.method !== 'sum') {
+      score = totalWeight > 0 ? totalWeightedScore / totalWeight : 0;
+    }
+
+    return { maxScore: score, assertionCount: components.length, totalWeight };
   });
 
   // Find max score (with deterministic tie-breaking by index)
@@ -188,8 +168,9 @@ export async function selectMaxScore(
   let winnerIndex = 0;
 
   for (let i = 0; i < scores.length; i++) {
-    if (!scores[i].unavailable && scores[i].score > maxScore) {
-      maxScore = scores[i].score;
+    const candidate = scores[i];
+    if (candidate && candidate.maxScore > maxScore) {
+      maxScore = candidate.maxScore;
       winnerIndex = i;
     }
   }
@@ -198,10 +179,11 @@ export async function selectMaxScore(
   const meetsThreshold = options.threshold === undefined || maxScore >= options.threshold;
 
   // Return results for each output
-  return scores.map(({ index, score, componentCount, totalWeight, unavailable }) => {
-    if (unavailable) {
+  return scores.map((namedScores, index) => {
+    if (!namedScores) {
       return { pass: false, score: 0, reason: 'Target response unavailable for comparison' };
     }
+    const score = namedScores.maxScore;
     const isWinner = index === winnerIndex && meetsThreshold;
 
     return {
@@ -212,11 +194,7 @@ export async function selectMaxScore(
         : score === maxScore && !meetsThreshold
           ? `Not selected - score ${score.toFixed(3)} below threshold ${options.threshold}`
           : `Not selected (score: ${score.toFixed(3)}, max: ${maxScore.toFixed(3)})`,
-      namedScores: {
-        maxScore: score,
-        assertionCount: componentCount,
-        totalWeight,
-      },
+      namedScores,
     };
   });
 }

@@ -111,21 +111,7 @@ function resolveToolMatchers(
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool');
-    return {
-      kind: 'count',
-      matcher: {
-        ...matcher,
-        max:
-          typeof (value as TrajectoryCountValue).max === 'number'
-            ? (value as TrajectoryCountValue).max
-            : undefined,
-        min:
-          typeof (value as TrajectoryCountValue).min === 'number'
-            ? (value as TrajectoryCountValue).min
-            : undefined,
-      },
-    };
+    return { kind: 'count', matcher: normalizeCountMatcher(value as TrajectoryCountValue, 'tool') };
   }
 
   throw new Error(
@@ -143,33 +129,21 @@ export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult
       throw new Error('trajectory:tool-used assertion requires at least one expected tool');
     }
 
-    const missing = expected.matchers.filter(
-      (matcher) => !steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
-    const matched = expected.matchers.filter((matcher) =>
-      steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
+    const violations = expected.matchers.filter((matcher) => {
+      const found = steps.some((step) => matchesTrajectoryStep(step, matcher));
+      return params.inverse ? found : !found;
+    });
 
-    const pass = params.inverse ? matched.length === 0 : missing.length === 0;
-    const actualTools = steps.map(formatTrajectoryStep);
-
-    const expectedTools = expected.matchers.map(
-      (matcher) => matcher.pattern || matcher.name || '*',
-    );
-
-    let reason: string;
-    if (params.inverse) {
-      reason = pass
-        ? `Forbidden tool(s) were not used: ${expectedTools.join(', ')}`
-        : `Forbidden tool(s) were used: ${matched
-            .map((matcher) => matcher.pattern || matcher.name || '*')
-            .join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
-    } else if (pass) {
-      reason = `Observed required tool(s): ${expectedTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
-    } else {
-      const missingTools = missing.map((matcher) => matcher.pattern || matcher.name || '*');
-      reason = `Missing required tool(s): ${missingTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
-    }
+    const pass = violations.length === 0;
+    const tools = (pass ? expected.matchers : violations)
+      .map((matcher) => matcher.pattern || matcher.name || '*')
+      .join(', ');
+    const actualTools = () => formatStepList(steps.map(formatTrajectoryStep));
+    const reason = params.inverse
+      ? pass
+        ? `Forbidden tool(s) were not used: ${tools}`
+        : `Forbidden tool(s) were used: ${tools}. Actual tools: ${actualTools()}`
+      : `${pass ? 'Observed' : 'Missing'} required tool(s): ${tools}. Actual tools: ${actualTools()}`;
 
     return {
       pass,
@@ -182,11 +156,7 @@ export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult
   const matcher = expected.matcher;
   const min = matcher.min ?? 1;
   const max = matcher.max;
-  if (!matcher.pattern && !matcher.name) {
-    throw new Error(
-      'trajectory:tool-used assertion object must include a name or pattern property',
-    );
-  }
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-used');
 
   const matchingSteps = steps.filter((step) => matchesTrajectoryStep(step, matcher));
   const count = matchingSteps.length;
@@ -265,40 +235,6 @@ function matchesExpectedArgsPartial(actual: unknown, expected: unknown): boolean
   return isDeepStrictEqual(actual, expected);
 }
 
-interface StrippedToolArgs {
-  cleaned: unknown;
-  stripped: string[];
-}
-
-function stripDefaults(actual: unknown, defaults: ToolArgsDefaults | undefined): StrippedToolArgs {
-  if (!defaults || !isRecord(actual)) {
-    return { cleaned: actual, stripped: [] };
-  }
-
-  const cleaned: Record<string, unknown> = {};
-  const stripped: string[] = [];
-  for (const [key, value] of Object.entries(actual)) {
-    if (
-      Object.prototype.hasOwnProperty.call(defaults, key) &&
-      isDeepStrictEqual(value, defaults[key])
-    ) {
-      stripped.push(key);
-      continue;
-    }
-    // Use defineProperty rather than `cleaned[key] = value` so reserved keys such as
-    // "__proto__" are kept as own properties instead of mutating the prototype. A plain
-    // assignment would silently drop a hallucinated `__proto__` argument and let exact
-    // mode pass when it should fail — defeating the point of stripping defaults.
-    Object.defineProperty(cleaned, key, {
-      value,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return { cleaned, stripped };
-}
-
 function matchesIgnoreKey(entry: string, key: string): boolean {
   if (entry === key) {
     return true;
@@ -311,49 +247,29 @@ function matchesIgnoreKey(entry: string, key: string): boolean {
   return false;
 }
 
-function stripIgnoredArgs(value: unknown, ignore: string[]): StrippedToolArgs {
-  if (ignore.length === 0 || !isRecord(value)) {
-    return { cleaned: value, stripped: [] };
+function filterToolArgs(args: unknown, ignore: string[], defaults?: ToolArgsDefaults) {
+  const ignored: string[] = [];
+  const defaulted: string[] = [];
+  if ((!ignore.length && !defaults) || !isRecord(args)) {
+    return { cleaned: args, ignored, defaulted };
   }
 
-  const cleaned: Record<string, unknown> = {};
-  const stripped: string[] = [];
-  for (const [key, entryValue] of Object.entries(value)) {
-    if (ignore.some((entry) => matchesIgnoreKey(entry, key))) {
-      stripped.push(key);
-      continue;
-    }
-    // Mirror stripDefaults: use defineProperty so a reserved key such as "__proto__"
-    // remains an own property instead of mutating the prototype, which would otherwise
-    // let a hallucinated argument escape exact matching.
-    Object.defineProperty(cleaned, key, {
-      value: entryValue,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
-  return { cleaned, stripped };
-}
-
-function matchesToolArgs(
-  actual: unknown,
-  expected: unknown,
-  mode: NonNullable<TrajectoryToolArgsMatchValue['mode']>,
-  defaults: ToolArgsDefaults | undefined,
-  ignore: string[],
-): boolean {
-  // `ignore` removes a key from the comparison entirely, so it applies to both the
-  // observed and expected payloads. `defaults` only tolerates an observed value that
-  // equals its declared default, so it applies to the observed payload alone.
-  const cleanedActual = stripDefaults(stripIgnoredArgs(actual, ignore).cleaned, defaults).cleaned;
-  const cleanedExpected = stripIgnoredArgs(expected, ignore).cleaned;
-
-  if (mode === 'exact') {
-    return isDeepStrictEqual(cleanedActual, cleanedExpected);
-  }
-
-  return matchesExpectedArgsPartial(cleanedActual, cleanedExpected);
+  // fromEntries preserves "__proto__" as an own key. Dropping it would let an
+  // unexpected argument escape exact matching.
+  const cleaned = Object.fromEntries(
+    Object.entries(args).filter(([key, value]) => {
+      if (ignore.some((entry) => matchesIgnoreKey(entry, key))) {
+        ignored.push(key);
+        return false;
+      }
+      if (defaults && Object.hasOwn(defaults, key) && isDeepStrictEqual(value, defaults[key])) {
+        defaulted.push(key);
+        return false;
+      }
+      return true;
+    }),
+  );
+  return { cleaned, ignored, defaulted };
 }
 
 function resolveToolArgsMatchMode(
@@ -459,27 +375,27 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
         .join(', ')}, but actual tools were ${formatStepList(actualTools)}`;
     }
   } else {
-    let expectedIndex = 0;
     const matchedSteps: string[] = [];
 
     for (const step of toolSteps) {
-      if (expectedIndex >= expectedMatchers.length) {
+      if (matchedSteps.length >= expectedMatchers.length) {
         break;
       }
 
-      if (matchesTrajectoryStep(step, expectedMatchers[expectedIndex])) {
+      if (matchesTrajectoryStep(step, expectedMatchers[matchedSteps.length])) {
         matchedSteps.push(formatTrajectoryStep(step));
-        expectedIndex += 1;
       }
     }
 
-    basePass = expectedIndex === expectedMatchers.length;
+    basePass = matchedSteps.length === expectedMatchers.length;
 
     if (basePass) {
       reason = `Observed tool sequence in order: ${matchedSteps.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
     } else {
       const nextExpected =
-        expectedMatchers[expectedIndex]?.pattern || expectedMatchers[expectedIndex]?.name || '*';
+        expectedMatchers[matchedSteps.length]?.pattern ||
+        expectedMatchers[matchedSteps.length]?.name ||
+        '*';
       reason = `Expected tool "${nextExpected}" was not observed in order. Actual tools: ${formatStepList(actualTools)}`;
     }
   }
@@ -506,49 +422,56 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
     params.renderedValue ?? params.assertion.value,
   );
   const matcherLabel = matcher.pattern || matcher.name || '*';
-  const actualTools = toolSteps.map(formatTrajectoryStep);
   const matchingSteps = toolSteps.filter((step) => matchesTrajectoryStep(step, matcher));
   const stepsWithArgs = matchingSteps.filter((step) => step.args !== undefined);
-  const matchedStep = stepsWithArgs.find((step) =>
-    matchesToolArgs(step.args, expectedArgs, mode, defaults, ignore),
-  );
-  const basePass = matchedStep !== undefined;
-  const pass = applyInverse(basePass, params.inverse);
-  const ignoredArgs = matchedStep ? stripIgnoredArgs(matchedStep.args, ignore).stripped : [];
-  const ignoredDefaults = matchedStep
-    ? stripDefaults(stripIgnoredArgs(matchedStep.args, ignore).cleaned, defaults).stripped
-    : [];
-  const ignoredArgsSuffix =
-    ignoredArgs.length > 0 ? `. Ignored argument(s): ${ignoredArgs.join(', ')}` : '';
-  const ignoredDefaultsSuffix =
-    ignoredDefaults.length > 0
-      ? `. Ignored default argument(s): ${ignoredDefaults.join(', ')}`
-      : '';
-  const expectedArgsLabel = formatTrajectoryArgs(expectedArgs);
-  const observedArgsLabel =
-    stepsWithArgs.length > 0
-      ? stepsWithArgs.map((step) => formatTrajectoryArgs(step.args)).join(', ')
-      : '(none)';
 
-  let reason: string;
-  if (params.inverse) {
-    if (basePass) {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}`;
-    } else if (matchingSteps.length === 0) {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was not observed because no tool call matched it`;
-    } else {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was not observed. Observed args: ${observedArgsLabel}`;
+  // Ignore keys on both sides. Only strip defaults from the observed payload.
+  const expected = stepsWithArgs.length
+    ? filterToolArgs(expectedArgs, ignore).cleaned
+    : expectedArgs;
+  const matches = mode === 'exact' ? isDeepStrictEqual : matchesExpectedArgsPartial;
+  for (const step of stepsWithArgs) {
+    const { cleaned, ignored, defaulted } = filterToolArgs(step.args, ignore, defaults);
+    if (!matches(cleaned, expected)) {
+      continue;
     }
-  } else if (basePass) {
-    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
-  } else if (matchingSteps.length === 0) {
-    reason = `No tool call matched "${matcherLabel}". Actual tools: ${formatStepList(actualTools)}`;
-  } else if (stepsWithArgs.length === 0) {
-    reason = `Tool "${matcherLabel}" was observed but no arguments were captured. Actual tools: ${formatStepList(actualTools)}`;
-  } else {
-    reason = `No call to tool "${matcherLabel}" matched expected arguments (${mode}): ${expectedArgsLabel}. Observed args: ${observedArgsLabel}`;
+    const observed = `${formatTrajectoryStep(step)}. Args: ${formatTrajectoryArgs(step.args)}`;
+    let reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${observed}`;
+    if (params.inverse) {
+      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${observed}`;
+    } else {
+      if (ignored.length) {
+        reason += `. Ignored argument(s): ${ignored.join(', ')}`;
+      }
+      if (defaulted.length) {
+        reason += `. Ignored default argument(s): ${defaulted.join(', ')}`;
+      }
+    }
+    return {
+      pass: !params.inverse,
+      score: params.inverse ? 0 : 1,
+      reason,
+      assertion: params.assertion,
+    };
   }
 
+  let reason: string;
+  const observedArgs = formatStepList(stepsWithArgs.map((step) => formatTrajectoryArgs(step.args)));
+  if (params.inverse) {
+    reason =
+      matchingSteps.length === 0
+        ? `Forbidden argument match for tool "${matcherLabel}" was not observed because no tool call matched it`
+        : `Forbidden argument match for tool "${matcherLabel}" was not observed. Observed args: ${observedArgs}`;
+  } else if (stepsWithArgs.length === 0) {
+    const actualTools = formatStepList(toolSteps.map(formatTrajectoryStep));
+    reason =
+      matchingSteps.length === 0
+        ? `No tool call matched "${matcherLabel}". Actual tools: ${actualTools}`
+        : `Tool "${matcherLabel}" was observed but no arguments were captured. Actual tools: ${actualTools}`;
+  } else {
+    reason = `No call to tool "${matcherLabel}" matched expected arguments (${mode}): ${formatTrajectoryArgs(expectedArgs)}. Observed args: ${observedArgs}`;
+  }
+  const pass = applyInverse(false, params.inverse);
   return {
     pass,
     score: pass ? 1 : 0,
@@ -557,29 +480,22 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   };
 };
 
-function resolveStepCountValue(value: unknown): TrajectoryCountValue {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('trajectory:step-count assertion must have an object value');
-  }
-
-  const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher);
+function normalizeCountMatcher(value: TrajectoryCountValue, defaultType?: 'tool') {
   return {
-    ...matcher,
-    max:
-      typeof (value as TrajectoryCountValue).max === 'number'
-        ? (value as TrajectoryCountValue).max
-        : undefined,
-    min:
-      typeof (value as TrajectoryCountValue).min === 'number'
-        ? (value as TrajectoryCountValue).min
-        : undefined,
+    ...normalizeTrajectoryMatcher(value, defaultType),
+    max: typeof value.max === 'number' ? value.max : undefined,
+    min: typeof value.min === 'number' ? value.min : undefined,
   };
 }
 
 export const handleTrajectoryStepCount = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const steps = extractTrajectorySteps(trace);
-  const matcher = resolveStepCountValue(params.renderedValue ?? params.assertion.value);
+  const value = params.renderedValue ?? params.assertion.value;
+  if (!isRecord(value)) {
+    throw new Error('trajectory:step-count assertion must have an object value');
+  }
+  const matcher = normalizeCountMatcher(value as TrajectoryCountValue);
 
   const { min, max } = matcher;
   if (min === undefined && max === undefined) {

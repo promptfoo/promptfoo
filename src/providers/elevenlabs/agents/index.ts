@@ -159,7 +159,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       }
 
       // Process results
-      return this.buildResponse(response, startTime);
+      return this.buildResponse(response, startTime, agentId);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs Agents] Simulation failed', { error: errorMessage });
@@ -264,7 +264,11 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
   /**
    * Build provider response from simulation result
    */
-  private buildResponse(response: AgentSimulationResponse, startTime: number): ProviderResponse {
+  private buildResponse(
+    response: AgentSimulationResponse,
+    startTime: number,
+    agentId: string,
+  ): ProviderResponse {
     // Process evaluation results
     const evaluationResults = response.analysis?.evaluation_criteria_results
       ? processEvaluationResults(response.analysis.evaluation_criteria_results)
@@ -286,7 +290,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
 
     // Track cost
     const cost = this.costTracker.trackAgent(durationMinutes, true, {
-      agentId: this.config.agentId || this.ephemeralAgentId,
+      agentId,
       llmUsage: response.llm_usage,
       evaluationCriteria: this.config.evaluationCriteria?.length || 0,
     });
@@ -304,7 +308,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       cost,
       metadata: {
         conversationId: response.conversation_id,
-        agentId: this.config.agentId || this.ephemeralAgentId,
+        agentId,
         status: response.status,
         durationMinutes,
         latency: Date.now() - startTime,

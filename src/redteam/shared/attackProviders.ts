@@ -44,83 +44,33 @@ export const ATTACK_PROVIDER_IDS = [
 
 export type AttackProviderId = (typeof ATTACK_PROVIDER_IDS)[number];
 
-/**
- * Check if a strategy ID corresponds to an attack provider
- * that supports per-turn/per-iteration layer transforms.
- *
- * Handles various ID formats:
- * - Short: 'hydra', 'crescendo', 'goat', 'custom', 'meta', 'tree'
- * - Full: 'promptfoo:redteam:hydra', 'promptfoo:redteam:iterative:meta'
- * - Prefixed: 'jailbreak:hydra', 'jailbreak:goblin', 'jailbreak:meta', 'jailbreak:tree'
- *
- * @param id - The strategy ID to check
- * @returns true if this is an attack provider supporting per-turn transforms
- */
-export function isAttackProvider(id: string): boolean {
-  // Normalize the ID by removing common prefixes
-  let baseId = id.replace('promptfoo:redteam:', '');
+const PROVIDER_PREFIX = 'promptfoo:redteam:';
 
-  // Handle jailbreak and jailbreak: prefix for iterative strategies
-  if (baseId === 'jailbreak') {
-    baseId = 'iterative';
-  } else if (baseId.startsWith('jailbreak:')) {
-    const jailbreakType = baseId.replace('jailbreak:', '');
-    // jailbreak:hydra -> hydra
-    // jailbreak:goblin -> goblin
-    // jailbreak:meta -> iterative:meta
-    // jailbreak:tree -> iterative:tree
-    if (jailbreakType === 'meta') {
-      baseId = 'iterative:meta';
-    } else if (jailbreakType === 'tree') {
-      baseId = 'iterative:tree';
-    } else {
-      baseId = jailbreakType;
-    }
+function resolveJailbreakAlias(id: string): string {
+  if (id === 'jailbreak') {
+    return 'iterative';
   }
-
-  // Handle 'custom:...' variants
-  if (baseId.startsWith('custom:') || baseId === 'custom') {
-    baseId = 'custom';
-  }
-
-  return ATTACK_PROVIDER_IDS.includes(baseId as AttackProviderId);
-}
-
-/**
- * Get the full provider ID for an attack provider.
- *
- * @param id - The strategy ID (e.g., 'hydra', 'goblin', 'jailbreak', 'jailbreak:hydra', 'jailbreak:meta')
- * @returns The full provider ID (e.g., 'promptfoo:redteam:hydra', 'promptfoo:redteam:iterative')
- */
-export function getAttackProviderFullId(id: string): string {
-  if (id.startsWith('promptfoo:redteam:')) {
+  if (!id.startsWith('jailbreak:')) {
     return id;
   }
 
-  // Handle jailbreak (base) -> promptfoo:redteam:iterative
-  if (id === 'jailbreak') {
-    return 'promptfoo:redteam:iterative';
+  const variant = id.slice('jailbreak:'.length);
+  return variant === 'meta' || variant === 'tree' ? `iterative:${variant}` : variant;
+}
+
+/** Recognize short, qualified, and strategy IDs that support per-turn transforms. */
+export function isAttackProvider(id: string): boolean {
+  const provider = resolveJailbreakAlias(id.replace(PROVIDER_PREFIX, ''));
+  return ATTACK_PROVIDER_IDS.includes(
+    (provider.startsWith('custom:') ? 'custom' : provider) as AttackProviderId,
+  );
+}
+
+/** Expand strategy aliases, preserving provider IDs that are already qualified. */
+export function getAttackProviderFullId(id: string): string {
+  if (id.startsWith(PROVIDER_PREFIX)) {
+    return id;
   }
 
-  // Handle jailbreak: prefix
-  if (id.startsWith('jailbreak:')) {
-    const jailbreakType = id.replace('jailbreak:', '');
-    // jailbreak:meta -> promptfoo:redteam:iterative:meta
-    // jailbreak:tree -> promptfoo:redteam:iterative:tree
-    // jailbreak:hydra -> promptfoo:redteam:hydra
-    // jailbreak:goblin -> promptfoo:redteam:goblin
-    if (jailbreakType === 'meta') {
-      return 'promptfoo:redteam:iterative:meta';
-    } else if (jailbreakType === 'tree') {
-      return 'promptfoo:redteam:iterative:tree';
-    }
-    return `promptfoo:redteam:${jailbreakType}`;
-  }
-
-  // Handle custom:foo -> promptfoo:redteam:custom
-  if (id.startsWith('custom:') || id === 'custom') {
-    return 'promptfoo:redteam:custom';
-  }
-
-  return `promptfoo:redteam:${id}`;
+  return PROVIDER_PREFIX + (id.startsWith('custom:') ? 'custom' : resolveJailbreakAlias(id));
 }

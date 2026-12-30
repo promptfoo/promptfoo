@@ -12,12 +12,8 @@ const grade = (type: Assertion['type'], score: number): GradingResult => ({
 });
 const target = (...componentResults: GradingResult[]) => ({ gradingResult: { componentResults } });
 const candidate = (score: number) => target(grade('contains', score));
-function rank(targets: Parameters<typeof selectMaxScore>[1], value?: Assertion['value']) {
-  return selectMaxScore(
-    targets.map(() => ''),
-    targets,
-    { type: 'max-score', value },
-  );
+function rank(targets: Parameters<typeof selectMaxScore>[0], value?: Assertion['value']) {
+  return selectMaxScore(targets, { type: 'max-score', value });
 }
 it.each([
   {

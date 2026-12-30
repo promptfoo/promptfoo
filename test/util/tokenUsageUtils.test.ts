@@ -34,6 +34,12 @@ describe('tokenUsageUtils', () => {
   });
 
   describe('accumulateTokenUsage', () => {
+    it('keeps the implicit totals of previously saved usage', () => {
+      const target = { prompt: 7, assertions: { completion: 4 } };
+      accumulateTokenUsage(target, { completion: 2, assertions: { prompt: 1 } });
+      expect(target).toMatchObject({ total: 9, assertions: { total: 5 } });
+    });
+
     it('derives omitted totals for target, attacker, grading, and generation buckets', () => {
       const target = createEmptyTokenUsage();
 

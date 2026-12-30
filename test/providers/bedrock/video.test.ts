@@ -170,6 +170,7 @@ describe.each([
       location: 'response.video',
     });
     expect(result.error).toBeUndefined();
+    expect(result.metadata?.blobHash).toBe(ref.hash);
     expect(result.output).toBe('[Video: Sunset](promptfoo://blob/abcd)');
     expect(result.video).toMatchObject({
       id: invocationArn,
@@ -182,7 +183,8 @@ describe.each([
   it('uses the completed S3 location without downloading when opted out', async () => {
     start(completed);
     const provider = new VideoProvider(model, { config: { ...config, downloadFromS3: false } });
-    const result = await provider.callApi('Sunset');
+    const result = await provider.callApi('[Sunset]\r\nscene');
+    expect(result.output).toBe(`[Video: (Sunset) scene](${outputUrl})`);
     expect(result.error).toBeUndefined();
     expect(result.video?.url).toBe(outputUrl);
     expect(result.video?.blobRef).toBeUndefined();

@@ -1,11 +1,4 @@
 import { APIError } from '@anthropic-ai/sdk';
-import {
-  getCache,
-  getCacheClearGeneration,
-  getCacheTtlMs,
-  getScopedCacheKey,
-  isCacheEnabled,
-} from '../../cache';
 import { getEnvInt, getEnvString, parseEnvFloat } from '../../envars';
 import logger from '../../logger';
 import {
@@ -1156,33 +1149,21 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
 
     const shouldUseResponseCache =
-      isCacheEnabled() &&
       config.mcp?.enabled !== true &&
       this.shouldCacheResponses() &&
-      !this.hasCustomHeaders() &&
+      this.isResponseCacheEnabled() &&
       Object.keys(config.headers ?? {}).length === 0;
-    const cache = shouldUseResponseCache ? await getCache() : undefined;
     const { metadata: _metadata, ...cacheKeyParams } = params;
-    const cacheKeyHeaders = normalizeHeadersForCacheKey(headers);
-    const cacheKey = shouldUseResponseCache
-      ? `anthropic:messages:${this.modelName}:${this.getCacheIdentityHash()}:${this.getCacheNamespace()}:${hashAnthropicCacheValue(
-          {
-            ...cacheKeyParams,
-            ...(cacheKeyHeaders ? { headers: cacheKeyHeaders } : {}),
-          },
-        )}`
+    const cacheKeyHeaders = shouldUseResponseCache && normalizeHeadersForCacheKey(headers);
+    const cacheEntry = shouldUseResponseCache
+      ? this.responseCacheEntry('messages', {
+          ...cacheKeyParams,
+          ...(cacheKeyHeaders ? { headers: cacheKeyHeaders } : {}),
+        })
       : undefined;
-    const ephemeralCacheKey = cacheKey ? getScopedCacheKey(cacheKey) : undefined;
-    const cacheClearGeneration = getCacheClearGeneration();
 
-    if (cache && cacheKey && ephemeralCacheKey) {
-      // Try to get the cached response
-      const cachedResponse = await this.getCachedResponse(
-        cache,
-        cacheKey,
-        ephemeralCacheKey,
-        cacheClearGeneration,
-      );
+    if (cacheEntry) {
+      const cachedResponse = await this.getCachedResponse(cacheEntry);
       if (cachedResponse) {
         try {
           // Stays inside this try: the catch below is the legacy plain-string cache fallback,
@@ -1258,19 +1239,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
 
       const message = toCachedMessage(resolvedMessage, responses);
-      if (cache && cacheKey && ephemeralCacheKey && message.stop_reason !== 'pause_turn') {
-        try {
-          await this.setCachedResponse(
-            cache,
-            cacheKey,
-            ephemeralCacheKey,
-            cacheClearGeneration,
-            getCacheTtlMs(),
-            JSON.stringify(message),
-          );
-        } catch (err) {
-          logger.error(`Failed to cache response: ${String(err)}`);
-        }
+      if (cacheEntry && message.stop_reason !== 'pause_turn') {
+        await this.setCachedResponse(cacheEntry, message);
       }
 
       // Sonnet 5.5 returns progress between tool calls in thinking blocks.

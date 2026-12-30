@@ -1,6 +1,6 @@
 import * as rouge from 'js-rouge';
 import invariant from '../util/invariant';
-import { countNGrams } from './ngrams';
+import { countMatches, countNGrams } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -15,20 +15,16 @@ function rougeNScore(candidate: string, reference: string, n = 1, beta = 1): num
     return 0;
   }
 
-  const candidateNGrams = rouge.nGram(candidateTokens, n);
-  const referenceNGrams = rouge.nGram(referenceTokens, n);
-  const referenceCounts = countNGrams(referenceNGrams);
-
-  let overlap = 0;
-  for (const [ngram, count] of countNGrams(candidateNGrams)) {
-    overlap += Math.min(count, referenceCounts.get(ngram) ?? 0);
-  }
+  // Keep js-rouge's materialization limit for each text.
+  const candidateGrams = countNGrams(rouge.nGram(candidateTokens, n));
+  const referenceGrams = countNGrams(rouge.nGram(referenceTokens, n));
+  const overlap = countMatches(candidateGrams.counts, referenceGrams.counts);
   if (overlap === 0) {
     return 0;
   }
 
-  const precision = overlap / candidateNGrams.length;
-  const recall = overlap / referenceNGrams.length;
+  const precision = overlap / candidateGrams.total;
+  const recall = overlap / referenceGrams.total;
   return rouge.fMeasure(precision, recall, beta);
 }
 

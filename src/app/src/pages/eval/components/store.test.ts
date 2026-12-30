@@ -59,6 +59,26 @@ describe('filter options from the table response', () => {
     },
   );
 
+  it('lists unique sorted policy IDs and preserves legacy numbering and the last supplied name', async () => {
+    const id = '68be85b0-1327-42d5-8f87-31ba3eefba27';
+    const plugins = [
+      { id: 'policy', config: { policy: { id, name: 'Old' } } },
+      'pii',
+      { id: 'policy' },
+      { id: 'policy', config: { policy: 'Do not recommend stocks.' } },
+      { id: 'policy', config: { policy: { id, name: 'New' } } },
+      { id: 'policy', config: { policy: { id: '000000000abc' } } },
+    ];
+    respondWithTable({ config: { redteam: { plugins } } });
+    await state().fetchEvalData('redteam');
+    expect(state().filters.options.policy).toEqual(['000000000abc', '588fc13b4b7b', id]);
+    expect(state().filters.policyIdToNameMap).toStrictEqual({
+      '000000000abc': undefined,
+      '588fc13b4b7b': 'Custom Policy 3',
+      [id]: 'New',
+    });
+  });
+
   it('discards red team, metric and metadata options when switching to a regular eval', async () => {
     respondWithTable({
       config: { redteam: { plugins: ['pii'] } },
@@ -74,6 +94,8 @@ describe('filter options from the table response', () => {
     const { options } = state().filters;
     expect(options.strategy).toBeUndefined();
     expect(options.plugin).toBeUndefined();
+    expect(options.policy).toBeUndefined();
+    expect(state().filters.policyIdToNameMap).toEqual({});
     expect(options.severity).toBeUndefined();
     expect(options.metric).toEqual([]);
     expect(state().metadataKeys).toEqual([]);
@@ -237,6 +259,43 @@ it('keeps filtered scores on local edits and clears them when unfiltered or swit
   expect(state().filteredMetrics).toBeNull();
 });
 
+it('keeps the newer metadata values for a field with an inherited name', async () => {
+  const finish = holdResponse();
+  const pending = state().fetchMetadataValues('previous', 'constructor');
+  reply({ values: ['current'] });
+  expect(await state().fetchMetadataValues('next', 'constructor')).toEqual(['current']);
+  finish(Response.json({ values: ['stale'] }));
+  expect(await pending).toEqual([]);
+  expect(await state().fetchMetadataValues('next', 'constructor')).toEqual(['current']);
+});
+
+it.each(['evaluation', 'comparison'])(
+  'invalidates metadata values and requests when the %s changes',
+  async (change) => {
+    reply({ values: ['previous'] });
+    await state().fetchMetadataValues('first', 'topic');
+    const finish = holdResponse();
+    const pending = state().fetchMetadataValues('first', 'other');
+    const signal = state().currentMetadataValuesRequests.other?.signal;
+    reply({ values: ['next'] });
+    const settings = useResultsViewSettingsStore.getState();
+    if (change === 'comparison') {
+      settings.setComparisonEvalIds(['other']);
+    }
+    try {
+      expect(
+        await state().fetchMetadataValues(change === 'evaluation' ? 'next' : 'first', 'topic'),
+      ).toEqual(['next']);
+    } finally {
+      settings.setComparisonEvalIds(settings.comparisonEvalIds);
+    }
+    expect(signal?.aborted).toBe(true);
+    finish(Response.json({ values: ['stale'] }));
+    expect(await pending).toEqual([]);
+    expect(state().metadataValues).toEqual({ topic: ['next'] });
+  },
+);
+
 describe('fetchMetadataKeys', () => {
   it('keeps only public keys of the last requested evaluation', async () => {
     reply({
@@ -261,16 +320,20 @@ describe('fetchMetadataKeys', () => {
     expect(state()).toMatchObject({ metadataKeysError: true, metadataKeysLoading: false });
   });
 
-  it('aborts a stalled request after 30 seconds without displaying an error', async () => {
+  it('aborts a stalled response body after 30 seconds without displaying an error', async () => {
     const timers = useTestTimers();
     try {
       send.mockImplementationOnce(
-        (_url, options) =>
-          new Promise((_resolve, reject) => {
-            options?.signal?.addEventListener('abort', () =>
-              reject(new DOMException('', 'AbortError')),
-            );
-          }),
+        async (_url, options) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                options?.signal?.addEventListener('abort', () =>
+                  controller.error(new DOMException('', 'AbortError')),
+                );
+              },
+            }),
+          ),
       );
 
       const pending = state().fetchMetadataKeys('eval');

@@ -8,6 +8,7 @@ import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata
 import { GoogleAuthManager } from './auth';
 import { getVertexApiHostForRegion } from './shared';
 import {
+  buildGoogleToolFields,
   collectGroundingMetadata,
   collectThoughtSignatures,
   createAuthCacheDiscriminator,
@@ -21,10 +22,8 @@ import {
   loadCredentials,
   loadGoogleTools,
   mergeGoogleCompletionOptions,
-  mergeGoogleRequestTools,
   mergeParts,
   normalizeSafetySettings,
-  removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
   resolveProjectId,
 } from './util';
@@ -562,11 +561,11 @@ export class GeminiImageProvider implements ApiProvider {
     config: GoogleProviderConfig,
   ): Record<string, any> {
     const {
-      tools: passthroughTools,
+      tools,
       systemInstruction: camelCaseInstruction,
       system_instruction: snakeCaseInstruction,
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
+      toolConfig: _camel,
+      tool_config: _snake,
       ...passthrough
     } = config.passthrough ?? {};
     const instruction =
@@ -600,27 +599,12 @@ export class GeminiImageProvider implements ApiProvider {
       body.safetySettings = normalizeSafetySettings(config.safetySettings);
     }
 
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-
-    // Add tool configuration if provided (e.g. Google Search grounding)
-    if (toolConfig) {
-      body.toolConfig = toolConfig;
-    }
-
-    const normalizedTools = Array.isArray(config.tools) ? config.tools : [];
-    const requestTools = toolsDisabled
-      ? removeGoogleFunctionDeclarations(normalizedTools)
-      : normalizedTools;
-    const requestPassthroughTools =
-      toolsDisabled && passthroughTools !== undefined
-        ? removeGoogleFunctionDeclarations(passthroughTools)
-        : passthroughTools;
-    const mergedTools = mergeGoogleRequestTools(requestTools, requestPassthroughTools);
-    if (mergedTools) {
-      body.tools = mergedTools;
-    }
-
-    return { ...body, ...passthrough };
+    const toolFields = buildGoogleToolFields(
+      Array.isArray(config.tools) ? config.tools : [],
+      tools,
+      resolveGoogleToolConfig(config),
+    );
+    return { ...body, ...toolFields, ...passthrough };
   }
 
   private processResponse(

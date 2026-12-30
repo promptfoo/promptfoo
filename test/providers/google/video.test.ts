@@ -520,6 +520,14 @@ describe.each([
     });
   });
 
+  it('reports a rejected status check without resubmitting or storing output', async () => {
+    reply(pending);
+    reply({ error: { message: 'Operation unavailable' } }, { status: 400 });
+    expect((await generate(config)).error).toBe('Polling error: Operation unavailable');
+    expect(http).toHaveBeenCalledTimes(2);
+    await expectNoAssets();
+  });
+
   it('waits between polls and starts none at the deadline', async () => {
     vi.useFakeTimers();
     const firstPoll = createDeferred<void>();

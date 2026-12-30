@@ -32,7 +32,9 @@ export function hasPrPostableFindings(comments: Comment[]): boolean {
   return comments.some(isPrPostableFinding);
 }
 
-function hasInlineCommentLocation(comment: Comment): boolean {
+type InlineComment = Comment & { file: string; line: number };
+
+function hasInlineCommentLocation(comment: Comment): comment is InlineComment {
   return (
     Boolean(comment.file) &&
     comment.line != null &&
@@ -77,7 +79,7 @@ export function prepareComments(
   review?: string,
   minimumSeverity?: string,
 ): {
-  lineComments: Comment[];
+  lineComments: InlineComment[];
   generalComments: Comment[];
   reviewBody: string;
 } {

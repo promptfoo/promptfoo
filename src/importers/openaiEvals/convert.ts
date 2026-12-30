@@ -5,12 +5,17 @@ import {
   type CompletedPrompt,
   type EvaluateResult,
   type GradingResult,
+  type PromptMetrics,
   type ProviderResponse,
   ResultFailureReason,
   type TokenUsage,
 } from '../../types/index';
 import { sha256 } from '../../util/createHash';
-import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../../util/tokenUsageUtils';
+import {
+  createDefaultPromptMetrics,
+  updatePromptResultCounts,
+} from '../../util/eval/promptMetrics';
+import { accumulateResponseTokenUsage } from '../../util/tokenUsageUtils';
 import { isRecord } from './validation';
 
 import type { OpenAIEvalsImportResult, OpenAIEvalsJsonlRow, OpenAISample } from './types';
@@ -18,16 +23,19 @@ import type { OpenAIEvalsImportResult, OpenAIEvalsJsonlRow, OpenAISample } from 
 const OPENAI_EVALS_PROVIDER_PREFIX = 'openai-evals';
 const OPENAI_EVALS_IMPORT_FORMAT = 'dashboard-output-items-jsonl';
 
-function createOpenAIEvalsPrompt(runId: string, hasStringInput: boolean): CompletedPrompt {
+function createOpenAIEvalsPrompt(runId: string, hasStringInput: boolean) {
   const raw = hasStringInput ? '{{item.input}}' : 'Imported OpenAI eval item';
   const label = hasStringInput
     ? `OpenAI eval item input (${runId})`
     : `Imported OpenAI eval item (${runId})`;
 
+  // Dashboard exports do not track Promptfoo cache hits.
+  const { testCacheHitCount: _, ...metrics } = createDefaultPromptMetrics();
   return {
     raw,
     label,
     provider: `${OPENAI_EVALS_PROVIDER_PREFIX}:${runId}`,
+    metrics,
   };
 }
 
@@ -281,47 +289,22 @@ function sanitizeOpenAIEvalsIdPart(value: string): string {
   return value.replace(/[^A-Za-z0-9_-]/g, '_');
 }
 
-function createOpenAIPromptMetrics(results: EvaluateResult[]): CompletedPrompt['metrics'] {
-  const metrics: NonNullable<CompletedPrompt['metrics']> = {
-    score: 0,
-    testPassCount: 0,
-    testFailCount: 0,
-    testErrorCount: 0,
-    assertPassCount: 0,
-    assertFailCount: 0,
-    totalLatencyMs: 0,
-    tokenUsage: createEmptyTokenUsage(),
-    namedScores: {},
-    namedScoresCount: {},
-    namedScoreWeights: {},
-    cost: 0,
-  };
-
-  for (const result of results) {
-    metrics.score += result.score;
-    if (result.success) {
-      metrics.testPassCount += 1;
-    } else if (result.failureReason === ResultFailureReason.ERROR) {
-      metrics.testErrorCount += 1;
+function updateOpenAIPromptMetrics(metrics: PromptMetrics, result: EvaluateResult) {
+  metrics.score += result.score;
+  updatePromptResultCounts(metrics, result);
+  for (const component of result.gradingResult?.componentResults ?? []) {
+    if (component.pass) {
+      metrics.assertPassCount += 1;
     } else {
-      metrics.testFailCount += 1;
-    }
-    for (const component of result.gradingResult?.componentResults ?? []) {
-      if (component.pass) {
-        metrics.assertPassCount += 1;
-      } else {
-        metrics.assertFailCount += 1;
-      }
-    }
-    accumulateResponseTokenUsage(metrics.tokenUsage, result.response);
-
-    for (const [name, value] of Object.entries(result.namedScores)) {
-      metrics.namedScores[name] = (metrics.namedScores[name] ?? 0) + value;
-      metrics.namedScoresCount[name] = (metrics.namedScoresCount[name] ?? 0) + 1;
+      metrics.assertFailCount += 1;
     }
   }
+  accumulateResponseTokenUsage(metrics.tokenUsage, result.response);
 
-  return metrics;
+  for (const [name, value] of Object.entries(result.namedScores)) {
+    metrics.namedScores[name] = (metrics.namedScores[name] ?? 0) + value;
+    metrics.namedScoresCount[name] = (metrics.namedScoresCount[name] ?? 0) + 1;
+  }
 }
 
 export function convertOpenAIEvalsJsonl(rows: OpenAIEvalsJsonlRow[]): OpenAIEvalsImportResult {
@@ -329,42 +312,41 @@ export function convertOpenAIEvalsJsonl(rows: OpenAIEvalsJsonlRow[]): OpenAIEval
     throw new Error('OpenAI eval items JSONL import requires at least one row.');
   }
 
-  const stringInputsByRun = new Map<string, boolean>();
+  // A later item can change the prompt label (and therefore ID) for an entire run.
+  const nonStringInputRuns = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.item.input !== 'string') {
+      nonStringInputRuns.add(row.run_id);
+    }
+  }
+
+  const runs = new Map<
+    string,
+    { index: number; prompt: ReturnType<typeof createOpenAIEvalsPrompt> }
+  >();
   const testIdxByAlignmentKey = new Map<string, number>();
   const tests: AtomicTestCase[] = [];
-  const testIndices = rows.map((row) => {
-    stringInputsByRun.set(
-      row.run_id,
-      (stringInputsByRun.get(row.run_id) ?? true) && typeof row.item.input === 'string',
-    );
-    const key = getOpenAIItemAlignmentKey(row);
-    const existing = testIdxByAlignmentKey.get(key);
-    if (existing !== undefined) {
-      return existing;
+  const results = rows.map((row) => {
+    let run = runs.get(row.run_id);
+    if (!run) {
+      run = {
+        index: runs.size,
+        prompt: createOpenAIEvalsPrompt(row.run_id, !nonStringInputRuns.has(row.run_id)),
+      };
+      runs.set(row.run_id, run);
     }
-    const testIdx = tests.length;
-    testIdxByAlignmentKey.set(key, testIdx);
-    tests.push(createOpenAITestCase(row));
-    return testIdx;
-  });
-
-  const runIds = [...stringInputsByRun.keys()];
-  const promptIdxByRunId = new Map(runIds.map((id, index) => [id, index]));
-  const importedPrompts = Array.from(stringInputsByRun, ([id, hasStringInput]) =>
-    createOpenAIEvalsPrompt(id, hasStringInput),
-  );
-  const resultsByPromptIdx: EvaluateResult[][] = runIds.map(() => []);
-  const results = rows.map((row, i) => {
-    const promptIdx = promptIdxByRunId.get(row.run_id)!;
-    const testIdx = testIndices[i];
-    const result = createOpenAIResult(row, testIdx, promptIdx, importedPrompts[promptIdx]);
-    resultsByPromptIdx[promptIdx].push(result);
+    const key = getOpenAIItemAlignmentKey(row);
+    let testIdx = testIdxByAlignmentKey.get(key);
+    if (testIdx === undefined) {
+      testIdx = tests.length;
+      testIdxByAlignmentKey.set(key, testIdx);
+      tests.push(createOpenAITestCase(row));
+    }
+    const result = createOpenAIResult(row, testIdx, run.index, run.prompt);
+    updateOpenAIPromptMetrics(run.prompt.metrics, result);
     return result;
   });
-  const completedPrompts = importedPrompts.map((importedPrompt, promptIdx) => ({
-    ...importedPrompt,
-    metrics: createOpenAIPromptMetrics(resultsByPromptIdx[promptIdx]),
-  }));
+  const runIds = [...runs.keys()];
   const timestamp = new Date().toISOString();
   const evalId =
     runIds.length === 1
@@ -377,7 +359,7 @@ export function convertOpenAIEvalsJsonl(rows: OpenAIEvalsJsonlRow[]): OpenAIEval
     results: {
       version: 3,
       timestamp,
-      prompts: completedPrompts,
+      prompts: Array.from(runs.values(), (run) => run.prompt),
       results,
     },
     config: {

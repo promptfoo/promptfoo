@@ -3,7 +3,11 @@ import { isResponseHeadersObserverErrorResponse } from '../util/fetch/responseHe
  * Shared types for the scheduler module.
  */
 
-import { hasHttp429Status, isHttpRateLimitError } from '../util/fetch/errors';
+import {
+  hasHttp429Status,
+  isHttpRateLimitError,
+  isTransientConnectionError,
+} from '../util/fetch/errors';
 
 import type { ProviderResponse } from '../types/providers';
 
@@ -97,7 +101,7 @@ export function isProviderResponseRateLimited(
   );
 }
 
-export { isTransientConnectionError } from '../util/fetch/errors';
+export { isTransientConnectionError };
 
 /**
  * Extract rate limit headers from ProviderResponse.

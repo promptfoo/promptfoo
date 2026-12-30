@@ -214,3 +214,49 @@ it.each([
   execute.mockReset().mockRejectedValue(error);
   expect(await tryPath('/custom/ruby')).toBeNull();
 });
+
+it('falls back to RbConfig.ruby on Windows without rewriting the reported path', async () => {
+  const platform = process.platform;
+  const path = 'C:\\Ruby\\ruby';
+  execute
+    .mockRejectedValueOnce(new Error('missing'))
+    .mockResolvedValueOnce({ stdout: '' })
+    .mockResolvedValueOnce({ stdout: path });
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    expect(await validateRubyPath('ruby', false)).toBe(path);
+    expect(execute.mock.calls.map(([command, args]) => [command, args])).toEqual([
+      ['ruby', ['--version']],
+      ['where', ['ruby']],
+      ['ruby', ['-e', 'puts RbConfig.ruby']],
+    ]);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+it.each([
+  ['{"type":"final_result","data":42}', ''],
+  ['null', 'must return a hash'],
+  ['invalid', 'Invalid JSON returned by Ruby'],
+])('preserves the result or protocol error for %s even if cleanup fails', async (output, error) => {
+  const log = vi.spyOn(logger, 'error');
+  const remove = fs.rm;
+  vi.spyOn(fs, 'rm').mockImplementationOnce(async (...args) => {
+    await remove(...args);
+    throw new Error('cleanup failed');
+  });
+  execute.mockResolvedValueOnce({ stdout: 'ruby' }).mockImplementationOnce(async (_, args) => {
+    await fs.writeFile(args[4], output);
+    return { stdout: '', stderr: '' };
+  });
+  const result = runRuby('script.rb', 'call_api', []);
+  if (error) {
+    await expect(result).rejects.toThrow(error);
+  } else {
+    await expect(result).resolves.toBe(42);
+  }
+  expect(log).toHaveBeenCalledWith(
+    'Error removing temporary Ruby directory: Error: cleanup failed',
+  );
+});

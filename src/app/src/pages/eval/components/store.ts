@@ -12,7 +12,7 @@ import { create } from 'zustand';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import logger from '../../../../../logger';
 import { hasHumanRating } from './utils';
-import type { Policy, PolicyObject } from '@promptfoo/redteam/types';
+import type { PolicyObject } from '@promptfoo/redteam/types';
 import type {
   EvalResultsFilterMode,
   EvalTableDTO,
@@ -69,60 +69,6 @@ function computeAvailableMetrics(table: EvaluateTable | null): string[] {
   return Array.from(metrics).sort();
 }
 
-/**
- * Extracts unique policy IDs from plugins.
- */
-async function buildPolicyOptions(plugins?: RedteamPluginObject[]): Promise<string[]> {
-  const policyIds = new Set<string>();
-
-  if (plugins) {
-    for (const plugin of plugins) {
-      if (typeof plugin !== 'string' && plugin.id === 'policy') {
-        const policy = plugin?.config?.policy;
-        if (policy) {
-          if (isValidPolicyObject(policy)) {
-            policyIds.add(policy.id);
-          } else {
-            policyIds.add(await makeInlinePolicyId(policy));
-          }
-        }
-      }
-    }
-  }
-
-  return Array.from(policyIds).sort();
-}
-
-type PolicyIdToNameMap = Record<PolicyObject['id'], PolicyObject['name']>;
-
-/**
- * Creates a mapping of policy IDs to their names for display purposes.
- * Used by the filter form to show policy names in the dropdown.
- */
-async function extractPolicyIdToNameMap(
-  plugins: RedteamPluginObject[],
-): Promise<PolicyIdToNameMap> {
-  const map: PolicyIdToNameMap = {};
-  const policyPlugins = plugins.filter(
-    (plugin) => typeof plugin !== 'string' && plugin.id === 'policy',
-  );
-
-  for (let index = 0; index < policyPlugins.length; index++) {
-    const plugin = policyPlugins[index];
-    const policy = plugin?.config?.policy as Policy;
-    if (isValidPolicyObject(policy)) {
-      map[policy.id] = policy.name;
-    }
-    // Backwards compatibility w/ text-only inline policies.
-    else if (policy) {
-      const id = await makeInlinePolicyId(policy);
-      map[id] = makeDefaultPolicyName(index);
-    }
-  }
-
-  return map;
-}
-
 function extractUniqueStrategyIds(strategies?: Array<string | { id: string }> | null): string[] {
   const strategyIds =
     strategies?.map((strategy) => (typeof strategy === 'string' ? strategy : strategy.id)) ?? [];
@@ -131,40 +77,39 @@ function extractUniqueStrategyIds(strategies?: Array<string | { id: string }> | 
   return Array.from(new Set([...strategyIds, 'basic'])).filter((id) => id !== 'retry');
 }
 
-/**
- * The `plugin`, `strategy`, `severity`, and `policy` filter options are only available for redteam evaluations.
- * This function conditionally constructs these based on whether the evaluation was a red team. If it was not,
- * it returns an empty object.
- *
- * @param config - The eval config
- * @param table - The eval table (needed to extract policy options from metrics)
- */
-async function buildRedteamFilterOptions(
-  config?: Partial<UnifiedConfig> | null,
-  _table?: EvaluateTable | null,
-): Promise<{ plugin: string[]; strategy: string[]; severity: string[]; policy: string[] } | {}> {
-  const isRedteam = Boolean(config?.redteam);
+async function buildRedteamFilterOptions(redteam?: UnifiedConfig['redteam']) {
+  const policyIdToNameMap: Record<PolicyObject['id'], PolicyObject['name']> = {};
+  if (!redteam) {
+    return { redteamOptions: {}, policyIdToNameMap };
+  }
 
-  // For non-redteam evaluations, don't provide redteam-specific filter options.
-  // Note: This is separate from metadata filtering - if users have metadata fields
-  // named "plugin", "strategy", or "severity", they can still filter on them using
-  // the metadata filter type (which uses field/value pairs).
-  if (!isRedteam) {
-    return {};
+  const plugins = redteam.plugins ?? [];
+  const policyPlugins = plugins.filter(
+    (plugin) => typeof plugin !== 'string' && plugin.id === 'policy',
+  );
+  for (const [index, plugin] of policyPlugins.entries()) {
+    const policy = plugin.config?.policy;
+    if (!policy) {
+      continue;
+    }
+    if (isValidPolicyObject(policy)) {
+      policyIdToNameMap[policy.id] = policy.name;
+    } else {
+      // Legacy names are numbered among all policy plugins, even unconfigured ones.
+      policyIdToNameMap[await makeInlinePolicyId(policy)] = makeDefaultPolicyName(index);
+    }
   }
 
   return {
-    // Deduplicate plugins (handles custom plugins)
-    plugin: Array.from(
-      new Set(
-        config?.redteam?.plugins?.map((plugin) =>
-          typeof plugin === 'string' ? plugin : plugin.id,
-        ) ?? [],
+    redteamOptions: {
+      plugin: Array.from(
+        new Set(plugins.map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id))),
       ),
-    ),
-    strategy: extractUniqueStrategyIds(config?.redteam?.strategies),
-    severity: computeAvailableSeverities(config?.redteam?.plugins),
-    policy: await buildPolicyOptions(config?.redteam?.plugins),
+      strategy: extractUniqueStrategyIds(redteam.strategies),
+      severity: computeAvailableSeverities(plugins),
+      policy: Object.keys(policyIdToNameMap).sort(),
+    },
+    policyIdToNameMap,
   };
 }
 
@@ -354,12 +299,11 @@ interface TableState {
 
   filters: {
     /**
-     * The filters that are currently defined. Note that a filter is only applied once it has
-     * a non-empty string value defined.
+     * All filters, including unfinished drafts.
      */
     values: Record<ResultsFilter['id'], ResultsFilter>;
     /**
-     * The number of filters that have a value i.e. they're applied.
+     * Number of entries in values that satisfy isFilterApplied.
      */
     appliedCount: number;
     /**
@@ -383,6 +327,7 @@ interface TableState {
   /**
    * Metadata keys for dropdown population
    */
+  metadataScope: string | null;
   metadataKeys: string[];
   metadataKeysLoading: boolean;
   metadataKeysError: boolean;
@@ -533,13 +478,17 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
   return Boolean(filter.value);
 }
 
-const clearFilters = (prevState: TableState) => ({
-  filters: {
-    ...prevState.filters,
-    values: {},
-    appliedCount: 0,
-  },
-});
+function withFilterValues(filters: TableState['filters'], values: TableState['filters']['values']) {
+  return {
+    filters: {
+      ...filters,
+      values,
+      appliedCount: Object.values(values).filter(isFilterApplied).length,
+    },
+  };
+}
+
+const clearFilters = ({ filters }: TableState) => withFilterValues(filters, {});
 
 type ForegroundEvalRequest = {
   query: EvalTableQuery;
@@ -548,6 +497,63 @@ type ForegroundEvalRequest = {
 };
 
 let foregroundEvalRequest: ForegroundEvalRequest | null = null;
+
+function resetMetadata(current?: TableState, metadataScope: string | null = null) {
+  current?.currentMetadataKeysRequest?.abort();
+  for (const request of Object.values(current?.currentMetadataValuesRequests ?? {})) {
+    request?.abort();
+  }
+  return {
+    metadataScope,
+    metadataKeys: [],
+    metadataKeysLoading: false,
+    metadataKeysError: false,
+    currentMetadataKeysRequest: null,
+
+    metadataValues: {},
+    metadataValuesLoading: {},
+    metadataValuesError: {},
+    currentMetadataValuesRequests: {},
+  };
+}
+
+// Cached values and pending reads belong to the combined set of evaluations.
+function metadataFor(id: string, current: TableState) {
+  const scope = JSON.stringify([id, ...useResultsViewSettingsStore.getState().comparisonEvalIds]);
+  return current.metadataScope === scope ? current : resetMetadata(current, scope);
+}
+
+async function requestMetadata(
+  id: string,
+  controller: AbortController,
+  key?: string,
+): Promise<string[]> {
+  const field = key ? 'values' : 'keys';
+  const params = new URLSearchParams();
+  if (key) {
+    params.set('key', key);
+  }
+  for (const comparison of useResultsViewSettingsStore.getState().comparisonEvalIds) {
+    params.append('comparisonEvalIds', comparison);
+  }
+  const query = params.toString();
+  const path = `/eval/${encodeURIComponent(id)}/metadata-${field}${query ? '?' + query : ''}`;
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await callApi(path, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    const data = (await response.json())[field];
+    controller.signal.throwIfAborted();
+    if (!Array.isArray(data) || !data.every((item) => typeof item === 'string')) {
+      throw new Error(`Invalid metadata ${field}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
@@ -641,25 +647,11 @@ export const useTableStore = create<TableState>()(
 
       const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
 
-      // Cancel any existing metadata keys request and reset state for new eval
-      const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
-      }
-
       set({
         activeEvalQuery: query,
         isFetching: skipLoadingState ? get().isFetching : true,
         shouldHighlightSearchText: false,
-        // Clear previous metadata keys to prevent memory accumulation
-        metadataKeys: [],
-        metadataKeysLoading: false,
-        metadataKeysError: false,
-        currentMetadataKeysRequest: null,
-        metadataValues: {},
-        metadataValuesLoading: {},
-        metadataValuesError: {},
-        currentMetadataValuesRequests: {},
+        ...resetMetadata(get()),
       });
 
       try {
@@ -702,11 +694,9 @@ export const useTableStore = create<TableState>()(
         if (resp.ok) {
           const data = (await resp.json()) as EvalTableDTO;
 
-          // Build async options
-          const [redteamOptions, policyIdToNameMap] = await Promise.all([
-            buildRedteamFilterOptions(data.config, data.table),
-            extractPolicyIdToNameMap(data.config?.redteam?.plugins ?? []),
-          ]);
+          const { redteamOptions, policyIdToNameMap } = await buildRedteamFilterOptions(
+            data.config?.redteam,
+          );
 
           // A socket refresh or page change may have started a newer request.
           if (get().activeEvalQuery !== query) {
@@ -778,71 +768,42 @@ export const useTableStore = create<TableState>()(
     addFilter: (filter) => {
       const filterId = crypto.randomUUID();
 
-      set((prevState) => {
-        const isApplied = isFilterApplied(filter);
-        const appliedCount = prevState.filters.appliedCount + (isApplied ? 1 : 0);
-
-        // Calculate the next sortIndex
-        const existingFilters = Object.values(prevState.filters.values);
-        const maxSortIndex =
-          existingFilters.length > 0 ? Math.max(...existingFilters.map((f) => f.sortIndex)) : -1;
-        const nextSortIndex = maxSortIndex + 1;
-
-        // Inherit logic operator from existing filters (use the one from the filter with sortIndex 1)
-        // If no existing filters, default to 'and'
-        const inheritedLogicOperator =
-          existingFilters.length > 0
-            ? (existingFilters.find((f) => f.sortIndex === 1)?.logicOperator ??
-              existingFilters[0].logicOperator ??
-              'and')
-            : 'and';
-
-        return {
-          filters: {
-            ...prevState.filters,
-            values: {
-              ...prevState.filters.values,
-              [filterId]: {
-                ...filter,
-                id: filterId,
-                // Use provided logicOperator, or inherit from existing filters, or default to 'and'
-                logicOperator: filter.logicOperator ?? inheritedLogicOperator,
-                // Include field for metadata filters
-                field: filter.field,
-                sortIndex: nextSortIndex,
-              },
-            },
-            appliedCount,
+      set(({ filters }) => {
+        const existing = Object.values(filters.values);
+        // The second filter controls how the form combines filters.
+        const logicOperator =
+          filter.logicOperator ??
+          existing.find((f) => f.sortIndex === 1)?.logicOperator ??
+          existing[0]?.logicOperator ??
+          'and';
+        return withFilterValues(filters, {
+          ...filters.values,
+          [filterId]: {
+            ...filter,
+            id: filterId,
+            logicOperator,
+            field: filter.field,
+            sortIndex: existing.length ? Math.max(...existing.map((f) => f.sortIndex)) + 1 : 0,
           },
-        };
+        });
       });
     },
 
-    removeFilter: (id: ResultsFilter['id']) => {
-      set((prevState) => {
-        const target = prevState.filters.values[id];
-        const wasApplied = isFilterApplied(target);
-        const appliedCount = prevState.filters.appliedCount - (wasApplied ? 1 : 0);
-        const values = { ...prevState.filters.values };
+    removeFilter: (id) => {
+      set(({ filters }) => {
+        if (!filters.values[id]) {
+          throw new TypeError('Unknown filter');
+        }
+        const values = { ...filters.values };
         delete values[id];
 
-        // Always reassign sortIndex values to ensure consecutive ordering (0, 1, 2, ...)
-        // This ensures that when any filter is removed, the remaining filters maintain proper ordering
-        const remainingFilters = Object.values(values).sort((a, b) => a.sortIndex - b.sortIndex);
-        remainingFilters.forEach((filter, index) => {
-          values[filter.id] = {
-            ...filter,
-            sortIndex: index,
-          };
-        });
-
-        return {
-          filters: {
-            ...prevState.filters,
-            values,
-            appliedCount,
-          },
-        };
+        // Keep the remaining sort indices consecutive.
+        Object.values(values)
+          .sort((a, b) => a.sortIndex - b.sortIndex)
+          .forEach((filter, sortIndex) => {
+            values[filter.id] = { ...filter, sortIndex };
+          });
+        return withFilterValues(filters, values);
       });
     },
 
@@ -854,232 +815,95 @@ export const useTableStore = create<TableState>()(
       set(clearFilters);
     },
 
-    updateFilter: (filter: ResultsFilter) => {
-      set((prevState) => {
-        const target = prevState.filters.values[filter.id];
-        const targetWasApplied = isFilterApplied(target);
-        const filterIsApplied = isFilterApplied(filter);
-        const appliedCount =
-          prevState.filters.appliedCount - (targetWasApplied ? 1 : 0) + (filterIsApplied ? 1 : 0);
-
-        return {
-          filters: {
-            ...prevState.filters,
-            values: {
-              ...prevState.filters.values,
-              [filter.id]: filter,
-            },
-            appliedCount,
-          },
-        };
+    updateFilter: (filter) => {
+      set(({ filters }) => {
+        if (!filters.values[filter.id]) {
+          throw new TypeError('Unknown filter');
+        }
+        return withFilterValues(filters, { ...filters.values, [filter.id]: filter });
       });
     },
 
-    updateAllFilterLogicOperators: (logicOperator: ResultsFilter['logicOperator']) => {
-      set((prevState) => {
-        const updatedValues: Record<string, ResultsFilter> = {};
-        Object.entries(prevState.filters.values).forEach(([id, filter]) => {
-          updatedValues[id] = { ...filter, logicOperator };
-        });
-        return {
-          filters: {
-            ...prevState.filters,
-            values: updatedValues,
-          },
-        };
+    updateAllFilterLogicOperators: (logicOperator) => {
+      set(({ filters }) => {
+        const values = Object.fromEntries(
+          Object.entries(filters.values).map(([id, filter]) => [id, { ...filter, logicOperator }]),
+        );
+        return withFilterValues(filters, values);
       });
     },
 
-    // Metadata keys implementation
-    metadataKeys: [],
-    metadataKeysLoading: false,
-    metadataKeysError: false,
-    currentMetadataKeysRequest: null,
-
-    metadataValues: {},
-    metadataValuesLoading: {},
-    metadataValuesError: {},
-    currentMetadataValuesRequests: {},
-
-    fetchMetadataKeys: async (id: string) => {
-      // Cancel any existing request to prevent race conditions
-      const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
-      }
-
-      const abortController = new AbortController();
-
-      // Add timeout to prevent hanging requests
-      const timeoutId = setTimeout(() => {
-        abortController.abort();
-      }, 30000); // 30 second timeout
-
+    ...resetMetadata(),
+    fetchMetadataKeys: async (id) => {
+      set(metadataFor(id, get()));
+      get().currentMetadataKeysRequest?.abort();
+      const controller = new AbortController();
       set({
-        currentMetadataKeysRequest: abortController,
+        currentMetadataKeysRequest: controller,
         metadataKeysLoading: true,
         metadataKeysError: false,
       });
 
       try {
-        // Get comparison eval IDs from settings store
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-
-        // Build URL with comparison eval IDs as query params
-        const url = new URL(`/eval/${id}/metadata-keys`, window.location.origin);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
-          signal: abortController.signal,
-        });
-
-        // Clear timeout on successful response
-        clearTimeout(timeoutId);
-
-        if (resp.ok) {
-          const data = await resp.json();
-          const filteredKeys = data.keys.filter(
-            (key: string) => !HIDDEN_METADATA_KEYS.includes(key),
-          );
-
-          // Check if this request is still current before updating state
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeys: filteredKeys,
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
-          }
-          return filteredKeys;
-        } else {
-          throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
+        const keys = (await requestMetadata(id, controller)).filter(
+          (key) => !HIDDEN_METADATA_KEYS.includes(key),
+        );
+        if (get().currentMetadataKeysRequest !== controller) {
+          return [];
         }
+        set({ metadataKeys: keys, currentMetadataKeysRequest: null, metadataKeysLoading: false });
+        return keys;
       } catch (error) {
-        // Always clear timeout
-        clearTimeout(timeoutId);
-
-        if ((error as Error).name === 'AbortError') {
-          // Request was aborted - clean up state but don't show error
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
+        if (get().currentMetadataKeysRequest === controller) {
+          const failed = (error as Error)?.name !== 'AbortError';
+          if (failed) {
+            console.error('Error fetching metadata keys:', error);
           }
-        } else {
-          // Actual error occurred - only update if this is still the current request
-          console.error('Error fetching metadata keys:', error);
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeysError: true,
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
-          }
+          set({
+            metadataKeysError: failed,
+            currentMetadataKeysRequest: null,
+            metadataKeysLoading: false,
+          });
         }
-      }
-      return [];
-    },
-
-    fetchMetadataValues: async (evalId: string, key: string) => {
-      const trimmedKey = key.trim();
-      if (!trimmedKey) {
         return [];
       }
+    },
 
-      const currentState = get();
-      const hasCachedValues = Object.prototype.hasOwnProperty.call(
-        currentState.metadataValues,
-        trimmedKey,
-      );
-      if (hasCachedValues) {
-        return currentState.metadataValues[trimmedKey];
+    fetchMetadataValues: async (evalId, key) => {
+      const field = key.trim();
+      if (!field) {
+        return [];
+      }
+      set(metadataFor(evalId, get()));
+      const current = get();
+      if (Object.prototype.hasOwnProperty.call(current.metadataValues, field)) {
+        return current.metadataValues[field];
       }
 
-      const existingController = currentState.currentMetadataValuesRequests[trimmedKey];
-      if (existingController) {
-        existingController.abort();
-      }
-
-      const abortController = new AbortController();
-      set((prevState) => ({
-        currentMetadataValuesRequests: {
-          ...prevState.currentMetadataValuesRequests,
-          [trimmedKey]: abortController,
-        },
-        metadataValuesLoading: {
-          ...prevState.metadataValuesLoading,
-          [trimmedKey]: true,
-        },
-        metadataValuesError: {
-          ...prevState.metadataValuesError,
-          [trimmedKey]: false,
-        },
-      }));
-
-      try {
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-        const url = new URL(`/eval/${evalId}/metadata-values`, window.location.origin);
-        url.searchParams.set('key', trimmedKey);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
-          signal: abortController.signal,
-        });
-
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
-        }
-
-        const data = await resp.json();
-        const values: string[] = Array.isArray(data.values) ? data.values : [];
-
-        set((prevState) => ({
-          metadataValues: {
-            ...prevState.metadataValues,
-            [trimmedKey]: values,
-          },
-          metadataValuesLoading: {
-            ...prevState.metadataValuesLoading,
-            [trimmedKey]: false,
-          },
-          metadataValuesError: {
-            ...prevState.metadataValuesError,
-            [trimmedKey]: false,
-          },
+      current.currentMetadataValuesRequests[field]?.abort?.();
+      const controller = new AbortController();
+      const update = (loading: boolean, failed: boolean, values?: string[]) =>
+        set((state) => ({
           currentMetadataValuesRequests: {
-            ...prevState.currentMetadataValuesRequests,
-            [trimmedKey]: null,
+            ...state.currentMetadataValuesRequests,
+            [field]: loading ? controller : null,
           },
+          metadataValuesLoading: { ...state.metadataValuesLoading, [field]: loading },
+          metadataValuesError: { ...state.metadataValuesError, [field]: failed },
+          ...(values && { metadataValues: { ...state.metadataValues, [field]: values } }),
         }));
-
+      update(true, false);
+      try {
+        const values = await requestMetadata(evalId, controller, field);
+        if (get().currentMetadataValuesRequests[field] !== controller) {
+          return [];
+        }
+        update(false, false, values);
         return values;
       } catch (error) {
-        if ((error as Error).name === 'AbortError') {
-          return get().metadataValues[trimmedKey] ?? [];
+        if (get().currentMetadataValuesRequests[field] === controller) {
+          update(false, (error as Error)?.name !== 'AbortError');
         }
-
-        set((prevState) => ({
-          metadataValuesLoading: {
-            ...prevState.metadataValuesLoading,
-            [trimmedKey]: false,
-          },
-          metadataValuesError: {
-            ...prevState.metadataValuesError,
-            [trimmedKey]: true,
-          },
-          currentMetadataValuesRequests: {
-            ...prevState.currentMetadataValuesRequests,
-            [trimmedKey]: null,
-          },
-        }));
         return [];
       }
     },

@@ -1,9 +1,7 @@
 import { cn } from '@app/lib/utils';
 
-import type { SeverityCounts } from '../hooks';
-
 interface SeverityScorecardProps {
-  counts: SeverityCounts;
+  counts: { critical: number; warning: number; info: number };
   size?: 'sm' | 'default';
 }
 

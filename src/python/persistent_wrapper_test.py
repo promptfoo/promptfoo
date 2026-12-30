@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from copy import deepcopy
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -41,18 +42,34 @@ class TestMissingCallable(unittest.TestCase):
 
 
 class TestTracing(unittest.TestCase):
-    def test_initializes_quietly_and_records_provider_and_usage_attributes(self):
-        trace = MagicMock(
+    def setUp(self):
+        self.trace = SimpleNamespace(
+            Status=MagicMock(),
             SpanKind=SimpleNamespace(CLIENT="client"),
             StatusCode=SimpleNamespace(OK="ok", ERROR="error"),
         )
+        self.extract = MagicMock()
+        self.tracer = MagicMock()
+        scope = self.tracer.start_as_current_span.return_value
+        self.span = scope.__enter__.return_value
+        self.parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        modules = {
+            "opentelemetry.propagate": SimpleNamespace(extract=self.extract),
+            "opentelemetry.trace": self.trace,
+        }
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(sys.modules, modules))
+        stack.enter_context(patch.object(persistent_wrapper, "_tracer", self.tracer))
+
+    def test_initializes_quietly_and_records_provider_and_usage_attributes(self):
+        self.trace.set_tracer_provider = MagicMock()
+        self.trace.get_tracer = MagicMock(return_value=self.tracer)
         exporter = MagicMock()
         processor = MagicMock()
         provider = MagicMock()
-        tracer = trace.get_tracer.return_value
-        span = tracer.start_as_current_span.return_value.__enter__.return_value
         modules = {
-            "opentelemetry": MagicMock(trace=trace),
+            "opentelemetry": MagicMock(trace=self.trace),
             "opentelemetry.exporter.otlp.proto.http.trace_exporter": SimpleNamespace(
                 OTLPSpanExporter=exporter
             ),
@@ -60,8 +77,6 @@ class TestTracing(unittest.TestCase):
             "opentelemetry.sdk.trace.export": SimpleNamespace(
                 SimpleSpanProcessor=processor
             ),
-            "opentelemetry.propagate": MagicMock(),
-            "opentelemetry.trace": trace,
         }
         response = {
             "output": "done",
@@ -70,7 +85,7 @@ class TestTracing(unittest.TestCase):
         args = [
             "prompt",
             {"config": {"model": "customer-model"}},
-            {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"},
+            {"traceparent": self.parent},
         ]
         stderr = io.StringIO()
         with ExitStack() as stack:
@@ -82,29 +97,37 @@ class TestTracing(unittest.TestCase):
                     OTEL_EXPORTER_OTLP_ENDPOINT="http://receiver/",
                 )
             )
-            stack.enter_context(
-                patch.multiple(persistent_wrapper, _tracer=None, _tracing_enabled=False)
-            )
+            stack.enter_context(patch.object(persistent_wrapper, "_tracer", None))
             with redirect_stderr(stderr):
                 persistent_wrapper._init_tracing()
                 result = persistent_wrapper._traced_call(
-                    lambda *_args: response.copy(), args, "call_api"
+                    lambda *_args: deepcopy(response), args, "call_api"
                 )
 
         self.assertEqual(stderr.getvalue(), "")
+        self.trace.get_tracer.assert_called_once_with("promptfoo.python.provider")
         exporter.assert_called_once_with(endpoint="http://receiver/v1/traces")
         processor.assert_called_once_with(exporter.return_value)
         provider.return_value.add_span_processor.assert_called_once_with(
             processor.return_value
         )
-        trace.set_tracer_provider.assert_called_once_with(provider.return_value)
+        self.trace.set_tracer_provider.assert_called_once_with(provider.return_value)
         self.assertEqual(result, response)
+        self.extract.assert_called_once_with({"traceparent": self.parent})
+        self.tracer.start_as_current_span.assert_called_once_with(
+            "python call_api", context=self.extract.return_value, kind="client"
+        )
+        span = self.span
         span.set_attribute.assert_any_call("promptfoo.provider.type", "python")
         span.set_attribute.assert_any_call("promptfoo.provider.function", "call_api")
         span.set_attribute.assert_any_call("promptfoo.provider.model", "customer-model")
         span.set_attribute.assert_any_call("gen_ai.usage.input_tokens", 10)
         span.set_attribute.assert_any_call("gen_ai.usage.output_tokens", 5)
         span.set_attribute.assert_any_call("promptfoo.usage.total_tokens", 15)
+        span.set_attribute.assert_any_call("promptfoo.request.body", "prompt")
+        span.set_attribute.assert_any_call("promptfoo.response.body", "done")
+        self.trace.Status.assert_called_once_with("ok")
+        span.set_status.assert_called_once_with(self.trace.Status.return_value)
         attribute_names = [call.args[0] for call in span.set_attribute.call_args_list]
         self.assertNotIn("gen_ai.system", attribute_names)
         self.assertNotIn("gen_ai.operation.name", attribute_names)
@@ -112,36 +135,58 @@ class TestTracing(unittest.TestCase):
         self.assertNotIn("gen_ai.request.model", attribute_names)
         self.assertNotIn("gen_ai.usage.total_tokens", attribute_names)
 
+    def test_records_optional_identifiers_and_cache_status(self):
+        args = [
+            "prompt",
+            {"id": "custom"},
+            {
+                "traceparent": self.parent,
+                "evaluationId": "eval-1",
+                "testCaseId": "test-2",
+            },
+        ]
+        persistent_wrapper._traced_call(lambda *_: {"cached": False}, args, "call_api")
+        span = self.span
+        span.set_attribute.assert_any_call("promptfoo.provider.id", "custom")
+        span.set_attribute.assert_any_call("promptfoo.eval.id", "eval-1")
+        span.set_attribute.assert_any_call("promptfoo.test.id", "test-2")
+        span.set_attribute.assert_any_call("promptfoo.cache_hit", False)
+
+    def test_provider_error_keeps_model_identity_and_partial_usage(self):
+        options = {"id": "custom", "config": {"model": "chat"}}
+        args = ["prompt", options, {"traceparent": self.parent}]
+        response = {"error": "busy", "tokenUsage": {"completion": 0}, "cached": False}
+        provider = MagicMock(return_value=deepcopy(response))
+        result = persistent_wrapper._traced_call(provider, args, "call_api")
+        self.assertEqual(result, response)
+        provider.assert_called_once_with(*args)
+        self.span.set_attribute.assert_any_call("promptfoo.provider.id", "custom")
+        self.span.set_attribute.assert_any_call("promptfoo.provider.model", "chat")
+        self.span.set_attribute.assert_any_call("gen_ai.usage.output_tokens", 0)
+        self.span.set_attribute.assert_any_call("promptfoo.cache_hit", False)
+        self.trace.Status.assert_called_once_with("error", "busy")
+        self.span.set_status.assert_called_once_with(self.trace.Status.return_value)
+
+    def test_without_parent_does_not_start_a_span(self):
+        for args in ([], ["prompt", {}], ["prompt", {}, None], ["prompt", {}, {}]):
+            provider = MagicMock(return_value="ok")
+            self.assertEqual(
+                persistent_wrapper._traced_call(provider, args, "call_api"), "ok"
+            )
+            provider.assert_called_once_with(*args)
+        self.tracer.start_as_current_span.assert_not_called()
+
     def test_records_numpy_like_output_and_calls_provider_once(self):
-        trace = SimpleNamespace(
-            SpanKind=SimpleNamespace(CLIENT="client"),
-            Status=MagicMock(),
-            StatusCode=SimpleNamespace(OK="ok", ERROR="error"),
-        )
-        tracer = MagicMock()
-        span = tracer.start_as_current_span.return_value.__enter__.return_value
         # NumPy scalars are not JSON serializable, but have tolist().
         score = SimpleNamespace(tolist=lambda: 0.75)
         provider = MagicMock(
             return_value={"output": {"label": "positive", "score": score}}
         )
-        args = [
-            "prompt",
-            {},
-            {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"},
-        ]
-        modules = {"opentelemetry.propagate": MagicMock(), "opentelemetry.trace": trace}
-        with ExitStack() as stack:
-            stack.enter_context(patch.dict(sys.modules, modules))
-            stack.enter_context(
-                patch.multiple(
-                    persistent_wrapper, _tracer=tracer, _tracing_enabled=True
-                )
-            )
-            persistent_wrapper._traced_call(provider, args, "call_api")
+        args = ["prompt", {}, {"traceparent": self.parent}]
+        persistent_wrapper._traced_call(provider, args, "call_api")
 
         provider.assert_called_once()
-        span.set_attribute.assert_any_call(
+        self.span.set_attribute.assert_any_call(
             "promptfoo.response.body", '{"label": "positive", "score": 0.75}'
         )
 

@@ -65,28 +65,25 @@ async function generatePromptsWithProvider(
     { role: 'user', content: prompt },
   ]);
 
-  const indices = Array.from({ length: num }, (_, i) => i);
-  const responses = await async.mapLimit(indices, SUGGESTIONS_CONCURRENCY, async (i: number) => {
+  const inputs = Array<string>(num).fill(payload);
+  const responses = await async.mapLimit(inputs, SUGGESTIONS_CONCURRENCY, async (input: string) => {
     abortSignal?.throwIfAborted();
     try {
       const resp = await providerRegistry.withProvider(
         provider,
         () =>
           abortSignal
-            ? provider.callApi(payload, undefined, { abortSignal })
-            : provider.callApi(payload),
+            ? provider.callApi(input, undefined, { abortSignal })
+            : provider.callApi(input),
         abortSignal,
       );
       abortSignal?.throwIfAborted();
-      return {
-        i,
-        resp,
-      };
+      return resp;
     } catch (err) {
       abortSignal?.throwIfAborted();
       // Convert thrown errors into the same {error} shape as a returned failure
       // so a single rejection doesn't discard already-generated variants.
-      return { i, resp: { error: err instanceof Error ? err.message : String(err) } };
+      return { error: err instanceof Error ? err.message : String(err) };
     }
   });
 
@@ -94,7 +91,7 @@ async function generatePromptsWithProvider(
   const prompts: string[] = [];
   const errors: string[] = [];
 
-  for (const { i, resp } of responses) {
+  for (const [i, resp] of responses.entries()) {
     accumulateTokenUsage(tokensUsed, normalizeTokenUsage(resp.tokenUsage));
     if (resp.error || !resp.output) {
       const message = resp.error || 'Unknown error';
@@ -106,8 +103,7 @@ async function generatePromptsWithProvider(
   }
 
   if (prompts.length === 0) {
-    const error = errors.length > 0 ? errors.join('; ') : 'No prompts generated';
-    return { error, tokensUsed };
+    return { error: errors.join('; '), tokensUsed };
   }
   if (errors.length > 0) {
     logger.warn(

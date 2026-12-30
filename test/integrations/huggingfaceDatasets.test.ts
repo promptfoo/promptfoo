@@ -117,7 +117,12 @@ it('overrides the query limit and includes the final partial page', async () => 
     const { offset, length } = query(u);
     return page(420, offset, length);
   });
-  const result = await run('?limit=0', 317);
+  const result = await run('?limit=0&dataset=other', 317);
+  for (const [url] of fetch.mock.calls) {
+    const params = new URL(String(url)).searchParams;
+    expect(params.getAll('dataset')).toEqual(['team/corpus']);
+    expect(params.has('limit')).toBe(false);
+  }
   expect(result.map((t) => t.vars?.n)).toEqual(numbers(317));
   expect(result.every((t) => t.options?.disableVarExpansion)).toBe(true);
   expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
@@ -132,12 +137,16 @@ it.each([
   ['empty', 0],
   ['short', 23],
   ['denied', -1],
+  ['network failure', -2],
 ] as const)('fills the gap after a %s prefetch', async (_name, count) => {
   let interrupted = false;
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
     if (offset === 100 && !interrupted) {
       interrupted = true;
+      if (count === -2) {
+        throw new Error('Connection lost');
+      }
       return count < 0 ? error(403) : page(360, offset, count);
     }
     return page(360, offset, length);
@@ -216,12 +225,28 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
     'huggingface://datasets/test owner/data+set',
   );
   expect(tests.map((row) => row.vars?.n)).toEqual(numbers(400));
-  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
-    [0, 100, 200, 300].map(
-      (offset) =>
-        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&dataset=legacy&offset=' +
-        offset +
-        '&tag=full+set',
-    ),
+  expect(
+    fetch.mock.calls.map(([url]) => Object.fromEntries(new URL(String(url)).searchParams)),
+  ).toEqual(
+    [0, 100, 200, 300].map((offset) => ({
+      dataset: 'test owner/data+set',
+      config: 'default',
+      split: 'test',
+      length: '100',
+      offset: String(offset),
+      tag: 'full set',
+    })),
   );
+});
+
+it('does not retry a bounded request with a smaller page on 422', async () => {
+  fetch.mockResolvedValueOnce(error(422));
+  await expect(run('', 100)).rejects.toThrow('Denied');
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('accepts an empty bounded response even when more rows exist', async () => {
+  fetch.mockResolvedValueOnce(page(300, 0, 0));
+  expect(await run('', 100)).toEqual([]);
+  expect(fetch).toHaveBeenCalledOnce();
 });

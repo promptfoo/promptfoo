@@ -1,14 +1,7 @@
-import {
-  getCache,
-  getCacheClearGeneration,
-  getCacheTtlMs,
-  getScopedCacheKey,
-  isCacheEnabled,
-} from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
-import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { AnthropicGenericProvider } from './generic';
 import { formatLegacyCompletionPrompt } from './util';
 
 import type { ProviderResponse } from '../../types/index';
@@ -109,24 +102,15 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
 
     logger.debug('Calling Anthropic API', { params: getCompletionRequestMetadata(params) });
 
-    const cache = await getCache();
-    const cacheKey = `anthropic:completion:${this.modelName}:${this.getCacheIdentityHash()}:${this.getCacheNamespace()}:${hashAnthropicCacheValue(params)}`;
-    const ephemeralCacheKey = getScopedCacheKey(cacheKey);
-    const cacheClearGeneration = getCacheClearGeneration();
-    const shouldUseResponseCache = isCacheEnabled() && !this.hasCustomHeaders();
-
-    if (shouldUseResponseCache) {
-      // Try to get the cached response
-      const cachedResponse = await this.getCachedResponse(
-        cache,
-        cacheKey,
-        ephemeralCacheKey,
-        cacheClearGeneration,
-      );
+    const cacheEntry = this.isResponseCacheEnabled()
+      ? this.responseCacheEntry('completion', params)
+      : undefined;
+    if (cacheEntry) {
+      const cachedResponse = await this.getCachedResponse(cacheEntry);
       if (cachedResponse) {
         logger.debug('Returning cached Anthropic completion response', { model: this.modelName });
         return {
-          output: JSON.parse(cachedResponse as string),
+          output: JSON.parse(cachedResponse),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
         };
@@ -145,23 +129,9 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
       };
     }
     logger.debug('\tAnthropic API response', { response: getCompletionResponseMetadata(response) });
-    if (shouldUseResponseCache) {
-      try {
-        await this.setCachedResponse(
-          cache,
-          cacheKey,
-          ephemeralCacheKey,
-          cacheClearGeneration,
-          getCacheTtlMs(),
-          JSON.stringify(response.completion),
-        );
-      } catch (err) {
-        logger.error(`Failed to cache response: ${String(err)}`);
-      }
+    if (cacheEntry) {
+      await this.setCachedResponse(cacheEntry, response.completion);
     }
-    // No try/catch here: `response.completion` was already dereferenced above by
-    // getCompletionResponseMetadata (outside any try), so a malformed response has
-    // already thrown by this point, and createEmptyTokenUsage cannot throw.
     return {
       output: response.completion,
       tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 }, // Legacy Completion API doesn't expose token usage in its response type

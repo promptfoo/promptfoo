@@ -26,19 +26,19 @@ function importExport(content: string) {
 
 describe('OpenAI Evals nullable sample errors', () => {
   it.each([
-    ['openai-evals-items.jsonl', 1, 1, 0],
-    ['openai-evals-multi-run-items.jsonl', 1, 0, 1],
-  ] as const)('preserves existing fixture outcomes: %s', (file, passed, failed, errors) => {
+    ['openai-evals-items.jsonl', [{ testPassCount: 1, testFailCount: 1, testErrorCount: 0 }]],
+    [
+      'openai-evals-multi-run-items.jsonl',
+      [
+        { testPassCount: 0, testFailCount: 0, testErrorCount: 1 },
+        { testPassCount: 1, testFailCount: 0, testErrorCount: 0 },
+      ],
+    ],
+  ] as const)('preserves outcomes for each imported run: %s', (file, counts) => {
     const evaluation = importExport(
       fs.readFileSync(path.join(__dirname, '../__fixtures__', file), 'utf8'),
     );
-    const metrics = evaluation.results.prompts.map((prompt) => prompt.metrics);
-
-    expect(metrics.reduce((total, metric) => total + (metric?.testPassCount ?? 0), 0)).toBe(passed);
-    expect(metrics.reduce((total, metric) => total + (metric?.testFailCount ?? 0), 0)).toBe(failed);
-    expect(metrics.reduce((total, metric) => total + (metric?.testErrorCount ?? 0), 0)).toBe(
-      errors,
-    );
+    expect(evaluation.results.prompts.map((prompt) => prompt.metrics)).toMatchObject(counts);
   });
 
   it.each([true, false])('retains grader verdicts when sample.error is null (pass=%s)', (pass) => {

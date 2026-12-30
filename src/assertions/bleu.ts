@@ -10,7 +10,7 @@
  */
 
 import invariant from '../util/invariant';
-import { countNGrams, getNGrams } from './ngrams';
+import { countMatches, countNGrams } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -99,70 +99,37 @@ export function calculateBleuScore(
     return distCurr < distPrev || (distCurr === distPrev && curr < prev) ? curr : prev;
   });
 
-  const maxN = 4;
-  // One entry per scorable n-gram order, pairing its modified precision with its
-  // weight. Kept as a single array (rather than two parallel ones) so a precision
-  // can never become misaligned with its weight.
-  const usableOrders: { precision: number; weight: number }[] = [];
+  // Renormalize over available orders so a perfect short translation still scores 1.
+  // If all the weight is on longer n-grams, there is no scorable signal.
+  const usableWeights = weights.slice(0, candidateWords.length);
+  const weightSum = usableWeights.reduce((sum, weight) => sum + weight, 0);
+  if (weightSum === 0) {
+    return 0;
+  }
 
-  for (let n = 1; n <= maxN; n++) {
-    const candidateNGrams = getNGrams(candidateWords, n);
-    const totalCount = candidateNGrams.length;
-
-    // If the candidate is shorter than n tokens, no n-grams of this order can
-    // exist. Skip the order and renormalize the weights over the remaining
-    // orders, rather than recording precision 0 — that would be smoothed to a
-    // tiny value and collapse the whole score (e.g. a perfect 1-3 word match
-    // scoring ~0). This mirrors NLTK's opt-in `auto_reweigh` option, which
-    // renormalizes the weights when higher-order n-grams are unavailable.
-    // (NLTK's default instead returns 0 for such short hypotheses; reweighting
-    // is the more useful behavior for a thresholded assertion.) A genuine
-    // zero-overlap precision (n-grams exist but none match) is still kept and
-    // smoothed below.
-    if (totalCount === 0) {
-      continue;
-    }
-
-    const candidateNGramCounts = countNGrams(candidateNGrams);
+  let weightedScore = 0;
+  for (let n = 1; n <= usableWeights.length; n++) {
+    const candidateGrams = countNGrams(candidateWords, n);
 
     // BLEU modified precision caps each candidate n-gram count at the largest count
     // found in any single reference, allowing different references to supply matches.
     const maxReferenceNGramCounts = new Map<string, number>();
     for (const referenceWords of referenceWordsList) {
-      const referenceNGramCounts = countNGrams(getNGrams(referenceWords, n));
-      for (const [gram, count] of referenceNGramCounts) {
-        if (candidateNGramCounts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
+      for (const [gram, count] of countNGrams(referenceWords, n).counts) {
+        if (candidateGrams.counts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
           maxReferenceNGramCounts.set(gram, count);
         }
       }
     }
 
-    let clippedCount = 0;
-    for (const [gram, count] of candidateNGramCounts) {
-      clippedCount += Math.min(count, maxReferenceNGramCounts.get(gram) ?? 0);
-    }
-
-    usableOrders.push({ precision: clippedCount / totalCount, weight: weights[n - 1] });
+    const precision =
+      countMatches(candidateGrams.counts, maxReferenceNGramCounts) / candidateGrams.total;
+    // Smooth zero overlap only when n-grams of this order exist.
+    weightedScore +=
+      (usableWeights[n - 1] / weightSum) * Math.log(precision === 0 ? 1e-7 : precision);
   }
 
   const bp = calculateBrevityPenalty(candidateWords.length, closestRefLength);
-
-  // Renormalize the usable weights to sum to 1 so dropping unavailable higher
-  // orders does not shrink the geometric mean. If every weighted order was
-  // dropped — all weight sits on orders the candidate is too short to contain,
-  // e.g. weights [0, 0, 0, 1] on a 3-word candidate — there is no scorable
-  // signal, so the score is 0.
-  const weightSum = usableOrders.reduce((acc, o) => acc + o.weight, 0);
-  if (weightSum === 0) {
-    return 0;
-  }
-
-  // Apply weights and calculate final score
-  const weightedScore = usableOrders.reduce((acc, { precision, weight }) => {
-    const smoothedP = precision === 0 ? 1e-7 : precision; // smoothing
-    return acc + (weight / weightSum) * Math.log(smoothedP);
-  }, 0);
-
   return bp * Math.exp(weightedScore);
 }
 

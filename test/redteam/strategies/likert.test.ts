@@ -4,7 +4,7 @@ import { getUserEmail } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
 import { addLikertTestCases } from '../../../src/redteam/strategies/likert';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { TestCase } from '../../../src/types/index';
 
@@ -67,6 +67,20 @@ describe('jailbreak:likert', () => {
     const result = await addLikertTestCases([seed, seed, seed], 'query', {});
     expect(result.map((row) => row.vars?.query)).toEqual(['valid']);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('rejected'));
+  });
+
+  it('preserves seed order and successful cases across an out-of-order transport failure', async () => {
+    const first = createDeferred<void>();
+    request
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        return createMockFetchResponse({ modifiedPrompts: ['first'] });
+      })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(createMockFetchResponse({ modifiedPrompts: ['last'] }));
+    const pending = addLikertTestCases([seed, seed, seed], 'query', {});
+    first.resolve();
+    expect((await pending).map((row) => row.vars?.query)).toEqual(['first', 'last']);
   });
 
   it('warns when a transport failure leaves no generated cases', async () => {

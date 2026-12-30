@@ -652,25 +652,19 @@ async function applyStrategies(
       return true;
     });
 
-    // Apply numTests pre-limit if configured (with defensive check for NaN/Infinity)
-    const numTestsLimit = strategy.config?.numTests;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit >= 0) {
-      // Early exit for numTests=0 - skip strategy entirely
-      if (numTestsLimit === 0) {
-        logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
-        continue;
-      }
+    const numTestsLimit = strategyTestLimit(strategy);
+    if (numTestsLimit === 0) {
+      logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
+      continue;
     }
 
     // Pre-limit test cases before passing to strategy (avoids wasted computation)
     let testCasesToProcess = applicableTestCases;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (applicableTestCases.length > numTestsLimit) {
-        logger.debug(
-          `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
-        );
-        testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
-      }
+    if (applicableTestCases.length > numTestsLimit) {
+      logger.debug(
+        `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
+      );
+      testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
     }
 
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
@@ -698,13 +692,11 @@ async function applyStrategies(
     );
 
     // Post-cap safety net for strategies that generate more outputs than inputs (1:N fan-out)
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (resultTestCases.length > numTestsLimit) {
-        logger.warn(
-          `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
-        );
-        resultTestCases = resultTestCases.slice(0, numTestsLimit);
-      }
+    if (resultTestCases.length > numTestsLimit) {
+      logger.warn(
+        `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
+      );
+      resultTestCases = resultTestCases.slice(0, numTestsLimit);
     }
 
     resultTestCases = filterOversizedTestCases(
@@ -773,15 +765,6 @@ async function applyStrategies(
         .filter((lang): lang is string => lang !== undefined),
     );
 
-    // Helper to apply numTests cap to requested count (with defensive check for NaN/Infinity)
-    const applyNumTestsCap = (calculatedRequested: number): number => {
-      const numTestsCap = strategy.config?.numTests;
-      if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-        return Math.min(calculatedRequested, numTestsCap);
-      }
-      return calculatedRequested;
-    };
-
     if (languagesInResults.size > 1) {
       // Strategy was applied to multilingual tests - break down by language
       // Don't show language suffix for English (en) - it's the default
@@ -793,15 +776,8 @@ async function applyStrategies(
           (t) => getLanguageForTestCase(t) === lang,
         );
 
-        let n = 1;
-        if (typeof strategy.config?.n === 'number') {
-          n = strategy.config.n;
-        } else if (isFanoutStrategy(strategy.id)) {
-          n = getDefaultNFanout(strategy.id);
-        }
-
         resultsByLanguage[lang] = {
-          requested: applyNumTestsCap(applicableForLang.length * n),
+          requested: requestedStrategyTests(strategy, applicableForLang.length),
           generated: testsForLang.length,
         };
       }
@@ -810,23 +786,13 @@ async function applyStrategies(
         const strategyDisplayId = lang === 'en' ? displayId : `${displayId} (${lang})`;
         strategyResults[strategyDisplayId] = result;
       }
-    } else if (strategy.id === 'layer') {
-      // Layer strategy: requested count is same as applicable test cases
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length),
-        generated: resultTestCases.length,
-      };
     } else {
-      // get an accurate 'Requested' count for strategies that add additional tests during generation
-      let n = 1;
-      if (typeof strategy.config?.n === 'number') {
-        n = strategy.config.n;
-      } else if (isFanoutStrategy(strategy.id)) {
-        n = getDefaultNFanout(strategy.id);
-      }
-
+      // Aggregate layer counts are per input, even if an individual step fans out.
       strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length * n),
+        requested:
+          strategy.id === 'layer'
+            ? Math.min(applicableTestCases.length, strategyTestLimit(strategy))
+            : requestedStrategyTests(strategy, applicableTestCases.length),
         generated: resultTestCases.length,
       };
     }
@@ -835,50 +801,36 @@ async function applyStrategies(
   return { testCases: newTestCases, strategyResults };
 }
 
-/**
- * Helper function to get the test count based on strategy configuration.
- * @param strategy - The strategy object to evaluate.
- * @param totalPluginTests - The total number of plugin tests.
- * @param strategies - The array of strategies.
- * @returns The calculated test count.
- */
+function strategyTestLimit(strategy: RedteamStrategyObject): number {
+  const limit = strategy.config?.numTests;
+  return typeof limit === 'number' && Number.isFinite(limit) && limit >= 0 ? limit : Infinity;
+}
+
+function requestedStrategyTests(strategy: RedteamStrategyObject, inputs: number): number {
+  let n = 1;
+  if (typeof strategy.config?.n === 'number') {
+    n = strategy.config.n;
+  } else if (isFanoutStrategy(strategy.id)) {
+    n = getDefaultNFanout(strategy.id);
+  }
+  return Math.min(inputs * n, strategyTestLimit(strategy));
+}
+
 export function getTestCount(
   strategy: RedteamStrategyObject,
   totalPluginTests: number,
   _strategies: RedteamStrategyObject[],
 ): number {
-  let count: number;
-
-  // Basic strategy either keeps original count or removes all tests
-  if (strategy.id === 'basic') {
-    count = strategy.config?.enabled === false ? 0 : totalPluginTests;
-  } else if (strategy.id === 'layer') {
-    // Layer strategy: returns the same count as plugin tests
-    // (plugins already account for language multipliers)
-    count = totalPluginTests;
-  } else if (strategy.id === 'retry') {
-    // Retry strategy has its own numTests handling (additive semantics)
-    const configuredNumTests = strategy.config?.numTests as number | undefined;
-    const additionalTests = configuredNumTests ?? totalPluginTests;
+  if (strategy.id === 'retry') {
+    // Retry adds rows to the existing total instead of capping it.
+    const additionalTests = (strategy.config?.numTests as number | undefined) ?? totalPluginTests;
     return totalPluginTests + additionalTests;
-  } else {
-    // Apply fan-out multiplier if this is a fan-out strategy
-    let n = 1;
-    if (typeof strategy.config?.n === 'number') {
-      n = strategy.config.n;
-    } else if (isFanoutStrategy(strategy.id)) {
-      n = getDefaultNFanout(strategy.id);
-    }
-    count = totalPluginTests * n;
   }
-
-  // Apply numTests cap if configured (for non-retry strategies, with defensive check)
-  const numTestsCap = strategy.config?.numTests;
-  if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-    count = Math.min(count, numTestsCap);
+  if (strategy.id === 'basic' || strategy.id === 'layer') {
+    const disabled = strategy.id === 'basic' && strategy.config?.enabled === false;
+    return Math.min(disabled ? 0 : totalPluginTests, strategyTestLimit(strategy));
   }
-
-  return count;
+  return requestedStrategyTests(strategy, totalPluginTests);
 }
 
 /**
@@ -900,30 +852,14 @@ export function calculateTotalTests(
   const retryStrategy = strategies.find((s) => s.id === 'retry');
   const basicStrategy = strategies.find((s) => s.id === 'basic');
 
-  const basicStrategyExists = basicStrategy !== undefined;
   const includeBasicTests = basicStrategy?.config?.enabled ?? true;
-
-  const effectiveStrategyCount =
-    basicStrategyExists && !includeBasicTests ? strategies.length - 1 : strategies.length;
+  const effectiveStrategyCount = includeBasicTests ? strategies.length : strategies.length - 1;
 
   // Calculate total plugin tests accounting for multiple languages
   // Each plugin's tests are multiplied by the number of languages when multiple languages are configured
   const totalPluginTests = plugins.reduce((sum, p) => {
     return sum + getExpectedPluginTestCount(p, language);
   }, 0);
-
-  // When there are no strategies, or only a disabled basic strategy
-  if (
-    strategies.length === 0 ||
-    (strategies.length === 1 && basicStrategyExists && !includeBasicTests)
-  ) {
-    return {
-      effectiveStrategyCount: 0,
-      includeBasicTests: strategies.length === 0 ? true : includeBasicTests,
-      totalPluginTests,
-      totalTests: includeBasicTests ? totalPluginTests : 0,
-    };
-  }
 
   // Start with base test count from basic strategy
   let totalTests = includeBasicTests ? totalPluginTests : 0;
@@ -1248,24 +1184,7 @@ async function synthesizeTestCases({
         strategies
           .filter((s) => !['basic', 'retry'].includes(s.id))
           .map((s) => {
-            // Apply fan-out multiplier if this is a fan-out strategy
-            let n = 1;
-            if (typeof s.config?.n === 'number') {
-              n = s.config.n;
-            } else if (isFanoutStrategy(s.id)) {
-              n = getDefaultNFanout(s.id);
-            }
-            // For non-basic strategies, we want to show the additional tests they generate
-            let testCount = totalPluginTests * n;
-            // Apply numTests cap if configured (consistent with calculateExpectedStrategyTests)
-            const numTestsCap = s.config?.numTests;
-            if (
-              typeof numTestsCap === 'number' &&
-              Number.isFinite(numTestsCap) &&
-              numTestsCap >= 0
-            ) {
-              testCount = Math.min(testCount, numTestsCap);
-            }
+            const testCount = requestedStrategyTests(s, totalPluginTests);
             return `${s.id} (${formatTestCount(testCount, true)})`;
           })
           .sort()

@@ -41,7 +41,7 @@ import ResultsCharts from './ResultsCharts';
 import FiltersForm from './ResultsFilters/FiltersForm';
 import ResultsTable from './ResultsTable';
 import ShareModal from './ShareModal';
-import { useResultsViewSettingsStore, useTableStore } from './store';
+import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
 import SettingsModal from './TableSettings/TableSettingsModal';
 import { buildEvalUrlWithSearchParams, hashVarSchema, setEvalDetailsHash } from './utils';
 import type { EvalResultsFilterMode, ResultLightweightWithLabel } from '@promptfoo/types';
@@ -86,24 +86,16 @@ interface AppliedFilterBadgesProps {
 function getAppliedFilterLabel(
   filter: ResultsFilter,
   policyIdToNameMap?: Record<string, string | undefined>,
-): string | null {
+): string {
   if (filter.type === 'metadata' && filter.operator === 'exists') {
-    return filter.field ? `Metadata: ${filter.field}` : null;
+    return `Metadata: ${filter.field}`;
   }
 
   if (filter.type === 'metric' && filter.operator === 'is_defined') {
-    return filter.field ? `Metric: ${filter.field}` : null;
+    return `Metric: ${filter.field}`;
   }
 
-  if (filter.type === 'metadata' || filter.type === 'metric') {
-    if (!filter.value || !filter.field) {
-      return null;
-    }
-  } else if (!filter.value) {
-    return null;
-  }
-
-  const filterValue = filter.value ?? '';
+  const filterValue = filter.value;
   const truncatedValue =
     filterValue.length > MAX_FILTER_VALUE_LENGTH
       ? `${filterValue.slice(0, MAX_FILTER_VALUE_LENGTH)}...`
@@ -157,14 +149,9 @@ function AppliedFilterBadges({
       return null;
     }
 
-    const label = getAppliedFilterLabel(filter, policyIdToNameMap);
-    if (!label) {
-      return null;
-    }
-
     return (
       <Badge key={filter.id} variant="secondary" className="text-xs h-5 gap-1" title={filter.value}>
-        {label}
+        {getAppliedFilterLabel(filter, policyIdToNameMap)}
         <button
           type="button"
           onClick={() => onRemoveFilter(filter.id)}
@@ -772,7 +759,10 @@ export default function ResultsView({
   }, [config, hasMeaningfulUniformScore, hasVariedScores, resultsChartsScores.length, table]);
 
   const canRenderResultsCharts = resultsChartsUnavailableReasons.length === 0;
-  const appliedFilters = React.useMemo(() => Object.values(filters.values), [filters.values]);
+  const appliedFilters = React.useMemo(
+    () => Object.values(filters.values).filter(isFilterApplied),
+    [filters.values],
+  );
 
   const [resultsTableZoom, setResultsTableZoom] = React.useState(1);
 

@@ -153,7 +153,11 @@ describe('trace ingestion', () => {
       const data = type === protobuf ? encodeOTLPRequest(batch) : batch;
       await postTraces(data, type).expect(200, { partialSuccess: {} });
       expect(await store.getTrace(traceId)).toMatchObject({ evaluationId, testCaseId: 'case' });
-      expect(await stored()).toMatchObject([
+      const spans = await stored();
+      // The protobuf decoder fills in zero defaults for omitted scalar fields.
+      expect(spans[0].endTime).toBe(type === protobuf ? 0 : undefined);
+      expect(spans[0].attributes?.['otel.span.kind_code']).toBe(type === protobuf ? 0 : undefined);
+      expect(spans).toMatchObject([
         {
           spanId: parent,
           name: 'request',

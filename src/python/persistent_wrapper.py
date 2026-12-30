@@ -43,12 +43,11 @@ import traceback
 # ============================================================================
 
 _tracer = None
-_tracing_enabled = False
 
 
 def _init_tracing():
     """Initialize OpenTelemetry tracing if enabled and packages are available."""
-    global _tracer, _tracing_enabled
+    global _tracer
 
     if os.getenv("PROMPTFOO_ENABLE_OTEL", "").lower() not in ("true", "1", "yes"):
         return
@@ -73,7 +72,6 @@ def _init_tracing():
         trace.set_tracer_provider(provider)
 
         _tracer = trace.get_tracer("promptfoo.python.provider")
-        _tracing_enabled = True
 
     except ImportError:
         print(
@@ -207,21 +205,11 @@ def _traced_call(method_callable, args, function_name):
     Extracts traceparent from context (3rd arg) and creates a child span
     that links to the parent trace from Promptfoo.
     """
-    global _tracer, _tracing_enabled
-
-    # Fast path: if tracing not enabled, just call the method
-    if not _tracing_enabled or _tracer is None:
+    if _tracer is None or len(args) < 3 or not isinstance(args[2], dict):
         return call_method(method_callable, args)
 
-    # Extract traceparent from context (3rd argument for call_api)
-    traceparent = None
-    context_arg = None
-    if len(args) >= 3:
-        context_arg = args[2]
-        if isinstance(context_arg, dict):
-            traceparent = context_arg.get("traceparent")
-
-    # If no traceparent, fall back to untraced call
+    context = args[2]
+    traceparent = context.get("traceparent")
     if not traceparent:
         return call_method(method_callable, args)
 
@@ -232,92 +220,60 @@ def _traced_call(method_callable, args, function_name):
         # Extract parent context from W3C traceparent header
         parent_ctx = extract({"traceparent": traceparent})
 
-        # A custom Python function may orchestrate work without calling a model.
-        span_name = f"python {function_name}"
-
         with _tracer.start_as_current_span(
-            span_name, context=parent_ctx, kind=SpanKind.CLIENT
+            f"python {function_name}", context=parent_ctx, kind=SpanKind.CLIENT
         ) as span:
             span.set_attribute("promptfoo.provider.type", "python")
             span.set_attribute("promptfoo.provider.function", function_name)
 
-            # Set request attributes from prompt (1st arg)
-            if len(args) >= 1:
-                prompt = args[0]
-                if isinstance(prompt, str):
-                    span.set_attribute("promptfoo.request.body", _truncate_body(prompt))
-
-            # Set model from config if available (2nd arg)
-            if len(args) >= 2:
-                options = args[1]
-                if isinstance(options, dict):
-                    config = options.get("config", {})
-                    if config.get("model"):
-                        span.set_attribute("promptfoo.provider.model", config["model"])
-                    # Also check for provider id
-                    if options.get("id"):
-                        span.set_attribute("promptfoo.provider.id", options["id"])
-
-            # Set evaluation metadata from context
-            if context_arg:
-                if context_arg.get("evaluationId"):
-                    span.set_attribute("promptfoo.eval.id", context_arg["evaluationId"])
-                if context_arg.get("testCaseId"):
-                    span.set_attribute("promptfoo.test.id", context_arg["testCaseId"])
+            prompt, options = args[0], args[1]
+            if isinstance(prompt, str):
+                span.set_attribute("promptfoo.request.body", _truncate_body(prompt))
+            if isinstance(options, dict):
+                config = options.get("config", {})
+                if config.get("model"):
+                    span.set_attribute("promptfoo.provider.model", config["model"])
+                if options.get("id"):
+                    span.set_attribute("promptfoo.provider.id", options["id"])
+            if context.get("evaluationId"):
+                span.set_attribute("promptfoo.eval.id", context["evaluationId"])
+            if context.get("testCaseId"):
+                span.set_attribute("promptfoo.test.id", context["testCaseId"])
 
             try:
-                # Execute the user's function
                 result = call_method(method_callable, args)
-
-                # Set response attributes
                 if isinstance(result, dict):
-                    # Response body
-                    if "output" in result:
-                        output = result["output"]
-                        if isinstance(output, str):
-                            span.set_attribute(
-                                "promptfoo.response.body", _truncate_body(output)
-                            )
-                        elif output is not None:
-                            span.set_attribute(
-                                "promptfoo.response.body",
-                                _truncate_body(
-                                    json.dumps(output, default=_json_default)
-                                ),
-                            )
+                    output = result["output"] if "output" in result else None
+                    if output is not None:
+                        body = _truncate_body(
+                            output
+                            if isinstance(output, str)
+                            else json.dumps(output, default=_json_default)
+                        )
+                        span.set_attribute("promptfoo.response.body", body)
 
-                    # Token usage following GenAI conventions
                     if "tokenUsage" in result and isinstance(
                         result["tokenUsage"], dict
                     ):
                         usage = result["tokenUsage"]
-                        if "total" in usage:
-                            span.set_attribute(
-                                "promptfoo.usage.total_tokens", usage["total"]
-                            )
-                        if "prompt" in usage:
-                            span.set_attribute(
-                                "gen_ai.usage.input_tokens", usage["prompt"]
-                            )
-                        if "completion" in usage:
-                            span.set_attribute(
-                                "gen_ai.usage.output_tokens", usage["completion"]
-                            )
+                        for field, attribute in (
+                            ("total", "promptfoo.usage.total_tokens"),
+                            ("prompt", "gen_ai.usage.input_tokens"),
+                            ("completion", "gen_ai.usage.output_tokens"),
+                        ):
+                            if field in usage:
+                                span.set_attribute(attribute, usage[field])
 
-                    # Cache hit
                     if "cached" in result:
                         span.set_attribute(
                             "promptfoo.cache_hit", bool(result["cached"])
                         )
 
-                    # Handle error in result
                     if result.get("error"):
                         span.set_status(Status(StatusCode.ERROR, str(result["error"])))
-                    else:
-                        span.set_status(Status(StatusCode.OK))
-                else:
-                    span.set_status(Status(StatusCode.OK))
+                        return result
 
+                span.set_status(Status(StatusCode.OK))
                 return result
 
             except Exception as e:

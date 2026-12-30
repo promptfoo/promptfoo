@@ -247,6 +247,18 @@ it('keeps search evidence separate and ranks validation ahead of search, using s
   expect(
     result.bestValidationEval?.results.some((r) => r.response?.output === 'holdout search private'),
   ).toBe(true);
+  expect(result.rounds.map((round) => round.improved)).toEqual([false, true, false]);
+  expect(result.candidateEval).toBe(result.rounds[1].candidateEval);
+  expect(result.bestValidationEval).toBe(result.rounds[1].candidateValidationEval);
+  expect(result.candidates.map((candidate) => candidate.prompt)).toEqual([
+    'search {{row}}',
+    'same holdout {{row}}',
+    'neither',
+    'holdout search {{row}}',
+    'search only {{row}}',
+    'search only {{row}}',
+    'tie holdout search {{row}}',
+  ]);
   expect(result.rounds[0].candidates).toHaveLength(3);
   expect(evidence().failures).toHaveLength(6);
   expect(evidence(2)).toMatchObject({

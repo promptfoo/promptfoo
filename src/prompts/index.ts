@@ -25,16 +25,13 @@ export { DEFAULT_WEB_SEARCH_PROMPT } from './grading';
 
 /** Reads the prompts in one file, choosing the processor by its extension. */
 async function processPromptFile(
-  filePath: string,
   prompt: Partial<Prompt>,
-  extension: string | undefined,
-  functionName: string | undefined,
-  labelPath: string,
+  { filePath, extension, functionName, labelPath = filePath }: ReturnType<typeof parsePathOrGlob>,
 ): Promise<Prompt[]> {
   if (extension === '.csv') {
     return processCsvPrompts(filePath, prompt);
   }
-  if (extension === '.j2') {
+  if (extension === '.j2' || extension === '.md') {
     return processTemplateFile(filePath, prompt, labelPath);
   }
   if (extension === '.json') {
@@ -45,9 +42,6 @@ async function processPromptFile(
   }
   if (extension && isJavascriptFile(extension)) {
     return processJsFile(filePath, prompt, functionName, labelPath);
-  }
-  if (extension === '.md') {
-    return processTemplateFile(filePath, prompt, labelPath);
   }
   if (extension === '.py') {
     return processPythonFile(filePath, prompt, functionName, labelPath);
@@ -82,14 +76,12 @@ async function processPromptFile(
  * Processes a raw prompt based on its content type and path.
  * @param prompt - The raw prompt data.
  * @param basePath - Base path for file resolution.
- * @param maxRecursionDepth - Maximum recursion depth for globbing.
  * @param labelBasePath - When set, files are labeled as if read from this base instead.
  * @returns Promise resolving to an array of processed prompts.
  */
 async function processPrompt(
   prompt: Partial<Prompt>,
   basePath: string = '',
-  maxRecursionDepth: number = 1,
   labelBasePath?: string,
 ): Promise<Prompt[]> {
   invariant(
@@ -108,64 +100,54 @@ async function processPrompt(
   }
 
   const reference = executable ? prompt.raw.slice('exec:'.length) : prompt.raw;
-  const {
-    extension,
-    functionName,
-    isPathPattern,
-    filePath,
-    labelPath = filePath,
-  } = parsePathOrGlob(basePath, reference, labelBasePath);
+  const source = parsePathOrGlob(basePath, reference, labelBasePath);
+  const { filePath, functionName } = source;
   if (executable) {
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
+    return processExecutableFile(filePath, prompt, functionName, source.labelPath);
+  }
+  if (!source.isPathPattern) {
+    return processPromptFile(prompt, source);
   }
 
-  if (isPathPattern && maxRecursionDepth > 0) {
-    const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
-      windowsPathsNoEscape: true,
-    });
-    logger.debug(
-      `Expanded prompt ${prompt.raw} to ${filePath} and then to ${JSON.stringify(globbedPath)}`,
-    );
-    const prompts: Prompt[] = [];
-    for (const globbedFilePath of globbedPath) {
-      // The match already includes the base, so resolve it before the base is applied again.
-      const matchedPath = path.resolve(globbedFilePath);
-      const rawPath = functionName ? `${matchedPath}:${functionName}` : matchedPath;
-      const relativePath = relativeFilePath(basePath, matchedPath).replace(/\\/g, '/');
-      const processedPrompts = await processPrompt(
-        {
-          ...prompt,
-          raw: rawPath,
-          id: prompt.id && `${prompt.id}:${relativePath}`,
-          // Text files append their path and chunk text in their processor.
-          label:
-            prompt.label &&
-            (path.extname(matchedPath) === '.txt'
-              ? prompt.label
-              : `${prompt.label}: ${relativePath}`),
-        },
-        basePath,
-        maxRecursionDepth - 1,
-        labelBasePath,
-      );
-      const expandedId = prompt.id && `${prompt.id}:${relativePath}`;
-      processedPrompts.forEach((processedPrompt, index) => {
-        prompts.push({
-          ...processedPrompt,
-          ...(expandedId && !processedPrompt.id
-            ? { id: processedPrompts.length > 1 ? `${expandedId}:${index + 1}` : expandedId }
-            : {}),
-        });
-      });
-    }
-    if (prompts.length > 0) {
-      return prompts;
-    }
-    logger.debug(`Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`);
-    return processString(prompt);
-  }
+  const matches = globSync(filePath.replace(/\\/g, '/'), { windowsPathsNoEscape: true });
+  logger.debug(
+    `Expanded prompt ${prompt.raw} to ${filePath} and then to ${JSON.stringify(matches)}`,
+  );
+  const prompts: Prompt[] = [];
+  for (const match of matches) {
+    // The match already includes the base, so resolve it before applying the base again.
+    const absolute = path.resolve(match);
+    const relative = relativeFilePath(basePath, absolute).replace(/\\/g, '/');
+    const raw = functionName ? `${absolute}:${functionName}` : absolute;
+    const id = prompt.id && `${prompt.id}:${relative}`;
+    const descriptor = {
+      ...prompt,
+      raw,
+      id,
+      // Text files append their path and chunk text in their processor.
+      label:
+        prompt.label && path.extname(absolute) !== '.txt'
+          ? `${prompt.label}: ${relative}`
+          : prompt.label,
+    };
 
-  return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+    // Apply the same literal check (e.g. filenames containing newlines), but never
+    // expand a match again, even if it is a directory or contains glob syntax.
+    const batch = maybeFilePath(raw)
+      ? await processPromptFile(descriptor, parsePathOrGlob(basePath, raw, labelBasePath))
+      : processString(descriptor);
+    for (const [index, result] of batch.entries()) {
+      if (id && !result.id) {
+        result.id = batch.length > 1 ? `${id}:${index + 1}` : id;
+      }
+      prompts.push(result);
+    }
+  }
+  if (prompts.length > 0) {
+    return prompts;
+  }
+  logger.debug(`Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`);
+  return processString(prompt);
 }
 
 /**
@@ -191,7 +173,6 @@ export async function readPrompts(
     const promptBatch = await processPrompt(
       prompt,
       sourceBasePath ?? basePath,
-      1,
       sourceBasePath === undefined
         ? labelBasePath
         : relativeFilePath(process.cwd(), sourceBasePath),

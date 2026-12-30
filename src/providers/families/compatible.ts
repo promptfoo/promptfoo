@@ -5,7 +5,7 @@ import type { ProviderFactory } from '../registryTypes';
 
 type Creator = (path: string, options: ProviderCreatorOptions) => ApiProvider;
 
-// A family lookup loads this small table; only the selected creator loads its implementation.
+// Only the selected creator loads its implementation.
 const creators: readonly (readonly [string, () => Promise<Creator>])[] = [
   ['cerebras', async () => (await import('../cerebras')).createCerebrasProvider],
   ['envoy', async () => (await import('../envoy')).createEnvoyProvider],

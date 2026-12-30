@@ -1,8 +1,15 @@
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 
 import Anthropic from '@anthropic-ai/sdk';
 import { context as otelContext, type Span } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import {
+  getCache,
+  getCacheClearGeneration,
+  getCacheTtlMs,
+  getScopedCacheKey,
+  isCacheEnabled,
+} from '../../cache';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
@@ -178,6 +185,12 @@ function getAnthropicCustomHeaderOverrides(
   };
 }
 
+interface ResponseCacheEntry {
+  cache?: Cache;
+  key: string;
+  clearGeneration: number;
+}
+
 const ANTHROPIC_CACHE_HASH_CONTEXT = 'promptfoo:anthropic:cache-key:v1';
 const MAX_EPHEMERAL_RESPONSE_CACHE_ENTRIES = 512;
 
@@ -287,7 +300,7 @@ export class AnthropicGenericProvider implements ApiProvider {
   label?: string;
   private readonly propagateTrace: boolean;
   private readonly clientHasCustomHeaders: boolean;
-  private readonly ephemeralCacheNamespace = randomUUID();
+  private readonly cacheIdentity: string;
   private readonly ephemeralResponseCache = new Map<
     string,
     { response: string; expiresAt: number }
@@ -390,11 +403,15 @@ export class AnthropicGenericProvider implements ApiProvider {
 
     const telemetry = resolveOpenTelemetry(this.config.openTelemetry, this.env);
     this.propagateTrace = telemetry.propagate;
+    // The SDK captures the endpoint at construction. A later environment change must not
+    // route a cached reply to a different client using the same label.
+    const apiBaseUrl = this.getApiBaseUrl();
+    this.cacheIdentity = hashAnthropicCacheValue({ apiBaseUrl });
     this.anthropic = new PromptfooAnthropicClient(
       this.buildAnthropicClientOptions({
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
-        baseURL: this.getApiBaseUrl(),
+        baseURL: apiBaseUrl,
         streamIdleTimeout,
         openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
@@ -478,12 +495,6 @@ export class AnthropicGenericProvider implements ApiProvider {
     return this.config?.apiBaseUrl || (envUrl === '' ? 'https://api.anthropic.com' : envUrl);
   }
 
-  protected getCacheIdentityHash(): string {
-    return hashAnthropicCacheValue({
-      apiBaseUrl: this.getApiBaseUrl(),
-    });
-  }
-
   protected hasCustomHeaders(): boolean {
     const customHeaders =
       getScopedCustomHeaders(this.env) ?? getEnvString('ANTHROPIC_CUSTOM_HEADERS');
@@ -493,72 +504,73 @@ export class AnthropicGenericProvider implements ApiProvider {
     );
   }
 
-  protected getCacheNamespace(): string {
+  protected isResponseCacheEnabled(): boolean {
+    return isCacheEnabled() && !this.hasCustomHeaders();
+  }
+
+  protected responseCacheEntry(
+    api: 'completion' | 'messages',
+    params: unknown,
+  ): ResponseCacheEntry {
     // Provider aliases are stable, non-secret tenant namespaces. Credentials
-    // must never contribute a persistent cache fingerprint. An unlabeled
-    // provider can safely reuse responses only within its own process lifetime.
-    return hashAnthropicCacheValue({
+    // must never contribute a persistent cache fingerprint.
+    const namespace = hashAnthropicCacheValue({
       providerId: this.id(),
-      providerLabel: this.label || this.ephemeralCacheNamespace,
+      providerLabel: this.label,
     });
-  }
-
-  protected async getCachedResponse(
-    cache: Cache,
-    cacheKey: string,
-    ephemeralCacheKey: string,
-    clearGeneration: number,
-  ): Promise<string | undefined> {
+    const cacheKey = `anthropic:${api}:${this.modelName}:${this.cacheIdentity}:${namespace}:${hashAnthropicCacheValue(params)}`;
+    const clearGeneration = getCacheClearGeneration();
     if (this.label) {
-      return cache.get<string | undefined>(cacheKey);
+      return { cache: getCache(), key: cacheKey, clearGeneration };
     }
 
-    this.syncEphemeralCache(clearGeneration);
-    const entry = this.ephemeralResponseCache.get(ephemeralCacheKey);
-    if (!entry) {
-      return undefined;
-    }
-    if (entry.expiresAt <= Date.now()) {
-      this.ephemeralResponseCache.delete(ephemeralCacheKey);
-      return undefined;
-    }
-    return entry.response;
-  }
-
-  protected async setCachedResponse(
-    cache: Cache,
-    cacheKey: string,
-    ephemeralCacheKey: string,
-    clearGeneration: number,
-    ttlMs: number,
-    response: string,
-  ): Promise<void> {
-    if (this.label) {
-      await cache.set(cacheKey, response);
-      return;
-    }
-
-    this.syncEphemeralCache(clearGeneration);
-
-    if (
-      !this.ephemeralResponseCache.has(ephemeralCacheKey) &&
-      this.ephemeralResponseCache.size >= MAX_EPHEMERAL_RESPONSE_CACHE_ENTRIES
-    ) {
-      const oldestKey = this.ephemeralResponseCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.ephemeralResponseCache.delete(oldestKey);
-      }
-    }
-    this.ephemeralResponseCache.set(ephemeralCacheKey, {
-      response,
-      expiresAt: ttlMs <= 0 ? Number.POSITIVE_INFINITY : Date.now() + ttlMs,
-    });
-  }
-
-  private syncEphemeralCache(clearGeneration: number): void {
+    // Unlabeled replies stay on this instance within the current repeat namespace.
     if (this.ephemeralCacheClearGeneration !== clearGeneration) {
       this.ephemeralResponseCache.clear();
       this.ephemeralCacheClearGeneration = clearGeneration;
+    }
+    return { key: getScopedCacheKey(cacheKey), clearGeneration };
+  }
+
+  protected async getCachedResponse({
+    cache,
+    key,
+  }: ResponseCacheEntry): Promise<string | undefined> {
+    if (cache) {
+      return cache.get<string | undefined>(key);
+    }
+    const entry = this.ephemeralResponseCache.get(key);
+    if (entry && entry.expiresAt <= Date.now()) {
+      this.ephemeralResponseCache.delete(key);
+      return undefined;
+    }
+    return entry?.response;
+  }
+
+  protected async setCachedResponse(
+    { cache, key, clearGeneration }: ResponseCacheEntry,
+    value: unknown,
+  ): Promise<void> {
+    // Late replies must never overwrite or evict responses fetched after a clear.
+    if (clearGeneration !== getCacheClearGeneration()) {
+      return;
+    }
+    try {
+      const response = JSON.stringify(value);
+      if (cache) {
+        await cache.set(key, response);
+        return;
+      }
+      const ttlMs = getCacheTtlMs();
+      this.ephemeralResponseCache.set(key, {
+        response,
+        expiresAt: ttlMs <= 0 ? Number.POSITIVE_INFINITY : Date.now() + ttlMs,
+      });
+      if (this.ephemeralResponseCache.size > MAX_EPHEMERAL_RESPONSE_CACHE_ENTRIES) {
+        this.ephemeralResponseCache.delete(this.ephemeralResponseCache.keys().next().value!);
+      }
+    } catch (err) {
+      logger.error(`Failed to cache response: ${String(err)}`);
     }
   }
 

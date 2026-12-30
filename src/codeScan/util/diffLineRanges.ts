@@ -9,7 +9,7 @@
  * numbers to ensure comments can be posted successfully.
  */
 
-import { annotateDiffWithLineRanges } from '../git/diffAnnotator';
+import { getDiffLineRanges } from '../git/diffAnnotator';
 import { parseHunkHeader } from './diffHunkParser';
 
 import type { LineRange } from '../../types/codeScan';
@@ -55,10 +55,9 @@ export interface ClampedLines {
 export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
   const ranges: FileLineRanges = new Map();
 
-  for (const patch of splitFilePatches(unifiedDiff)) {
+  for (const lines of splitFilePatches(unifiedDiff)) {
     // Only file headers before the first hunk identify the path. Added source
     // text can itself look like a +++ header, so never search inside a hunk.
-    const lines = patch.split('\n');
     const hunkStart = lines.findIndex((line) => line.startsWith('@@ '));
     const headers = hunkStart === -1 ? lines : lines.slice(0, hunkStart);
     const header = headers.find((line) => line.startsWith('+++ '))?.slice(4);
@@ -67,7 +66,7 @@ export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
       continue;
     }
 
-    const { lineRanges } = annotateDiffWithLineRanges(patch);
+    const lineRanges = getDiffLineRanges(lines);
     if (lineRanges.length > 0) {
       ranges.set(filePath, lineRanges);
     }
@@ -76,7 +75,7 @@ export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
   return ranges;
 }
 
-function* splitFilePatches(diff: string): Generator<string> {
+function* splitFilePatches(diff: string): Generator<string[]> {
   const lines = diff.split('\n');
   let start = 0;
   let remaining = 0;
@@ -88,7 +87,10 @@ function* splitFilePatches(diff: string): Generator<string> {
       (remaining === 0 && line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ '))
     ) {
       if (index > start) {
-        yield `${lines.slice(start, index).join('\n')}\n`;
+        // Preserve the newline before this header, even after bare empty context.
+        const patch = lines.slice(start, index);
+        patch.push('');
+        yield patch;
       }
       start = index;
       remaining = 0;
@@ -100,7 +102,7 @@ function* splitFilePatches(diff: string): Generator<string> {
       remaining = Math.max(0, remaining - (line.startsWith('+') || line.startsWith('-') ? 1 : 2));
     }
   }
-  yield lines.slice(start).join('\n');
+  yield lines.slice(start);
 }
 
 function decodeNewFilePath(rawHeader: string): string | null {
@@ -235,42 +237,11 @@ export function clampCommentLines(
   endLine: number | null | undefined,
   ranges: FileLineRanges,
 ): ClampedLines | null {
-  const fileRanges = ranges.get(filepath);
-  if (!fileRanges || fileRanges.length === 0 || endLine == null) {
+  const line = endLine == null ? null : clampToValidLine(filepath, endLine, ranges);
+  if (line === null) {
     return null;
   }
-
-  // Clamp the end line
-  const clampedEndLine = clampToValidLine(filepath, endLine, ranges);
-  if (clampedEndLine === null) {
-    return null;
-  }
-
-  // If no start line, it's a single-line comment
-  if (startLine == null) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
-  }
-
-  // Clamp the start line
-  const clampedStartLine = clampToValidLine(filepath, startLine, ranges);
-  // Missing or equal start lines make a single-line comment. Also ensure start <= end:
-  // if start > end after clamping, make it single-line.
-  if (
-    clampedStartLine === null ||
-    clampedStartLine > clampedEndLine ||
-    clampedStartLine === clampedEndLine
-  ) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
-  }
-
-  return {
-    startLine: clampedStartLine,
-    line: clampedEndLine,
-  };
+  const start = startLine == null ? null : clampToValidLine(filepath, startLine, ranges);
+  // Missing, reversed, or collapsed ranges become single-line comments.
+  return { startLine: start !== null && start < line ? start : null, line };
 }

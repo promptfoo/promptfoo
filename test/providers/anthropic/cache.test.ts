@@ -61,6 +61,24 @@ describe.each([
     );
   });
 
+  it('separates labeled clients when the ambient gateway changes after construction', async () => {
+    const label = 'same-provider';
+    const restore = mockProcessEnv({ ANTHROPIC_BASE_URL: 'https://first.example' });
+    const first = new Provider(model, { label });
+    restore();
+    const second = new Provider(model, { label, config: { apiKey: 'second-key' } });
+
+    expect((await first.callApi(prompt)).output).toBe('reply 1');
+    expect((await second.callApi(prompt)).output).toBe('reply 2');
+    expect(send.mock.calls.map(([request]) => new URL(request.url).hostname)).toEqual([
+      'first.example',
+      'api.anthropic.com',
+    ]);
+    expect(await first.callApi(prompt)).toMatchObject({ output: 'reply 1', cached: true });
+    expect(await second.callApi(prompt)).toMatchObject({ output: 'reply 2', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses unlabeled replies only within the same client and repeat namespace', async () => {
     const get = vi.spyOn(getCache(), 'get');
     const set = vi.spyOn(getCache(), 'set');
@@ -88,6 +106,22 @@ describe.each([
     await clear();
     expect((await ask()).output).toBe('reply 2');
   });
+
+  it.each([undefined, 'tenant'])(
+    'keeps the new reply when a pre-clear request finishes last (label %s)',
+    async (label) => {
+      const provider = new Provider(model, { label });
+      const reply = send.getMockImplementation()!;
+      send.mockImplementationOnce(async (request) => {
+        const first = await reply(request);
+        await clearCache();
+        await provider.callApi(prompt);
+        return first;
+      });
+      expect((await provider.callApi(prompt)).output).toBe('reply 1');
+      expect(await provider.callApi(prompt)).toMatchObject({ output: 'reply 2', cached: true });
+    },
+  );
 
   it('expires an unlabeled reply after one second and keeps the replacement indefinitely at TTL zero', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1000);

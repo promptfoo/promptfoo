@@ -109,35 +109,38 @@ function missingBedrockTokenUsage(): TokenUsage {
   };
 }
 
-export type BedrockModelFamily =
-  | 'claude'
-  | 'ergo'
-  | 'nova'
-  | 'nova2'
-  | 'llama'
-  | 'llama2'
-  | 'llama3'
-  | 'llama3.1'
-  | 'llama3_1'
-  | 'llama3.2'
-  | 'llama3_2'
-  | 'llama3.3'
-  | 'llama3_3'
-  | 'llama4'
-  | 'mistral'
-  | 'cohere'
-  | 'ai21'
-  | 'titan'
-  | 'deepseek'
-  | 'openai'
-  | 'qwen'
-  | 'xai'
-  | 'zai'
-  | 'minimax'
-  | 'moonshot'
-  | 'nvidia'
-  | 'writer'
-  | 'gemma';
+const inferenceProfileHandlers = {
+  claude: 'CLAUDE_MESSAGES',
+  ergo: 'OPENAI_COMPAT',
+  nova: 'AMAZON_NOVA',
+  nova2: 'AMAZON_NOVA_2',
+  llama: 'LLAMA4',
+  llama2: 'LLAMA2',
+  llama3: 'LLAMA3',
+  'llama3.1': 'LLAMA3_1',
+  llama3_1: 'LLAMA3_1',
+  'llama3.2': 'LLAMA3_2',
+  llama3_2: 'LLAMA3_2',
+  'llama3.3': 'LLAMA3_3',
+  llama3_3: 'LLAMA3_3',
+  llama4: 'LLAMA4',
+  mistral: 'MISTRAL',
+  cohere: 'COHERE_COMMAND_R',
+  ai21: 'AI21',
+  titan: 'TITAN_TEXT',
+  deepseek: 'DEEPSEEK',
+  openai: 'OPENAI',
+  qwen: 'QWEN',
+  xai: 'OPENAI_COMPAT',
+  zai: 'OPENAI_COMPAT',
+  minimax: 'OPENAI_COMPAT',
+  moonshot: 'OPENAI_COMPAT',
+  nvidia: 'OPENAI_COMPAT',
+  writer: 'OPENAI_COMPAT',
+  gemma: 'OPENAI_COMPAT',
+} as const satisfies Record<string, keyof typeof BEDROCK_MODEL>;
+
+export type BedrockModelFamily = keyof typeof inferenceProfileHandlers;
 
 /**
  * Extended Bedrock options for InvokeModel API
@@ -2498,62 +2501,21 @@ export function getHandlerForModel(
   const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
     const inferenceModelType = config?.inferenceModelType || defaultType;
-    switch (inferenceModelType) {
-      case undefined:
-        throw new Error(
-          'Inference profile requires inferenceModelType to be specified in config. ' +
-            'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
-        );
-      case 'claude':
-        return BEDROCK_MODEL.CLAUDE_MESSAGES;
-      case 'nova':
-        return BEDROCK_MODEL.AMAZON_NOVA;
-      case 'llama':
-        // Default to the latest Llama version for generic 'llama' inference profiles
-        return BEDROCK_MODEL.LLAMA4;
-      case 'llama2':
-        return BEDROCK_MODEL.LLAMA2;
-      case 'llama3':
-        return BEDROCK_MODEL.LLAMA3;
-      case 'llama3.1':
-      case 'llama3_1':
-        return BEDROCK_MODEL.LLAMA3_1;
-      case 'llama3.2':
-      case 'llama3_2':
-        return BEDROCK_MODEL.LLAMA3_2;
-      case 'llama3.3':
-      case 'llama3_3':
-        return BEDROCK_MODEL.LLAMA3_3;
-      case 'llama4':
-        return BEDROCK_MODEL.LLAMA4;
-      case 'mistral':
-        return BEDROCK_MODEL.MISTRAL;
-      case 'cohere':
-        return BEDROCK_MODEL.COHERE_COMMAND_R;
-      case 'ai21':
-        return BEDROCK_MODEL.AI21;
-      case 'titan':
-        return BEDROCK_MODEL.TITAN_TEXT;
-      case 'deepseek':
-        return BEDROCK_MODEL.DEEPSEEK;
-      case 'openai':
-        return BEDROCK_MODEL.OPENAI;
-      case 'qwen':
-        return BEDROCK_MODEL.QWEN;
-      case 'nova2':
-        return BEDROCK_MODEL.AMAZON_NOVA_2;
-      case 'ergo':
-      case 'xai':
-      case 'zai':
-      case 'minimax':
-      case 'moonshot':
-      case 'nvidia':
-      case 'writer':
-      case 'gemma':
-        return BEDROCK_MODEL.OPENAI_COMPAT;
-      default:
-        throw new Error(`Unknown inference model type: ${inferenceModelType}`);
+    if (inferenceModelType === undefined) {
+      const options = Object.keys(inferenceProfileHandlers)
+        .filter((family) => !family.startsWith('llama3_')) // Omit aliases for dotted Llama versions
+        .map((family) => (family === 'llama' ? 'llama (defaults to v4)' : family));
+      throw new Error(
+        `Inference profile requires inferenceModelType to be specified in config. Options: ${options.join(', ')}`,
+      );
     }
+    if (
+      typeof inferenceModelType !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(inferenceProfileHandlers, inferenceModelType)
+    ) {
+      throw new Error(`Unknown inference model type: ${inferenceModelType}`);
+    }
+    return BEDROCK_MODEL[inferenceProfileHandlers[inferenceModelType]];
   }
 
   // Existing logic for direct model IDs

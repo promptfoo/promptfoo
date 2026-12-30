@@ -63,6 +63,23 @@ describe('testCaseFromCsvRow', () => {
     );
   });
 
+  it('applies overrides by assertion position and mirrors the last applied threshold', () => {
+    const row = testCaseFromCsvRow({
+      '__config:__expected2:threshold': '0',
+      '__config:__expected:threshold': '0.8',
+      '__config:__expected1:threshold': '0.4',
+      '__config:__expected3:threshold': '1',
+      __expected: 'similar:first',
+      __expected2: ' ',
+      __expected3: 'second',
+    });
+    expect(row.assert).toEqual([
+      { type: 'similar', value: 'first', threshold: 0.4 },
+      { type: 'equals', value: 'second', threshold: 0 },
+    ]);
+    expect(row.metadata).toEqual({ threshold: 0 });
+  });
+
   it.each([
     ['__config:__expected0:threshold', 'Invalid expected key "__expected0"'],
     ['__config:__expectedx:threshold', 'Invalid expected key "__expectedx"'],
@@ -112,18 +129,17 @@ describe('CSV expectation syntax', () => {
     ['file://validate.js', 'javascript', 'file://validate.js'],
     ['python: output == "x" ', 'python', 'output == "x"'],
     ['python:file://check.py:grade', 'python', 'file://check.py:grade'],
+    ['file://check.py', 'python', 'check.py'],
+    ['file://check.py:grade', 'python', 'check.py:grade'],
     ['grade:clear', 'llm-rubric', 'clear'],
     ['llm-rubric:clear', 'llm-rubric', 'clear'],
+    ['grade: clear', 'llm-rubric', ' clear'],
+    ['llm-rubric: clear', 'llm-rubric', ' clear'],
     ['trajectory:tool-used:search', 'trajectory:tool-used', 'search'],
     ['similar:cosine:answer', 'similar:cosine', 'answer'],
     ['not-similar:euclidean:answer', 'not-similar:euclidean', 'answer'],
   ] as const)('parses %s', (input, type, value) => {
     expect(parseExpectation(input)).toEqual({ type, value });
-  });
-
-  it('recognizes Python file references with and without an entry point', () => {
-    expect(parseExpectation('file://check.py')?.type).toBe('python');
-    expect(parseExpectation('file://check.py:grade')?.type).toBe('python');
   });
 
   it('uses the configured default for thresholded assertions', () => {

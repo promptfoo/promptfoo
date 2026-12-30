@@ -287,6 +287,44 @@ export function mergeGoogleRequestTools(
   ];
 }
 
+/** Apply the resolved policy to both tool sources before spreading any passthrough fields. */
+export function buildGoogleToolFields(
+  configuredTools: Tool[],
+  tools: unknown,
+  { toolConfig, toolsDisabled }: ReturnType<typeof resolveGoogleToolConfig>,
+) {
+  const merged = mergeGoogleRequestTools(
+    toolsDisabled ? removeGoogleFunctionDeclarations(configuredTools) : configuredTools,
+    toolsDisabled && tools !== undefined ? removeGoogleFunctionDeclarations(tools) : tools,
+  );
+  return {
+    ...(toolConfig && { toolConfig }),
+    ...(merged && { tools: merged }),
+  };
+}
+
+export function buildGoogleChatFields(
+  configuredTools: Tool[],
+  config: CompletionOptions,
+  policy: ReturnType<typeof resolveGoogleToolConfig>,
+) {
+  // Read named fields before copying, including accessors in JavaScript configs.
+  // Raw toolConfig aliases must not override the resolved policy.
+  const {
+    service_tier,
+    serviceTier,
+    tools,
+    toolConfig: _camel,
+    tool_config: _snake,
+    ...passthrough
+  } = config.passthrough ?? {};
+  return {
+    serviceTier: normalizeGoogleServiceTier(service_tier ?? serviceTier ?? config.service_tier),
+    toolFields: buildGoogleToolFields(configuredTools, tools, policy),
+    passthrough,
+  };
+}
+
 export function getNativeGeminiApiKey(
   config: { apiKey?: string; apiKeyEnvar?: string },
   env?: Readonly<Record<string, string | undefined>>,
