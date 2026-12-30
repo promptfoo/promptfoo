@@ -66,6 +66,54 @@ describe('WebSocket provider compression negotiation', () => {
   });
 });
 
+describe('WebSocket provider rejected handshakes', () => {
+  it.each(['duplicate compression response', 'informational response before upgrade'])(
+    'does not send a prompt after a %s',
+    async (response) => {
+      const { server, url } = await websocketPeer({
+        perMessageDeflate: { threshold: 0 },
+      });
+      let modified = false;
+      server.on('headers', (headers) => {
+        if (response === 'duplicate compression response') {
+          const index = headers.findIndex((header) =>
+            header.startsWith('Sec-WebSocket-Extensions:'),
+          );
+          expect(index).toBeGreaterThanOrEqual(0);
+          headers[index] += ', permessage-deflate';
+        } else {
+          // Send a complete informational response before the valid 101 handshake.
+          headers.unshift('HTTP/1.1 100 Continue\r\n');
+        }
+        modified = true;
+      });
+      const messages: string[] = [];
+      const errors: Error[] = [];
+      let closed = false;
+      server.once('connection', (socket) => {
+        socket.on('message', (data) => messages.push(data.toString()));
+        socket.on('error', (error) => errors.push(error));
+        socket.once('close', () => {
+          closed = true;
+        });
+      });
+      const target = new WebSocketProvider(url, {
+        config: { messageTemplate: '{{ prompt }}', timeoutMs: 2000 },
+      });
+
+      await expect(target.callApi('private prompt')).rejects.toThrow(
+        /^WebSocket connection failed$/,
+      );
+
+      await vi.waitFor(() => expect(closed).toBe(true));
+      expect(modified).toBe(true);
+      expect(server.clients.size).toBe(0);
+      expect(messages).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  );
+});
+
 describe('WebSocket fragment limits', () => {
   it('rejects empty message fragments once they exceed the configured limit', async () => {
     const receiver = new Receiver({ maxFragments: 2 });
