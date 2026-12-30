@@ -542,13 +542,31 @@ describe('streamed xAI Responses', () => {
     type: 'response.completed',
     response: { id: 'resp_stream', model: 'grok-4.3', output, usage },
   });
-  function stream(events: (string | object)[], config = {}) {
+  function stream(events: (string | object)[], config = {}, binaryRubric = false) {
     const sse = events
       .map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n`)
       .join('\n');
     post.mockResolvedValue(new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } }));
-    return provider('grok-4.3', { ...config, stream: true }).callApi('hello');
+    return provider('grok-4.3', { ...config, stream: true }).callApi('hello', {
+      ...context(),
+      binaryRubric,
+    });
   }
+
+  it('requires completion before grading streamed binary verdicts', async () => {
+    const verdict = '{"pass":false,"reason":"partial answer"}';
+    expect((await stream([delta(verdict)], {}, true)).error).toContain('terminal response event');
+    const partial = {
+      type: 'response.in_progress',
+      response: { status: 'in_progress', output: [message(verdict)] },
+    };
+    expect((await stream([partial, '[DONE]'], {}, true)).error).toContain(
+      'terminal response event',
+    );
+    expect((await stream([delta(verdict), '[DONE]'], {}, true)).output).toBe(verdict);
+    expect((await stream([completed(message(verdict))], {}, true)).output).toBe(verdict);
+    expect((await stream([delta(verdict)])).output).toBe(verdict);
+  });
 
   it('recovers the authenticated stream after malformed data without logging it in silent mode', async () => {
     const secret = 'not-json-secret-sentinel';

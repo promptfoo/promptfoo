@@ -1252,6 +1252,20 @@ describe('Chat function callbacks', () => {
   });
 
   it.each(['stop', undefined])(
+    'keeps pending calls non-final alongside reasoning and a %s finish',
+    async (finish_reason) => {
+      const content = '{"pass":false,"reason":"needs lookup"}';
+      const call = { ...message('tools', completeArgs), content, reasoning: 'check' };
+      reply({ choices: [{ message: call, finish_reason }], usage });
+      const judge = chat(
+        finish_reason ? {} : { functionToolCallbacks: { other: async () => content } },
+      );
+      const result = await judge.callApi('Weather?', { ...context({}), binaryRubric: true });
+      expect(result).toMatchObject({ output: content, finishReason: 'tool_calls' });
+    },
+  );
+
+  it.each(['stop', undefined])(
     'marks callback output as non-final for binary grading after %s',
     async (finish_reason) => {
       const output = '{"pass":false,"reason":"tool result"}';

@@ -465,6 +465,22 @@ describe('Responses metadata', () => {
 describe('foreground Responses streams', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('does not grade a truncated stream containing a complete JSON value', async () => {
+    const delta = '{"pass":false,"reason":"partial"}';
+    const event = { type: 'response.output_text.delta', delta };
+    http.mockResolvedValueOnce(
+      new Response('data: ' + JSON.stringify(event) + '\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const result = await responses({ stream: true }).callApi('Question', {
+      vars: {},
+      prompt: { label: 'test', raw: 'test' },
+      binaryRubric: true,
+    });
+    expect(result.error).toContain('terminal response event');
+  });
+
   it('reads a new terminal event on each call and suppresses streamed reasoning', () =>
     withCompletedCache(async () => {
       const provider = responses({ stream: true });

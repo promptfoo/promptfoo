@@ -413,7 +413,9 @@ export class XAIResponsesProvider implements ApiProvider {
               data = text;
             }
           } else {
-            data = await readResponsesStream(response, 'xAI', logger);
+            data = await readResponsesStream(response, 'xAI', logger, undefined, {
+              binaryRubric: context?.binaryRubric,
+            });
           }
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') {

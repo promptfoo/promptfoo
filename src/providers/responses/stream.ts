@@ -79,7 +79,7 @@ function parseSseEvent(
   chunk: string,
   providerName: string,
   logger: ResponsesStreamLogger,
-): ResponsesStreamEvent | undefined {
+): ResponsesStreamEvent | '[DONE]' | undefined {
   const data = chunk
     .split(/\r?\n/)
     .filter((line) => line.startsWith('data:'))
@@ -87,7 +87,10 @@ function parseSseEvent(
     .join('\n')
     .trim();
 
-  if (!data || data === '[DONE]') {
+  if (data === '[DONE]') {
+    return data;
+  }
+  if (!data) {
     return undefined;
   }
 
@@ -110,6 +113,7 @@ export async function readResponsesStream(
     multiAgent?: boolean;
     preserveFailedOutput?: boolean;
     requireTerminalEvent?: boolean;
+    binaryRubric?: boolean;
     classifyError?: (response: unknown) => StreamErrorClassification | undefined;
   },
 ): Promise<any> {
@@ -122,6 +126,7 @@ export async function readResponsesStream(
   let buffer = '';
   let latestResponse: any;
   let hasTerminalResponse = false;
+  let binaryComplete = false;
   let outputText = '';
   const textByOutputIndex = new Map<number, Map<number, string>>();
   let pendingError:
@@ -130,10 +135,18 @@ export async function readResponsesStream(
 
   const processChunk = (chunk: string) => {
     const event = parseSseEvent(chunk, providerName, logger);
+    if (event === '[DONE]') {
+      binaryComplete = binaryComplete || !latestResponse;
+      return;
+    }
     if (!event) {
       return;
     }
 
+    binaryComplete =
+      event.type === 'response.completed' &&
+      event.response != null &&
+      event.response.status == null;
     if (event.type === 'error') {
       const code = event.error?.code ?? event.code;
       const message = event.error?.message ?? event.message ?? 'unknown stream error';
@@ -222,7 +235,12 @@ export async function readResponsesStream(
     }
   }
 
-  if ((options?.requireTerminalEvent || options?.multiAgent) && !hasTerminalResponse) {
+  if (
+    !hasTerminalResponse &&
+    (options?.requireTerminalEvent ||
+      options?.multiAgent ||
+      (options?.binaryRubric && !binaryComplete))
+  ) {
     throw new IncompleteResponsesStreamError(providerName, latestResponse);
   }
 

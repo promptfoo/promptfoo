@@ -1304,10 +1304,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
       // check tool routing and arguments without wrapping the provider.
       const mcpToolCalls: McpToolCallEntry[] = [];
+      const functionCalls: any = message.function_call
+        ? [message.function_call]
+        : message.tool_calls;
       const responseFields = (extraMetadata?: ProviderResponse['metadata']) => ({
         ...completedModelAccounting,
         logProbs,
         ...(finishReason && { finishReason }),
+        // Compatible servers can label pending calls as stop or omit the reason.
+        ...(context?.binaryRubric &&
+          functionCalls?.length && { finishReason: FINISH_REASON_MAP.tool_calls }),
         guardrails: { flagged: contentFiltered },
         metadata: {
           ...providerMetadata,
@@ -1318,9 +1324,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       });
 
       // Handle function tool callbacks
-      const functionCalls: any = message.function_call
-        ? [message.function_call]
-        : message.tool_calls;
       if (
         functionCalls &&
         finishReason !== FINISH_REASON_MAP.length &&
@@ -1451,8 +1454,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           return {
             output: results.join('\n'),
             ...responseFields(),
-            // Compatible servers can label a tool call as stop or omit the reason.
-            ...(context?.binaryRubric && { finishReason: FINISH_REASON_MAP.tool_calls }),
           };
         }
       }
@@ -1484,13 +1485,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
       return {
         output,
+        ...finishFields,
         ...responseFields({
           ...(data.choices.length > 1 && { choices: data.choices }),
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),
           ...(citations.length > 0 && { citations }),
         }),
-        ...finishFields,
       };
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {

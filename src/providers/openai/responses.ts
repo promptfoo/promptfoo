@@ -1665,6 +1665,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 {
                   multiAgent,
                   preserveFailedOutput: this.usesGatewayErrorFormat(),
+                  binaryRubric: context?.binaryRubric,
                   requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
                   classifyError: classifyOpenAiGatewayStreamError,
                 },
@@ -1731,6 +1732,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               {
                 multiAgent,
                 preserveFailedOutput: this.usesGatewayErrorFormat(),
+                binaryRubric: context?.binaryRubric,
                 requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
                 classifyError: classifyOpenAiGatewayStreamError,
               },
