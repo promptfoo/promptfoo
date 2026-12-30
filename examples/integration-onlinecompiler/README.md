@@ -57,8 +57,8 @@ Then ask the models in `promptfooconfig.yaml` to write the programs and grade th
 npx promptfoo@latest eval -j 1
 ```
 
-`-j 1` runs one test case at a time. The Free plan runs 4 programs at once; above that the API answers 429 with a
-`Retry-After` header, which the assertion waits out and retries, so higher concurrency still works but waits.
+`-j 1` runs one test case at a time. For HTTP 429 and 503 responses, the assertion retries up to three times
+when `Retry-After` specifies a delay of 60 seconds or less. Longer delays fail the run so you can retry later.
 
 ## Files
 

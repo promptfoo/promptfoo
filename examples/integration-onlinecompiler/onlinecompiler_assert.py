@@ -28,6 +28,7 @@ API_URL = os.environ.get(
 # A refusal for a limit that clears by itself (429: per minute, runs at once) or a
 # briefly busy service (503) says how long to wait in Retry-After.
 RETRIES = 3
+MAX_RETRY_DELAY = 60
 
 _FENCE = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
 
@@ -65,20 +66,24 @@ def run_tests(compiler: str, code: str, tests: list) -> dict:
     body = json.dumps(
         {"compiler": compiler, "code": code, "tests": tests, "scoring": "percent"}
     ).encode()
-    headers = {
-        "Authorization": os.environ["ONLINECOMPILER_API_KEY"],
-        "Content-Type": "application/json",
-    }
+    request = urllib.request.Request(
+        f"{API_URL}/api/run-tests/",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    request.add_unredirected_header("Authorization", os.environ["ONLINECOMPILER_API_KEY"])
     for attempt in range(RETRIES + 1):
-        request = urllib.request.Request(
-            f"{API_URL}/api/run-tests/", data=body, headers=headers, method="POST"
-        )
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             wait = _seconds(error.headers.get("Retry-After"))
-            if error.code in (429, 503) and wait is not None and attempt < RETRIES:
+            if (
+                error.code in (429, 503)
+                and wait is not None
+                and wait <= MAX_RETRY_DELAY
+                and attempt < RETRIES
+            ):
                 time.sleep(wait)
                 continue
             # Error bodies can echo submitted code or test inputs into eval artifacts.

@@ -9,6 +9,7 @@ import os
 import time
 import unittest
 import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from email.message import Message
 from email.utils import format_datetime
@@ -64,6 +65,10 @@ class GetAssertTests(unittest.TestCase):
         request = call.call_args.args[0]
         self.assertEqual(request.full_url, f"{oc.API_URL}/api/run-tests/")
         self.assertEqual(request.get_header("Authorization"), "test-key")
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://elsewhere.example/"
+        )
+        self.assertIsNone(redirected.get_header("Authorization"))
         sent = json.loads(request.data)
         self.assertEqual(
             (sent["compiler"], sent["tests"], sent["scoring"]),
@@ -162,7 +167,7 @@ class GetAssertTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_invalid_wait_is_not_retried_and_error_body_stays_private(self):
-        for delay in ("NaN", "inf", "-1", "not a date"):
+        for delay in ("NaN", "inf", "-1", "not a date", "86400"):
             with self.subTest(delay=delay):
                 with (
                     mock.patch(
