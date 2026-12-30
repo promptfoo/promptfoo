@@ -413,6 +413,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const { body, config } = await this.getOpenAiBody(prompt, context, callApiOptions);
+    const hasDataSources = Boolean(config.dataSources || config.data_sources);
 
     let data;
     let cached = false;
@@ -422,11 +423,15 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
       const { root, apiVersion } = this.getTextEndpoint(config.apiVersion);
       const useV1 = apiVersion === 'v1' || (!apiVersion && isGpt62Or63(variant));
-      const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
+      const version = config.apiVersion || DEFAULT_AZURE_API_VERSION;
+      // Azure moved On Your Data to chat/completions in 2024-02-15-preview.
+      const modern = /^\d{4}-\d{2}-\d{2}/.test(version) && version >= '2024-02-15';
+      const extensions = config.dataSources || (hasDataSources && !modern);
+      const chatPath = extensions ? 'extensions/chat/completions' : 'chat/completions';
       const url =
         useV1 && !config.dataSources
           ? `${root}/openai/v1/chat/completions`
-          : `${root}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${config.apiVersion || DEFAULT_AZURE_API_VERSION}`;
+          : `${root}/openai/deployments/${this.deploymentName}/${chatPath}?api-version=${version}`;
 
       const {
         data: responseData,
@@ -496,7 +501,6 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           };
         }
       } else {
-        const hasDataSources = !!config.dataSources || !!config.data_sources;
         // Optional-chain `data.choices` too: a degenerate 200 response with no
         // `choices` field must take the same graceful no-output path as an
         // empty array instead of throwing on `.find`/`[0]`.

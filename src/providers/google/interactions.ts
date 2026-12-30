@@ -577,14 +577,11 @@ function countModalityTokens(
     .reduce((total, detail) => total + Math.max(detail.tokens ?? 0, 0), 0);
 }
 
-function getModelOutputContent(steps: InteractionStep[]): InteractionContent[] {
+function finalModelOutputs(steps: InteractionStep[]) {
   const latestToolStep = steps
     .map((step) => step.type?.endsWith('_call') || step.type?.endsWith('_result'))
     .lastIndexOf(true);
-  return steps
-    .slice(latestToolStep + 1)
-    .filter((step) => step.type === 'model_output')
-    .flatMap((step) => step.content || []);
+  return steps.slice(latestToolStep + 1).filter((step) => step.type === 'model_output');
 }
 
 function getInteractionAnnotationExcerpt(
@@ -1331,8 +1328,10 @@ export class GoogleInteractionsProvider implements ApiProvider {
       }
       signal?.throwIfAborted();
       try {
+        let pollCached;
         ({
           data,
+          cached: pollCached,
           status: httpStatus,
           statusText: httpStatusText,
         } = (await fetchWithCache(
@@ -1342,6 +1341,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
           'json',
           true,
         )) as { data: InteractionResponse; cached: boolean; status: number; statusText: string });
+        cached ||= pollCached;
       } catch (err) {
         return { error: `Gemini Interactions API polling error: ${String(err)}` };
       }
@@ -1456,14 +1456,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
 
     const steps = data.steps ?? [];
     const latestSteps = steps.slice(steps.map((step) => step.type).lastIndexOf('user_input') + 1);
-    const latestOutputError = latestSteps.find(
-      (step) => step.type === 'model_output' && step.error?.message,
-    )?.error?.message;
+    const outputs = finalModelOutputs(latestSteps);
+    const latestOutputError = outputs.find((step) => step.error?.message)?.error?.message;
     if (latestOutputError) {
       return { error: `Gemini Interactions API error: ${latestOutputError}`, raw: data };
     }
 
-    const outputContent = getModelOutputContent(latestSteps);
+    const outputContent = outputs.flatMap((step) => step.content || []);
     const groundingMetadata = getInteractionGroundingMetadata(latestSteps, outputContent);
     const lastTextIndex = outputContent.map((part) => part.type === 'text').lastIndexOf(true);
     const lastNonTextIndex = outputContent
