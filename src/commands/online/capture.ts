@@ -1,6 +1,5 @@
 // Keep capture independent of the evaluator, logger, database, dotenv and project config.
 // Agent hooks must only persist data, never execute code from the agent's working directory.
-import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,15 +7,15 @@ import { Command } from 'commander';
 import { z } from 'zod';
 import {
   AgentSchema,
+  appendLine,
   enqueue,
   MAX_EVENT_BYTES,
   OnlineError,
   onlineDirectory,
   parseJson,
-  prepareDirectory,
-  readJson,
-  turnFile,
-  writeJson,
+  queueFolder,
+  readText,
+  turnKey,
 } from './store';
 
 import type { Agent, CapturedTurn } from './store';
@@ -33,15 +32,15 @@ const HookSchema = z.object({
   last_assistant_message: z.string().nullish(),
 });
 
-/** What the user has sent during a turn. A message sent while it runs belongs to it as well. */
+/** What was sent during a turn: its prompt, and every message that arrived while it ran. */
 async function readMessages(file: string): Promise<string[]> {
   try {
-    return z.array(z.string()).parse(await readJson(file));
+    const lines = (await readText(file)).trimEnd().split('\n');
+    // A hook that is installed twice stores every message twice.
+    return [...new Set(lines)].map((line) => parseJson(line, 'Stored prompt') as string);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return [];
-    }
-    throw error;
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    throw missing ? new OnlineError('No prompt was captured for this reply') : error;
   }
 }
 
@@ -66,15 +65,11 @@ export async function captureEvent(
     );
   }
   const turn = { agent, sessionId: event.session_id, turnId };
-  const prompts = path.join(directory, 'prompts');
-  await prepareDirectory(directory);
-  await prepareDirectory(prompts);
-  const promptFile = path.join(prompts, turnFile(turn));
-  const messages = await readMessages(promptFile);
+  const promptFile = path.join(await queueFolder(directory, 'prompts'), `${turnKey(turn)}.jsonl`);
   if (event.hook_event_name === 'UserPromptSubmit') {
     // A message that is only an image has no text.
-    if (event.prompt && !messages.includes(event.prompt)) {
-      await writeJson(promptFile, [...messages, event.prompt]);
+    if (event.prompt) {
+      await appendLine(promptFile, JSON.stringify(event.prompt));
     }
     return;
   }
@@ -82,10 +77,7 @@ export async function captureEvent(
   if (output == null) {
     return; // No text reply: Codex sends null and Claude Code omits the field.
   }
-  if (messages.length === 0) {
-    throw new OnlineError('No prompt was captured for this reply');
-  }
-  const input = messages.join('\n\n');
+  const input = (await readMessages(promptFile)).join('\n\n');
   await enqueue(directory, { ...turn, input, output, version: 1, capturedAt });
 }
 
@@ -158,11 +150,8 @@ function failureReason(error: unknown): string {
 async function recordFailure(directory: string, agent: string, reason: string): Promise<void> {
   // The line holds no conversation text, so a folder the queue refuses can still take it.
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  // O_NOFOLLOW refuses a link, and O_NONBLOCK a pipe that nobody reads.
-  const special = constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | special;
-  const line = `${new Date().toISOString()} ${agent} ${reason}\n`;
-  await fs.appendFile(path.join(directory, 'capture-errors.log'), line, { flag, mode: 0o600 });
+  const line = `${new Date().toISOString()} ${agent} ${reason}`;
+  await appendLine(path.join(directory, 'capture-errors.log'), line);
 }
 
 export async function runCapture(args: string[] | CaptureOptions): Promise<void> {
@@ -171,7 +160,7 @@ export async function runCapture(args: string[] | CaptureOptions): Promise<void>
     process.stdout.write('{}\n');
     return;
   }
-  let directory: string | undefined;
+  let directory = '';
   let agent: Agent | 'unknown' = 'unknown';
   try {
     directory = onlineDirectory();
@@ -181,8 +170,7 @@ export async function runCapture(args: string[] | CaptureOptions): Promise<void>
     }
     agent = AgentSchema.safeParse(options.agent).data ?? 'unknown';
     if (!path.isAbsolute(options.dir)) {
-      // A hook runs in the agent's project, where nothing may be written.
-      throw new OnlineError('--dir must be an absolute path');
+      throw new OnlineError('--dir and PROMPTFOO_CONFIG_DIR must be absolute paths');
     }
     directory = options.dir;
     if (options.unexpected || agent === 'unknown') {
@@ -193,7 +181,8 @@ export async function runCapture(args: string[] | CaptureOptions): Promise<void>
     // Fail open: an observability hook must never block or continue the agent's turn.
     const reason = failureReason(error);
     process.stderr.write(`Promptfoo online capture failed: ${reason}\n`);
-    if (directory) {
+    // A hook runs in the agent's project, where a relative folder would end up.
+    if (path.isAbsolute(directory)) {
       await recordFailure(directory, agent, reason).catch(() => {});
     }
   }

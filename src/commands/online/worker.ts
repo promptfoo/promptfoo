@@ -5,7 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import { DrizzleQueryError } from 'drizzle-orm';
 import logger from '../../logger';
 import { gradeTurns, loadOnlineConfig } from './evaluate';
-import { prepareDirectory, readJson, TurnSchema } from './store';
+import { queueFolder, readJson, TurnSchema } from './store';
 
 import type { CapturedTurn } from './store';
 
@@ -70,12 +70,9 @@ export async function runOnlineWorker(options: {
 }): Promise<number> {
   const config = await loadOnlineConfig(options.configPath);
   const directory = path.resolve(options.directory);
-  const [events, processing, failed, prompts] = ['events', 'processing', 'failed', 'prompts'].map(
-    (name) => path.join(directory, name),
+  const [events, processing, failed, prompts] = await Promise.all(
+    ['events', 'processing', 'failed', 'prompts'].map((name) => queueFolder(directory, name)),
   );
-  for (const folder of [directory, events, processing, failed, prompts]) {
-    await prepareDirectory(folder);
-  }
   await requeue(processing, events); // Left behind by an interrupted run.
   if (options.retryErrors) {
     await requeue(failed, events);

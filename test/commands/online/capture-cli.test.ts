@@ -148,9 +148,9 @@ describe('capture hook protocol', () => {
   it.each([
     [[], 'unknown', 'commander.optionMissingArgument'],
     // A hook runs in the agent's project, where a relative folder would end up.
-    [['queue'], 'generic', '--dir must be an absolute path'],
-    [['.'], 'generic', '--dir must be an absolute path'],
-    [[''], 'generic', '--dir must be an absolute path'],
+    [['queue'], 'generic', '--dir and PROMPTFOO_CONFIG_DIR must be absolute paths'],
+    [['.'], 'generic', '--dir and PROMPTFOO_CONFIG_DIR must be absolute paths'],
+    [[''], 'generic', '--dir and PROMPTFOO_CONFIG_DIR must be absolute paths'],
   ] as const)('records an unusable --dir %j in the default queue', async (dir, agent, reason) => {
     setConfigDirectoryPath(directory);
     await runCapture(['--agent', 'generic', '--dir', ...dir]);
@@ -159,6 +159,15 @@ describe('capture hook protocol', () => {
     if (process.platform !== 'win32') {
       expect((await fs.stat(queue)).mode & 0o777).toBe(0o700);
     }
+  });
+
+  it('writes nothing to the project when the config directory is relative', async () => {
+    const relative = path.relative(process.cwd(), directory);
+    setConfigDirectoryPath(relative);
+    await runCapture(['--agent', 'generic']);
+    expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
+    expect(stderr()).toContain('PROMPTFOO_CONFIG_DIR must be absolute');
+    expect(await fs.readdir(directory)).toEqual([]);
   });
 
   it('fails open when there is no home directory to put the queue in', async () => {

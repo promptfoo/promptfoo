@@ -10,7 +10,7 @@ import { captureEvent } from '../../../src/commands/online/capture';
 import {
   enqueue,
   MAX_EVENT_BYTES,
-  prepareDirectory,
+  queueFolder,
   readJson,
   writeJson,
 } from '../../../src/commands/online/store';
@@ -102,14 +102,27 @@ describe('agent hook capture', () => {
 
   it('pairs a reply with every message that was sent while its turn ran', async () => {
     // An image without text arrives as an empty prompt, and a hook can run twice for a message.
-    const messages = ['', 'Refactor billing', 'Keep the API', '', 'Keep the API', 'API'];
+    const messages = ['', 'Refactor\n"billing"', 'Keep the API', '', 'Keep the API', 'API'];
     for (const prompt of messages) {
       await captureEvent(directory, 'claude-code', submit({ prompt }));
     }
     await captureEvent(directory, 'claude-code', stop());
     expect(await events()).toEqual([
-      expect.objectContaining({ input: 'Refactor billing\n\nKeep the API\n\nAPI', output: '4' }),
+      expect.objectContaining({
+        input: 'Refactor\n"billing"\n\nKeep the API\n\nAPI',
+        output: '4',
+      }),
     ]);
+  });
+
+  it('loses no message when several hooks of a turn run at the same time', async () => {
+    const messages = Array.from({ length: 8 }, (_, index) => `message ${index}`);
+    await Promise.all(
+      messages.map((prompt) => captureEvent(directory, 'claude-code', submit({ prompt }))),
+    );
+    await captureEvent(directory, 'claude-code', stop());
+    const [{ input }] = (await events()) as { input: string }[];
+    expect(input.split('\n\n').sort()).toEqual(messages);
   });
 
   it('does not grade a turn against a part of what was sent', async () => {
@@ -287,7 +300,7 @@ describe('private queue storage', () => {
   });
 
   it('refuses a queue that other users can read or that another user owns', async () => {
-    await prepareDirectory(directory);
+    await queueFolder(directory, 'events');
     if (!process.getuid) {
       return; // Windows has no POSIX modes or user ids to check.
     }
@@ -297,7 +310,7 @@ describe('private queue storage', () => {
     await expect(enqueue(shared, turn)).rejects.toThrow('mode 0700');
     await expect(captureEvent(shared, 'codex', submit())).rejects.toThrow('mode 0700');
     vi.spyOn(process, 'getuid').mockReturnValue(process.getuid() + 1);
-    await expect(prepareDirectory(directory)).rejects.toThrow('belong to the current user');
+    await expect(enqueue(directory, turn)).rejects.toThrow('belong to the current user');
   });
 
   it('replaces a published record, never quotes it in an error and leaves no temporary files', async () => {

@@ -6,7 +6,7 @@ import * as timers from 'node:timers/promises';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gradeTurns } from '../../../src/commands/online/evaluate';
-import { enqueue, turnFile } from '../../../src/commands/online/store';
+import { enqueue, turnKey } from '../../../src/commands/online/store';
 import { runOnlineWorker } from '../../../src/commands/online/worker';
 import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
@@ -39,7 +39,7 @@ async function queue(turnId: string, output = 'reply', second = 0) {
   const capturedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
   const ids = { agent: 'generic', sessionId: 's', turnId } as const;
   await enqueue(directory, { ...ids, input: `task ${turnId}`, output, capturedAt, version: 1 });
-  return path.basename(turnFile(ids), '.json');
+  return turnKey(ids);
 }
 // The worker reads only `defaultTest`; configuration validation asks for a provider.
 function writeConfig(name: string, defaultTest: object) {
@@ -251,6 +251,7 @@ describe('online worker', () => {
         return { evalId: 'partial', passed: 1, failed: 0, ungraded: new Set<string>() };
       });
       expect(await runOnlineWorker({ ...options(), signal: controller.signal })).toBe(1);
+      expect(vi.mocked(gradeTurns).mock.lastCall?.[2]).toBe(controller.signal);
       expect(await folder('processing')).toEqual([`${id}.json`]);
       expect(await folder('failed')).toEqual([]);
       expect(logger.error).not.toHaveBeenCalled();
@@ -288,9 +289,8 @@ describe('online worker', () => {
     // A turn waits for a worker as long as it takes.
     await fs.utimes(path.join(directory, 'events', `${await queue('a')}.json`), old, old);
     for (const [name, mtime] of [
-      ['prompts/stale.json', old],
-      ['prompts/stale.json.tmp', old],
-      ['prompts/waiting.json', new Date()],
+      ['prompts/stale.jsonl', old],
+      ['prompts/waiting.jsonl', new Date()],
       ['events/stale.json.tmp', old],
       ['events/fresh.json.tmp', new Date()],
     ] as const) {
@@ -300,7 +300,7 @@ describe('online worker', () => {
     }
     await runOnlineWorker(options());
     expect((await rows()).map((row) => row.vars.input)).toEqual(['task a']);
-    expect(await folder('prompts')).toEqual(['waiting.json']);
+    expect(await folder('prompts')).toEqual(['waiting.jsonl']);
     expect(await folder('events')).toEqual(['fresh.json.tmp']);
   });
 

@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { getConfigDirectoryPath } from '../../util/config/manage';
 
 export const MAX_EVENT_BYTES = 1024 * 1024;
+/** Refuse a link, and do not wait for the other end of a pipe. */
+const NO_SPECIAL_FILES = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const text = z.string().max(250_000);
 export const AgentSchema = z.enum(['claude-code', 'codex', 'generic']);
 export type Agent = z.infer<typeof AgentSchema>;
@@ -31,13 +33,13 @@ export function onlineDirectory(): string {
 
 type TurnIds = Pick<CapturedTurn, 'agent' | 'sessionId' | 'turnId'>;
 
-/** The file name of a turn. Its ids are hashed, so none of them can become a path. */
-export function turnFile({ agent, sessionId, turnId }: TurnIds): string {
+/** Names the files of a turn. Its ids are hashed, so none of them can become a path. */
+export function turnKey({ agent, sessionId, turnId }: TurnIds): string {
   const ids = JSON.stringify([agent, sessionId, turnId]);
-  return `${createHash('sha256').update(ids).digest('hex')}.json`;
+  return createHash('sha256').update(ids).digest('hex');
 }
 
-export async function prepareDirectory(directory: string): Promise<void> {
+async function prepareDirectory(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(directory);
   if (!stat.isDirectory()) {
@@ -51,6 +53,14 @@ export async function prepareDirectory(directory: string): Promise<void> {
   }
 }
 
+/** A folder of the queue, created if it is missing. */
+export async function queueFolder(directory: string, name: string): Promise<string> {
+  const folder = path.join(directory, name);
+  await prepareDirectory(directory);
+  await prepareDirectory(folder);
+  return folder;
+}
+
 /** `JSON.parse` quotes its input in error messages, which must not reach a log. */
 export function parseJson(body: string, source: string): unknown {
   try {
@@ -60,21 +70,26 @@ export function parseJson(body: string, source: string): unknown {
   }
 }
 
-export async function readJson(file: string): Promise<unknown> {
-  // O_NOFOLLOW refuses a link and O_NONBLOCK a pipe that would never deliver.
-  const handle = await fs.open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+export async function readText(file: string): Promise<string> {
+  const handle = await fs.open(file, constants.O_RDONLY | NO_SPECIAL_FILES);
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > MAX_EVENT_BYTES) {
       throw new OnlineError('Online record must be a regular file within the size limit');
     }
-    return parseJson(await handle.readFile('utf8'), 'Online record');
+    return await handle.readFile('utf8');
   } finally {
     await handle.close();
   }
+}
+
+export async function readJson(file: string): Promise<unknown> {
+  return parseJson(await readText(file), 'Online record');
+}
+
+export async function appendLine(file: string, line: string): Promise<void> {
+  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_SPECIAL_FILES;
+  await fs.appendFile(file, `${line}\n`, { flag, mode: 0o600 });
 }
 
 /** Publish only complete files. Readers never see a partially written record. */
@@ -108,8 +123,6 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 /** One record per turn: a later reply replaces an earlier one that has not been graded yet. */
 export async function enqueue(directory: string, turn: CapturedTurn): Promise<void> {
   const parsed = TurnSchema.parse(turn);
-  const events = path.join(directory, 'events');
-  await prepareDirectory(directory);
-  await prepareDirectory(events);
-  await writeJson(path.join(events, turnFile(parsed)), parsed);
+  const events = await queueFolder(directory, 'events');
+  await writeJson(path.join(events, `${turnKey(parsed)}.json`), parsed);
 }
