@@ -344,7 +344,7 @@ describe('Claude 5.5 profiles and billing', () => {
 
   it.each([haiku55, sonnet55])('requires a profile in us-east-1 for %s', async (model) => {
     await expect(load(`bedrock:messages:${model}`, { region: 'us-east-1' })).rejects.toThrow(
-      'Runtime profiles available in us-east-1',
+      `available in us-east-1 such as "bedrock:messages:global.${model}"`,
     );
   });
 

@@ -42,7 +42,7 @@ export function getBedrockAnthropicBaseUrl(region: string, useRuntime = false): 
 }
 
 export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider {
-  declare config: AnthropicMessageOptions & { region: string };
+  declare config: AnthropicMessageOptions & { region: string; apiBaseUrl: string };
   constructor(
     modelName: string,
     options: Pick<
@@ -143,12 +143,7 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
   }
 
   getApiBaseUrl(): string {
-    const region = resolveBedrockMantleRegion(
-      this.config,
-      this.env,
-      DEFAULT_BEDROCK_ANTHROPIC_REGION,
-    );
-    return this.config.apiBaseUrl || messagesUrl(this.modelName, region);
+    return this.config.apiBaseUrl;
   }
 
   requiresApiKey(): boolean {
@@ -209,9 +204,14 @@ function messagesUrl(modelName: string, region: string): string {
 
   const allowed = MANTLE_MESSAGES_REGIONS.get(modelName);
   if (allowed && !allowed.includes(region)) {
+    const profile = `global.${modelName}`;
     throw new Error(
       `Amazon Bedrock model "${modelName}" uses Mantle only in ${allowed.join(' and ')}. ` +
-        `Set config.region or AWS_BEDROCK_REGION, check the model card for Runtime profiles available in ${region}, or set config.apiBaseUrl for a provisioned endpoint.`,
+        `Set config.region or AWS_BEDROCK_REGION, ` +
+        (isBedrockRuntimeMessagesModel(profile)
+          ? `use a Runtime inference profile available in ${region} such as "bedrock:messages:${profile}" (see the model card), `
+          : '') +
+        `or set config.apiBaseUrl for a provisioned endpoint.`,
     );
   }
   return getBedrockAnthropicBaseUrl(region);
