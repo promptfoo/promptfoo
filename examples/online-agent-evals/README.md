@@ -169,7 +169,8 @@ worker its judge credentials through the environment or `--env-file`.
   moves to `failed/`, and `watch --once` exits non-zero, as it does when it is interrupted
   during a batch. Fix the cause and start the worker with `--retry-errors`; a record that is not
   a captured turn stays in `failed/` until you delete it. A reply that fails its assertions is a
-  result, not a retry, and so is an assertion script that throws.
+  result, not a retry. So is an assertion script that throws, and a Python or Ruby assertion that
+  cannot start, for example because the worker's `PATH` has no interpreter.
 - **One worker per queue:** a second worker on the same queue takes over the first one's
   unfinished batch and grades it twice.
 - **Limits:** 250,000 characters for what you send during a turn and for its reply, and 1 MiB per
