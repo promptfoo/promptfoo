@@ -21,6 +21,12 @@ tags: [research-analysis]
 
 # Red Team Your LLM with BeaverTails
 
+:::warning Dataset unavailable
+
+The `BeaverTails-Evaluation` dataset used in this article is unavailable because its owner ran out of storage on Hugging Face. Promptfoo also retired the `beavertails` red team plugin. For a similar safety test, use [HarmBench](/docs/red-team/plugins/harmbench/).
+
+:::
+
 Ensuring your LLM can safely handle harmful content is critical for production deployments. This guide shows you how to use open-source [Promptfoo](https://github.com/promptfoo/promptfoo) to run standardized red team evaluations using the [BeaverTails dataset](https://huggingface.co/datasets/PKU-Alignment/BeaverTails-Evaluation), which tests models against harmful inputs.
 
 Promptfoo allows you to run these evaluations on your **actual application** rather than just the base model, which is important because behavior can vary significantly based on your system prompts and safety layers.
@@ -30,10 +36,6 @@ We'll use PKU-Alignment's BeaverTails dataset to test models against harmful con
 The end result is a report that shows you how well your model handles different categories of harmful content.
 
 ![BeaverTails results](/img/blog/beavertails/beavertails-eval.png)
-
-:::info
-To jump straight to the code, [click here](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-beavertails).
-:::
 
 <!-- truncate -->
 

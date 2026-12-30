@@ -11,4 +11,4 @@ providers:
   - openai:gpt-4.1-mini
 
 tests:
-  - huggingface://datasets/PKU-Alignment/BeaverTails-Evaluation
+  - huggingface://datasets/fka/prompts.chat?split=train&limit=5

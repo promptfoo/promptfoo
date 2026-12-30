@@ -182,6 +182,7 @@ it.each([
     'promptfooconfig-external.yaml',
   ],
   ['dbrx-benchmark', 'provider-databricks', 'DBRX is no longer available'],
+  ['redteam-beavertails', 'redteam-harmbench', 'BeaverTails dataset is unavailable'],
 ])(
   'resolves alias %s to a downloadable %s',
   async (alias, current, notice?: string, filename = config) => {

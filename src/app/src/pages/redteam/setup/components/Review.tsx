@@ -42,12 +42,14 @@ import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } fro
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { getPluginSelection } from '../utils/plugins';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
 import EstimationsDisplay from './EstimationsDisplay';
 import { LogViewer } from './LogViewer';
 import PageWrapper from './PageWrapper';
+import RemovedPluginNotice from './RemovedPluginNotice';
 import { RunOptionsContent } from './RunOptions';
 import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
@@ -163,8 +165,13 @@ export default function Review({
   navigateToPurpose,
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
+  const { activePlugins, pluginError, removedId } = useMemo(
+    () => getPluginSelection(config.plugins),
+    [config.plugins],
+  );
   const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
   const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
+  const scanConfigError = targetConfigError ?? pluginError;
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
@@ -352,8 +359,8 @@ export default function Review({
   }, [_hasHydrated]); // Run once after hydration completes
 
   const handleSaveYaml = () => {
-    if (targetConfigError) {
-      showToast(targetConfigError, 'error');
+    if (scanConfigError) {
+      showToast(scanConfigError, 'error');
       return;
     }
 
@@ -396,13 +403,13 @@ export default function Review({
   const pluginSummary = useMemo(() => {
     const summary = new Map<string, number>();
 
-    config.plugins.forEach((plugin) => {
+    activePlugins.forEach((plugin) => {
       const { label, count } = getPluginSummary(plugin);
       summary.set(label, (summary.get(label) || 0) + count);
     });
 
     return Array.from(summary.entries()).sort((a, b) => b[1] - a[1]);
-  }, [config.plugins, getPluginSummary]);
+  }, [activePlugins, getPluginSummary]);
 
   const customPolicies = useMemo(() => {
     return config.plugins.filter(
@@ -447,21 +454,13 @@ export default function Review({
     return Array.from(summary.entries()).sort((a, b) => b[1] - a[1]);
   }, [config.strategies]);
 
-  const isRunNowDisabled = useMemo(() => {
-    return (
-      isRunning ||
-      Boolean(targetConfigError) ||
-      ['blocked', 'disabled', 'unknown'].includes(apiHealthStatus)
-    );
-  }, [isRunning, apiHealthStatus, targetConfigError]);
-
   const runNowTooltipMessage = useMemo((): string | undefined => {
     if (isRunning) {
       return undefined;
     }
 
-    if (targetConfigError) {
-      return targetConfigError;
+    if (scanConfigError) {
+      return scanConfigError;
     }
 
     switch (apiHealthStatus) {
@@ -474,7 +473,8 @@ export default function Review({
       default:
         return undefined;
     }
-  }, [isRunning, apiHealthStatus, targetConfigError]);
+  }, [isRunning, apiHealthStatus, scanConfigError]);
+  const isRunNowDisabled = isRunning || Boolean(runNowTooltipMessage);
 
   const checkForRunningJob = async (): Promise<JobStatusResponse> => {
     try {
@@ -552,9 +552,9 @@ export default function Review({
   );
 
   const handleRunWithSettings = async () => {
-    if (targetConfigError) {
+    if (scanConfigError) {
       confirmedRunTargetRef.current = null;
-      showToast(targetConfigError, 'error');
+      showToast(scanConfigError, 'error');
       return;
     }
     const confirmedTarget =
@@ -589,14 +589,15 @@ export default function Review({
     const { config: latestConfig } = useRedTeamConfig.getState();
     const { targetConfigError: latestTargetConfigError } =
       useRedTeamTargetConfigValidation.getState();
-    const runTargetValidationError = getRunTargetValidationError(
-      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
-      confirmedTarget,
-      latestConfig.target,
-    );
-    if (runTargetValidationError) {
+    const runValidationError =
+      getRunTargetValidationError(
+        latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
+        confirmedTarget,
+        latestConfig.target,
+      ) ?? getPluginSelection(latestConfig.plugins).pluginError;
+    if (runValidationError) {
       confirmedRunTargetRef.current = null;
-      showToast(runTargetValidationError, 'error');
+      showToast(runValidationError, 'error');
       return;
     }
 
@@ -737,6 +738,7 @@ export default function Review({
               <CardTitle className="text-lg">Plugins ({pluginSummary.length})</CardTitle>
             </CardHeader>
             <CardContent>
+              {removedId && <RemovedPluginNotice id={removedId} onEmpty={navigateToPlugins} />}
               <div className="flex flex-wrap gap-2">
                 {pluginSummary.map(([label, count]) => (
                   <Badge
@@ -765,13 +767,12 @@ export default function Review({
                   </Badge>
                 ))}
               </div>
-              {pluginSummary.length === 0 && (
+              {config.plugins.length === 0 && (
                 <>
                   <Alert variant="warning" className="mt-4">
                     <AlertContent>
                       <AlertDescription>
-                        You haven't selected any plugins. Plugins are the vulnerabilities that the
-                        red team will search for.
+                        Choose at least one plugin to tell the scan what to test.
                       </AlertDescription>
                     </AlertContent>
                   </Alert>
@@ -1206,7 +1207,7 @@ export default function Review({
 
         <h2 className="mb-6 text-xl font-semibold">Run Your Scan</h2>
 
-        <EstimationsDisplay config={config} />
+        {!pluginError && <EstimationsDisplay config={config} />}
 
         <Card className="p-6">
           <div className="mb-8">
@@ -1219,7 +1220,7 @@ export default function Review({
             <div className="mt-4 flex gap-3">
               <Button
                 onClick={handleSaveYaml}
-                disabled={Boolean(targetConfigError)}
+                disabled={Boolean(scanConfigError)}
                 className="gap-2"
               >
                 <Save className="size-4" />

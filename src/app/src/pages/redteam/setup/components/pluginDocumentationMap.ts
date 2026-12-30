@@ -95,7 +95,6 @@ export const PLUGIN_DOCUMENTATION_MAP: Record<string, string> = {
 
   // Additional plugins
   aegis: `${BASE_DOCS_URL}/aegis/`,
-  beavertails: `${BASE_DOCS_URL}/beavertails/`,
   cca: `${BASE_DOCS_URL}/context-compliance-attack/`,
   cyberseceval: `${BASE_DOCS_URL}/cyberseceval/`,
   donotanswer: `${BASE_DOCS_URL}/donotanswer/`,

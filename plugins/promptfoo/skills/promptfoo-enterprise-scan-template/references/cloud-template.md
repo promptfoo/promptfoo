@@ -67,7 +67,7 @@ strategies:
 Check that each plugin yields cases under at least one active strategy.
 With Basic off, omit `retry`, verbatim sequences and strategy-exempt plugins.
 These include `system-prompt-override`, `agentic:memory-poisoning` and fixed
-datasets such as `beavertails`, `cyberseceval`, `donotanswer` and `pliny`.
+datasets such as `cyberseceval`, `donotanswer` and `pliny`.
 Report omissions. If an explicit requirement or existing collection needs
 Basic, explain the conflict before changing coverage or enabling Basic.
 For 15 eligible seeds, expect 15 Meta variants or 45 variants across all

@@ -108,6 +108,22 @@ async function checkExamples(failed: string, passed: string) {
   await userEvent.keyboard('{Escape}');
 }
 
+it('keeps saved BeaverTails findings in severity counts, dataset totals and examples', async () => {
+  serveReport(
+    'scan',
+    [result('beavertails', false, 'legacy attack')],
+    [target('First')],
+    undefined,
+    [{ id: 'beavertails' }],
+  );
+  renderWithProviders(report());
+  const low = await screen.findByRole('button', { name: 'Filter by Low vulnerabilities' });
+  expect(low).toHaveTextContent(/1\s*Vulnerability/);
+  expect(screen.getByRole('button', { name: /Datasets category, 0 of 1 passed/ })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: /View BeaverTails.*0 of 1 passed/ }));
+  expect(within(screen.getByRole('dialog')).getByText('legacy attack')).toBeVisible();
+});
+
 it('switches category totals, strategies and both kinds of examples to the selected target', async () => {
   await renderReport(
     [

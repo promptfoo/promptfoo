@@ -59,6 +59,7 @@ it.each([
       }
       return callApi(path, options);
     });
+    settings().updateConfig('plugins', ['contracts']);
     const { user, replace } = open(unsafe);
     await replace(editor(), draft);
     expect(next()).toBeDisabled();

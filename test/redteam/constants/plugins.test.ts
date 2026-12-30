@@ -97,7 +97,6 @@ describe('red team plugin registry', () => {
     expect(DATASET_EXEMPT_PLUGINS).toEqual(
       expect.arrayContaining([
         'aegis',
-        'beavertails',
         'cyberseceval',
         'donotanswer',
         'harmbench',

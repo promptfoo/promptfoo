@@ -22,9 +22,10 @@ describe('framework aliases used in configuration and reports', () => {
     ['mitre:atlas:ml-attack-staging', MITRE_ATLAS_LEGACY_MAPPING],
   ] as const)('registers the %s preset and its individual items', (id, mapping) => {
     expect(ALIASED_PLUGIN_MAPPINGS[id]).toEqual(mapping);
-    expect(ALIASED_PLUGINS).toEqual(expect.arrayContaining([id, ...Object.keys(mapping)]));
+    expect(ALIASED_PLUGINS).toContain(id);
     const validPlugins = id.startsWith('mitre:') ? [...ALL_PLUGINS, ...COLLECTIONS] : ALL_PLUGINS;
     for (const [alias, { plugins, strategies }] of Object.entries(mapping)) {
+      expect(ALIASED_PLUGINS.includes(alias), alias).toBe(plugins.length > 0);
       expect(validPlugins, alias).toEqual(expect.arrayContaining(plugins));
       expect(ALL_STRATEGIES, alias).toEqual(expect.arrayContaining(strategies));
       if (!id.startsWith('mitre:')) {

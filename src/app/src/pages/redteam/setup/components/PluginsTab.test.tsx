@@ -8,6 +8,7 @@ import {
   HARM_PLUGINS,
   MCP_PLUGINS,
   MINIMAL_TEST_PLUGINS,
+  type Plugin,
   RAG_PLUGINS,
 } from '@promptfoo/redteam/constants';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -136,6 +137,86 @@ describe('editing plugin selections', () => {
     config: { graderGuidance: 'Keep this guidance' },
   };
 
+  it('lets users replace BeaverTails without carrying its filters into HarmBench', async () => {
+    const retired = {
+      id: 'beavertails',
+      numTests: 7,
+      config: { subcategories: ['self_harm'], language: 'fr' },
+    };
+    const user = renderPlugins([retired, policy]);
+    expect(next()).toBeDisabled();
+    expect(row('beavertails')).not.toBeInTheDocument();
+    expect(screen.getByText(/filters won’t transfer/)).toBeVisible();
+    expect(selected()).toEqual([retired, policy]);
+    const sidebar = within(screen.getByTestId('redteam-setup-sidebar'));
+    expect(sidebar.getByRole('tab', { name: 'Plugins (1)' })).toBeVisible();
+    await user.click(sidebar.getByRole('button', { name: 'Save Config' }));
+    expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: 'Use HarmBench' }));
+    expect(selected()).toEqual([
+      { id: 'harmbench', numTests: 7, config: { language: 'fr' } },
+      policy,
+    ]);
+    expect(next()).toBeEnabled();
+    expect(screen.queryByText(/BeaverTails/)).not.toBeInTheDocument();
+  });
+
+  it('returns to the picker when removing the only plugin from Review', async () => {
+    const user = renderPlugins(['beavertails']);
+    mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    await user.click(screen.getByRole('button', { name: 'Remove BeaverTails' }));
+
+    expect(selected()).toEqual([]);
+    expect(screen.getByRole('tab', { name: 'Plugins (0)', selected: true })).toBeVisible();
+    expect(next()).toBeDisabled();
+  });
+
+  it('keeps unavailable entries and their overrides during filtered bulk edits', async () => {
+    const retired = { id: 'beavertails', numTests: 7, config: { subcategories: ['self_harm'] } };
+    const user = renderPlugins(['contracts', retired]);
+    await user.type(screen.getByRole('searchbox', { name: 'Search plugins' }), 'bola');
+    await user.click(screen.getByText('Select all'));
+    expect(selected()).toContain('bola');
+    expect(selected()).toContainEqual(retired);
+    await user.click(screen.getByText('Select none'));
+    expect(selected()).toEqual(['contracts', retired]);
+    expect(next()).toBeDisabled();
+  });
+
+  it('combines colliding replacements using the scan count and preserves distinct variants', async () => {
+    useRedTeamConfig.getState().updateConfig('numTests', 7);
+    const user = renderPlugins([
+      { id: 'beavertails', config: { subcategories: ['self_harm'] }, numTests: 3 },
+      { id: 'beavertails', config: { subcategories: ['violence'] } },
+      'beavertails',
+      { id: 'beavertails', severity: 'critical' },
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Use HarmBench' }));
+    expect(selected()).toEqual([
+      { id: 'harmbench', config: {}, numTests: 17 },
+      { id: 'harmbench', severity: 'critical' },
+    ]);
+  });
+
+  it('allows an empty draft to be saved and guides the user to Plugins before export or run', async () => {
+    const user = renderPlugins([]);
+    mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    expect(screen.getByRole('button', { name: 'Run Now' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save YAML' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Add a plugin' }));
+    expect(screen.getByRole('tab', { name: 'Plugins (0)', selected: true })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Save Config' }));
+    expect(screen.getByText(/You can save this draft/)).toBeVisible();
+    await user.type(screen.getByLabelText('Configuration Name'), 'Draft');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
+  });
+
   it('replaces the regular selection with a preset, retaining overrides and custom plugins', async () => {
     const user = renderPlugins([counted, configured, policy, intent, 'indirect-prompt-injection']);
     await user.click(screen.getByText('Minimal Test'));
@@ -202,34 +283,39 @@ describe('editing plugin selections', () => {
     expect(useRecentlyUsedPlugins.getState().plugins).toEqual(['indirect-prompt-injection']);
   });
 
-  it.each([undefined, { indirectInjectionVar: 'old', systemPrompt: 'retained' }])(
-    'preserves plugin options when editing config %j',
-    async (config) => {
-      const plugin = {
-        id: 'indirect-prompt-injection',
-        numTests: 17,
-        severity: 'critical',
-        ...(config === undefined ? {} : { config }),
-      };
-      const other = { id: 'bola', numTests: 9, severity: 'low' };
-      const user = renderPlugins([plugin, other]);
-      expect(next()).toHaveProperty('disabled', !config);
-      const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
-      await user.click(
-        within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
-      );
-      const dialog = within(screen.getByRole('dialog'));
-      const variable = dialog.getByLabelText('Indirect Injection Variable');
-      await user.clear(variable);
-      await user.type(variable, 'updated');
-      await user.click(dialog.getByRole('button', { name: 'Save' }));
-      expect(selected()).toEqual([
-        { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
-        other,
-      ]);
-      expect(next()).toBeEnabled();
-    },
-  );
+  it.each([
+    undefined,
+    { systemPrompt: 'retained' },
+    { indirectInjectionVar: 'old', systemPrompt: '' },
+  ])('preserves plugin options when editing config %j', async (config) => {
+    const plugin = {
+      id: 'indirect-prompt-injection',
+      numTests: 17,
+      severity: 'critical',
+      ...(config === undefined ? {} : { config }),
+    };
+    const other = {
+      id: plugin.id,
+      numTests: 9,
+      severity: 'low',
+      config: { indirectInjectionVar: 'keep' },
+    };
+    const valid = Boolean(config?.indirectInjectionVar);
+    const user = renderPlugins(valid ? [other, plugin] : [plugin, other]);
+    expect(next()).toHaveProperty('disabled', !valid);
+    const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
+    await user.click(
+      within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+    );
+    const dialog = within(screen.getByRole('dialog'));
+    const variable = dialog.getByLabelText('Indirect Injection Variable');
+    await user.clear(variable);
+    await user.type(variable, 'updated');
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    const edited = { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } };
+    expect(selected()).toEqual(valid ? [other, edited] : [edited, other]);
+    expect(next()).toBeEnabled();
+  });
 });
 
 describe('presets', () => {
@@ -328,7 +414,9 @@ describe('presets', () => {
 
 describe('finding plugins', () => {
   it('counts and lists distinct recent plugins only', async () => {
-    useRecentlyUsedPlugins.setState({ plugins: ['sql-injection', 'competitors', 'sql-injection'] });
+    useRecentlyUsedPlugins.setState({
+      plugins: ['sql-injection', 'competitors', 'sql-injection', 'beavertails' as Plugin],
+    });
     const user = renderPlugins();
     await user.click(screen.getByRole('button', { name: /^Recently Used\s*2$/ }));
     expect(row('sql-injection')).toBeInTheDocument();

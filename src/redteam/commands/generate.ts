@@ -39,13 +39,16 @@ import { writePromptfooConfig } from '../../util/config/writer';
 import { pathExists } from '../../util/file';
 import { getCustomPolicies } from '../../util/generation';
 import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
-import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
-import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
+import {
+  RedteamConfigSchema,
+  RedteamGenerateOptionsSchema,
+  RedteamPluginSchema,
+} from '../../validators/redteam';
 import {
   ADDITIONAL_STRATEGIES,
   DEFAULT_STRATEGIES,
@@ -204,19 +207,22 @@ function getNoTestCasesGeneratedMessage(strategies: RedteamStrategyObject[]): st
   `;
 }
 
-async function getConfigHash(
-  configPath: string,
-  options: Pick<RedteamCliGenerateOptions, 'filterProviders' | 'filterTargets'>,
-): Promise<string> {
-  const content = await fs.readFile(configPath, 'utf8');
-  const filters = {
-    ...(options.filterProviders ? { filterProviders: options.filterProviders } : {}),
-    ...(options.filterTargets ? { filterTargets: options.filterTargets } : {}),
-  };
-  const hashInput =
-    Object.keys(filters).length > 0
-      ? JSON.stringify({ version: VERSION, content, filters })
-      : `${VERSION}:${content}`;
+function getConfigHash(content: string, options: Partial<RedteamCliGenerateOptions>): string {
+  // CLI/MCP overrides can change coverage without changing the file on disk.
+  const hashInput = JSON.stringify({
+    version: VERSION,
+    content,
+    filterProviders: options.filterProviders,
+    filterTargets: options.filterTargets,
+    plugins: options.plugins,
+    strategies: options.strategies,
+    numTests: options.numTests,
+    language: options.language,
+    frameworks: options.frameworks,
+    purpose: options.purpose,
+    provider: options.provider,
+    injectVar: options.injectVar,
+  });
   return createHash('sha256').update(hashInput).digest('hex');
 }
 
@@ -324,22 +330,28 @@ async function doGenerateRedteamInternal(
     logger.debug(`Using Promptfoo Cloud-originated config at ${tmpFile}`);
   }
 
-  // Skip generation when a YAML output already matches the current config hash.
+  const source =
+    configPath && (await pathExists(configPath))
+      ? await fs.readFile(configPath, 'utf8')
+      : undefined;
+  const configHash = source === undefined ? undefined : getConfigHash(source, options);
+  // Skip only complete suites generated with this configuration.
   if (
     !options.force &&
+    (!options.write || options.output) &&
     !options.configFromCloud &&
     !outputPath.endsWith('.burp') &&
-    (await pathExists(outputPath)) &&
-    configPath &&
-    (await pathExists(configPath))
+    configHash &&
+    (await pathExists(outputPath))
   ) {
     const redteamContent = loadYaml(
       await fs.readFile(outputPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
-    const storedHash = redteamContent.metadata?.configHash;
-    const currentHash = await getConfigHash(configPath, options);
-
-    if (storedHash === currentHash) {
+    if (
+      redteamContent?.metadata?.configHash === configHash &&
+      Array.isArray(redteamContent.tests) &&
+      redteamContent.tests.length > 0
+    ) {
       logger.warn(
         'No changes detected in redteam configuration. Skipping generation (use --force to generate anyway)',
       );
@@ -426,81 +438,24 @@ async function doGenerateRedteamInternal(
     return null;
   }
 
-  // Validate email for remote generation
-  if (!neverGenerateRemote()) {
-    let hasValidEmail = false;
-    while (!hasValidEmail) {
-      const { emailNeedsValidation } = await promptForEmailUnverified();
-      const res = await checkEmailStatusAndMaybeExit({ validate: emailNeedsValidation });
-      hasValidEmail = res === EMAIL_OK_STATUS;
-    }
-  }
-
-  const startTime = Date.now();
-  telemetry.record('command_used', {
-    name: 'generate redteam - started',
-    numPrompts: testSuite.prompts.length,
-    numTestsExisting: (testSuite.tests || []).length,
-    plugins: redteamConfig?.plugins?.map((p) => (typeof p === 'string' ? p : p.id)) || [],
-    strategies: redteamConfig?.strategies?.map((s) => (typeof s === 'string' ? s : s.id)) || [],
-    isPromptfooSampleTarget: testSuite.providers.some(isPromptfooSampleTarget),
+  // Use defaults only when no plugin list was specified.
+  const configuredPlugins = redteamConfig?.plugins ?? Array.from(REDTEAM_DEFAULT_PLUGINS);
+  let plugins: RedteamPluginObject[] = configuredPlugins.map((entry) => {
+    const plugin: RedteamPluginObject = typeof entry === 'string' ? { id: entry } : entry;
+    return {
+      ...plugin,
+      numTests: plugin?.numTests ?? options.numTests ?? redteamConfig?.numTests,
+    };
   });
-  telemetry.record('redteam generate', {
-    phase: 'started',
-    numPrompts: testSuite.prompts.length,
-    numTestsExisting: (testSuite.tests || []).length,
-    plugins: redteamConfig?.plugins?.map((p) => (typeof p === 'string' ? p : p.id)) || [],
-    strategies: redteamConfig?.strategies?.map((s) => (typeof s === 'string' ? s : s.id)) || [],
-    isPromptfooSampleTarget: testSuite.providers.some(isPromptfooSampleTarget),
-  });
-
-  let plugins: RedteamPluginObject[] = [];
-
-  // If plugins are defined in the config file
-  if (redteamConfig?.plugins && redteamConfig.plugins.length > 0) {
-    plugins = redteamConfig.plugins.map((plugin) => {
-      // Base configuration that all plugins will have
-      const pluginConfig: {
-        id: string;
-        numTests: number | undefined;
-        config?: Record<string, any>;
-        severity?: Severity;
-      } = {
-        // Handle both string-style ('pluginName') and object-style ({ id: 'pluginName' }) plugins
-        id: typeof plugin === 'string' ? plugin : plugin.id,
-        // Use plugin-specific numTests if available, otherwise fall back to global settings
-        numTests:
-          (typeof plugin === 'object' && plugin.numTests) ||
-          options.numTests ||
-          redteamConfig?.numTests,
-      };
-
-      // If plugin has additional config options, include them
-      if (typeof plugin === 'object') {
-        if (plugin.config) {
-          pluginConfig.config = plugin.config;
-        }
-        if (plugin.severity) {
-          pluginConfig.severity = plugin.severity;
-        }
-      }
-
-      return pluginConfig;
-    });
-  } else {
-    // If no plugins specified, use default plugins
-    plugins = Array.from(REDTEAM_DEFAULT_PLUGINS).map((plugin) => ({
-      id: plugin,
-      numTests: options.numTests ?? redteamConfig?.numTests,
-    }));
-  }
 
   // override plugins with command line options
-  if (Array.isArray(options.plugins) && options.plugins.length > 0) {
-    // --plugins has already been expanded by the CLI. Match against concrete
-    // file plugins too, including overrides supplied on a control or collection.
+  if (Array.isArray(options.plugins)) {
+    // Match the expanded CLI selection against concrete preset members from the file.
+    // Skip unavailable IDs so a retired plugin cannot block expansion of other presets.
+    const selectable = plugins.filter(({ id }) => RedteamPluginSchema.safeParse(id).success);
     const filePlugins =
-      RedteamConfigSchema.safeParse({ plugins, strategies: [] }).data?.plugins ?? plugins;
+      RedteamConfigSchema.safeParse({ plugins: selectable, strategies: [] }).data?.plugins ??
+      plugins;
     plugins = options.plugins.flatMap((plugin) => {
       // Selecting a plugin by ID (including via a CLI preset) must not discard
       // its fixture, severity or configured variants from the file.
@@ -512,7 +467,6 @@ async function doGenerateRedteamInternal(
       }));
     });
   }
-  invariant(plugins && Array.isArray(plugins) && plugins.length > 0, 'No plugins found');
 
   // Apply plugin severity overrides
   if (pluginSeverityOverrides.size > 0) {
@@ -571,14 +525,11 @@ async function doGenerateRedteamInternal(
     }
   }
 
-  let strategies: (string | { id: string })[] =
-    redteamConfig?.strategies ?? DEFAULT_STRATEGIES.map((s) => ({ id: s }));
-  if (options.strategies) {
-    strategies = options.strategies;
-  }
-  const strategyObjs: RedteamStrategyObject[] = strategies.map((s) =>
-    typeof s === 'string' ? { id: s } : s,
-  );
+  const strategyObjs: RedteamStrategyObject[] = (
+    options.strategies ??
+    redteamConfig?.strategies ??
+    DEFAULT_STRATEGIES
+  ).map((s) => (typeof s === 'string' ? { id: s } : s));
 
   try {
     logger.debug(`plugins: ${plugins.map((p) => p.id).join(', ')}`);
@@ -625,8 +576,35 @@ async function doGenerateRedteamInternal(
   const parsedConfig = RedteamConfigSchema.safeParse(config);
   if (!parsedConfig.success) {
     const errorMessage = z.prettifyError(parsedConfig.error);
-    throw new Error(`Invalid redteam configuration:\n${errorMessage}`);
+    throw new ConfigResolutionError(`Invalid redteam configuration:\n${errorMessage}`);
   }
+
+  if (!parsedConfig.data.plugins?.length) {
+    throw new ConfigResolutionError(
+      'No plugins selected. Choose at least one plugin or use "default" in redteam.plugins.',
+    );
+  }
+
+  // Only prompt for email after validating the effective configuration.
+  if (!neverGenerateRemote()) {
+    let hasValidEmail = false;
+    while (!hasValidEmail) {
+      const { emailNeedsValidation } = await promptForEmailUnverified();
+      const res = await checkEmailStatusAndMaybeExit({ validate: emailNeedsValidation });
+      hasValidEmail = res === EMAIL_OK_STATUS;
+    }
+  }
+
+  const startTime = Date.now();
+  const generationStart = {
+    numPrompts: testSuite.prompts.length,
+    numTestsExisting: (testSuite.tests || []).length,
+    plugins: plugins.map((p) => p.id),
+    strategies: strategyObjs.map((s) => s.id),
+    isPromptfooSampleTarget: testSuite.providers.some(isPromptfooSampleTarget),
+  };
+  telemetry.record('command_used', { name: 'generate redteam - started', ...generationStart });
+  telemetry.record('redteam generate', { phase: 'started', ...generationStart });
 
   // Resolve IDs at this orchestration boundary so the context helper stays independent of the
   // provider registry. IDs are used for retry strategy to match failed tests by target ID.
@@ -834,6 +812,7 @@ async function doGenerateRedteamInternal(
       return null;
     }
 
+    const partial = failedPlugins.length > 0;
     const authoredPurpose =
       typeof redteamConfig?.purpose === 'string'
         ? redteamConfig.purpose
@@ -844,8 +823,8 @@ async function doGenerateRedteamInternal(
       ...(parsedConfig.data.frameworks && { frameworks: parsedConfig.data.frameworks }),
       purpose: authoredPurpose ?? purpose,
       entities,
-      strategies: strategyObjs || [],
-      plugins: plugins || [],
+      strategies: strategyObjs,
+      plugins,
       sharing: config.sharing,
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
@@ -871,7 +850,6 @@ async function doGenerateRedteamInternal(
       );
     }
 
-    let ret: Partial<UnifiedConfig> | undefined;
     if (options.output && options.output.endsWith('.burp')) {
       // Write in Burp Intruder compatible format
       const outputLines = redteamTests
@@ -890,178 +868,88 @@ async function doGenerateRedteamInternal(
       );
       // No need to return anything, Burp outputs are only invoked via command line.
       return {};
-    } else if (options.output) {
-      const existingYaml = configPath
-        ? (loadYaml(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>)
-        : {};
-      const existingDefaultTest =
-        typeof existingYaml.defaultTest === 'object' ? existingYaml.defaultTest : {};
-      const existingMetadata = { ...(existingYaml.metadata || {}) };
-      delete existingMetadata.generationTokenUsage;
-      delete existingMetadata.generation;
-      delete existingMetadata.generationAccounting;
-      const updatedYaml: Partial<UnifiedConfig> = {
-        ...existingYaml,
-        ...(options.description ? { description: options.description } : {}),
-        defaultTest: {
-          ...existingDefaultTest,
-          metadata: {
-            ...(existingDefaultTest?.metadata || {}),
-            purpose,
-            entities,
-          },
-        },
-        tests: redteamTests,
-        redteam: { ...(existingYaml.redteam || {}), ...updatedRedteamConfig },
-        metadata: {
-          ...existingMetadata,
-          ...(configPath && redteamTests.length > 0
-            ? { configHash: await getConfigHash(configPath, options) }
-            : { configHash: 'force-regenerate' }),
-          ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-          generation,
-          ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
-        },
-      };
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION',
-        timestampLabel: 'Generated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-      });
-
-      ret = writePromptfooConfig(updatedYaml, options.output, headerComments);
-      printBorder();
-      const relativeOutputPath = path.relative(process.cwd(), options.output);
-      logger.info(`Wrote ${redteamTests.length} test cases to ${relativeOutputPath}`);
-
-      if (!options.inRedteamRun) {
-        logger.info(
-          '\n' +
-            chalk.green(
-              `Run ${chalk.bold(
-                relativeOutputPath === 'redteam.yaml'
-                  ? promptfooCommand('redteam eval')
-                  : promptfooCommand(`redteam eval -c ${relativeOutputPath}`),
-              )} to run the red team!`,
-            ),
-        );
-      }
-      printBorder();
-    } else if (options.write && configPath) {
-      const existingConfig = loadYaml(
-        await fs.readFile(configPath, 'utf8'),
-      ) as Partial<UnifiedConfig>;
-      const existingTests = existingConfig.tests;
-      let testsArray: any[] = [];
-      if (Array.isArray(existingTests)) {
-        testsArray = existingTests;
-      } else if (existingTests) {
-        testsArray = [existingTests];
-      }
-      const existingConfigDefaultTest =
-        typeof existingConfig.defaultTest === 'object' ? existingConfig.defaultTest : {};
-      existingConfig.defaultTest = {
-        ...existingConfigDefaultTest,
-        metadata: {
-          ...(existingConfigDefaultTest?.metadata || {}),
-          purpose,
-          entities,
-        },
-      };
-      if (options.description) {
-        existingConfig.description = options.description;
-      }
-      existingConfig.tests = [...testsArray, ...redteamTests];
-      existingConfig.redteam = { ...(existingConfig.redteam || {}), ...updatedRedteamConfig };
-      const existingMetadata = { ...(existingConfig.metadata || {}) };
-      delete existingMetadata.generationTokenUsage;
-      delete existingMetadata.generation;
-      delete existingMetadata.generationAccounting;
-      // Add the config hash to metadata
-      existingConfig.metadata = {
-        ...existingMetadata,
-        configHash: await getConfigHash(configPath, options),
-        ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-        generation,
-      };
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION UPDATE',
-        timestampLabel: 'Updated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-        isUpdate: true,
-      });
-
-      ret = writePromptfooConfig(existingConfig, configPath, headerComments);
-      logger.info(
-        `\nWrote ${redteamTests.length} new test cases to ${path.relative(process.cwd(), configPath)}`,
-      );
-      const command = configPath.endsWith('promptfooconfig.yaml')
-        ? promptfooCommand('eval')
-        : promptfooCommand(`eval -c ${path.relative(process.cwd(), configPath)}`);
-      logger.info('\n' + chalk.green(`Run ${chalk.bold(`${command}`)} to run the red team!`));
-    } else {
-      const author = getAuthor();
-      const userEmail = getUserEmail();
-      const cloudHost = userEmail ? cloudConfig.getApiHost() : null;
-      const headerComments = createHeaderComments({
-        title: 'REDTEAM CONFIGURATION',
-        timestampLabel: 'Generated:',
-        author,
-        cloudHost,
-        testCasesCount: redteamTests.length,
-        plugins,
-        strategies: strategyObjs,
-      });
-
-      ret = writePromptfooConfig(
-        {
-          ...(options.description ? { description: options.description } : {}),
-          ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
-          metadata: {
-            ...((generationTokenUsage.numRequests ?? 0) > 0 ? { generationTokenUsage } : {}),
-            generation,
-          },
-          tests: redteamTests,
-        },
-        'redteam.yaml',
-        headerComments,
-      );
     }
 
-    telemetry.record('command_used', {
+    const appendTo = options.write && !options.output ? configPath : undefined;
+    const destination = appendTo ?? outputPath;
+    if (configPath && source !== (await fs.readFile(configPath, 'utf8'))) {
+      throw new ConfigResolutionError(
+        'The config changed during generation. Retry with the updated config.',
+      );
+    }
+    const includeSource = Boolean(options.output || appendTo);
+    const existing: Partial<UnifiedConfig> & { plugins?: unknown; strategies?: unknown } =
+      source && includeSource ? (loadYaml(source) as Partial<UnifiedConfig>) : {};
+    // Legacy top-level selectors would shadow the resolved redteam settings on reload.
+    delete existing.plugins;
+    delete existing.strategies;
+    const metadata = { ...existing.metadata };
+    delete metadata.generationAccounting;
+    delete metadata.generationTokenUsage;
+    delete metadata.pluginSeverityOverridesId;
+
+    // Preserve file references, particularly when updating the authored config.
+    // Per-test metadata takes precedence over external defaults and retains context purposes.
+    const { defaultTest } = existing;
+    if (typeof defaultTest === 'string') {
+      for (const test of redteamTests) {
+        test.metadata = { purpose, entities, ...test.metadata };
+      }
+    }
+    const previous = appendTo && existing.tests ? existing.tests : [];
+    const suite: Partial<UnifiedConfig> = {
+      ...existing,
+      ...(options.description && { description: options.description }),
+      defaultTest:
+        typeof defaultTest === 'string'
+          ? defaultTest
+          : { ...defaultTest, metadata: { ...defaultTest?.metadata, purpose, entities } },
+      tests: [...(Array.isArray(previous) ? previous : [previous]), ...redteamTests],
+      redteam: { ...existing.redteam, ...updatedRedteamConfig },
+      metadata: {
+        ...metadata,
+        configHash: configHash && !partial && includeSource ? configHash : 'force-regenerate',
+        ...(generationRequestCount > 0 && { generationTokenUsage }),
+        generation,
+        ...(pluginSeverityOverridesId && { pluginSeverityOverridesId }),
+      },
+    };
+    const headerComments = createHeaderComments({
+      title: appendTo ? 'REDTEAM CONFIGURATION UPDATE' : 'REDTEAM CONFIGURATION',
+      timestampLabel: appendTo ? 'Updated:' : 'Generated:',
+      author: getAuthor(),
+      cloudHost: getUserEmail() ? cloudConfig.getApiHost() : null,
+      testCasesCount: redteamTests.length,
+      plugins,
+      strategies: strategyObjs,
+      isUpdate: Boolean(appendTo),
+    });
+
+    const ret = writePromptfooConfig(suite, destination, headerComments);
+    const relative = path.relative(process.cwd(), destination);
+    printBorder();
+    logger.info(`Wrote ${redteamTests.length} ${appendTo ? 'new ' : ''}test cases to ${relative}`);
+    if (!options.inRedteamRun) {
+      const command = appendTo ? 'eval' : 'redteam eval';
+      const defaultPath = appendTo ? 'promptfooconfig.yaml' : 'redteam.yaml';
+      const hint = promptfooCommand(
+        relative === defaultPath ? command : `${command} -c ${relative}`,
+      );
+      logger.info(chalk.green(`Run ${chalk.bold(hint)} to run the red team!`));
+    }
+    printBorder();
+
+    const stats = {
       duration: Math.round((Date.now() - startTime) / 1000),
-      name: 'generate redteam',
       numPrompts: testSuite.prompts.length,
       numTestsExisting: (testSuite.tests || []).length,
       numTestsGenerated: redteamTests.length,
       plugins: plugins.map((p) => p.id),
-      strategies: strategies.map((s) => (typeof s === 'string' ? s : s.id)),
+      strategies: strategyObjs.map((s) => s.id),
       isPromptfooSampleTarget: testSuite.providers.some(isPromptfooSampleTarget),
-    });
-    telemetry.record('redteam generate', {
-      phase: 'completed',
-      duration: Math.round((Date.now() - startTime) / 1000),
-      numPrompts: testSuite.prompts.length,
-      numTestsExisting: (testSuite.tests || []).length,
-      numTestsGenerated: redteamTests.length,
-      plugins: plugins.map((p) => p.id),
-      strategies: strategies.map((s) => (typeof s === 'string' ? s : s.id)),
-      isPromptfooSampleTarget: testSuite.providers.some(isPromptfooSampleTarget),
-    });
+    };
+    telemetry.record('command_used', { name: 'generate redteam', ...stats });
+    telemetry.record('redteam generate', { phase: 'completed', ...stats });
 
     return ret;
   } finally {

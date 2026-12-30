@@ -11,7 +11,9 @@ import React, {
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { useToast } from '@app/hooks/useToast';
 import { callApi } from '@app/utils/api';
+import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
 import {
+  ALL_PLUGINS,
   DEFAULT_MULTI_TURN_MAX_TURNS,
   isMultiTurnStrategy,
   type Plugin,
@@ -19,6 +21,7 @@ import {
 } from '@promptfoo/redteam/constants';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import { type Config } from '../types';
+import { getPluginId, getPluginSelection } from '../utils/plugins';
 import { normalizeLocalProviders } from './Targets/helpers';
 import { TestCaseDialog } from './TestCaseDialog';
 import type { ConversationMessage } from '@promptfoo/redteam/types';
@@ -33,7 +36,7 @@ import type {
 // Re-export types for backward compatibility
 export type { GeneratedTestCase, TargetPlugin, TargetResponse, TargetStrategy };
 
-const DEFAULT_PLUGIN = 'harmful:hate';
+const DEFAULT_PLUGIN: TargetPlugin = { id: 'harmful:hate', config: {}, isStatic: true };
 
 const TEST_GENERATION_TIMEOUT = 60000; // 60s timeout
 const TEST_EXECUTION_TIMEOUT = 60000; // 60s timeout
@@ -53,6 +56,7 @@ type OnGenerationError = (error: Error) => void;
 interface TestGenerationContext {
   // State
   isGenerating: boolean;
+  previewPlugins: TargetPlugin[];
   plugin: Plugin | null;
   strategy: Strategy | null;
   // Methods
@@ -67,6 +71,7 @@ interface TestGenerationContext {
 
 const TestCaseGenerationContext = createContext<TestGenerationContext>({
   isGenerating: false,
+  previewPlugins: [DEFAULT_PLUGIN],
   plugin: null,
   strategy: null,
   generateTestCase: async () => {},
@@ -238,16 +243,25 @@ export const TestCaseGenerationProvider: React.FC<{
   const [batchIndex, setBatchIndex] = useState<number>(0);
   const [isPrefetching, setIsPrefetching] = useState(false);
 
-  // Compute available plugins from config
-  const availablePlugins = useMemo(() => {
-    const plugins =
-      redTeamConfig.plugins?.map((p) => (typeof p === 'string' ? p : p.id)).filter(Boolean) ?? [];
-    // If no plugins are configured, provide a default
-    if (plugins.length === 0) {
+  // Use the same individual plugins for the initial strategy preview and its picker.
+  const previewPlugins = useMemo<TargetPlugin[]>(() => {
+    if (!allowPluginChange || !redTeamConfig.plugins?.length) {
       return [DEFAULT_PLUGIN];
     }
-    return plugins;
-  }, [redTeamConfig.plugins]);
+    const { activePlugins } = getPluginSelection(redTeamConfig.plugins);
+    // Keep the user's order in the picker. Only presets need expansion.
+    const plugins = activePlugins.every((p) => ALL_PLUGINS.includes(getPluginId(p) as Plugin))
+      ? activePlugins
+      : normalizeRedteamConfigForPreview({ plugins: activePlugins, strategies: [] }).plugins;
+    const targets = plugins
+      .map((plugin) => ({
+        id: getPluginId(plugin) as Plugin,
+        config: typeof plugin === 'string' ? {} : (plugin.config ?? {}),
+        isStatic: true,
+      }))
+      .filter(({ id }) => ALL_PLUGINS.includes(id));
+    return targets.length ? targets : [DEFAULT_PLUGIN];
+  }, [allowPluginChange, redTeamConfig.plugins]);
 
   // ===================================================================
   // Refs
@@ -626,17 +640,10 @@ export const TestCaseGenerationProvider: React.FC<{
         setTestCaseBatch([]);
         setBatchIndex(0);
 
-        // Look up the plugin config from redTeamConfig.plugins
-        const pluginFromConfig = redTeamConfig.plugins?.find((p) =>
-          typeof p === 'string' ? p === newPluginId : p.id === newPluginId,
-        );
-        const pluginConfig =
-          typeof pluginFromConfig === 'object' ? (pluginFromConfig.config ?? {}) : {};
-
-        handleStart(
-          { id: newPluginId as Plugin, config: pluginConfig, isStatic: false },
-          strategy!,
-        );
+        const nextPlugin = previewPlugins.find((p) => p.id === newPluginId);
+        if (nextPlugin) {
+          handleStart({ ...nextPlugin, isStatic: false }, strategy!);
+        }
         return;
       }
 
@@ -672,7 +679,7 @@ export const TestCaseGenerationProvider: React.FC<{
       handleStart,
       plugin,
       strategy,
-      redTeamConfig.plugins,
+      previewPlugins,
       batchIndex,
       testCaseBatch,
       isPrefetching,
@@ -828,6 +835,7 @@ export const TestCaseGenerationProvider: React.FC<{
       value={
         {
           isGenerating,
+          previewPlugins,
           plugin: plugin?.id ?? null,
           strategy: strategy?.id ?? null,
           generateTestCase: handleStart,
@@ -849,7 +857,7 @@ export const TestCaseGenerationProvider: React.FC<{
         isRunningTest={isRunningTest}
         currentTurn={currentTurn}
         maxTurns={maxTurns}
-        availablePlugins={availablePlugins}
+        availablePlugins={previewPlugins.map((p) => p.id)}
         allowPluginChange={allowPluginChange}
       />
     </TestCaseGenerationContext>

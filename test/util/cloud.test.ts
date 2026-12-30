@@ -369,6 +369,24 @@ describe('saved configs', () => {
     expect(sent()).toMatchObject({ method: 'GET', url: base + 'eval/configs/saved' });
   });
 
+  it('replays saved tests for retired plugins while still validating the rest of the eval', async () => {
+    const saved = {
+      providers: ['echo'],
+      prompts: ['{{query}}'],
+      redteam: { plugins: [{ id: 'beavertails' }] },
+      tests: [
+        { vars: { query: 'Saved query' }, assert: [{ type: 'promptfoo:redteam:beavertails' }] },
+      ],
+    };
+    reply({ config: saved });
+    expect(await getEvalConfigFromCloud('saved')).toMatchObject(saved);
+
+    reply({ config: { ...saved, tests: 42 } });
+    await expect(getEvalConfigFromCloud('invalid')).rejects.toMatchObject({
+      issues: expect.arrayContaining([expect.objectContaining({ path: ['tests'] })]),
+    });
+  });
+
   it('normalizes a flat config with a scalar provider and external sources', async () => {
     const options = { delay: 100, maxConcurrency: 2, verbose: true };
     reply({
