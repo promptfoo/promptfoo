@@ -1394,28 +1394,11 @@ export function calculateSafeOpenAICost(
       : undefined;
   const hasLocalOverride =
     config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined;
-  if (hasLocalOverride) {
-    if (isSafeCost(localCost)) {
-      return localCost;
-    }
-    const inputCost = config.inputCost ?? config.cost;
-    const outputCost = config.outputCost ?? config.cost;
-    if (
-      isSafeTokenCount(promptTokens) &&
-      isSafeTokenCount(completionTokens) &&
-      isSafeCost(inputCost) &&
-      isSafeCost(outputCost)
-    ) {
-      const configuredCost = inputCost * promptTokens + outputCost * completionTokens;
-      return isSafeCost(configuredCost) ? configuredCost : undefined;
-    }
-    return undefined;
+  // Configured rates take precedence over a cost the endpoint reports.
+  if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
+    return data.usage.cost;
   }
-  return isSafeCost(data?.usage?.cost)
-    ? data.usage.cost
-    : isSafeCost(localCost)
-      ? localCost
-      : undefined;
+  return isSafeCost(localCost) ? localCost : undefined;
 }
 
 export function failApiCall(err: any) {
