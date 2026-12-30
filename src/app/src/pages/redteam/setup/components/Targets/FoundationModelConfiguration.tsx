@@ -217,7 +217,7 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
     !isBedrockMantleResponsesModel(modelId) &&
     !isBedrockGptOssResponsesModel(modelId)
   ) {
-    return 'Responses requires a bare OpenAI frontier or Grok ID, or a GPT OSS ID without -1:0.';
+    return 'Responses requires a bare OpenAI frontier, Gemma 4 or Grok ID, or a GPT OSS ID without -1:0.';
   }
   if (apiMode === 'messages' && !isBedrockAnthropicMessagesModel(modelId)) {
     return 'This model ID is not supported by the Bedrock Anthropic Messages adapter.';

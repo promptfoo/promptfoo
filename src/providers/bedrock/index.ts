@@ -36,6 +36,7 @@ import {
 } from './pricing';
 import {
   assertBedrockModelRoute,
+  getBedrockGlmProfile,
   isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
@@ -2228,13 +2229,15 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
 
   // OpenAI Chat Completions-compatible families served via Bedrock InvokeModel. These all
   // use `{ messages, max_tokens, ... }` -> `{ choices: [{ message: { content } }] }`, so they
-  // share BEDROCK_MODEL.OPENAI_COMPAT. Verified available via `aws bedrock list-foundation-models`.
+  // share BEDROCK_MODEL.OPENAI_COMPAT.
 
-  // Grok 4.7, GLM 5.3, and Kimi K3 require Runtime cross-region inference profiles.
+  // Grok 4.7
   'us.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
 
   // Z.AI GLM
+  'us.zai.glm-5.4': BEDROCK_MODEL.OPENAI_COMPAT,
+  'global.zai.glm-5.4': BEDROCK_MODEL.OPENAI_COMPAT,
   'us.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
   'zai.glm-5': BEDROCK_MODEL.OPENAI_COMPAT,
@@ -2399,11 +2402,13 @@ export function getHandlerForModel(
     );
   }
 
-  const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
-    const inferenceModelType = config?.inferenceModelType || defaultType;
+    const inferenceModelType = config?.inferenceModelType;
     switch (inferenceModelType) {
       case undefined:
+        if (isBedrockErgoProfile(modelName) || getBedrockGlmProfile(modelName)) {
+          return BEDROCK_MODEL.OPENAI_COMPAT;
+        }
         throw new Error(
           'Inference profile requires inferenceModelType to be specified in config. ' +
             'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
@@ -2573,7 +2578,7 @@ function getBillableInvokeTokens(
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
     prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
   } else if (openAiCache && prompt !== undefined) {
-    prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
+    prompt -= (cacheReadInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
   }
   return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
 }
@@ -2606,7 +2611,8 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (ergo) {
       omitErgoUnsupportedFields(params);
     }
-    const ergoTier = ergo ? mergedConfig.service_tier : undefined;
+    const supportsTierHeader = ergo || getBedrockGlmProfile(this.modelName)?.version === '5.4';
+    const requestTier = supportsTierHeader ? mergedConfig.service_tier : undefined;
     const grok = isBedrockGrokRuntimeProfile(this.modelName);
     const grok47 = grok && this.modelName.endsWith('grok-4.7');
     const grokTier = grok47 ? mergedConfig.service_tier : undefined;
@@ -2634,7 +2640,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     }
     const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      params: ergoTier ? { params, serviceTier: ergoTier } : params,
+      params: requestTier ? { params, serviceTier: requestTier } : params,
       region,
       guardrailHeaders,
     })}`;
@@ -2673,7 +2679,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...guardrailHeaders,
         accept: 'application/json',
         contentType: 'application/json',
-        ...(ergoTier ? { serviceTier: ergoTier } : {}),
+        ...(requestTier ? { serviceTier: requestTier } : {}),
         body: JSON.stringify(params),
       });
     } catch (err) {
@@ -2688,11 +2694,16 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       tokenUsage.numRequests ||= 1;
       logger.debug(`Token usage: ${JSON.stringify(tokenUsage)}`);
 
-      const billable = getBillableInvokeTokens(model, tokenUsage, output, ergo || grok);
+      const billable = getBillableInvokeTokens(
+        model,
+        tokenUsage,
+        output,
+        supportsTierHeader || grok,
+      );
       const regional = STANDARD_RUNTIME_RATES.has(this.modelName.toLowerCase());
       const serviceTier =
-        ergo || regional
-          ? (response.serviceTier ?? output.service_tier ?? ergoTier)
+        supportsTierHeader || regional
+          ? (response.serviceTier ?? output.service_tier ?? requestTier)
           : grok47
             ? (output.service_tier ?? grokTier)
             : undefined;
