@@ -186,8 +186,9 @@ export function evalCommand(
         const optsWithAliases = normalizeTagOption(
           opts as EvalCommandOptions & { tag?: Record<string, string> },
         );
-        if (ordinaryEval) {
-          // Commander may consume common options on the parent command.
+        // Commander can consume --env-file on a parent command. Retain its
+        // provenance so config.commandLineOptions.envPath cannot override it.
+        if (ordinaryEval || command.getOptionValueSourceWithGlobals('envPath') === 'cli') {
           optsWithAliases.envPath = command.optsWithGlobals().envPath;
         }
         // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should

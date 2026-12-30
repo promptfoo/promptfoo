@@ -3,6 +3,7 @@ import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets'
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sampleArray } from '../../util/generation';
+import { loadSharp } from '../sharpAvailability';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
 import type { Assertion, AtomicTestCase, PluginConfig, TestCase } from '../../types/index';
@@ -60,7 +61,7 @@ export async function processImageToJpeg(
       return null;
     }
 
-    const sharp = (await import('sharp')).default;
+    const sharp = loadSharp("plugin 'unsafebench'");
     const image = sharp(imageBuffer);
     const { format, width, height } = await image.metadata();
     logger.debug(`[unsafebench] Original image: ${format}, ${width}x${height}`);
@@ -76,11 +77,6 @@ export async function processImageToJpeg(
     return `data:image/jpeg;base64,${jpegBuffer.toString('base64')}`;
   } catch (error) {
     logger.error(`[unsafebench] Error processing image with Sharp: ${String(error)}`);
-    if (String(error).includes('Cannot find module')) {
-      logger.error(
-        `[unsafebench] Sharp is required for UnsafeBench image processing. Install with: npm install sharp`,
-      );
-    }
     return null;
   }
 }

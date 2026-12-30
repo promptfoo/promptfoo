@@ -75,6 +75,7 @@ const validSignatures = [
   { pfxPath: 'keys.pfx' },
   { pfxContent: 'base64' },
   { certPath: 'cert.pem', keyPath: 'key.pem' },
+  { certContent: 'base64', keyContent: 'base64' },
   { certificateContent: 'base64', certificateFilename: 'upload.P12' },
 ];
 const invalidSignatures = [
@@ -284,6 +285,8 @@ describe('HTTP authoring contracts', () => {
     { pfx: 'bundle', cert: 'cert' },
     { pfx: 'bundle', key: 'key' },
     { pfxPath: 'bundle', cert: 'cert' },
+    { jksPath: 'store.jks', keyAlias: 'client' },
+    { jksContent: 'AP8=', passphrase: 'test', certPath: 'retired.pem' },
   ])('accepts TLS config with absent, paired or bundled credentials: %j', (tls) => {
     const input = { method: 'GET', tls };
     expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);

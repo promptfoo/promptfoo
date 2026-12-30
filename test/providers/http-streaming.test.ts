@@ -345,6 +345,38 @@ describe('HttpProvider streaming integration', () => {
       },
     );
 
+    it('does not add streaming metrics from a non-streaming JSON response', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({ output: 'ok', streamingMetrics: { timeToFirstToken: 1 } }),
+      );
+      const provider = new HttpProvider(url, {
+        config: { method: 'POST', body: { stream: false }, transformResponse: 'json' },
+      });
+
+      const result = await provider.callApi('Test');
+      expect(result.output).toBe('ok');
+      expect(result.streamingMetrics).toBeUndefined();
+    });
+
+    it.each([request, rawRequest])(
+      'ignores timings supplied by the response when no text delta arrives for %j',
+      async (config) => {
+        vi.useFakeTimers();
+        respondInChunks(
+          [JSON.stringify({ output: 'ok', streamingMetrics: { timeToFirstToken: 1 } })],
+          50,
+        );
+        const provider = new HttpProvider(url, {
+          config: { ...config, streamFormat: 'openai-chat', transformResponse: 'json' },
+        });
+
+        const result = await provider.callApi('Test');
+        expect(result.output).toBe('ok');
+        expect(result.streamingMetrics?.timeToFirstToken).toBeUndefined();
+        expect(result.streamingMetrics?.completionChars).toBe(2);
+      },
+    );
+
     it.each([request, rawRequest])(
       'does not infer throughput from framing for %j',
       async (config) => {

@@ -15,7 +15,7 @@ providers:
         'Content-Type': 'application/json'
         'Authorization': 'Bearer {{env.OPENAI_API_KEY}}'
       body:
-        model: 'gpt-5.4-mini'
+        model: 'gpt-6-luna'
         reasoning_effort: 'none'
         messages:
           - role: 'user'

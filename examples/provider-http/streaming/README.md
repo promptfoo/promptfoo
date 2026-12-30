@@ -22,6 +22,6 @@ The request enables `stream: true` and uses `streamFormat: openai-chat` to measu
 
 `streamFormat` also accepts `openai-responses` and `anthropic-messages`. Without it, TTFT measures the first non-whitespace character, which may be metadata. It does not measure audio latency. Streaming requests bypass the response cache.
 
-The example disables reasoning on `gpt-5.4-mini`. With reasoning enabled, TTFT includes time spent reasoning before text is emitted.
+The example disables reasoning on `gpt-6-luna`. With reasoning enabled, TTFT includes time spent reasoning before text is emitted.
 
 See the [HTTP provider documentation](https://promptfoo.dev/docs/providers/http) for request and response configuration.

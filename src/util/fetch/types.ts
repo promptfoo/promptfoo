@@ -4,6 +4,8 @@
 export interface FetchOptions extends RequestInit {
   /** Read a live body once via fetchWithCache, bypassing cache reuse and response logging. */
   readBody?: (response: Response) => Promise<string>;
+  /** Require verified TLS or direct loopback HTTP and refuse redirects in fetchWithProxy. */
+  requireSecureTransport?: true;
 
   /**
    * Resolve default authentication headers immediately before each HTTP attempt, including
@@ -32,8 +34,7 @@ export interface FetchOptions extends RequestInit {
   skipCloudAuthInjection?: boolean;
 
   /**
-   * Internal request-scoped marker: preserve custom Cloud auth protection across
-   * asynchronous preparation and retries, even if the saved session changes.
+   * Keep authenticated requests on the original origin across preparation and retries.
    */
-  restrictCloudAuthRedirects?: true;
+  restrictAuthRedirects?: 'cloud' | 'provider';
 }
