@@ -20,7 +20,10 @@ describe('GoogleInteractionsProvider', () => {
   const mockStoreBlob = vi.mocked(storeBlob);
 
   // Self-contained text interactions are cached under a credential-free key.
+  const uncachedInteraction = { bust: true, sanitizeResponse: expect.any(Function) };
   const cacheableInteraction = {
+    sanitizeResponse: expect.any(Function),
+    canCacheResponse: expect.any(Function),
     cacheKey: expect.stringMatching(/^google:interactions:v2:[0-9a-f]{64}$/),
   };
 
@@ -268,6 +271,25 @@ describe('GoogleInteractionsProvider', () => {
       return mockFetchWithCache.mock.calls.at(-1)?.[4];
     }
 
+    it('only caches completed jobs and strips response headers on both paths', async () => {
+      const options = await getCacheArgument({ apiKey: 'test-key' });
+      const bypass = await getCacheArgument({ apiKey: 'test-key', store: true });
+      if (typeof options !== 'object' || typeof bypass !== 'object') {
+        throw new Error('Expected explicit cache policies');
+      }
+      expect(options.canCacheResponse?.(completedText.data)).toBe(true);
+      expect(options.canCacheResponse?.({ status: 'in_progress' })).toBe(false);
+      expect(options.canCacheResponse?.({ status: 'failed' })).toBe(false);
+      for (const policy of [options, bypass]) {
+        const response = {
+          data: { status: 'completed' },
+          statusText: 'OK',
+          headers: { trace: 'private' },
+        };
+        expect(policy.sanitizeResponse?.(response)).toEqual({ ...response, headers: {} });
+      }
+    });
+
     it('treats reordered but equivalent request objects as the same entry', async () => {
       const seedFirst = await getCacheArgument({
         apiKey: 'test-key',
@@ -344,7 +366,9 @@ describe('GoogleInteractionsProvider', () => {
         prompt: 'Bearer abcdefghijklmnopqrstuvwxyz0123456789',
       },
     ])('bypasses the cache for a request body carrying $name', async ({ prompt }) => {
-      await expect(getCacheArgument({ apiKey: 'test-key' }, undefined, prompt)).resolves.toBe(true);
+      await expect(getCacheArgument({ apiKey: 'test-key' }, undefined, prompt)).resolves.toEqual(
+        uncachedInteraction,
+      );
       const body = (mockFetchWithCache.mock.calls[0]?.[1] as RequestInit).body as string;
       expect(body).toContain(prompt.includes('Bearer') ? 'Bearer' : '://');
     });
@@ -369,7 +393,9 @@ describe('GoogleInteractionsProvider', () => {
         passthrough: { source: new URL('https://example.com/image?sig=short') },
       },
     ])('bypasses the cache for a request body carrying $name', async ({ passthrough }) => {
-      await expect(getCacheArgument({ apiKey: 'test-key', passthrough })).resolves.toBe(true);
+      await expect(getCacheArgument({ apiKey: 'test-key', passthrough })).resolves.toEqual(
+        uncachedInteraction,
+      );
     });
 
     it('caches inline image bytes', async () => {
@@ -495,8 +521,8 @@ describe('GoogleInteractionsProvider', () => {
         config: { apiBaseUrl: 'https://gateway.example?key=short' },
       },
     ])('bypasses the cache for $name', async ({ config, context }) => {
-      await expect(getCacheArgument({ apiKey: 'test-key', ...config }, context)).resolves.toBe(
-        true,
+      await expect(getCacheArgument({ apiKey: 'test-key', ...config }, context)).resolves.toEqual(
+        uncachedInteraction,
       );
     });
 
@@ -521,7 +547,7 @@ describe('GoogleInteractionsProvider', () => {
       const result = await provider.callApi('A city at dusk');
 
       expect(result.error).toBeUndefined();
-      expect(mockFetchWithCache.mock.calls[0]?.[4]).toBe(true);
+      expect(mockFetchWithCache.mock.calls[0]?.[4]).toEqual(uncachedInteraction);
     });
 
     it.each([
@@ -589,13 +615,13 @@ describe('GoogleInteractionsProvider', () => {
         expect(deleteFromCache).toHaveBeenCalledTimes(1);
         const [endpoint, request, timeout, format] = mockFetchWithCache.mock.calls[0];
         expect(mockFetchWithCache.mock.calls.slice(1)).toEqual([
-          ...(shared ? [[endpoint, request, timeout, format, true]] : []),
+          ...(shared ? [[endpoint, request, timeout, format, uncachedInteraction]] : []),
           [
             `${endpoint}/current`,
             expect.objectContaining({ method: 'GET' }),
             expect.any(Number),
             'json',
-            true,
+            uncachedInteraction,
           ],
         ]);
       },
@@ -658,7 +684,7 @@ describe('GoogleInteractionsProvider', () => {
       }),
       expect.any(Number),
       'json',
-      true,
+      uncachedInteraction,
     );
     expect(mockStoreBlob).not.toHaveBeenCalled();
     expect(result.video?.url).toBe('https://video.example/2');
@@ -1305,7 +1331,7 @@ describe('GoogleInteractionsProvider', () => {
       expect.any(Object),
       expect.any(Number),
       'json',
-      true,
+      uncachedInteraction,
     );
     const body = JSON.parse(
       (mockFetchWithCache.mock.calls[0]?.[1] as RequestInit).body as string,

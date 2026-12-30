@@ -58,8 +58,12 @@ describe('provider environment scopes', () => {
       'json',
       // Video requests bypass the cache; text requests use a credential-free key.
       route.includes('gemini-omni')
-        ? true
-        : { cacheKey: expect.stringMatching(/^google:interactions:v2:[0-9a-f]{64}$/) },
+        ? { bust: true, sanitizeResponse: expect.any(Function) }
+        : {
+            sanitizeResponse: expect.any(Function),
+            canCacheResponse: expect.any(Function),
+            cacheKey: expect.stringMatching(/^google:interactions:v2:[0-9a-f]{64}$/),
+          },
     );
   });
 });

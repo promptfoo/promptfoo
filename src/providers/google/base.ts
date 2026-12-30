@@ -31,7 +31,13 @@ import { GoogleAuthManager } from './auth';
 import { createInteractionCacheNamespace } from './interactionCacheScope';
 import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
 import { getVertexModelDefaultRegion } from './shared';
-import { loadGoogleTools, resolveGoogleToolConfig, validateFunctionCall } from './util';
+import {
+  geminiFormatAndSystemInstructions,
+  loadGoogleTools,
+  mergeGoogleCompletionOptions,
+  resolveGoogleToolConfig,
+  validateFunctionCall,
+} from './util';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -546,6 +552,26 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     this.mcpClient = await this.mcpSession.initialize(signal);
   }
 
+  protected prepareGenerateContent(prompt: string, context?: CallApiContextParams) {
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
+    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
+    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
+
+    // Resolve files relative to the config that supplied the field.
+    const basePathFor = (key: 'systemInstruction' | 'responseSchema' | 'functionToolCallbacks') =>
+      promptConfig?.[key] === undefined ? this.config.basePath : promptBasePath;
+    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
+      prompt,
+      context?.vars,
+      config.systemInstruction,
+      {
+        basePath: basePathFor('systemInstruction'),
+        useAssistantRole: config.useAssistantRole,
+      },
+    );
+    return { config, basePathFor, contents, systemInstruction, ...resolveGoogleToolConfig(config) };
+  }
+
   /**
    * Get all tools for the request, combining MCP tools and config tools.
    *
@@ -566,10 +592,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     const configTools = promptConfig?.tools ?? this.config.tools;
     const normalizedTools = await loadGoogleTools(configTools, context?.vars, options);
 
-    // Combine all tools
-    const allTools = [...mcpTools, ...normalizedTools];
-
-    return allTools;
+    return [...mcpTools, ...normalizedTools];
   }
 
   /**
