@@ -3,7 +3,7 @@ import { join } from 'path';
 
 import { themes } from 'prism-react-renderer';
 import webpack from 'webpack';
-import browserInventoryPlugin from './src/plugins/browser-inventory';
+import browserInventoryPlugin from './src/plugins/browser-inventory.ts';
 import type * as Preset from '@docusaurus/preset-classic';
 import type { Config, Plugin } from '@docusaurus/types';
 
