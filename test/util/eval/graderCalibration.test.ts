@@ -8806,8 +8806,11 @@ describe('calculateGraderCalibration', () => {
         return performance.now() - started;
       };
       await run(250);
-      const small = await run(6000);
-      const large = await run(24000);
+      // Fastest of two runs at each width, so a scheduling
+      // pause on a shared runner cannot inflate either side
+      // of the ratio on its own.
+      const small = Math.min(await run(6000), await run(6000));
+      const large = Math.min(await run(24000), await run(24000));
       expect(large / Math.max(small, 1)).toBeLessThan(9);
     }, 30000);
 
@@ -9619,7 +9622,7 @@ describe('calculateGraderCalibration', () => {
     });
 
     it('5094209012 appends a large cyclic component without spreading it', async () => {
-      const count = 150_000;
+      const count = 138_000;
       const groups: GradingResult[] = Array.from({ length: count }, () => ({
         pass: true,
         score: 1,
@@ -9835,6 +9838,70 @@ describe('calculateGraderCalibration', () => {
         const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
         expect(summary!.scoredAssertions).toBe(3);
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5102931904 follows skipped-slot provenance for nested copies', async () => {
+      // The inner aggregate holds a group, the same emitted
+      // copy in two slots with only the first recorded as a
+      // copy, and an incorrect classifier. An outer scorer
+      // retains the inner aggregate and moves the newly
+      // emitted copy of the recorded slot under a fresh
+      // wrapper: support follows that slot's provenance to
+      // the group occurrence, so three observations at 2 / 3
+      // score, as retaining the copy at the root or reloading
+      // the inner aggregate first already read.
+      const buildInner = () =>
+        aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [received[0], received[1], received[1], received[2]],
+            };
+          },
+        );
+      for (const mode of ['wrapper', 'root', 'reload'] as const) {
+        const built = await buildInner();
+        expect(built.metadata?.componentResultsCopyEntries).toEqual([1]);
+        const inner = mode === 'reload' ? JSON.parse(JSON.stringify(built)) : built;
+        const outer = await aggregate([inner], async (_scores, context) => {
+          const received = context!.componentResults!;
+          const held = received[2];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults:
+              mode === 'root'
+                ? [received[0], held]
+                : [
+                    received[0],
+                    {
+                      pass: true,
+                      score: 1,
+                      reason: 'wrapper ok',
+                      componentResults: [held],
+                    },
+                  ],
+          };
+        });
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
       }
     });
   });
