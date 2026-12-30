@@ -1,6 +1,6 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
-import { getTableCellText } from '../../presentation/evalTableCells';
 import { ResultFailureReason } from '../../types/index';
+import { convertEvalResultToCsvCell } from '../exportToFile';
 
 import type Eval from '../../models/eval';
 import type EvalResult from '../../models/evalResult';
@@ -254,15 +254,7 @@ function scanBatchForDiscovery(
 
 type StreamRow = {
   vars: string[];
-  outputs: Array<{
-    text: string;
-    pass: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  } | null>;
+  outputs: Array<ReturnType<typeof convertEvalResultToCsvCell> | null>;
   test: { description?: string };
 };
 
@@ -291,15 +283,7 @@ function batchToStreamRows(
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
-    row.outputs[result.promptIdx] = {
-      text: getTableCellText(result),
-      pass: result.success,
-      score: result.score,
-      namedScores: result.namedScores,
-      failureReason: result.failureReason,
-      gradingResult: result.gradingResult,
-      metadata: result.metadata,
-    };
+    row.outputs[result.promptIdx] = convertEvalResultToCsvCell(result);
   }
   return Array.from(rowsByTestIdx.values());
 }
