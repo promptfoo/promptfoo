@@ -21,6 +21,7 @@ import { loadApiProvider } from '../../../src/providers';
 import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
+  type BedrockAmazonNova2GenerationOptions,
 } from '../../../src/providers/bedrock/index';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
@@ -551,49 +552,78 @@ describe('Bedrock InvokeModel', () => {
     },
   );
 
-  it.each([
-    ['end_turn', ''],
-    ['max_tokens', ''],
-    ['end_turn', 'Verdict: '],
-  ])(
-    'grades only the final Claude answer with %s and prefix "%s" on fresh and cached responses',
-    async (stop_reason, prefix) => {
-      const { runAssertion } = await import('../../../src/assertions/index');
-      const verdict = prefix + '{"pass":false,"reason":"final answer"}';
-      const payload = {
-        content: [
-          { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
-          { type: 'text', text: verdict },
-        ],
-        stop_reason,
-        usage: { input_tokens: 10, output_tokens: 5 },
-      };
-      useCache();
-      send.mockImplementation(async () => reply(payload));
-      const judge = provider({ showThinking: true }, 'us.anthropic.claude-sonnet-4-6');
-      const call = vi.spyOn(judge, 'callApi');
-      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
-        const result = await runAssertion({
-          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
-          test: { options: { provider: judge } },
-          providerResponse: { output: 'robin' },
-        });
-        if (stop_reason === 'max_tokens' || prefix) {
-          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
-        } else {
-          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'final answer' });
+  describe.each(['Claude', 'Nova 2'])('%s binary grading', (family) => {
+    it.each([
+      ['end_turn', ''],
+      ['max_tokens', ''],
+      ['end_turn', 'Verdict: '],
+    ])(
+      'grades only the final answer with %s and prefix "%s" on fresh and cached responses',
+      async (stop_reason, prefix) => {
+        const { runAssertion } = await import('../../../src/assertions/index');
+        const verdict = prefix + '{"pass":false,"reason":"final answer"}';
+        const nova = family === 'Nova 2';
+        const payload = nova
+          ? {
+              output: {
+                message: {
+                  role: 'assistant',
+                  content: [
+                    { reasoningContent: { reasoningText: { text: 'Considering...' } } },
+                    { text: verdict },
+                  ],
+                },
+              },
+              stopReason: stop_reason,
+              usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            }
+          : {
+              content: [
+                { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
+                { type: 'text', text: verdict },
+              ],
+              stop_reason,
+              usage: { input_tokens: 10, output_tokens: 5 },
+            };
+        useCache();
+        send.mockImplementation(async () => reply(payload));
+        const novaConfig: BedrockAmazonNova2GenerationOptions = {
+          reasoningConfig: { type: 'enabled', maxReasoningEffort: 'high' },
+        };
+        const judge = nova
+          ? provider(novaConfig, 'us.amazon.nova-2-lite-v1:0')
+          : provider({ showThinking: true }, 'us.anthropic.claude-sonnet-4-6');
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'robin' },
+          });
+          if (stop_reason === 'max_tokens' || prefix) {
+            expect(result).toMatchObject({
+              pass: false,
+              score: 0,
+              metadata: { graderError: true },
+            });
+          } else {
+            expect(result).toMatchObject({
+              pass: type === 'not-llm-rubric',
+              reason: 'final answer',
+            });
+          }
         }
-      }
-      await expect(call.mock.results[1].value).resolves.toMatchObject({
-        cached: true,
-        output: verdict,
-      });
-      expect(send).toHaveBeenCalledOnce();
-      const ordinary = await judge.callApi(call.mock.calls[0][0]);
-      expect(ordinary.output).toContain('Considering...');
-      expect(ordinary.output).toContain(verdict);
-    },
-  );
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        const ordinary = await judge.callApi(call.mock.calls[0][0]);
+        expect(ordinary.output).toContain('Considering...');
+        expect(ordinary.output).toContain(verdict);
+      },
+    );
+  });
 
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();

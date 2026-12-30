@@ -65,6 +65,50 @@ async function stallStream() {
   return { pending, caller, signal: await reading.promise };
 }
 
+it.each(['', 'Verdict: '])(
+  'grades only the final answer with prefix %j despite a reasoning summary',
+  (prefix) =>
+    withCompletedCache(async () => {
+      const verdict = prefix + '{"pass":false,"reason":"final answer"}';
+      const output = [
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Computed answer' }] },
+        createResponseMessage(verdict),
+      ];
+      reply({
+        status: 'completed',
+        output,
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      });
+      const judge = new OpenAiResponsesProvider('gpt-5.5', {
+        config: { apiKey: 'test-key', reasoning: { summary: 'auto' } },
+      });
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'robin' },
+        });
+        if (prefix) {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        } else {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'final answer' });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+
+      expect(http).toHaveBeenCalledOnce();
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary).toMatchObject({
+        output: 'Reasoning: Computed answer\n' + verdict,
+        raw: { output },
+      });
+    }),
+);
+
 describe('OpenAI Responses results for migrated Chat defaults', () => {
   const provider = new OpenAiResponsesProvider('gpt-5.5', {
     config: { apiKey: 'test-key' },
