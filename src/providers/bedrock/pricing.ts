@@ -9,20 +9,17 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
+import {
+  calculateOpenAIUsageCost,
+  getBedrockBillingEndpoint,
+  getBedrockGptInferenceProfile,
+} from '../openai/billing';
 import { getBedrockGlmProfile, isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
-  if (!endpoint) {
-    return region;
-  }
-  const hostname = URL.parse(endpoint)?.hostname.replace(/\.+$/, '');
-  return (
-    /^(?:[a-z0-9-]+\.)?bedrock-runtime(?:-fips)?\.([a-z0-9-]+)(?:\.vpce)?\.(?:api\.aws|amazonaws\.com(?:\.cn)?)$/.exec(
-      hostname ?? '',
-    )?.[1] ?? region
-  );
+  const host = endpoint ? getBedrockBillingEndpoint(URL.parse(endpoint)?.hostname) : null;
+  return host?.service === 'runtime' ? host.region : region;
 }
 
 export type BedrockServiceTier = {

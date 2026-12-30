@@ -100,6 +100,8 @@ describe('Bedrock Responses routing', () => {
 
   it.each([
     [astra, 'us-west-2'],
+    ['openai.gpt-6.2-cyber', 'us-east-1'],
+    ['openai.gpt-6-cyber', 'us-east-1'],
     ['openai.gpt-6.1-sol', 'us-east-1'],
     ['openai.gpt-6.1-terra', 'us-east-1'],
     ['openai.gpt-6.2-sol', 'us-east-1'],
@@ -898,25 +900,27 @@ it('bills separate Safeguard requests at the explicit rates under an enabled cac
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-it.each([false, true])(
-  'preserves Daybreak Blue capabilities and billing (override: %s)',
-  async (override) => {
-    const model = 'openai.gpt-daybreak-blue-5.6-sol';
-    const provider = createProvider(override ? 'openai.gpt-5.6-sol' : model, {
-      config: {
-        apiKey: 'test',
-        reasoning_effort: 'high',
-        ...(override && { passthrough: { model } }),
-      },
-    });
+describe.each([
+  ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2', 4.4],
+  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 2.2],
+  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 0.11],
+] as const)('%s on Mantle', (model, region, input) => {
+  it.each([false, true])('preserves the Blue ID and rates (override: %s)', async (override) => {
+    const config = { reasoning_effort: 'high', temperature: 0.5 };
+    const provider = override
+      ? createProvider(model.replace('daybreak-blue-', ''), {
+          config: { ...config, passthrough: { model } },
+        })
+      : await load(model, config);
     const result = await provider.callApi('hello');
     const body = await sentBody();
     expect(body).toMatchObject({ model, reasoning: { effort: 'high' } });
     expect(body).not.toHaveProperty('temperature');
-    expect(sent().url).toBe(endpoint('us-east-2'));
-    expect(result.cost).toBeCloseTo((10 * 4.4 + 5 * 22) / 1e6, 12);
-  },
-);
+    expect(body).not.toHaveProperty('access_programs');
+    expect(sent().url).toBe(endpoint(region));
+    expect(result.cost).toBeCloseTo(((10 + 5 * 5) * input) / 1e6, 12);
+  });
+});
 
 it.each(['us-east-1', 'us-west-2'])(
   'honors the regional Ultrafast contract for GPT-6 Astra in %s',

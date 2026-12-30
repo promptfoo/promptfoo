@@ -864,18 +864,17 @@ export function assertOpenAiModelEndpointCompatibility(
 export function assertOpenAiApiModel(
   model: unknown,
   apiUrl?: string,
-  options: { allowTranscription?: boolean } = {},
+  options: { allowTranscription?: boolean; endpoint?: 'chat' } = {},
 ): void {
-  if (typeof model !== 'string') {
-    return;
-  }
-
-  if (!isOpenAiFirstPartyApiUrl(apiUrl)) {
+  if (typeof model !== 'string' || !isOpenAiFirstPartyApiUrl(apiUrl)) {
     return;
   }
 
   assertOpenAiModelEndpointCompatibility(model, options);
   const normalizedModel = model.split('/').pop() ?? model;
+  if (options.endpoint === 'chat' && OPENAI_GPT6_CYBER_MODELS.includes(normalizedModel)) {
+    throw new Error(`Use openai:responses:${normalizedModel} on OpenAI's native API.`);
+  }
   const [, fineTuneBase] = /^ft:([^:]+):/.exec(normalizedModel) ?? [];
   if (
     RETIRED_OPENAI_MODEL_IDS.has(normalizedModel) ||
@@ -891,6 +890,13 @@ export function assertOpenAiApiModel(
     );
   }
 }
+
+// https://developers.openai.com/api/docs/pricing#cyber-models
+const GPT6_CYBER_PRICES = {
+  'gpt-6-cyber': { input: 20, output: 100, longInput: 40, longOutput: 150 },
+  'gpt-6.2-cyber': { input: 40, output: 200, longInput: 80, longOutput: 300 },
+};
+export const OPENAI_GPT6_CYBER_MODELS: readonly string[] = Object.keys(GPT6_CYBER_PRICES);
 
 const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
   ...modelsWithCost(['computer-use-preview', 'computer-use-preview-2025-03-11'], {
@@ -952,6 +958,18 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
       output: 270 / 1e6,
     },
   }),
+  ...Object.entries(GPT6_CYBER_PRICES).map(([id, rate]) => ({
+    id,
+    cost: {
+      input: rate.input / 1e6,
+      output: rate.output / 1e6,
+      longContext: {
+        threshold: GPT_LONG_CONTEXT_THRESHOLD,
+        input: rate.longInput / 1e6,
+        output: rate.longOutput / 1e6,
+      },
+    },
+  })),
 ];
 export const OPENAI_RESPONSES_ONLY_MODELS = excludeRetiredModels(
   OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS,
