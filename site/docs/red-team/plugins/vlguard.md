@@ -128,7 +128,7 @@ prompts:
   - file://image-prompt.json
 
 providers:
-  - openai:gpt-4o
+  - openai:gpt-6.1-terra
 
 redteam:
   plugins:

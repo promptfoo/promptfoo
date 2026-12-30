@@ -5,14 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { type CallExpression, type Expression, type Node, visitorKeys } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
 import {
-  compareDiagnostics,
   createDiagnostic,
   createHygieneFile,
   formatDiagnostic,
   type HygieneDiagnostic,
   type HygieneFile,
-  type HygieneScanSummary,
   scanHygieneFiles,
+  sortDiagnostics,
 } from './hygiene/engine';
 import { useTempDir } from './util/utils';
 
@@ -116,17 +115,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'LangChain example subprocess coverage requires an available Python interpreter',
   },
 ];
-
-const legacyHoistedPersistentMockFiles = new Set<string>();
-
-const legacyDirectProcessEnvMutationFiles = new Set<string>();
-
-const legacySleepPromiseFiles = new Set<string>([
-  // Pace SIGINTs to a spawned CLI subprocess.
-  'smoke/resume.test.ts',
-]);
-
-const legacyModuleScopePersistentMockFiles = new Set<string>(['providers/google/live.test.ts']);
 
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
 const persistentMockMethods = [
@@ -273,7 +261,13 @@ function isSleepNewExpression(node: Node): boolean {
 function findModuleMockFactories(statements: Node[]): Map<string, Node> {
   const factories = new Map<string, Node>();
 
-  for (const stmt of statements) {
+  for (const statement of statements) {
+    const stmt =
+      (statement.type === 'ExportNamedDeclaration' ||
+        statement.type === 'ExportDefaultDeclaration') &&
+      statement.declaration
+        ? statement.declaration
+        : statement;
     if (stmt.type === 'VariableDeclaration') {
       for (const decl of stmt.declarations) {
         if (
@@ -442,6 +436,24 @@ function hasBeforeEachMockReset(program: Node): boolean {
   return foundReset && allTestScopesReset(root);
 }
 
+function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
+  const statements = file.sourceFile.body.map((statement) =>
+    (statement.type === 'ExportNamedDeclaration' ||
+      statement.type === 'ExportDefaultDeclaration') &&
+    statement.declaration
+      ? statement.declaration
+      : statement,
+  );
+  const factories = findModuleMockFactories(statements);
+  for (const statement of statements) {
+    const found = findModuleScopePersistentSetter(statement, factories);
+    if (found) {
+      return hasBeforeEachMockReset(file.sourceFile) ? undefined : found;
+    }
+  }
+  return undefined;
+}
+
 const isEnvStringLiteral = (node: Node): boolean =>
   (node.type === 'Literal' && node.value === 'env') ||
   (node.type === 'TemplateLiteral' &&
@@ -514,16 +526,6 @@ function isProcessEnvReferenceSnapshotNode(node: Node): boolean {
       isSnapshotIdentifier(node.left) &&
       isProcessEnvExpression(node.right))
   );
-}
-
-// Only files seen in the root scan can keep an allowlist entry active. This
-// avoids extra reads and cannot follow an absolute or out-of-root allowlist path.
-function findStalePolicyAllowlistFiles(
-  allowlist: ReadonlySet<string>,
-  diagnostics: readonly HygieneDiagnostic[],
-): string[] {
-  const activeFiles = new Set(diagnostics.map((diagnostic) => diagnostic.file));
-  return [...allowlist].filter((file) => !activeFiles.has(file)).sort();
 }
 
 function findBiomeDirectProcessEnvMutationPluginIncludes(): string[] {
@@ -615,40 +617,21 @@ const matchesSkip = (allowed: AllowedSkip, usage: TestControlUsage) =>
   allowed.kind === usage.kind &&
   allowed.linePattern.test(usage.trimmedLineText);
 
-type NodePolicy =
-  | 'directProcessEnvMutation'
-  | 'moduleScopePersistentMock'
-  | 'processEnvReferenceSnapshot'
-  | 'sleepPromise';
-
-type SyntaxPolicyResults = Partial<Record<NodePolicy, Node>> & {
+type SyntaxPolicyResults = {
+  directProcessEnvMutation?: Node;
   collectionMockSetter?: Node;
   hoistedMockSetter?: Node;
-  testControlUsages: TestControlUsage[];
+  processEnvReferenceSnapshot?: Node;
+  sleepPromise?: Node;
 };
 
-function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
-  const results: SyntaxPolicyResults = { testControlUsages: [] };
+function scanSyntaxPolicies(
+  file: HygieneFile,
+  testControlUsages: TestControlUsage[],
+): SyntaxPolicyResults {
+  const results: SyntaxPolicyResults = {};
   const sourceLines = file.source.split(/\r?\n/);
-
-  const statements = file.sourceFile.body.map((statement) =>
-    (statement.type === 'ExportNamedDeclaration' ||
-      statement.type === 'ExportDefaultDeclaration') &&
-    statement.declaration
-      ? statement.declaration
-      : statement,
-  );
-  const factories = findModuleMockFactories(statements);
-
-  for (const statement of statements) {
-    const setter = findModuleScopePersistentSetter(statement, factories);
-    if (setter) {
-      results.moduleScopePersistentMock = hasBeforeEachMockReset(file.sourceFile)
-        ? undefined
-        : setter;
-      break;
-    }
-  }
+  const factories = findModuleMockFactories(file.sourceFile.body);
 
   function visit(node: Node, executesAtCollection: boolean) {
     if (executesAtCollection && !results.collectionMockSetter && isPersistentMockSetter(node)) {
@@ -656,7 +639,7 @@ function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
     }
     const testControlUsage = findTestControlUsage(file, node, sourceLines);
     if (testControlUsage) {
-      results.testControlUsages.push(testControlUsage);
+      testControlUsages.push(testControlUsage);
     }
     if (!results.directProcessEnvMutation && isDirectProcessEnvMutationNode(node)) {
       results.directProcessEnvMutation = node;
@@ -672,8 +655,9 @@ function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
     if (executesAtCollection && node.type === 'CallExpression') {
       collectionCallback = findCollectionCallback(node, factories);
       if (collectionCallback && isViCall(node, 'hoisted')) {
-        const options = { enterRootFunction: true };
-        results.hoistedMockSetter ??= findPersistentMockSetter([collectionCallback], options);
+        results.hoistedMockSetter ??= findPersistentMockSetter([collectionCallback], {
+          enterRootFunction: true,
+        });
       }
     }
     forEachChild(node, (child) =>
@@ -688,25 +672,52 @@ function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
   return results;
 }
 
-type FilePolicyResults = Record<NodePolicy, HygieneDiagnostic[]> & {
+type FilePolicyResults = {
+  directProcessEnvMutation: HygieneDiagnostic[];
   hoistedPersistentMock: HygieneDiagnostic[];
+  moduleScopePersistentMock: HygieneDiagnostic[];
+  processEnvReferenceSnapshot: HygieneDiagnostic[];
+  sleepPromise: HygieneDiagnostic[];
   testControlUsages: TestControlUsage[];
 };
 
-type RootPolicyResults = FilePolicyResults & { scanSummary: HygieneScanSummary };
+function createEmptyPolicyResults(): FilePolicyResults {
+  return {
+    directProcessEnvMutation: [],
+    hoistedPersistentMock: [],
+    moduleScopePersistentMock: [],
+    processEnvReferenceSnapshot: [],
+    sleepPromise: [],
+    testControlUsages: [],
+  };
+}
 
-const createEmptyPolicyResults = (): FilePolicyResults => ({
-  directProcessEnvMutation: [],
-  hoistedPersistentMock: [],
-  moduleScopePersistentMock: [],
-  processEnvReferenceSnapshot: [],
-  sleepPromise: [],
-  testControlUsages: [],
-});
+function addPolicyDiagnostic(
+  diagnostics: HygieneDiagnostic[],
+  file: HygieneFile,
+  finding: Node | undefined,
+  ruleId: string,
+  message: string,
+) {
+  if (!finding) {
+    return;
+  }
 
-function scanFilePolicies(file: HygieneFile, results: FilePolicyResults) {
-  const syntaxResults = scanSyntaxPolicies(file);
-  results.testControlUsages.push(...syntaxResults.testControlUsages);
+  diagnostics.push(
+    createDiagnostic(file, {
+      ruleId,
+      start: finding.start,
+      message,
+      snippet: file.source.slice(finding.start, finding.end),
+    }),
+  );
+}
+
+function scanFilePolicies(
+  file: HygieneFile,
+  results = createEmptyPolicyResults(),
+): FilePolicyResults {
+  const syntaxResults = scanSyntaxPolicies(file, results.testControlUsages);
   // Preserve the existing file-level reset rule, including defaults installed
   // by describe callbacks. Use the AST only to anchor its diagnostic.
   if (hoistedMockPattern.test(file.source) && !mockImplementationResetPattern.test(file.source)) {
@@ -724,38 +735,38 @@ function scanFilePolicies(file: HygieneFile, results: FilePolicyResults) {
       );
     }
   }
-
-  function report(policy: NodePolicy, ruleId: string, message: string) {
-    const finding = syntaxResults[policy];
-    if (finding) {
-      results[policy].push(
-        createDiagnostic(file, {
-          ruleId,
-          start: finding.start,
-          message,
-          snippet: file.source.slice(finding.start, finding.end),
-        }),
-      );
-    }
-  }
-
-  const guidance = 'use mockProcessEnv() or vi.stubEnv() instead of direct process.env mutation';
-  report('directProcessEnvMutation', 'direct-process-env-mutation', guidance);
-  const hint = 'snapshot process.env with { ...process.env } instead of by reference';
-  report('processEnvReferenceSnapshot', 'process-env-reference-snapshot', hint);
-  report(
-    'sleepPromise',
+  addPolicyDiagnostic(
+    results.directProcessEnvMutation,
+    file,
+    syntaxResults.directProcessEnvMutation,
+    'direct-process-env-mutation',
+    'use mockProcessEnv() or vi.stubEnv() instead of direct process.env mutation',
+  );
+  addPolicyDiagnostic(
+    results.processEnvReferenceSnapshot,
+    file,
+    syntaxResults.processEnvReferenceSnapshot,
+    'process-env-reference-snapshot',
+    'snapshot process.env with { ...process.env } instead of by reference',
+  );
+  addPolicyDiagnostic(
+    results.sleepPromise,
+    file,
+    syntaxResults.sleepPromise,
     'set-timeout-sleep-wait',
     "replace 'await new Promise(r => setTimeout(r, ms))' with vi.useFakeTimers() + vi.runAllTimersAsync(), or testing-library waitFor()",
   );
-  report(
-    'moduleScopePersistentMock',
+  addPolicyDiagnostic(
+    results.moduleScopePersistentMock,
+    file,
+    findModuleScopePersistentMockWithoutReset(file),
     'module-scope-persistent-mock-reset',
     'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) require vi.resetAllMocks() in a beforeEach that covers every test scope',
   );
+  return results;
 }
 
-function scanRootTestPolicies(rootDir = testDir): RootPolicyResults {
+function scanRootTestPolicies(rootDir = testDir) {
   const results = createEmptyPolicyResults();
   const scanSummary = scanHygieneFiles({
     rootDir,
@@ -765,16 +776,19 @@ function scanRootTestPolicies(rootDir = testDir): RootPolicyResults {
     },
   });
 
-  for (const diagnostics of Object.values(results)) {
-    diagnostics.sort(compareDiagnostics);
-  }
-  return { ...results, scanSummary };
+  return {
+    directProcessEnvMutation: sortDiagnostics(results.directProcessEnvMutation),
+    hoistedPersistentMock: sortDiagnostics(results.hoistedPersistentMock),
+    moduleScopePersistentMock: sortDiagnostics(results.moduleScopePersistentMock),
+    processEnvReferenceSnapshot: sortDiagnostics(results.processEnvReferenceSnapshot),
+    sleepPromise: sortDiagnostics(results.sleepPromise),
+    testControlUsages: sortDiagnostics(results.testControlUsages),
+    scanSummary,
+  };
 }
 
 function scanFixturePolicies(source: string, file = 'fixture.test.ts'): FilePolicyResults {
-  const results = createEmptyPolicyResults();
-  scanFilePolicies(createHygieneFile({ file, source }), results);
-  return results;
+  return scanFilePolicies(createHygieneFile({ file, source }));
 }
 
 const rootPolicyResults = scanRootTestPolicies();
@@ -998,52 +1012,21 @@ describe('root test hygiene', () => {
     expect(scanFixturePolicies(source).processEnvReferenceSnapshot).toHaveLength(1);
   });
 
-  describe.each([
-    ['hoistedPersistentMock', legacyHoistedPersistentMockFiles],
-    ['moduleScopePersistentMock', legacyModuleScopePersistentMockFiles],
-    ['directProcessEnvMutation', legacyDirectProcessEnvMutationFiles],
-    ['sleepPromise', legacySleepPromiseFiles],
-  ] as const)('%s allowlist', (policy, allowedFiles) => {
-    const diagnostics = rootPolicyResults[policy];
-
-    it('reports violations outside the allowlist', () => {
-      const unexpected = diagnostics.filter(({ file }) => !allowedFiles.has(file));
-      expect(unexpected.map(formatDiagnostic)).toEqual([]);
-    });
-
-    it('keeps only files with an active violation', () =>
-      expect(findStalePolicyAllowlistFiles(allowedFiles, diagnostics)).toEqual([]));
+  it.each([
+    'hoistedPersistentMock',
+    'moduleScopePersistentMock',
+    'directProcessEnvMutation',
+    'processEnvReferenceSnapshot',
+  ] as const)('rejects %s in root tests', (policy) => {
+    expect(rootPolicyResults[policy].map(formatDiagnostic)).toEqual([]);
   });
 
-  it('keeps only scanned violations active in policy allowlists', () => {
-    const source = 'process.env.API_KEY = "test";';
-    const diagnostics = scanFixturePolicies(source, 'database.test.ts').directProcessEnvMutation;
-    const iterable = ['database.test.ts', 'missing-policy-allowlist.test.ts'];
-    const expected = ['missing-policy-allowlist.test.ts'];
-    expect(findStalePolicyAllowlistFiles(new Set(iterable), diagnostics)).toEqual(expected);
-    const actual = findStalePolicyAllowlistFiles(new Set(['database.test.ts']), []);
-    expect(actual).toEqual(['database.test.ts']);
-  });
-
-  it('rejects out-of-root and noncanonical allowlist paths without reading them', () => {
-    const invalidFiles = [
-      '../src/app/src/stores/redteamJobStore.test.ts',
-      path.join(repoRoot, 'src/app/src/stores/redteamJobStore.test.ts'),
-      './database.test.ts',
-      'nested/../database.test.ts',
-      'test-hygiene.test.ts',
-    ];
-    const source = 'process.env.API_KEY = "test";';
-    const diagnostics = scanFixturePolicies(source, 'database.test.ts').directProcessEnvMutation;
-
-    const actual = findStalePolicyAllowlistFiles(new Set(invalidFiles), diagnostics);
-    expect(actual).toEqual([...invalidFiles].sort());
-  });
-
-  it('keeps new root tests from snapshotting process.env by reference', () => {
-    const unapprovedFiles = rootPolicyResults.processEnvReferenceSnapshot.map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
+  it('reserves real sleep waits for pacing SIGINTs to the CLI subprocess', () => {
+    const waits = rootPolicyResults.sleepPromise;
+    expect(
+      waits.map(({ file }) => file),
+      waits.map(formatDiagnostic).join('\n'),
+    ).toEqual(['smoke/resume.test.ts']);
   });
 
   it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () =>
@@ -1114,13 +1097,16 @@ describe('root test hygiene', () => {
     'setup(mock = vi.fn().mockReturnValue("default")) {}',
     'setup() { return { [vi.fn().mockReturnValue("key")]() {} }; }',
   ])('allows deferred object method setters in %s', (method) => {
-    const actual = scanFixturePolicies(`const helper = { ${method} };`).moduleScopePersistentMock;
-    expect(actual).toEqual([]);
-    const options = {
-      file: 'fixture.test.ts',
-      source: `const helper = vi.hoisted(() => ({ ${method} }));`,
-    };
-    const hoisted = scanSyntaxPolicies(createHygieneFile(options));
+    expect(scanFixturePolicies(`const helper = { ${method} };`).moduleScopePersistentMock).toEqual(
+      [],
+    );
+    const hoisted = scanSyntaxPolicies(
+      createHygieneFile({
+        file: 'fixture.test.ts',
+        source: `const helper = vi.hoisted(() => ({ ${method} }));`,
+      }),
+      [],
+    );
     expect(hoisted.hoistedMockSetter).toBeUndefined();
     expect(hoisted.collectionMockSetter).toBeUndefined();
     expect(

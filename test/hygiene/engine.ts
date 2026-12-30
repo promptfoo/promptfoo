@@ -190,7 +190,7 @@ export function createDiagnostic(file: HygieneFile, input: DiagnosticInput): Hyg
   };
 }
 
-export function compareDiagnostics(left: HygieneDiagnostic, right: HygieneDiagnostic): number {
+function compareDiagnostics(left: HygieneDiagnostic, right: HygieneDiagnostic): number {
   return (
     compareStrings(left.file, right.file) ||
     left.line - right.line ||
@@ -201,7 +201,7 @@ export function compareDiagnostics(left: HygieneDiagnostic, right: HygieneDiagno
   );
 }
 
-export function sortDiagnostics(diagnostics: readonly HygieneDiagnostic[]): HygieneDiagnostic[] {
+export function sortDiagnostics<T extends HygieneDiagnostic>(diagnostics: readonly T[]): T[] {
   return [...diagnostics].sort(compareDiagnostics);
 }
 
