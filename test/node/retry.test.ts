@@ -89,6 +89,7 @@ async function seed(
   promptIdx = 0,
   input: AtomicTestCase = testCase,
 ) {
+  const template = record.prompts[promptIdx] ?? prompt;
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
     createEvaluateResult({
@@ -99,7 +100,10 @@ async function seed(
             ? undefined
             : record.prompts[promptIdx]?.provider,
       },
-      prompt: record.prompts[promptIdx] ?? prompt,
+      prompt: {
+        ...template,
+        raw: template.raw.replace('{{name}}', String(input.vars?.name ?? '')),
+      },
       testCase: input,
       testIdx,
       promptIdx,
@@ -145,18 +149,14 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
-  const record = await create({
-    tests: [
-      legacy,
-      {
-        ...testCase,
-        assert: [
-          { ...first, weight: 3 },
-          { ...first, value: 'different' },
-        ],
-      },
+  const retried = {
+    ...testCase,
+    assert: [
+      { ...first, weight: 3 },
+      { ...first, value: 'different' },
     ],
-  });
+  };
+  const record = await create({ tests: [legacy, retried] });
   const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
   const kept = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -176,7 +176,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
       },
     }),
   );
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, retried);
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);
@@ -350,6 +350,27 @@ it('retains explicit -c edits to multiple unsampled tests with stable indices', 
   expect((await record.getResults()).sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
     { success: true, response: { output: 'Hello one' } },
     { success: true, response: { output: 'Hello two' } },
+  ]);
+});
+
+it('allows explicit corrections with unchanged scalar defaults on unsampled tests', async () => {
+  const defaultTest = { vars: { context: 'shared' } };
+  const record = await create({ defaultTest });
+  await seed(record, ERROR, 0, 0, { vars: { ...defaultTest.vars, ...testCase.vars } });
+  const config = override({
+    providers: ['echo'],
+    defaultTest,
+    tests: [
+      {
+        vars: { name: 'fixed' },
+        options: { temperature: 0.5 },
+        assert: [{ type: 'equals', value: 'Hello fixed' }],
+      },
+    ],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([
+    { success: true, response: { output: 'Hello fixed' } },
   ]);
 });
 
@@ -547,6 +568,27 @@ it('ignores generated or redacted metadata unrelated to the target input', async
   expect(await record.getResults()).toMatchObject([
     { success: true, response: { output: 'Hello World' } },
   ]);
+});
+
+it.each([
+  { mismatch: 'provider output', input: { providerOutput: 'synthetic success' } },
+  { mismatch: 'options', input: { options: { temperature: 0.2 } } },
+  { mismatch: 'assertions', input: { assert: [{ type: 'contains' as const, value: 'pass' }] } },
+  { mismatch: 'rendered prompt', input: {} },
+])('rejects an interrupted replacement with different $mismatch', async ({ mismatch, input }) => {
+  const record = await create();
+  const id = await seed(record);
+  const replacement = await seed(record, NONE, 0, 0, { ...testCase, ...input });
+  if (mismatch === 'rendered prompt') {
+    const row = (await EvalResult.findById(replacement))!;
+    row.prompt = { ...row.prompt, raw: 'Wrong prompt with same label' };
+    await row.save();
+  }
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/ERROR input/);
+  expect(target).not.toHaveBeenCalled();
+  await expect(deleteErrorResults([id], record)).rejects.toThrow(/ERROR input/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
 it.each(['different input', 'older success'])(

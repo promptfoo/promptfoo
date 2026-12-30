@@ -2,23 +2,79 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
+  persistPreHookInput,
   sanitizeForDbWithSecrets,
   serializeResultProviderRefs,
 } from '../evaluator/resultProcessing';
-import { ResultFailureReason, type RunEvalOptions, type UnifiedConfig } from '../types/index';
-import { REDACTED } from '../util/sanitizer';
+import {
+  type AtomicTestCase,
+  type EvaluateResult,
+  ResultFailureReason,
+  type RunEvalOptions,
+  type UnifiedConfig,
+} from '../types/index';
+import { sha256 } from '../util/createHash';
+import { mapTestProviderRefs, REDACTED } from '../util/sanitizer';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
 
-type Input = Pick<Saved, 'testCase' | 'promptLabel' | 'providerId' | 'providerLabel'>;
+type Input = Pick<
+  Saved,
+  'testCase' | 'promptLabel' | 'providerId' | 'providerLabel' | 'promptRaw' | 'preHookInput'
+>;
 type Saved = Awaited<ReturnType<typeof EvalResult.getRetryRows>>[number];
 
+// Use authored assertions, not rendered grading results. A live grader can
+// acquire SDK config and delay at runtime, so compare its reference by ID.
+function testDefinition(test: AtomicTestCase) {
+  return mapTestProviderRefs(
+    {
+      vars: test.vars ?? {},
+      providerOutput: test.providerOutput,
+      options: test.options ?? {},
+      assert: test.assert ?? [],
+      threshold: test.threshold,
+    },
+    (provider) =>
+      provider && typeof provider === 'object' && 'id' in provider ? provider.id : provider,
+  );
+}
+
+function serializedTest(testCase: AtomicTestCase) {
+  return sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
+}
+
+// Hooks can replace the test or inject a different session ID on every run.
+// Snapshot the sanitized input before the hook, never the session credentials.
+export function preHookInputHash(step: RunEvalOptions, test = serializedTest(step.test)) {
+  if (JSON.stringify(test.vars ?? {}).includes(REDACTED)) {
+    return null;
+  }
+  return sha256(
+    JSON.stringify([
+      step.evalId,
+      sanitizeForDbWithSecrets(step.prompt.raw),
+      test.description,
+      test.metadata?.conversationId,
+      test.provider,
+      testDefinition(test),
+    ]),
+  );
+}
+
+export function withPreHookInput(result: EvaluateResult, hash?: string) {
+  const metadata = persistPreHookInput(result.metadata, hash);
+  return metadata === result.metadata ? result : { ...result, metadata };
+}
+
 function plannedInput(step: RunEvalOptions): Input {
-  const { testCase } = serializeResultProviderRefs({ testCase: step.test });
+  const testCase = serializedTest(step.test);
   return {
-    testCase: sanitizeForDbWithSecrets(testCase),
+    testCase,
+    preHookInput: step.testSuite?.extensions?.length ? preHookInputHash(step, testCase) : null,
     promptLabel: step.prompt.label,
+    promptRaw: null, // The plan only has the template, not the rendered prompt.
     providerId: step.provider.id(),
     providerLabel: step.provider.label ?? null,
   };
@@ -27,12 +83,14 @@ function plannedInput(step: RunEvalOptions): Input {
 // Unsampled -c runs allow intentional test edits. Only accept an edit if
 // both files identify the exact saved and replacement inputs at this index.
 // Filtered, sampled and expanded inputs cannot rely on positional identity.
-function plainTests(config?: Partial<UnifiedConfig>) {
+function plainTests(config: Partial<UnifiedConfig>, expanded = false) {
   const defaults = config?.defaultTest;
   if (
     !Array.isArray(config?.tests) ||
     config.scenarios?.length ||
-    (typeof defaults === 'object' && defaults?.vars && Object.keys(defaults.vars).length)
+    typeof defaults === 'string' ||
+    defaults?.options?.repeat ||
+    Object.values(defaults?.vars ?? {}).some(Array.isArray)
   ) {
     return;
   }
@@ -48,12 +106,29 @@ function plainTests(config?: Partial<UnifiedConfig>) {
     ) {
       return;
     }
-    tests.push(test.vars ?? {});
+    tests.push(
+      testDefinition(
+        serializedTest({
+          ...test,
+          vars: { ...defaults?.vars, ...test.vars },
+          options: { ...defaults?.options, ...test.options },
+          assert: [
+            ...(expanded || test.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? [])),
+            ...(test.assert ?? []),
+          ],
+          threshold: test.threshold ?? defaults?.threshold,
+        }),
+      ),
+    );
   }
   return tests;
 }
 
-function getVariableEdits(evaluation: Eval, override?: Partial<UnifiedConfig>) {
+function getTestEdits(
+  evaluation: Eval,
+  override: Partial<UnifiedConfig> | undefined,
+  expanded: boolean,
+) {
   const options = evaluation.runtimeOptions;
   if (
     !override ||
@@ -66,34 +141,54 @@ function getVariableEdits(evaluation: Eval, override?: Partial<UnifiedConfig>) {
     return;
   }
   const previous = plainTests(evaluation.config);
-  const current = plainTests(override);
+  const current = plainTests(override, expanded);
   if (!previous || !current || previous.length !== current.length) {
     return;
   }
-  return previous.map((vars, index) => ({ previous: vars, current: current[index] }));
+  return previous.map((test, index) =>
+    isDeepStrictEqual(test, current[index])
+      ? undefined
+      : { previous: test, current: current[index] },
+  );
 }
 
 function sameInput(saved: Input, candidate: Input, edit?: { previous: unknown; current: unknown }) {
   const previous = saved.testCase;
   const next = candidate.testCase;
-  return Boolean(
-    previous &&
-      next &&
-      saved.providerId &&
-      saved.providerId === candidate.providerId &&
-      (saved.providerLabel ?? '') === (candidate.providerLabel ?? '') &&
-      saved.promptLabel != null &&
-      saved.promptLabel === candidate.promptLabel &&
-      previous.description === next.description &&
-      previous.metadata?.conversationId === next.metadata?.conversationId &&
-      isDeepStrictEqual(previous.provider, next.provider) &&
-      previous.options?.prefix === next.options?.prefix &&
-      previous.options?.suffix === next.options?.suffix &&
-      !JSON.stringify(previous.vars ?? {}).includes(REDACTED) &&
-      (isDeepStrictEqual(previous.vars ?? {}, next.vars ?? {}) ||
-        (edit &&
-          isDeepStrictEqual(previous.vars ?? {}, edit.previous) &&
-          isDeepStrictEqual(next.vars ?? {}, edit.current))),
+  if (
+    !previous ||
+    !next ||
+    !saved.providerId ||
+    saved.providerId !== candidate.providerId ||
+    (saved.providerLabel ?? '') !== (candidate.providerLabel ?? '') ||
+    saved.promptLabel == null ||
+    saved.promptLabel !== candidate.promptLabel
+  ) {
+    return false;
+  }
+  if (saved.preHookInput || candidate.preHookInput) {
+    return saved.preHookInput === candidate.preHookInput;
+  }
+  if (
+    previous.description !== next.description ||
+    previous.metadata?.conversationId !== next.metadata?.conversationId ||
+    !isDeepStrictEqual(previous.provider, next.provider) ||
+    JSON.stringify(previous.vars ?? {}).includes(REDACTED)
+  ) {
+    return false;
+  }
+  const original = testDefinition(previous);
+  const requested = testDefinition(next);
+  if (
+    edit &&
+    isDeepStrictEqual(original, edit.previous) &&
+    isDeepStrictEqual(requested, edit.current)
+  ) {
+    return true;
+  }
+  return (
+    isDeepStrictEqual(original, requested) &&
+    (!saved.promptRaw || !candidate.promptRaw || saved.promptRaw === candidate.promptRaw)
   );
 }
 
@@ -114,7 +209,7 @@ export function verifiedRetryRows(
   steps?: RunEvalOptions[],
 ) {
   const plan = steps && new Map(steps.map((step) => [getResultIndexKey(step), step]));
-  const edits = getVariableEdits(evaluation, override);
+  const edits = getTestEdits(evaluation, override, Boolean(steps));
   const result = [];
   const groups = new Map<string, Saved[]>();
   for (const row of rows) {

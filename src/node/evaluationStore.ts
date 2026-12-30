@@ -1,5 +1,5 @@
-import EvalResult, { asEvaluateResult } from '../models/evalResult';
-import { verifiedRetryRows } from './retryInputs';
+import EvalResult, { asEvaluateResult, getResultIndexKey } from '../models/evalResult';
+import { preHookInputHash, verifiedRetryRows, withPreHookInput } from './retryInputs';
 
 import type { EvaluationStore } from '../evaluator/runtime';
 import type Eval from '../models/eval';
@@ -11,6 +11,8 @@ import type {
 } from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
+  private readonly preHookInputs = new Map<string, string>();
+
   constructor(readonly evaluation: Eval) {}
 
   get id() {
@@ -37,8 +39,21 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.resultPersistenceFailed;
   }
 
+  capturePreHookInput(step: RunEvalOptions) {
+    const hash = preHookInputHash(step);
+    if (hash) {
+      this.preHookInputs.set(getResultIndexKey(step), hash);
+    }
+  }
+
   appendResult(result: EvaluateResult): Promise<void> {
-    return this.evaluation.addResult(result);
+    if (!this.preHookInputs.size) {
+      return this.evaluation.addResult(withPreHookInput(result));
+    }
+    const key = getResultIndexKey(result);
+    const hash = this.preHookInputs.get(key);
+    this.preHookInputs.delete(key);
+    return this.evaluation.addResult(withPreHookInput(result, hash));
   }
 
   appendPrompts(prompts: CompletedPrompt[]): Promise<void> {

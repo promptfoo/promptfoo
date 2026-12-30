@@ -4,7 +4,9 @@ import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
+  getPreHookInput,
   getStripFlags,
+  persistPreHookInput,
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
@@ -249,6 +251,10 @@ export default class EvalResult {
           promptIdx,
           testCase,
           failureReason,
+          promptRaw: sql<string | null>`json_extract(${prompt}, '$.raw')`,
+          preHookInput: sql<
+            string | null
+          >`json_extract(${evalResultsTable.metadata}, '$.__promptfoo.preHookInput')`,
           promptLabel: sql<string | null>`json_extract(${prompt}, '$.label')`,
           providerId: sql<string | null>`json_extract(${provider}, '$.id')`,
           providerLabel: sql<string | null>`json_extract(${provider}, '$.label')`,
@@ -394,6 +400,7 @@ export default class EvalResult {
   response: ProviderResponse | undefined;
   gradingResult: GradingResult | null;
   namedScores: Record<string, number>;
+  #preHookInput?: string;
   provider: ProviderOptions;
   latencyMs: number;
   cost: number;
@@ -448,7 +455,8 @@ export default class EvalResult {
     this.cost = opts.cost || 0;
     const surfacedTrace = surfaceTraceMetadata(opts.metadata);
     const surfacedRepeat = surfaceRepeatMetadata(surfacedTrace.metadata);
-    this.metadata = surfacedRepeat.metadata;
+    this.#preHookInput = getPreHookInput(surfacedRepeat.metadata);
+    this.metadata = persistPreHookInput(surfacedRepeat.metadata) ?? {};
     this.traceId = surfacedTrace.traceId;
     this.evaluationId = surfacedTrace.evaluationId;
     this.repeatIndex = surfacedRepeat.repeatIndex;
@@ -478,7 +486,11 @@ export default class EvalResult {
       error: this.error ?? null,
       gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
       metadata: persistTraceMetadata(
-        persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
+        persistRepeatMetadata(
+          persistPreHookInput(this.metadata, this.#preHookInput),
+          this.repeatIndex,
+          this.repeatGroupId,
+        ),
         this.traceId,
         this.evaluationId,
       ),

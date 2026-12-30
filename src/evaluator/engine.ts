@@ -2481,6 +2481,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    if (this.store.persisted && testSuite.extensions?.length) {
+      this.store.capturePreHookInput?.(evalStep);
+    }
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });

@@ -71,6 +71,7 @@ describe('retry artifact repair', () => {
       evaluation,
       config.tests.map((testCase) => ({
         testCase,
+        prompt: { ...prompt, raw: 'Hello ' + testCase.vars.name },
         response: { output: 'private previous output' },
         error: 'old error',
         success: false,

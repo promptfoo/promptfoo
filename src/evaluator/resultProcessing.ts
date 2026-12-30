@@ -741,6 +741,32 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+export function getPreHookInput(metadata: EvaluateResult['metadata']) {
+  const value = asRecord(metadata?.[PROMPTFOO_METADATA_KEY])?.preHookInput;
+  return typeof value === 'string' ? value : undefined;
+}
+
+// The fingerprint belongs only in the database. Strip any value supplied by
+// a provider or extension, and keep the key out of exported result metadata.
+export function persistPreHookInput(metadata: EvaluateResult['metadata'], hash?: string) {
+  const internal = asRecord(metadata?.[PROMPTFOO_METADATA_KEY]);
+  if (!hash && !internal?.preHookInput) {
+    return metadata;
+  }
+  const rest = { ...metadata };
+  const fields = { ...internal };
+  delete fields.preHookInput;
+  if (hash) {
+    fields.preHookInput = hash;
+  }
+  if (Object.keys(fields).length) {
+    rest[PROMPTFOO_METADATA_KEY] = fields;
+  } else {
+    delete rest[PROMPTFOO_METADATA_KEY];
+  }
+  return rest;
+}
+
 export function persistTraceMetadata(
   metadata: EvaluateResult['metadata'],
   traceId: EvaluateResult['traceId'],
