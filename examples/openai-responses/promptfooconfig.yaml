@@ -93,10 +93,12 @@ providers:
           required: ['event_name', 'date', 'location', 'participants']
           additionalProperties: false
 
-  # Legacy GPT-4.1 for comparison
-  - id: openai:responses:gpt-4.1
-    label: gpt-4.1-json-schema
+  # Explicit Responses route with sampling enabled
+  - id: openai:responses:gpt-6.1-terra
+    label: gpt-6.1-terra-json-schema
     config:
+      reasoning:
+        effort: none
       temperature: 0.7
       instructions: 'You are a helpful AI assistant. Extract key details about the event.'
       response_format:

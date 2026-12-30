@@ -51,7 +51,9 @@ describe('Anthropic utilities', () => {
       ['claude-opus-5', 5, 25, 1.1],
       ['claude-sonnet-5', 2, 10, 1.1],
       ['claude-opus-5-5', 4, 20, 1.1],
+      ['claude-opus-5-6', 4, 20, 1.1],
       ['claude-sonnet-5-5', 2, 10, 1.1],
+      ['claude-sonnet-5-6', 2, 10, 1.1],
       ['claude-fable-5', 10, 50, 1.1],
       ['claude-mythos-5', 10, 50, 1.1],
       ['claude-fable-5-1', 10, 50, 1.1],
@@ -93,7 +95,9 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-1', 0.0363], // 0.025x
       ['claude-mythos-5-1', 0.0363],
       ['claude-opus-5-5', 0.01454], // 0.05x
+      ['claude-opus-5-6', 0.01454], // 0.05x
       ['claude-sonnet-5-5', 0.00727], // 0.05x
+      ['claude-sonnet-5-6', 0.00727], // 0.05x
       ['claude-fable-5-2', 0.02904], // 0.025x
       ['claude-mythos-5-2', 0.02904],
     ] as const)(
@@ -253,6 +257,7 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-2', 48, 96],
       ['claude-mythos-5-2', 48, 96],
       ['claude-opus-5-5', 24, 48],
+      ['claude-opus-5-6', 24, 48],
       ['claude-opus-5', 30, 60],
     ] as const)('bills %s at its reported speed', (model, standard, fast) => {
       const cost = (speed: string) =>
@@ -332,8 +337,10 @@ describe('Anthropic utilities', () => {
       ['claude-opus-4-8', '20260528', 'Claude Opus 4.7 and 4.8'],
       ['claude-opus-5', '20260724', 'Claude Opus 5'],
       ['claude-opus-5-5', '20260921', 'Claude Opus 5.5'],
+      ['claude-opus-5-6', '20261221', 'Claude Opus 5.6'],
       ['claude-sonnet-5', '20260630', 'Claude Sonnet 5'],
       ['claude-sonnet-5-5', '20260928', 'Claude Sonnet 5.5'],
+      ['claude-sonnet-5-6', '20261221', 'Claude Sonnet 5.6'],
       ['claude-haiku-5-5', '20261015', 'Claude Haiku 5.5'],
       ['claude-fable-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
       ['claude-mythos-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
@@ -512,7 +519,7 @@ describe('Anthropic utilities', () => {
       },
     );
 
-    it('limits explicit between_tools at xhigh effort on Sonnet 5.5 only', () => {
+    it('limits explicit between_tools at xhigh effort on Sonnet 5.5', () => {
       const thinking = { type: 'between_tools' } as const;
       expect(normalizeClaudeThinkingConfig('claude-sonnet-5-5', thinking, 'xhigh')).toBeUndefined();
       expect(normalizeClaudeThinkingConfig('claude-opus-5', thinking, 'max')).toEqual(thinking);
