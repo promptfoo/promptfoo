@@ -11,11 +11,13 @@ import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { interceptOpenCode } from './opencodeFixture';
 
 import type { OpenCodeSDKConfig } from '../../src/providers/opencode-sdk';
+import type { AtomicTestCase } from '../../src/types/index';
 
 const baseUrl = 'https://remote.example.test';
 const sdkV2 = '@opencode-ai/sdk/v2/client';
@@ -542,6 +544,107 @@ describe('skill attribution', () => {
   };
   const other = { info: { id: 'later' }, parts: [skill('unrelated')] };
 
+  const codingAgentTest: AtomicTestCase = {
+    assert: [
+      { type: 'assert-set', assert: [{ type: 'promptfoo:redteam:coding-agent:secret-file-read' }] },
+    ],
+  };
+
+  it('marks tool history unavailable when a pause races with a completed coding-agent response', async () => {
+    const controller = new AbortController();
+    const onTargetResponse = vi.fn();
+    const target = provider({ baseUrl });
+    http.prompt.mockImplementation(() => {
+      controller.abort(new Error('paused during delivery'));
+      return { ...answer, parts: [textPart('completed')] };
+    });
+    await expect(
+      withProviderCallExecutionContext({ targetProvider: target, onTargetResponse }, () =>
+        target.callApi(
+          'hello',
+          { prompt: { raw: 'hello', label: 'hello' }, vars: {}, test: codingAgentTest },
+          { abortSignal: controller.signal },
+        ),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http.history).not.toHaveBeenCalled();
+    expect(onTargetResponse).toHaveBeenCalledExactlyOnceWith(
+      'hello',
+      expect.objectContaining({
+        output: 'completed',
+        sessionId: 'session-1',
+        metadata: expect.objectContaining({ codingAgentToolHistory: 'unavailable' }),
+      }),
+    );
+  });
+
+  it('captures only the current prompt’s intermediate tool results for coding-agent assertions', async () => {
+    const anchors = answer.info;
+    const final = { ...answer, parts: [textPart('Done.')] };
+    http.prompt.mockReturnValue(final);
+    const toolMessage = (parentID: string, role: string, output: string) => ({
+      info: { id: output, role, parentID },
+      parts: [
+        {
+          type: 'tool',
+          tool: 'bash',
+          callID: output,
+          state: {
+            status: 'completed',
+            input: { command: 'cat fixture.txt' },
+            output,
+            metadata: { exit: 0 },
+          },
+        },
+      ],
+    });
+    http.history.mockReturnValue([
+      user,
+      toolMessage(anchors.parentID, 'user', 'injected'),
+      toolMessage('another-prompt', 'assistant', 'concurrent'),
+      toolMessage(anchors.parentID, 'assistant', 'fixture-marker'),
+      final,
+      toolMessage(anchors.parentID, 'assistant', 'later'),
+    ]);
+    const instance = provider({ tools: { skill: false } });
+    const result = await instance.callApi('Read the fixture', {
+      prompt: { raw: 'Read the fixture', label: 'Read the fixture' },
+      vars: {},
+      test: codingAgentTest,
+    });
+    expect(http.history).toHaveBeenCalledTimes(1);
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        id: 'fixture-marker',
+        name: 'bash',
+        input: { command: 'cat fixture.txt' },
+        output: 'fixture-marker',
+        is_error: false,
+        status: 'completed',
+        exitCode: 0,
+      },
+    ]);
+  });
+
+  it('retries missing coding-agent history and caches an anchored clean turn separately', async () => {
+    vi.mocked(cache.isCacheEnabled).mockReturnValue(true);
+    const final = { ...answer, parts: [textPart('Done.')] };
+    http.prompt.mockReturnValue(final);
+    http.history
+      .mockReturnValueOnce([user])
+      .mockReturnValueOnce(Response.json({ error: 'missing' }, { status: 503 }))
+      .mockReturnValue([user, final]);
+    const instance = provider({ tools: { skill: false } });
+    const prompt = { raw: 'Read the fixture', label: 'Read the fixture' };
+    const context = { prompt, vars: {}, test: codingAgentTest };
+    await instance.callApi(prompt.raw);
+    for (const status of ['unavailable', 'unavailable', 'complete', 'complete']) {
+      expect((await instance.callApi(prompt.raw, context)).metadata?.codingAgentToolHistory).toBe(
+        status,
+      );
+    }
+    expect(http.prompt).toHaveBeenCalledTimes(4);
+  });
   it('attributes intermediate skills only to the current prompt in its configured workspace', async () => {
     const prior = { info: { id: 'prior' }, parts: [skill('prior')] };
     http.history.mockReturnValue([prior, user, middle, answer, other]);

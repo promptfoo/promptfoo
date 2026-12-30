@@ -194,9 +194,12 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
     },
   );
 
-  it.each(['hyperbolic', 'meta'] as const)(
+  it.each([
+    ['hyperbolic', undefined],
+    ['meta', knownCosts.meta],
+  ] as const)(
     'retains the existing %s cache price with zero incurred cost',
-    async (kind) => {
+    async (kind, replayCost) => {
       await cache.withCacheNamespace(randomUUID(), () =>
         cache.withCacheEnabled(true, async () => {
           const target = await targetFor(kind);
@@ -205,9 +208,7 @@ describeCancellationEvaluator('completed chat subclass pricing during pause', ()
           const normal = await target.callApi(prompt);
           expect(normal.cached).toBe(true);
           expect(normal.tokenUsage).toMatchObject({ cached: 2000, total: 2000 });
-          // These adapters previously left an unpriced local replay's public cost
-          // unknown. Its incurred cost is zero regardless of that public field.
-          expect(normal.cost).toBeUndefined();
+          expect(normal.cost).toBe(replayCost);
           await pauseAndCompare(suiteFor(target), normal);
           expect(send).toHaveBeenCalledOnce();
         }),

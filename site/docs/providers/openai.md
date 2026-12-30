@@ -94,9 +94,9 @@ On OpenAI's API, `openai:<model>` defaults to Responses for text generation. To 
 | Moderation                             | `openai:moderation:omni-moderation-latest` | [Moderation assertions](/docs/configuration/expected-outputs/moderation) |
 | Image generation and editing           | `openai:image:<model>`                     | [Images](#images)                                                        |
 | Audio input and output                 | `openai:chat:gpt-audio-1.5`                | [Audio](#audio-capabilities)                                             |
-| Text to speech                         | `openai:tts:gpt-4o-mini-tts`               | [Text to speech](#text-to-speech)                                        |
+| Text to speech                         | `openai:tts:gpt-realtime-2.1-mini`         | [Text to speech](#text-to-speech)                                        |
 | Conversational Realtime                | `openai:realtime:gpt-realtime-2.1`         | [Realtime](#realtime-api-models)                                         |
-| Full-duplex voice                      | `openai:live:gpt-live-1`                   | [GPT-Live](./openai-live.md)                                             |
+| Full-duplex voice                      | `openai:live:gpt-live-1.2`                 | [GPT-Live](./openai-live.md)                                             |
 
 For file transcription, see [audio transcription](#audio-transcription). For Agents SDK and Codex workflows, see [agent providers](#agentic-providers).
 
@@ -148,6 +148,8 @@ Choose a model you can access, then test it with representative inputs. [OpenAI'
 | `gpt-6.2-sol`   | Everyday coding and agent workflows                 |
 | `gpt-6.2-astra` | Complex reasoning and coding with Pro or Ultrafast  |
 | `gpt-6.3-astra` | Coding, visual design, research, and audio analysis |
+
+Eligible projects can use [Healthcare configurations](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations) through Responses. Append `-healthcare` to the model ID for Astra (6, 6.2, or 6.3), Sol (6.1 or 6.2), Terra (6.1), or Luna (6). For example, use `openai:gpt-6.2-sol-healthcare`. When a response reports cache writes with no published rate, Promptfoo omits the cost estimate unless you set `inputCost` or `cost`.
 
 Check [OpenAI pricing](https://developers.openai.com/api/docs/pricing) before a large run. Model access and API billing belong to your OpenAI account.
 
@@ -226,8 +228,6 @@ Both models can also power an [Agents SDK evaluation](./openai-agents.md), a [ho
 ### GPT-6.3 Astra
 
 Use `openai:gpt-6.3-astra` for Responses, including tools, or `openai:chat:gpt-6.3-astra` for Chat Completions without tools. Both accept `low`, `medium`, `high`, `xhigh`, and `max` reasoning effort.
-
-If your project has access to the [Healthcare configuration](https://developers.openai.com/api/docs/pricing#healthcare-model-configurations), use `openai:gpt-6.3-astra-healthcare`.
 
 When [migrating from GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra), remove `reasoning.mode: pro` and replace `service_tier: ultrafast` with `fast` or omit it for the default tier.
 
@@ -1018,14 +1018,14 @@ The web viewer displays audio outputs with a player and transcript. See the [aud
 
 ### Text-to-speech
 
-Use `openai:tts:gpt-4o-mini-tts` to turn the prompt into speech:
+On OpenAI, `openai:tts` and `openai:speech` default to `gpt-realtime-2.1-mini`. Each prompt starts a separate WebSocket session that asks the model to read the text aloud. The model can depart from the script. Check the generated transcript in `output` and listen to the WAV recording in `audio`.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
   - Your order has shipped and will arrive tomorrow.
 
 providers:
-  - id: openai:tts:gpt-4o-mini-tts
+  - id: openai:tts:gpt-realtime-2.1-mini
     config:
       voice: coral
       instructions: Speak warmly and clearly.
@@ -1033,12 +1033,14 @@ providers:
       speed: 1.0
 ```
 
-`response_format` supports `mp3`, `opus`, `aac`, `flac`, `wav`, and `pcm`. `speed` ranges from 0.25 to 4.0. Speech input is limited to 4,096 characters. See the [OpenAI text-to-speech guide](https://developers.openai.com/api/docs/guides/text-to-speech).
+Realtime speech accepts `wav` or `pcm` and wraps PCM in WAV for playback. Use `speed` between 0.25 and 1.5, and a [Realtime voice](https://developers.openai.com/api/docs/guides/realtime-conversations#voice-options) such as `coral`, `marin` or `cedar`. Use `instructions` for delivery and language. The speech provider accepts up to 4,096 characters. Realtime cost uses the reported token usage. For longer scripts, increase `websocketTimeout` in milliseconds (default 30000).
+
+OpenAI [retires its Speech models on January 6, 2027](https://developers.openai.com/api/docs/guides/text-to-speech). Until then, request `openai:tts:gpt-4o-mini-tts` explicitly for the HTTP workflow. Compatible gateways retain this default and send requests to `/audio/speech`. Use `openai:realtime:<model>` for a gateway that supports WebSockets.
 
 <details>
 <summary>Speech formats, custom voices, and caching</summary>
 
-`format` is an alias for `response_format`; the explicit `response_format` wins if both are set. Use `passthrough` for speech request fields without a dedicated provider option. The provider expects binary audio (`stream_format: audio`).
+`format` is an alias for `response_format`; the explicit `response_format` wins if both are set. The HTTP workflow accepts binary audio (`stream_format: audio`), additional formats (`mp3`, `opus`, `aac`, `flac`), speeds up to 4.0 and additional `passthrough` fields.
 
 Custom voices use `voice: { id: voice_123 }` and require access to that voice in your OpenAI project. To cache a custom-voice response, set a non-secret project or tenant header such as `OpenAI-Project`. `OpenAI-Organization` alone does not isolate projects.
 
@@ -1053,7 +1055,7 @@ The binary GPT-4o mini TTS response does not provide token usage, so Promptfoo l
 <Link id="transcription-configuration-options" />
 <Link id="diarization-example" />
 
-Use `openai:transcription:gpt-transcribe` for recorded audio. The prompt is the path to an audio file. Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
+On OpenAI, `openai:transcription` defaults to `gpt-transcribe` for recorded audio. Compatible gateways retain the `gpt-4o-transcribe-diarize` default. The prompt is the path to an audio file. Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
 
 ```yaml
 providers:
@@ -1066,7 +1068,7 @@ providers:
 
 `gpt-transcribe` uses `languages` instead of `language`; Promptfoo maps a lone legacy `language` value to a one-element `languages` array. Keywords must be non-empty, single-line strings without `<` or `>`. Detected languages appear in `metadata.languages`; cost uses the API's duration when available. See the [complete transcription example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-audio-transcription).
 
-Use `gpt-4o-transcribe-diarize` for speaker labels. With `whisper-1`, request `verbose_json` and `timestamp_granularities` to read timings from `metadata.words` or `metadata.segmentTimestamps`. `gpt-live-transcribe` uses a dedicated Realtime transcription session, which this file-upload provider does not implement. See the [OpenAI transcription guide](https://developers.openai.com/api/docs/guides/transcription) and [deprecation schedule](https://developers.openai.com/api/docs/deprecations#2026-08-26-transcription-models) for migration details.
+GPT Transcribe does not provide speaker labels or word timestamps. OpenAI is retiring `whisper-1` and the GPT-4o transcription family by February 26, 2027. Until then, choose `gpt-4o-transcribe-diarize` explicitly for speaker labels. With `whisper-1`, request `verbose_json` and `timestamp_granularities` to read timings from `metadata.words` or `metadata.segmentTimestamps`. `gpt-live-transcribe` uses a dedicated Realtime transcription session, which this file-upload provider does not implement. See the [OpenAI transcription guide](https://developers.openai.com/api/docs/guides/transcription) and [deprecation schedule](https://developers.openai.com/api/docs/deprecations#2026-08-26-transcription-models) for migration details.
 
 ## Realtime {#realtime-api-models}
 
@@ -1078,7 +1080,7 @@ Use `gpt-4o-transcribe-diarize` for speaker labels. With `whisper-1`, request `v
 <Link id="input-and-message-format" />
 <Link id="multi-turn-conversations" />
 
-Use `openai:realtime:gpt-realtime-2.1` for a conversational WebSocket session. Choose a text-only output mode when your eval does not need generated audio:
+Use `openai:realtime:gpt-realtime-2.1` for a conversational WebSocket session. Set `speed` from 0.25 to 1.5 to adjust audio playback. Choose a text-only output mode when your eval does not need generated audio:
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -1134,7 +1136,9 @@ Promptfoo sends the generated audio to this grader and requests a text grade. Te
 
 Realtime function definitions have top-level `name`, `description`, and `parameters`. Promptfoo also accepts nested Chat-style definitions and converts them. A `functionCallHandler` can return results to the model; validate the tool name and arguments before any side effects.
 
-Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Multi-turn evals use `test.metadata.conversationId` to identify the conversation. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime) for message formats, session management, and a function handler.
+Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Set `test.metadata.conversationId` to reuse a connection across turns in the same eval and prompt column. Different conversations can run in parallel. Changing the endpoint or connection headers starts a fresh session. Omit the ID or set `maintainContext: false` for independent requests. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime).
+
+After a tool call, assertions see the model's final answer. The provider response includes tool results in `metadata.functionCallResults` and token usage across all rounds. If a round omits usage, the provider reports only known tokens and leaves the cost unset.
 
 Failed, incomplete, and cancelled Realtime responses return the server status or reason as an error. Promptfoo executes tool calls only on a completed turn.
 

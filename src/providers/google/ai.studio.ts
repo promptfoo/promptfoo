@@ -390,14 +390,6 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       // A cache write may still be pending when a fully delivered target is paused.
       type TransportResponse = Awaited<ReturnType<typeof fetchProviderApi>>;
       let prepared: TransportResponse | undefined;
-      const observe: [] | [undefined, (response: TransportResponse) => void] = onTargetResponse
-        ? [
-            undefined,
-            (response) => {
-              prepared = response;
-            },
-          ]
-        : [];
       const response = await fetchProviderApi(
         endpoint,
         {
@@ -410,7 +402,12 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         getRequestTimeoutMs(),
         'json',
         cacheOptions,
-        ...observe,
+        undefined,
+        onTargetResponse
+          ? (response) => {
+              prepared = response;
+            }
+          : undefined,
       ).catch((error) => {
         if (prepared && isCallerAbortError(error, signal, { requireReasonMatch: true })) {
           return prepared;
@@ -516,7 +513,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           ...(audio && { audio }),
           tokenUsage,
-          cost,
+          // Lyria 4 bills per song even when the response has no token counts.
+          cost: cost ?? (audio && this.modelName === 'lyria-4' ? 0.1 : undefined),
           raw: data,
           ...(guardrails && { guardrails }),
           metadata: {

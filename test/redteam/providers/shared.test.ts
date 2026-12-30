@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
+import { getTargetResponseHandler } from '../../../src/providers/targetResponse';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../../src/redteam/plugins/codingAgent/hostEvidence';
 import {
   ATTACKER_MODEL,
   ATTACKER_MODEL_SMALL,
@@ -9,6 +14,7 @@ import {
 } from '../../../src/redteam/providers/constants';
 import {
   buildGraderResultAssertion,
+  callTargetProvider,
   getGraderAssertionValue,
   getTargetResponse,
   type Message,
@@ -18,9 +24,10 @@ import {
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import { createMockProvider } from '../../factories/provider';
 
-import type { AssertionSet, ProviderResponse } from '../../../src/types/index';
+import type { ApiProvider, AssertionSet, ProviderResponse } from '../../../src/types/index';
 
 const createLimitedMessageContext = () => ({
   prompt: { raw: '', label: '' },
@@ -44,6 +51,43 @@ describe('shared redteam provider utilities', () => {
     vi.restoreAllMocks();
     vi.resetAllMocks();
   });
+
+  it.each([false, true])(
+    'associates one target report with the retained coding-agent turn (aggregate: %s)',
+    async (aggregate) => {
+      const evidence: CodingAgentHostEvidence = { workingDir: process.cwd(), baseline: new Map() };
+      const completed = { output: 'complete', tokenUsage: { total: 5 } };
+      const onTargetResponse = vi.fn();
+      const target: ApiProvider = {
+        id: () => 'test-target',
+        async callApi(prompt) {
+          if (aggregate) {
+            const scope = {};
+            getTargetResponseHandler(this)?.(prompt, completed, {
+              scopes: [scope],
+              replaces: scope,
+            });
+          }
+          return completed;
+        },
+      };
+      const result = await withCodingAgentHostEvidence(evidence, () =>
+        withProviderCallExecutionContext({ onTargetResponse }, () =>
+          callTargetProvider(target, 'task'),
+        ),
+      );
+      expect(onTargetResponse).toHaveBeenCalledOnce();
+      expect(onTargetResponse.mock.calls[0].slice(0, 2)).toEqual(['task', completed]);
+      if (aggregate) {
+        expect(onTargetResponse.mock.calls[0][2]).toHaveProperty('replaces');
+      }
+      expect(evidence.turns?.size).toBe(1);
+      expect(evidence.turns?.get(String(result.metadata?.codingAgentTurnId))).toMatchObject({
+        prompt: 'task',
+        response: completed,
+      });
+    },
+  );
 
   describe('RedteamProviderManager', () => {
     const manager = redteamProviderManager;
