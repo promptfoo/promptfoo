@@ -620,7 +620,10 @@ it.each([
   ['rates given as strings', { inputCost: '0.000001', outputCost: '0.000002' }, 10, 100],
   ['a negative prompt count', { inputCost: 1e-6, outputCost: 2e-6 }, -10, 100],
   ['a negative cache count', { inputCost: 1e-6, outputCost: 2e-6 }, 10, -100],
-])('leaves cache usage of an unlisted model unpriced with %s', (_case, config, prompt, reads) => {
+  ['a cache count that is not a number', { inputCost: 1e-6, outputCost: 2e-6 }, 10, Number.NaN],
+  ['a flat rate and a negative cache count', { cost: 1e-6 }, 10, -100],
+  ['a rate that overflows the total', { inputCost: 1e300, outputCost: 1e-6 }, 10, 1e9],
+])('leaves an unlisted model unpriced with %s', (_case, config, prompt, reads) => {
   expect(calculateAnthropicCost('future-model', config as never, prompt, 5, reads)).toBeUndefined();
 });
 
