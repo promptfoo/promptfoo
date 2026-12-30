@@ -1,5 +1,8 @@
-import { evaluate as evaluateWithRuntime } from '../evaluator/engine';
-import { nodeEvaluatorRuntime } from './evaluatorRuntime';
+import {
+  evaluate as evaluateWithRuntime,
+  generateVarCombinations as expandVars,
+} from '../evaluator/engine';
+import { loadVarValuesFromFile, nodeEvaluatorRuntime } from './evaluatorRuntime';
 
 import type {
   EvaluationRecord,
@@ -40,4 +43,12 @@ export function evaluate<
     options,
     runtime ?? (nodeEvaluatorRuntime as unknown as EvaluatorRuntime<TEvaluation, TResult>),
   );
+}
+
+export function generateVarCombinations(
+  vars: Parameters<typeof expandVars>[0],
+  basePath?: string,
+  cache?: Parameters<typeof expandVars>[2],
+) {
+  return expandVars(vars, basePath, cache, loadVarValuesFromFile);
 }

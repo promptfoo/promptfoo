@@ -40,13 +40,19 @@ import {
   logConfigResolutionError,
   renderConfigEnvTemplates,
   resolveConfigs,
+  resolveMatrixFile,
 } from '../util/config/load';
 import {
   filterProviders,
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import {
+  filterTests,
+  historicalSelectionHash,
+  reapplyTestFilter,
+  restoreTestPattern,
+} from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -139,8 +145,15 @@ async function resolveReplayConfigs(
     };
   }
 
-  const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  if (evalRecord.runtimeOptions?.configBasePath) {
+    replayConfig = { ...replayConfig, basePath: evalRecord.runtimeOptions.configBasePath };
+  }
+  const configs = evalRecord.runtimeOptions?.testFilter
+    ? await resolveConfigs(providerFilterOptions, replayConfig, 'Replay')
+    : await resolveConfigs(providerFilterOptions, replayConfig);
+  if (!evalRecord.runtimeOptions?.testFilter) {
+    await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  }
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -375,6 +388,8 @@ async function doEvalWithEnv(
   // Set once watch mode starts watching; awaited before doEval returns so the CLI does
   // not shut down underneath the watcher.
   let watchTermination: Promise<void> | undefined;
+  let extensionMatrixFiles: string[] = [];
+  let refreshWatch: ((paths: string[]) => Promise<void>) | undefined;
 
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
@@ -568,6 +583,72 @@ async function doEvalWithEnv(
     }
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
+    function collectWatchPaths(): string[] {
+      const configPaths = (cmdObj.config || [defaultConfigPath]).filter(Boolean) as string[];
+      const basePath = _basePath ?? config.basePath ?? path.dirname(configPaths[0]);
+      const promptPaths = Array.isArray(config.prompts)
+        ? (config.prompts
+            .map((p) => {
+              if (typeof p === 'string' && p.startsWith('file://')) {
+                return path.resolve(basePath, p.slice('file://'.length));
+              } else if (typeof p === 'object' && p.id && p.id.startsWith('file://')) {
+                return path.resolve(basePath, p.id.slice('file://'.length));
+              }
+              return null;
+            })
+            .filter(Boolean) as string[])
+        : [];
+      const providerPaths = Array.isArray(config.providers)
+        ? (config.providers
+            .map((p) =>
+              typeof p === 'string' && p.startsWith('file://')
+                ? path.resolve(basePath, p.slice('file://'.length))
+                : null,
+            )
+            .filter(Boolean) as string[])
+        : [];
+      // `--tests`, and its `--vars` alias, replace the config's own tests entirely
+      // (see resolveConfigs), so `config.tests` already holds the command-line value.
+      const cliTests = cmdObj.tests || cmdObj.vars;
+      const varPaths: string[] = [];
+      if (cliTests) {
+        // Preserve the released path bases: --tests uses CWD, while --vars uses
+        // the config directory. --tests takes precedence when both are supplied.
+        varPaths.push(...resolveTestsWatchPaths(cliTests, cmdObj.tests ? process.cwd() : basePath));
+      } else {
+        varPaths.push(...resolveTestsWatchPaths(config.tests, basePath));
+        for (const source of testSources ?? []) {
+          varPaths.push(...resolveTestsWatchPaths(source.tests, source.basePath));
+        }
+      }
+      const resolved = [
+        testSuite.defaultTest,
+        ...(testSuite.tests ?? []),
+        ...(testSuite.scenarios ?? []).flatMap((scenario) => [
+          ...scenario.config,
+          ...scenario.tests,
+        ]),
+      ];
+      for (const test of resolved) {
+        if (!test || typeof test !== 'object' || test.metadata?.__promptfoo?.remote) {
+          continue;
+        }
+        for (const value of Object.values(test.vars ?? {}).flat()) {
+          if (value && typeof value === 'object' && '$values' in value) {
+            if (typeof value.$values === 'string' && value.$values.startsWith('file://')) {
+              varPaths.push(resolveMatrixFile(basePath, value.$values));
+            }
+          } else if (typeof value === 'string' && value.startsWith('file://')) {
+            varPaths.push(...resolveTestsWatchPaths([{ vars: { ref: value } }], basePath));
+          }
+        }
+      }
+      return Array.from(new Set([...configPaths, ...promptPaths, ...providerPaths, ...varPaths]));
+    }
+    const declaredPaths = cmdObj.watch && !resumeEval ? collectWatchPaths() : [];
+    if (refreshWatch) {
+      await refreshWatch([...new Set([...declaredPaths, ...extensionMatrixFiles])]);
+    }
     cliState.basePath = _basePath;
     if (commandLineOptions?.safeMode) {
       cliState.safeMode = true;
@@ -716,7 +797,12 @@ async function doEvalWithEnv(
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
-    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    const filterSampleSeed =
+      cmdObj.filterSampleSeed ??
+      commandLineOptions?.filterSampleSeed ??
+      (filterSample === undefined
+        ? undefined
+        : Math.floor(Math.random() * Number.MAX_SAFE_INTEGER));
     const hasActiveTestFilter =
       filterRange !== undefined ||
       cmdObj.filterFailing !== undefined ||
@@ -729,8 +815,11 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
-    // Apply filtering only when not resuming, to preserve test indices
-    if (!resumeEval) {
+    let appliedTestFilter: EvalRuntimeOptions['testFilter'] =
+      resumeEval?.runtimeOptions?.testFilter;
+    if (appliedTestFilter) {
+      await reapplyTestFilter(testSuite, appliedTestFilter);
+    } else if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
         const defaultMetadata =
           typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
@@ -747,7 +836,14 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
+      appliedTestFilter = hasActiveTestFilter ? filterOptions : undefined;
       testSuite.tests = await filterTests(testSuite, filterOptions);
+      if (
+        appliedTestFilter &&
+        (filterOptions.failing || filterOptions.failingOnly || filterOptions.errorsOnly)
+      ) {
+        appliedTestFilter.selectionHash = historicalSelectionHash(testSuite);
+      }
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -884,8 +980,11 @@ async function doEvalWithEnv(
       );
     }
 
+    const configBasePath = resumeEval?.runtimeOptions?.configBasePath ?? _basePath;
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
+      configBasePath: configBasePath === undefined ? undefined : path.resolve(configBasePath),
+      testFilter: appliedTestFilter,
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
@@ -1004,14 +1103,32 @@ async function doEvalWithEnv(
         }
       }
 
+      const varValuesFileCache: NonNullable<InternalEvaluateOptions['varValuesFileCache']> =
+        new Map();
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
         restorePromptColumns: Boolean(resumeEval),
-        filterRange: hasScenarios || resumeEval ? filterRange : undefined,
+        filterRange: hasScenarios || (resumeEval && !appliedTestFilter) ? filterRange : undefined,
+        matrixValuesFingerprintError: resumeEval
+          ? `The $values files used by evaluation ${resumeEval.id} have changed. Restore the original files before replaying this evaluation.`
+          : undefined,
+        expectedMatrixValuesFingerprint: resumeEval
+          ? (resumeEval.runtimeOptions?.matrixValuesFingerprint ?? null)
+          : undefined,
+        varValuesBasePath: path.resolve(configBasePath || process.cwd()),
+        varValuesFileCache,
         abortSignal: evaluateOptions.abortSignal,
         pauseSignal: isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,
         isRedteam: Boolean(config.redteam),
       });
+
+      // Keep extension-only dependencies until the next successful run. Declared paths
+      // change immediately on config edits, even when a replacement file is missing.
+      if (cmdObj.watch && (varValuesFileCache.size || extensionMatrixFiles.length)) {
+        const declared = new Set(declaredPaths);
+        extensionMatrixFiles = [...varValuesFileCache.keys()].filter((file) => !declared.has(file));
+        await refreshWatch?.([...declaredPaths, ...extensionMatrixFiles]);
+      }
 
       // Paused retries still need their original error rows.
       if (retryErrors && cliState._retryErrorResultIds && !paused) {
@@ -1218,50 +1335,11 @@ async function doEvalWithEnv(
             cliFallback: ret,
           });
         }
-        const basePath = config.basePath ?? path.dirname(configPaths[0]);
-        const promptPaths = Array.isArray(config.prompts)
-          ? (config.prompts
-              .map((p) => {
-                if (typeof p === 'string' && p.startsWith('file://')) {
-                  return path.resolve(basePath, p.slice('file://'.length));
-                } else if (typeof p === 'object' && p.id && p.id.startsWith('file://')) {
-                  return path.resolve(basePath, p.id.slice('file://'.length));
-                }
-                return null;
-              })
-              .filter(Boolean) as string[])
-          : [];
-        const providerPaths = Array.isArray(config.providers)
-          ? (config.providers
-              .map((p) =>
-                typeof p === 'string' && p.startsWith('file://')
-                  ? path.resolve(basePath, p.slice('file://'.length))
-                  : null,
-              )
-              .filter(Boolean) as string[])
-          : [];
-        // `--tests`, and its `--vars` alias, replace the config's own tests entirely
-        // (see resolveConfigs), so `config.tests` already holds the command-line value.
-        const cliTests = cmdObj.tests || cmdObj.vars;
-        const varPaths: string[] = [];
-        if (cliTests) {
-          // Preserve the released path bases: --tests uses CWD, while --vars uses
-          // the config directory. --tests takes precedence when both are supplied.
-          varPaths.push(
-            ...resolveTestsWatchPaths(cliTests, cmdObj.tests ? process.cwd() : basePath),
-          );
-        } else {
-          varPaths.push(...resolveTestsWatchPaths(config.tests, basePath));
-          for (const source of testSources ?? []) {
-            varPaths.push(...resolveTestsWatchPaths(source.tests, source.basePath));
-          }
-        }
-        const watchPaths = Array.from(
-          new Set([...configPaths, ...promptPaths, ...providerPaths, ...varPaths]),
-        );
+        const watchPaths = [...declaredPaths, ...extensionMatrixFiles];
         // Editor saves must produce a change event even when CHOKIDAR_USEPOLLING is set.
         const watcher = chokidar.watch(watchPaths, {
           atomic: true,
+          ignoreInitial: true,
           ignored: /^\./,
           persistent: true,
         });
@@ -1270,28 +1348,43 @@ async function doEvalWithEnv(
           watchTermination = watchUntilTerminated(watcher);
         }
 
-        watcher
-          .on('change', async (path) => {
-            printBorder();
-            logger.info(`File change detected: ${path}`);
-            printBorder();
-            // Watch reruns have always reloaded CommonJS .js default configurations.
-            clearCjsModuleCache();
-            try {
-              await runEvaluation();
-            } catch (error) {
-              if (handleRecoverableWatchError(error)) {
-                return;
-              }
-              throw error;
+        let watched = new Set(watchPaths);
+        let ready = false;
+        refreshWatch = async (paths) => {
+          const next = new Set(paths);
+          const added = paths.filter((file) => !watched.has(file));
+          const removed = [...watched].filter((file) => !next.has(file));
+          if (added.length) {
+            watcher.add(added);
+          }
+          if (removed.length) {
+            await watcher.unwatch(removed);
+          }
+          watched = next;
+        };
+        const rerun = async (path: string) => {
+          printBorder();
+          logger.info(`File change detected: ${path}`);
+          printBorder();
+          // Watch reruns have always reloaded CommonJS .js default configurations.
+          clearCjsModuleCache();
+          try {
+            await runEvaluation();
+          } catch (error) {
+            if (handleRecoverableWatchError(error)) {
+              return;
             }
-          })
+            throw error;
+          }
+        };
+        watcher
+          .on('change', rerun)
+          .on('add', (file) => (ready ? rerun(file) : undefined))
           .on('error', (error) => logger.error(`Watcher error: ${error}`))
-          .on('ready', () =>
-            watchPaths.forEach((watchPath) =>
-              logger.info(`Watching for file changes on ${watchPath} ...`),
-            ),
-          );
+          .on('ready', () => {
+            ready = true;
+            watchPaths.forEach((file) => logger.info(`Watching for file changes on ${file} ...`));
+          });
       }
     } else {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);

@@ -529,7 +529,11 @@ function resolveVarsFileReferences(value: unknown, basePath: string): unknown {
   }
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, resolveVarsFileReferences(item, basePath)]),
+      // Matrix directives are scoped after datasets are associated with their config.
+      Object.entries(value).map(([key, item]) => [
+        key,
+        key === '$values' ? item : resolveVarsFileReferences(item, basePath),
+      ]),
     );
   }
   return value;

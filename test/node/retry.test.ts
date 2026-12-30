@@ -19,6 +19,7 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { doEval } from '../../src/node/doEval';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -470,4 +471,103 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
+});
+
+it.each([false, true])(
+  'retries only the failed row of a sampled scenario matrix (reload: %s)',
+  async (reload) => {
+    writeFileSync(path.join(directory, 'languages.json'), JSON.stringify(['English', 'French']));
+    const config = override({
+      prompts: [{ raw: '{{name}} {{language}}', label: 'Matrix' }],
+      providers: ['echo'],
+      tests: [],
+      commandLineOptions: { filterSample: 2, filterSampleSeed: 0 },
+      scenarios: [
+        {
+          config: [{}],
+          tests: Array.from({ length: 5 }, (_, index) => ({
+            vars: { name: `row${index}`, language: { $values: 'file://languages.json' } },
+          })),
+        },
+      ],
+    });
+    const calls = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input.startsWith('row3 ') ? { error: 'retry needed' } : { output: input },
+      );
+    const record = await doEval(
+      {
+        config: [config],
+        write: true,
+        cache: false,
+        share: false,
+        table: false,
+        progressBar: false,
+      },
+      {},
+      undefined,
+      { eventSource: 'cli' },
+    );
+    const expected = ['row1 English', 'row1 French', 'row3 English', 'row3 French'];
+    expect(calls.mock.calls.map(([input]) => input).sort()).toEqual(expected);
+    expect(await getErrorResultIds(record.id)).toHaveLength(2);
+    calls.mockClear().mockImplementation(async (input) => ({ output: input }));
+    if (reload) {
+      const before = (await Eval.findById(record.id))!.prompts;
+      const changed = path.join(directory, 'changed.json');
+      writeFileSync(
+        changed,
+        JSON.stringify({ prompts: ['Replacement'], providers: ['echo'], tests: [testCase] }),
+      );
+      await expect(retryCommand(record.id, { ...flags, config: changed })).rejects.toThrow();
+      expect((await Eval.findById(record.id))!.prompts).toEqual(before);
+      expect(await getErrorResultIds(record.id)).toHaveLength(2);
+      expect(calls).not.toHaveBeenCalled();
+    }
+    await retryCommand(record.id, { ...flags, config: reload ? config : undefined });
+    expect(calls.mock.calls.map(([input]) => input).sort()).toEqual(expected.slice(2));
+    const rows = await EvalResult.findManyByEvalId(record.id);
+    expect(rows.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual(
+      expected,
+    );
+    expect(rows.every((row) => row.success)).toBe(true);
+  },
+);
+
+it('refuses retries when a historical filter now selects a different row', async () => {
+  const history = path.join(directory, 'results.json');
+  const tests = ['first', 'second'].map((name) => ({ vars: { name } }));
+  const select = (index: number) =>
+    writeFileSync(
+      history,
+      JSON.stringify({
+        results: { results: [{ vars: tests[index].vars, success: false }] },
+      }),
+    );
+  select(0);
+  const calls = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValue({ error: 'temporary' });
+  const record = await doEval(
+    {
+      config: [override({ providers: ['echo'], tests })],
+      filterFailing: history,
+      write: true,
+      cache: false,
+      share: false,
+      table: false,
+      progressBar: false,
+    },
+    {},
+    undefined,
+    {},
+  );
+  const errors = await getErrorResultIds(record.id);
+  expect(errors).toHaveLength(1);
+  select(1);
+  calls.mockClear();
+  await expect(retryCommand(record.id, flags)).rejects.toThrow('historical test selection changed');
+  expect(calls).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual(errors);
 });

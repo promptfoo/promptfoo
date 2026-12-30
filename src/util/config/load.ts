@@ -46,7 +46,7 @@ import {
   filterProviderConfigs,
   getProviderIdAndLabel,
 } from '../eval/filterProviders';
-import { filterTests } from '../eval/filterTests';
+import { deriveScenarioSampleSeed, filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
@@ -107,16 +107,6 @@ function normalizeConfiguredCommandLineOptions(
   return Object.fromEntries(
     Object.entries(validationResult.data).filter(([key]) => key in commandLineOptions),
   );
-}
-
-function deriveScenarioSampleSeed(seed: number, scenarioIndex: number): number {
-  const tupleSeed = `${seed}:${scenarioIndex}`;
-  let state = 2166136261;
-  for (let i = 0; i < tupleSeed.length; i++) {
-    state = Math.imul(state ^ tupleSeed.charCodeAt(i), 16777619);
-  }
-
-  return state >>> 0;
 }
 
 /**
@@ -567,7 +557,9 @@ async function readTestSources(
   const tests: TestCase[] = [];
   for (const source of sources) {
     try {
-      tests.push(...(await read(source.tests, source.basePath, env)));
+      for (const test of await read(source.tests, source.basePath, env)) {
+        tests.push(scopeMatrixTest(test, source.basePath, sources[0].basePath));
+      }
     } catch (error) {
       throw new ConfigResolutionError(
         `Failed to load tests from ${source.basePath || process.cwd()}: ${error instanceof Error ? error.message : String(error)}`,
@@ -577,9 +569,12 @@ async function readTestSources(
   return tests;
 }
 
+type MatrixSources = { defaultTest?: string; scenarios: string[] };
+
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
+  matrixSources?: MatrixSources,
 ): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
@@ -695,7 +690,7 @@ async function prepareCombinedConfig(
       return Object.fromEntries(
         Object.entries(value).map(([key, item]) => [
           key,
-          resolveNestedFileReferences(basePath, item),
+          key === '$values' ? item : resolveNestedFileReferences(basePath, item),
         ]),
       );
     }
@@ -722,7 +717,7 @@ async function prepareCombinedConfig(
     throw new Error(`Invalid prompt object: ${JSON.stringify(prompt)}`);
   };
 
-  const makeTestAbsolute = (basePath: string, test: unknown): unknown => {
+  const makeTestAbsolute = (basePath: string, test: unknown, deferMatrix = false): unknown => {
     if (typeof test === 'string') {
       return resolveConfigPath(basePath, test);
     }
@@ -736,7 +731,9 @@ async function prepareCombinedConfig(
         ...('config' in test && { config: resolveNestedFileReferences(basePath, test.config) }),
       };
     }
-    const source = test as TestCase;
+    const source = deferMatrix
+      ? (test as TestCase)
+      : scopeMatrixTest(test as TestCase, basePath, configSources[0].basePath);
     // Keep grader IDs unchanged so references can reuse configured providers.
     return {
       ...source,
@@ -814,6 +811,7 @@ async function prepareCombinedConfig(
             )
           : source;
       for (const scenario of [loaded].flat()) {
+        matrixSources?.scenarios.push(basePath);
         scenarios.push(
           typeof scenario === 'object' && scenario?.tests
             ? {
@@ -821,7 +819,9 @@ async function prepareCombinedConfig(
                 ...(Array.isArray(scenario.config) && {
                   config: scenario.config.map((test: unknown) => makeTestAbsolute(basePath, test)),
                 }),
-                tests: [scenario.tests].flat().map((test) => makeTestAbsolute(basePath, test)),
+                tests: [scenario.tests]
+                  .flat()
+                  .map((test) => makeTestAbsolute(basePath, test, Boolean(matrixSources))),
               }
             : scenario,
         );
@@ -842,6 +842,9 @@ async function prepareCombinedConfig(
       const { config: curr, basePath } = source;
       // The last file default wins; inline defaults only merge when no file was selected.
       if (typeof curr.defaultTest === 'string') {
+        if (matrixSources) {
+          matrixSources.defaultTest = basePath;
+        }
         return makeTestAbsolute(basePath, curr.defaultTest) as string;
       }
       // If prev is already a string (file reference), keep it
@@ -853,7 +856,10 @@ async function prepareCombinedConfig(
         return undefined;
       }
       // Otherwise merge objects
-      const currDefaultTest = typeof curr.defaultTest === 'object' ? curr.defaultTest : {};
+      const currDefaultTest =
+        typeof curr.defaultTest === 'object'
+          ? scopeMatrixTest(curr.defaultTest, basePath, configSources[0].basePath)
+          : {};
       const prevObj = typeof prev === 'object' ? prev : {};
       return {
         ...prevObj,
@@ -929,7 +935,7 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
 export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: 'DatasetGeneration' | 'AssertionGeneration' | 'Replay',
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -938,6 +944,7 @@ export async function resolveConfigs(
   selectedProviderConfigs?: TestSuiteConfig['providers'];
   testSources?: TestSource[];
 }> {
+  const matrixSources: MatrixSources = { scenarios: [] };
   let fileConfig: Partial<UnifiedConfig> = {};
   let testSources: TestSource[] | undefined;
   let promptBasePaths: string[] | undefined;
@@ -945,7 +952,7 @@ export async function resolveConfigs(
   const configPaths = cmdObj.config;
   let promptReferenceSources: PromptReferenceSource[] = [];
   if (configPaths) {
-    const prepared = await prepareCombinedConfig(configPaths);
+    const prepared = await prepareCombinedConfig(configPaths, matrixSources);
     fileConfig = prepared.config;
     promptBasePaths = prepared.promptBasePaths;
     testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
@@ -961,6 +968,7 @@ export async function resolveConfigs(
           fileConfig,
           defaultConfig,
           promptReferenceSources,
+          matrixSources,
           type,
           testSources,
           promptBasePaths,
@@ -998,7 +1006,8 @@ async function resolveLoadedConfig(
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  matrixSources: MatrixSources,
+  type?: 'DatasetGeneration' | 'AssertionGeneration' | 'Replay',
   testSources?: TestSource[],
   promptBasePaths?: string[],
 ) {
@@ -1141,7 +1150,11 @@ async function resolveLoadedConfig(
   const runtimeEnv = stringifyEnvValues(config.env);
 
   config.defaultTest = processedDefaultTest
-    ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
+    ? scopeMatrixTest(
+        await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv),
+        matrixSources.defaultTest ?? basePath,
+        basePath,
+      )
     : undefined;
   const parsedDefaultTest = config.defaultTest
     ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
@@ -1242,17 +1255,26 @@ async function resolveLoadedConfig(
   }
   if (Array.isArray(parsedScenarios)) {
     config.scenarios = [];
-    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
-    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    const filterSample =
+      type === 'Replay' ? undefined : (cmdObj.filterSample ?? commandLineOptions?.filterSample);
+    let filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    if (filterSample !== undefined && filterSampleSeed === undefined) {
+      filterSampleSeed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+      commandLineOptions = { ...commandLineOptions, filterSampleSeed };
+    }
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
       if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
         scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
       }
       if (typeof scenario === 'object' && scenario.tests && Array.isArray(scenario.tests)) {
-        scenario.tests = await readTestSources(
+        const scenarioTests = await readTestSources(
           [{ tests: scenario.tests, basePath }],
           runtimeEnv,
           false,
+        );
+        // Apply the declaring config's directory after external datasets are loaded.
+        scenario.tests = scenarioTests.map((test) =>
+          scopeMatrixTest(test, matrixSources.scenarios[scenarioIndex] ?? basePath, basePath),
         );
       }
       invariant(typeof scenario === 'object', 'scenario must be an object');
@@ -1263,7 +1285,10 @@ async function resolveLoadedConfig(
           prompts: parsedPrompts,
         },
         {
-          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
+          firstN:
+            type === 'Replay'
+              ? undefined
+              : (cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN),
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
           sample: filterSample,
@@ -1370,5 +1395,48 @@ async function resolveLoadedConfig(
     basePath,
     commandLineOptions,
     selectedProviderConfigs: filteredProviderConfigs,
+  };
+}
+
+// Matrix inputs are literal files, never globs or script export selectors.
+export function resolveMatrixFile(basePath: string, reference: string): string {
+  return path.resolve(basePath, localFilePath(reference));
+}
+
+/** Keep matrix file references relative to the saved suite directory. */
+function scopeMatrixTest<T>(test: T, sourceDir: string, suiteDir: string): T {
+  if (sourceDir === suiteDir || !test || typeof test !== 'object' || !('vars' in test)) {
+    return test;
+  }
+  const vars = test.vars;
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    return test;
+  }
+  const scopeDirective = (value: unknown): unknown => {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !('$values' in value) ||
+      typeof value.$values !== 'string' ||
+      !value.$values.startsWith('file://')
+    ) {
+      return value;
+    }
+    if (path.isAbsolute(localFilePath(value.$values))) {
+      return value;
+    }
+    return {
+      ...value,
+      $values: `file://${path.relative(suiteDir, resolveMatrixFile(sourceDir, value.$values))}`,
+    };
+  };
+  return {
+    ...test,
+    vars: Object.fromEntries(
+      Object.entries(vars).map(([name, value]) => [
+        name,
+        Array.isArray(value) ? value.map(scopeDirective) : scopeDirective(value),
+      ]),
+    ),
   };
 }

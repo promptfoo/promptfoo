@@ -145,6 +145,7 @@ import type {
   EvaluationStoreResult,
   EvaluatorResultWriter,
   EvaluatorRuntime,
+  VarValuesFileCache,
 } from './runtime';
 
 export {
@@ -316,20 +317,42 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
     : undefined;
 }
 
+function hasVarValuesKey(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.prototype.hasOwnProperty.call(value, '$values')
+  );
+}
+
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  basePath: string = cliState.basePath || process.cwd(),
+  varValuesFileCache: VarValuesFileCache = new Map(),
+  loadVarValuesFromFile: NonNullable<EvaluatorRuntime['loadVarValuesFromFile']> = () => {
+    throw new Error('This evaluator runtime cannot load matrix values.');
+  },
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: VarValue[] = [];
+    const rawValue = vars[key];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
-      const filePath = vars[key].slice('file://'.length);
+    if (hasVarValuesKey(rawValue)) {
+      values = loadVarValuesFromFile(rawValue, key, basePath, varValuesFileCache);
+    } else if (Array.isArray(rawValue) && rawValue.some(hasVarValuesKey)) {
+      values = rawValue.flatMap((value) =>
+        hasVarValuesKey(value)
+          ? loadVarValuesFromFile(value, key, basePath, varValuesFileCache)
+          : [value as VarValue],
+      );
+    } else if (typeof rawValue === 'string' && rawValue.startsWith('file://')) {
+      const filePath = rawValue.slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
-      const basePath = cliState.basePath || '';
       const filePaths =
         globSync(filePath, {
           cwd: basePath || process.cwd(),
@@ -343,12 +366,16 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      values = Array.isArray(rawValue) ? rawValue : [rawValue as VarValue];
     }
 
     // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
+    if (
+      Array.isArray(rawValue) &&
+      !rawValue.some(hasVarValuesKey) &&
+      typeof rawValue[0] !== 'string'
+    ) {
+      values = [rawValue];
     }
 
     const newCombinations: Record<string, VarValue>[] = [];
@@ -1130,6 +1157,7 @@ async function applyInputTransform(
 }
 
 async function buildRunEvalOptions({
+  loadValues,
   isProviderAllowed,
   concurrency,
   conversations,
@@ -1142,6 +1170,7 @@ async function buildRunEvalOptions({
   testSuite,
   tests,
 }: {
+  loadValues?: EvaluatorRuntime['loadVarValuesFromFile'];
   concurrency: number;
   conversations: EvalConversations;
   evalId: string;
@@ -1161,6 +1190,7 @@ async function buildRunEvalOptions({
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
     testIdx = appendRunEvalOptionsForTestCase({
+      loadValues,
       concurrency,
       conversations,
       evalId,
@@ -1252,6 +1282,7 @@ async function resolveDefaultTestProvider(
 }
 
 function appendRunEvalOptionsForTestCase({
+  loadValues,
   concurrency,
   conversations,
   evalId,
@@ -1266,6 +1297,7 @@ function appendRunEvalOptionsForTestCase({
   testCaseIndex,
   testSuite,
 }: {
+  loadValues?: EvaluatorRuntime['loadVarValuesFromFile'];
   concurrency: number;
   conversations: EvalConversations;
   evalId: string;
@@ -1285,7 +1317,12 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+      : generateVarCombinations(
+          testCase.vars || {},
+          options.varValuesBasePath,
+          options.varValuesFileCache,
+          loadValues,
+        );
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2184,11 +2221,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     testSuite: TestSuite,
     store: EvaluationStore<TEvaluation, TResult>,
     options: InternalEvaluateOptions,
-    runtime: EvaluatorRuntime<TEvaluation, TResult>,
+    private readonly runtime: EvaluatorRuntime<TEvaluation, TResult>,
   ) {
     this.testSuite = testSuite;
     this.store = store;
-    this.options = options;
+    this.options = { ...options };
     this.stats = {
       successes: 0,
       failures: 0,
@@ -3885,6 +3922,42 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
   }
 
+  private async prepareMatrixValuesSnapshot(
+    tests: AtomicTestCase[],
+    testSuite: TestSuite,
+  ): Promise<void> {
+    const { options } = this;
+    // Uploaded or remote test data cannot authorize local file reads.
+    for (const test of tests) {
+      if (
+        (options.eventSource === 'web' || test.metadata?.__promptfoo?.remote) &&
+        Object.values(test.vars ?? {}).some(
+          (value) =>
+            hasVarValuesKey(value) || (Array.isArray(value) && value.some(hasVarValuesKey)),
+        )
+      ) {
+        throw new Error('Remote tests cannot load matrix files.');
+      }
+    }
+    const varValuesFileCache = options.varValuesFileCache ?? new Map();
+    options.varValuesFileCache = varValuesFileCache;
+    const matrixValuesFingerprint = this.runtime.prepareVarValuesSnapshot?.(
+      tests,
+      options.varValuesBasePath || cliState.basePath || process.cwd(),
+      varValuesFileCache,
+      getDefaultTest(testSuite)?.options?.disableVarExpansion === true,
+      options.expectedMatrixValuesFingerprint,
+      options.matrixValuesFingerprintError,
+    );
+    if (matrixValuesFingerprint === this.store.evaluation.runtimeOptions?.matrixValuesFingerprint) {
+      return;
+    }
+    this.store.setMatrixValuesFingerprint?.(matrixValuesFingerprint);
+    if (this.store.persisted && this.store.setMatrixValuesFingerprint) {
+      await this.store.save();
+    }
+  }
+
   private async _runEvaluation({
     startTime,
     maxEvalTimeMs,
@@ -3982,10 +4055,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       isProviderAllowed,
       recovery,
     );
+    const varNames = await prepareTestVariables(tests, testSuite);
+    await this.prepareMatrixValuesSnapshot(tests, testSuite);
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {
@@ -3993,6 +4067,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
+      loadValues: this.runtime.loadVarValuesFromFile,
       isProviderAllowed,
       concurrency,
       conversations: this.conversations,

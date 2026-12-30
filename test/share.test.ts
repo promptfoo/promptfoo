@@ -872,3 +872,15 @@ describe('adaptive result upload', () => {
     ]);
   });
 });
+
+it('excludes local matrix replay state while sharing the provider filter', async () => {
+  useCloud();
+  evaluation.runtimeOptions = {
+    providerFilter: 'selected-target',
+    configBasePath: '/local/private-matrix',
+    matrixValuesFingerprint: 'private-checksum',
+  };
+  expect(await share()).toBe(app + '/eval/remote');
+  expect((await body(0)).runtimeOptions).toEqual({ providerFilter: 'selected-target' });
+  await expectUploadsToExclude(/private-matrix|private-checksum/);
+});

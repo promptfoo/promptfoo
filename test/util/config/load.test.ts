@@ -5,12 +5,13 @@ import { access } from 'fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import * as envars from '../../../src/envars';
-import { evaluate } from '../../../src/evaluator';
+import { evaluate, generateVarCombinations } from '../../../src/evaluator';
 import logger from '../../../src/logger';
 import Eval from '../../../src/models/eval';
 import { withCloudProviderResolver } from '../../../src/util/cloud';
 import {
   ConfigResolutionError,
+  combineConfigs,
   logConfigResolutionError,
   maybeReadConfig,
   readConfig,
@@ -1039,4 +1040,137 @@ it('isolates an empty runtime scenario list from its authored and saved configs'
   testSuite.scenarios!.push({ config: [], tests: [] });
   expect(authored.scenarios).toEqual([]);
   expect(config.scenarios).toEqual([]);
+});
+
+it('keeps matrix dependencies scoped to the source of each inline test and scenario', async () => {
+  const literal = {
+    nested: {
+      $values: 'file://literal.yaml',
+    },
+  };
+  const vars = {
+    values: [
+      {
+        $values: 'file://values.yaml',
+      },
+      'inline',
+    ],
+    literal,
+  };
+  const test = {
+    vars,
+  };
+  const primary = {
+    prompts: ['test'],
+    providers: ['echo'],
+    tests: [test],
+  };
+  const secondary = {
+    ...primary,
+    defaultTest: test,
+    scenarios: [
+      {
+        config: [test],
+        tests: [test],
+      },
+    ],
+  };
+  for (const child of ['a', 'b']) {
+    fs.mkdirSync(path.join(directory, child));
+  }
+  const result = await combineConfigs([
+    file('a/config.json', primary),
+    file('b/config.json', secondary),
+  ]);
+  const scoped = {
+    vars: {
+      values: [
+        {
+          $values: `file://${path.join('..', 'b', 'values.yaml')}`,
+        },
+        'inline',
+      ],
+      literal,
+    },
+  };
+  expect(result.tests).toEqual([test, scoped]);
+  expect(result.defaultTest).toMatchObject(scoped);
+  expect(result.scenarios).toEqual([
+    {
+      config: [scoped],
+      tests: [scoped],
+    },
+  ]);
+});
+
+it('resolves external and inline datasets from nested config directories', async () => {
+  const test = { vars: { item: { $values: 'file://values.json' } } };
+  const config = ['a', 'a/b'].map((name) => {
+    fs.mkdirSync(path.join(directory, name));
+    file(name + '/values.json', [name]);
+    file(name + '/tests.json', [test]);
+    return file(name + '/config.json', {
+      prompts: ['{{item}}'],
+      providers: ['echo'],
+      tests: ['file://tests.json', test],
+    });
+  });
+  const combined = await combineConfigs(config);
+  const resolved = await resolve({ config }, {});
+  for (const tests of [combined.tests, resolved.testSuite.tests]) {
+    if (!Array.isArray(tests)) {
+      throw new Error('Expected parsed tests');
+    }
+    expect(
+      tests.flatMap((row) => {
+        if (
+          typeof row !== 'object' ||
+          !('vars' in row) ||
+          !row.vars ||
+          typeof row.vars !== 'object' ||
+          Array.isArray(row.vars)
+        ) {
+          throw new Error('Expected parsed variables');
+        }
+        return generateVarCombinations(row.vars, resolved.basePath);
+      }),
+    ).toEqual(['a', 'a', 'a/b', 'a/b'].map((item) => ({ item })));
+  }
+});
+
+it('scopes external defaults and scenario datasets to the config that declares them', async () => {
+  fs.mkdirSync(path.join(directory, 'other', 'data'), { recursive: true });
+  const test = { vars: { item: { $values: 'file://values.json' } } };
+  file('values.json', ['wrong']);
+  file('other/values.json', ['correct']);
+  file('other/data/default.json', test);
+  file('other/data/tests.json', [test]);
+  const config = [
+    file('first.json', { prompts: ['{{item}}'], providers: ['echo'] }),
+    file('other/second.json', {
+      defaultTest: 'file://data/default.json',
+      scenarios: [{ config: [test], tests: [test, 'file://data/tests.json'] }],
+    }),
+  ];
+  const resolved = await resolve({ config }, {});
+  const item = { $values: `file://${path.join('other', 'values.json')}` };
+  const scoped = { vars: { item } };
+  for (const suite of [resolved.config, resolved.testSuite]) {
+    expect(suite.defaultTest).toMatchObject(scoped);
+    expect(suite.scenarios).toMatchObject([{ config: [scoped], tests: [scoped, scoped] }]);
+  }
+  expect(generateVarCombinations({ item }, resolved.basePath)).toEqual([{ item: 'correct' }]);
+});
+
+it('preserves file-backed matrices in imported variable mappings', async () => {
+  file('variables.yaml', 'item:\n  $values: file://values.json');
+  file('values.json', ['correct']);
+  const resolved = await resolveFiles({
+    prompts: ['{{item}}'],
+    providers: ['echo'],
+    tests: [{ vars: 'variables.yaml' }],
+  });
+  expect(resolved.testSuite.tests).toMatchObject([
+    { vars: { item: { $values: 'file://values.json' } } },
+  ]);
 });
