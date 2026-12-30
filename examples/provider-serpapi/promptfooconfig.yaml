@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare search engines for retrieval
+
+prompts:
+  - '{{query}}'
+
+providers:
+  - serpapi:search_index
+  - serpapi:google_light
+
+tests:
+  - vars:
+      query: Node.js permission model documentation
+      expected: nodejs.org
+    assert:
+      - type: javascript
+        value: output.slice(0, 5).some(({ link }) => link?.includes(context.vars.expected))
+  - vars:
+      query: PostgreSQL row level security documentation
+      expected: postgresql.org
+    assert:
+      - type: javascript
+        value: output.slice(0, 5).some(({ link }) => link?.includes(context.vars.expected))

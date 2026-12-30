@@ -1368,6 +1368,17 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
+    test: (providerPath) => providerPath.startsWith('serpapi:'),
+    create: async (providerPath, providerOptions) => {
+      const { SerpApiProvider } = await import('./serpapi');
+      const [, engine, ...rest] = providerPath.split(':');
+      if (!engine || rest.length > 0) {
+        throw new Error(`Invalid SerpApi provider: ${providerPath}. Use serpapi:<engine>.`);
+      }
+      return new SerpApiProvider(engine, providerOptions);
+    },
+  },
+  {
     test: (providerPath) => providerPath.startsWith('modelslab:'),
     create: async (providerPath, providerOptions, context) => {
       const { ModelsLabImageProvider } = await import('./modelslab');
