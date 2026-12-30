@@ -114,7 +114,7 @@ function runtimeCost(
     }
   }
   const region = getBedrockRuntimeBillingRegion(configuredRegion, apiUrl);
-  const gptProfile = getBedrockGptInferenceProfile(modelName);
+  const gptProfile = getBedrockGptInferenceProfile(modelName, region);
   if (gptProfile) {
     return calculateOpenAIUsageCost(gptProfile.model, config, usage, {
       cachedResponse: cached,

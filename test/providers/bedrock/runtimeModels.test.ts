@@ -293,6 +293,18 @@ describe('Bedrock Runtime pricing', () => {
     expect(provider.id()).toBe(`bedrock:converse:${arn}`);
   });
 
+  it('limits GLM 5.4 costs to the source regions for each profile', () => {
+    const us = 'us.zai.glm-5.4';
+    const global = 'global.zai.glm-5.4';
+    const arn = 'arn:aws:bedrock:us-east-2:123456789012:inference-profile/' + us;
+    expect(calculateBedrockCost(arn, 1000, 1000)).toBeCloseTo(0.00638, 12);
+    expect(calculateBedrockCost(arn, 1000, 1000, 0, 0, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(us, 1000, 1000, 0, 0, 'ca-west-1')).toBeUndefined();
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'ca-west-1')).toBeCloseTo(0.0058, 12);
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'us-gov-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'me-central-1')).toBeUndefined();
+  });
+
   it('does not price unlisted GLM cache durations or invalid meters', () => {
     const id = 'global.zai.glm-5.4';
     expect(calculateBedrockCost(id, 100, 100, 0, 10, undefined, undefined, 10)).toBeUndefined();

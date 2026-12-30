@@ -36,7 +36,7 @@ import {
 } from './pricing';
 import {
   assertBedrockModelRoute,
-  getBedrockGlmProfileVersion,
+  getBedrockGlmProfile,
   isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
@@ -2502,7 +2502,7 @@ export function getHandlerForModel(
     const inferenceModelType = config?.inferenceModelType;
     switch (inferenceModelType) {
       case undefined:
-        if (isBedrockErgoProfile(modelName) || getBedrockGlmProfileVersion(modelName)) {
+        if (isBedrockErgoProfile(modelName) || getBedrockGlmProfile(modelName)) {
           return BEDROCK_MODEL.OPENAI_COMPAT;
         }
         throw new Error(
@@ -2711,7 +2711,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (ergo) {
       omitErgoUnsupportedFields(params);
     }
-    const supportsTierHeader = ergo || getBedrockGlmProfileVersion(this.modelName) === '5.4';
+    const supportsTierHeader = ergo || getBedrockGlmProfile(this.modelName)?.version === '5.4';
     const requestTier = supportsTierHeader ? mergedConfig.service_tier : undefined;
     const grok = isBedrockGrokRuntimeProfile(this.modelName);
     const grok47 = grok && this.modelName.endsWith('grok-4.7');

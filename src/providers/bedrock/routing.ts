@@ -19,9 +19,12 @@ export function isBedrockErgoProfile(modelName: string): boolean {
   return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
 }
 
-export function getBedrockGlmProfileVersion(modelName: string): string | undefined {
-  const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
-  return /^(?:us|global)\.zai\.glm-(5\.[34])$/.exec(id)?.[1];
+export function getBedrockGlmProfile(modelName: string) {
+  const match =
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.zai\.glm-(5\.[34])$/.exec(
+      modelName,
+    );
+  return match && { region: match[1], scope: match[2], version: match[3] };
 }
 
 export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
@@ -53,7 +56,7 @@ export function getBedrockModelRouteError(
       const api = mode === 'chat' ? 'chat' : 'responses';
       return `${name} requires Bedrock Runtime. Use bedrock:runtime:${api}:us.${runtimeOnly} or bedrock:runtime:${api}:global.${runtimeOnly}.`;
     }
-    if (!isBedrockErgoProfile(modelName) && !getBedrockGlmProfileVersion(modelName)) {
+    if (!isBedrockErgoProfile(modelName) && !getBedrockGlmProfile(modelName)) {
       return `${name} requires a ${ergo ? 'cross-region' : 'system'} inference profile. Use us.${runtimeOnly} or global.${runtimeOnly}.`;
     }
   }
@@ -69,10 +72,7 @@ export function getBedrockModelRouteError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  if (
-    /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
-    !getBedrockGlmProfileVersion(modelName)
-  ) {
+  if (/^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) && !getBedrockGlmProfile(modelName)) {
     return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
   }
   if (
@@ -87,19 +87,18 @@ export function getBedrockModelRouteError(
   ) {
     return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
   }
-  const mantleOnlyGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-5\.6-cyber|gpt-daybreak-blue-5\.6-sol)$/.exec(profileModel);
-  if (mantleOnlyGpt) {
-    return `Use the Mantle provider bedrock:responses:openai.${mantleOnlyGpt[1]} for this model.`;
+  // Leave opaque ARNs alone. Without a prefix, slice(0) keeps the bare ID.
+  const gpt = /[:/]/.test(profileModel)
+    ? undefined
+    : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
+  if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
+    return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
-      profileModel,
-    )?.[1];
+  const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
-    profileModel === `us.openai.${knownGpt}` ||
-    profileModel === `global.openai.${knownGpt}` ||
+    profileModel === `us.openai.${gpt}` ||
+    profileModel === `global.openai.${gpt}` ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
@@ -193,13 +192,7 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // Models without a default Mantle Region can still use a configured Region.
-  return (
-    modelName === 'openai.gpt-6.3-astra' ||
-    modelName === 'openai.gpt-6.2-astra' ||
-    modelName === 'openai.gpt-6.2-sol' ||
-    BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
-  );
+  return BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName);
 }
 
 export function isBedrockGptOssResponsesModel(modelName: string): boolean {
