@@ -82,15 +82,19 @@ async function resolveRetryConfigs(
         sampled ? { sampledScenarios: originalEval.config.scenarios } : undefined,
       )
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  if (
-    cmdObj.config &&
-    sampled &&
-    (!deepEqual(originalEval.config.tests, configs.config.tests) ||
-      !deepEqual(originalEval.config.scenarios, configs.config.scenarios))
-  ) {
-    throw new ConfigResolutionError(
-      'The retry config changes the tests or scenarios of a sampled evaluation. Retry without -c to use the saved selection. Existing ERROR results were preserved.',
-    );
+  if (cmdObj.config && sampled) {
+    // Match the JSON representation stored by Eval. The loader can add optional
+    // properties such as vars: undefined that disappear when the eval is saved.
+    const { tests, scenarios } = configs.config;
+    const persisted = JSON.parse(JSON.stringify({ tests, scenarios }));
+    if (
+      !deepEqual(originalEval.config.tests, persisted.tests) ||
+      !deepEqual(originalEval.config.scenarios, persisted.scenarios)
+    ) {
+      throw new ConfigResolutionError(
+        'The retry config changes the tests or scenarios of a sampled evaluation. Retry without -c to use the saved selection. Existing ERROR results were preserved.',
+      );
+    }
   }
   await restoreTestSelection(configs.testSuite, originalEval.runtimeOptions);
 

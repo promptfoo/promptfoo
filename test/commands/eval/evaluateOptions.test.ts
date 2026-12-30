@@ -627,6 +627,20 @@ it('applies the saved range after combining a plain sample and sampled scenarios
   expect(await outputs(await resume(empty.id))).toEqual(expected);
 });
 
+it('accepts an unchanged retry config when a sampled test omits vars', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    { tests: [{ description: 'keep' }], defaultTest: { vars: { name: 'Alice' } } },
+    { ...sample, write: true },
+  );
+  expect(await getErrorResultIds(result.id)).toHaveLength(1);
+  const replay = await retryCommand(result.id, {
+    config: path.join(dir, 'config.yaml'),
+    share: false,
+  });
+  expect(await outputs(replay)).toEqual(['Hello Alice']);
+});
+
 it('restores an unseeded scenario sample when retrying with -c', async () => {
   const provider = vi
     .spyOn(EchoProvider.prototype, 'callApi')
