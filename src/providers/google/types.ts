@@ -243,7 +243,7 @@ export interface CompletionOptions
   top_k?: number; // Alternative format for Claude models
   stop_sequences?: string[]; // Alternative format for Claude models
   thinking?: ClaudeThinkingConfig; // Extended thinking for Claude models
-  showThinking?: boolean; // Whether to include thinking output for Claude models
+  showThinking?: boolean; // Whether to include Claude thinking or Gemini thought summaries in output
   effort?: ClaudeEffort; // Reasoning depth for Claude models
   output_format?: AnthropicMessageOptions['output_format']; // Structured output for Claude models
   output_config?: AnthropicMessageOptions['output_config']; // Native Claude output settings
@@ -340,7 +340,7 @@ export interface CompletionOptions
     // Gemini 4 Carbon and Argon support: LOW, MEDIUM, HIGH
     // Gemini 4 Neon and Hydrogen support: LOW, MEDIUM, HIGH, XHIGH
     thinkingConfig?: {
-      includeThoughts?: boolean;
+      includeThoughts?: boolean; // Return thought summaries; see showThinking
       thinkingBudget?: number;
       thinkingLevel?: 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
     };
