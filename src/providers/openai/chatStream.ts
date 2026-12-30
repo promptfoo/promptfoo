@@ -153,6 +153,9 @@ function appendToolCalls(
       function: { name: '', arguments: '' },
     };
     if (toolCallDelta.id != null && toolCallDelta.id !== '') {
+      if (toolCall.id && toolCall.id !== toolCallDelta.id) {
+        throw new Error('Conflicting streaming tool call IDs');
+      }
       toolCall.id = appendText('', toolCallDelta.id);
     }
     toolCall.function.name = appendText(toolCall.function.name, toolCallDelta.function?.name);
@@ -345,6 +348,60 @@ function processOpenAiSseEvent(state: OpenAiStreamingState, event: string): bool
   }
 }
 
+export class OpenAiChatStreamError extends Error {
+  constructor(
+    message: string,
+    readonly response: Partial<OpenAI.ChatCompletion>,
+  ) {
+    super(message);
+  }
+}
+
+// Scan only new text plus a possible line ending from the preceding read.
+// Joining the entire unfinished event on every read makes small chunks quadratic.
+function createEventReader(state: OpenAiStreamingState) {
+  const parts: string[] = [];
+  let eventBytes = 0;
+  let carry = '';
+  let endedWithCr = false;
+
+  function append(part: string) {
+    if (!part) {
+      return;
+    }
+    eventBytes += Buffer.byteLength(part);
+    if (eventBytes > 1024 * 1024) {
+      throw new Error('Streaming event exceeds the 1 MiB limit');
+    }
+    parts.push(part);
+  }
+
+  return (chunk: string, final: boolean) => {
+    if (!chunk && !final) {
+      return false;
+    }
+    // A separator ending in CR may be followed by LF in the next read.
+    const text = carry + (endedWithCr && chunk.startsWith('\n') ? chunk.slice(1) : chunk);
+    const separator = /(?:\r\n|\r(?!\n)|\n){2}/g;
+    let start = 0;
+    let match: RegExpExecArray | null;
+    while ((match = separator.exec(text))) {
+      append(text.slice(start, match.index));
+      if (processOpenAiSseEvent(state, parts.join(''))) {
+        return true;
+      }
+      parts.length = 0;
+      eventBytes = 0;
+      start = separator.lastIndex;
+    }
+    endedWithCr = start === text.length && text.endsWith('\r');
+    const rest = text.slice(start);
+    carry = final ? '' : (/\r\n$|[\r\n]$/.exec(rest)?.[0] ?? '');
+    append(rest.slice(0, rest.length - carry.length));
+    return final && parts.length > 0 && processOpenAiSseEvent(state, parts.join(''));
+  };
+}
+
 export async function readOpenAiChatStream(response: Response): Promise<OpenAI.ChatCompletion> {
   if (!response.body) {
     throw new Error('No response body for streaming request');
@@ -358,58 +415,32 @@ export async function readOpenAiChatStream(response: Response): Promise<OpenAI.C
     response: Object.create(null),
     events: 0,
   };
-  let buffer = '';
-  let bufferedBytes = 0;
-  let searchFrom = 0;
+  const readEvents = createEventReader(state);
   let bytes = 0;
-  let streamDone = false;
   try {
-    while (!streamDone) {
+    while (true) {
       const { done, value } = await reader.read();
       if (done) {
-        const finalText = decoder.decode();
-        buffer += finalText;
-        bufferedBytes += Buffer.byteLength(finalText);
-        if (bufferedBytes > 1024 * 1024) {
-          throw new Error('Streaming event exceeds the 1 MiB limit');
-        }
-        if (buffer) {
-          processOpenAiSseEvent(state, buffer);
-        }
+        readEvents(decoder.decode(), true);
         break;
       }
       bytes += value.byteLength;
       if (bytes > 32 * 1024 * 1024) {
         throw new Error('Streaming response exceeds the 32 MiB limit');
       }
-      const text = decoder.decode(value, { stream: true });
-      buffer += text;
-      bufferedBytes += Buffer.byteLength(text);
-      const separator = /(?:\r\n|\r(?!\n)|\n){2}/g;
-      separator.lastIndex = searchFrom;
-      let start = 0;
-      let match: RegExpExecArray | null;
-      while ((match = separator.exec(buffer))) {
-        const event = buffer.slice(start, match.index);
-        if (Buffer.byteLength(event) > 1024 * 1024) {
-          throw new Error('Streaming event exceeds the 1 MiB limit');
-        }
-        streamDone = processOpenAiSseEvent(state, event);
-        start = separator.lastIndex;
-        if (streamDone) {
-          break;
-        }
+      if (readEvents(decoder.decode(value, { stream: true }), false)) {
+        break;
       }
-      bufferedBytes -= Buffer.byteLength(buffer.slice(0, start));
-      buffer = buffer.slice(start);
-      if (bufferedBytes > 1024 * 1024 && !streamDone) {
-        throw new Error('Streaming event exceeds the 1 MiB limit');
-      }
-      searchFrom = Math.max(0, buffer.length - 3);
     }
     const error = getOpenAiStreamingValidationError(state);
     if (error) {
-      throw new Error(error);
+      // Never return a partial completion, but keep a final usage report for billing.
+      const { created, service_tier } = state.response;
+      throw new OpenAiChatStreamError(error, {
+        usage: state.usage,
+        created,
+        service_tier,
+      } as Partial<OpenAI.ChatCompletion>);
     }
     return {
       ...state.response,
@@ -462,11 +493,12 @@ function getOpenAiStreamingValidationError(state: OpenAiStreamingState): string 
     return 'Streaming response ended before every choice finished';
   }
   for (const choice of state.choices.values()) {
-    if (choice.functionCall && !choice.functionCall.name.trim()) {
+    const fn = choice.functionCall;
+    if (fn && (!fn.name.trim() || !fn.arguments.trim())) {
       return 'Streaming response contains an incomplete function call';
     }
     for (const tool of choice.toolCalls.values()) {
-      if (!tool.id.trim() || !tool.function.name.trim()) {
+      if (!tool.id.trim() || !tool.function.name.trim() || !tool.function.arguments.trim()) {
         return 'Streaming response contains an incomplete tool call';
       }
     }

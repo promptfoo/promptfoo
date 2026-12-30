@@ -377,6 +377,106 @@ describe('Streaming API', () => {
     expect(callback).toHaveBeenCalledExactlyOnceWith('{}');
     expect(result.output).toBe('Clear skies');
   });
+  it('rejects an ID change on the same streamed tool before calling the handler', async () => {
+    const callback = vi.fn().mockResolvedValue('unused');
+    const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+      config: { stream: true, functionToolCallbacks: { weather: callback } },
+    });
+    const frames = [
+      { index: 0, id: 'first', function: { name: 'weather', arguments: '{' } },
+      { index: 0, id: 'second', function: { arguments: '}' } },
+    ].map((tool, i) => ({
+      choices: [{ delta: { tool_calls: [tool] }, finish_reason: i === 1 ? 'tool_calls' : null }],
+    }));
+    mockFetchWithRetries.mockResolvedValue(
+      new Response(
+        frames.map((x) => 'data: ' + JSON.stringify(x) + '\n\n').join('') + 'data: [DONE]\n\n',
+      ),
+    );
+    const result = await provider.callApi('Forecast');
+    expect(result.error).toContain('malformed SSE');
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it.each(['tool', 'legacy'])(
+    'rejects missing and blank %s arguments before dispatch',
+    async (kind) => {
+      const callback = vi.fn().mockResolvedValue('unused');
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { stream: true, functionToolCallbacks: { weather: callback } },
+      });
+      for (const args of [undefined, '  ']) {
+        const fn = { name: 'weather', arguments: args };
+        const delta =
+          kind === 'legacy'
+            ? { function_call: fn }
+            : { tool_calls: [{ index: 0, id: 'call', function: fn }] };
+        const frame = {
+          choices: [{ delta, finish_reason: kind === 'legacy' ? 'function_call' : 'tool_calls' }],
+        };
+        mockFetchWithRetries.mockResolvedValue(
+          new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n'),
+        );
+        const result = await provider.callApi('Forecast');
+        expect(result.error).toContain('incomplete');
+        expect(callback).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(['', 'data: malformed\n\n'])(
+    'retains final usage after a failed stream: %j',
+    async (suffix) => {
+      const frame = {
+        choices: [{ delta: { content: 'Partial' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 },
+      };
+      mockFetchWithRetries.mockResolvedValue(
+        new Response('data: ' + JSON.stringify(frame) + '\n\n' + suffix),
+      );
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { stream: true, inputCost: 0.001, outputCost: 0.002 },
+      });
+      const result = await provider.callApi('Hello');
+      expect(result.error).toMatch(/malformed SSE|completion marker/);
+      expect(result.output).toBeUndefined();
+      expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 3, total: 13 });
+      expect(result.cost).toBeCloseTo(0.016, 8);
+      expect(result.cached).toBe(false);
+    },
+  );
+
+  it.each([{ prompt_tokens: 10 }, { prompt_tokens: 10, completion_tokens: 3, total_tokens: 99 }])(
+    'does not charge a failed stream from incomplete or inconsistent usage: %j',
+    async (usage) => {
+      const frame = { choices: [{ delta: {}, finish_reason: 'stop' }], usage };
+      mockFetchWithRetries.mockResolvedValue(
+        new Response('data: ' + JSON.stringify(frame) + '\n\n'),
+      );
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: { stream: true },
+      });
+      const result = await provider.callApi('Hello');
+      expect(result.error).toContain('completion marker');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
+  it('assembles a long event from many short reads with split CRLF boundaries', async () => {
+    const content = 'abc'.repeat(8192);
+    const data = JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] });
+    const chunks = [
+      ': header\r',
+      '\ndata: ',
+      ...(data.match(/.{1,11}/g) ?? []),
+      '\r',
+      '\n\r',
+      '\ndata: [DONE]',
+    ];
+    const result = await readOpenAiChatStream(new Response(createMockSSEStream(chunks)));
+    expect(result.choices[0].message.content).toBe(content);
+  });
+
   it('preserves explicitly empty text and aborts the request after DONE', async () => {
     mockFetchWithRetries.mockResolvedValue(
       new Response(
