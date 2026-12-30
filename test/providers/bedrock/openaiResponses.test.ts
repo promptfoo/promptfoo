@@ -746,10 +746,12 @@ it.each([false, true])(
   'preserves Daybreak Blue capabilities and billing (override: %s)',
   async (override) => {
     const model = 'openai.gpt-daybreak-blue-5.6-sol';
-    const provider = mantle(override ? 'openai.gpt-5.6-sol' : model, {
-      apiKey: 'test',
-      reasoning_effort: 'high',
-      ...(override && { passthrough: { model } }),
+    const provider = createProvider(override ? 'openai.gpt-5.6-sol' : model, {
+      config: {
+        apiKey: 'test',
+        reasoning_effort: 'high',
+        ...(override && { passthrough: { model } }),
+      },
     });
     const result = await provider.callApi('hello');
     const body = await sentBody();
