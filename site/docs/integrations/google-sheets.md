@@ -11,7 +11,7 @@ promptfoo allows you to import eval test cases directly from Google Sheets. This
 
 ### Public Sheets (Unauthenticated)
 
-For sheets that are accessible via "anyone with the link", simply specify the share URL in your configuration:
+For sheets that are accessible via "anyone with the link", simply specify the share URL in your configuration!
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -20,10 +20,10 @@ prompts:
   - 'Please translate the following text to {{language}}: {{input}}'
 providers:
   - anthropic:messages:claude-sonnet-5
-  - openai:chat:gpt-5
-// highlight-start
+  - openai:gpt-5.5
+# highlight-start
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
-// highlight-end
+# highlight-end
 ```
 
 The Google Sheet above is structured with columns that define the test cases. Here's a copy of the sheet:
@@ -76,9 +76,9 @@ providers:
   - ...
 tests:
   - ...
-// highlight-start
+# highlight-start
 outputPath: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
-// highlight-end
+# highlight-end
 ```
 
 ### Targeting Specific Sheets
@@ -104,9 +104,9 @@ This behavior helps prevent accidental data overwrites while keeping your evalua
 
 Results are written with columns for test variables followed by prompt outputs. Prompt columns include the provider in the header using the format `[provider] prompt-label`. For example, with two providers testing the same prompt:
 
-| language | input       | [openai:gpt-5] Translate | [anthropic:claude-sonnet-5] Translate |
-| -------- | ----------- | ------------------------ | ------------------------------------- |
-| French   | Hello world | Bonjour le monde         | Bonjour monde                         |
+| language | input       | [openai:gpt-5.5] Translate | [anthropic:claude-sonnet-5] Translate |
+| -------- | ----------- | -------------------------- | ------------------------------------- |
+| French   | Hello world | Bonjour le monde           | Bonjour monde                         |
 
 ## Using Custom Providers for Model-Graded Metrics
 
@@ -119,7 +119,7 @@ prompts:
   - file://prompt2.txt
 providers:
   - anthropic:messages:claude-sonnet-5
-  - openai:chat:gpt-5-mini
+  - openai:gpt-5.4-mini
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
 defaultTest:
   options:

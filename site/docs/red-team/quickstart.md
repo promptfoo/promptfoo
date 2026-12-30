@@ -128,6 +128,8 @@ If you don't want to use the UI to start a red team, you can use the `init` comm
 promptfoo redteam init --no-gui
 ```
 
+When entering an inline prompt, include an injectable variable such as `{{prompt}}`. The CLI reopens the editor if the variable is missing. Save the editor's file as UTF-8; if an encoding error appears, press Enter to reopen it and save as UTF-8. To use an external prompt, enter a `file://` reference.
+
 For a new Google Vertex AI target, the CLI offers `vertex:gemini-3.1-pro-preview` and writes
 `region: global` for it. Existing configurations can still be imported with their saved model IDs.
 
@@ -242,7 +244,7 @@ prompts:
   # - file://path/to/prompt.txt
 
 targets:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     label: 'travel-agent-mini'
 ```
 

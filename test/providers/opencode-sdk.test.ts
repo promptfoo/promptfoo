@@ -8,16 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { interceptOpenCode } from './opencodeFixture';
 
 import type { OpenCodeSDKConfig } from '../../src/providers/opencode-sdk';
 
 const baseUrl = 'https://remote.example.test';
-const sdkV2 = '@opencode-ai/sdk/v2';
-const sdkV1 = '@opencode-ai/sdk';
+const sdkV2 = '@opencode-ai/sdk/v2/client';
+const sdkV1 = '@opencode-ai/sdk/client';
 const traceA = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 const traceB = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b8-01';
 const format = { type: 'json_schema' as const, schema: { type: 'object' }, retryCount: 2 };
@@ -47,29 +49,27 @@ function skill(name: string, status = 'completed', dir?: string) {
 const unavailable = new Set<string>();
 let failAuthClient = false;
 type Sdk = {
-  createOpencode: (...args: unknown[]) => unknown;
   createOpencodeClient: (...args: unknown[]) => unknown;
 };
 function sdkExports(name: string, sdk: Sdk) {
   return {
-    get createOpencode() {
+    get createOpencodeClient() {
       if (unavailable.has(name)) {
         throw new Error('SDK entry point unavailable');
       }
-      return sdk.createOpencode;
-    },
-    createOpencodeClient(...args: unknown[]) {
-      if (failAuthClient) {
-        failAuthClient = false;
-        throw new Error('auth client failed');
-      }
-      return sdk.createOpencodeClient(...args);
+      return (...args: unknown[]) => {
+        if (failAuthClient) {
+          failAuthClient = false;
+          throw new Error('auth client failed');
+        }
+        return sdk.createOpencodeClient(...args);
+      };
     },
   };
 }
 
-vi.mock('@opencode-ai/sdk', async (actual) => sdkExports(sdkV1, await actual<Sdk>()));
-vi.mock('@opencode-ai/sdk/v2', async (actual) => sdkExports(sdkV2, await actual<Sdk>()));
+vi.mock('@opencode-ai/sdk/client', async (actual) => sdkExports(sdkV1, await actual<Sdk>()));
+vi.mock('@opencode-ai/sdk/v2/client', async (actual) => sdkExports(sdkV2, await actual<Sdk>()));
 
 let http: ReturnType<typeof interceptOpenCode>;
 let memory: ReturnType<typeof createCache>;
@@ -110,6 +110,29 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  ['hostname', 'localhost&echo probe'],
+  ['hostname', '%PATH%'],
+  ['hostname', '::1\n'],
+  ['port', '0|echo probe'],
+  ['port', 65536],
+  ['log_level', 'info" & echo probe'],
+  ['log_level', ['info']],
+] as const)('rejects unsafe %s values before launching the CLI', async (key, value) => {
+  const overrides = { [key]: value } as OpenCodeSDKConfig;
+  await expect(provider().callApi('hello', context(overrides))).rejects.toThrow(String(key));
+  expect(http.servers).toHaveLength(0);
+});
+
+it('accepts IPv6 and ignores local launch arguments for remote servers', async () => {
+  const local = provider({ hostname: '::1', port: 0, log_level: 'debug' });
+  expect(await local.callApi('local')).toMatchObject({ output: 'ok' });
+  expect(serverConfig().logLevel).toBe('DEBUG');
+  const remote = provider({ baseUrl, hostname: '%unused%' });
+  expect(await remote.callApi('remote')).toMatchObject({ output: 'ok' });
+  expect(http.servers).toHaveLength(1);
 });
 
 it('sends a prompt to its new session, accounts for tokens, and deletes the session', async () => {
@@ -254,15 +277,15 @@ it('closes the owned server if Basic auth client setup fails, and retries on the
 });
 
 it.each([
-  ['./v2', '@opencode-ai/sdk/v2/client', [denyAll]],
-  ['.', '@opencode-ai/sdk/client', undefined],
+  ['./v2/client', '@opencode-ai/sdk/v2/client', [denyAll]],
+  ['./client', '@opencode-ai/sdk/client', undefined],
 ] as const)(
   'loads the %s export from the config directory when both direct imports fail',
   async (entry, module, permissions) => {
     unavailable.add(sdkV2);
     unavailable.add(sdkV1);
     const root = tempDirectory();
-    const dir = path.join(root, 'node_modules', sdkV1);
+    const dir = path.join(root, 'node_modules', '@opencode-ai/sdk');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(
       path.join(dir, 'package.json'),
@@ -277,6 +300,23 @@ it.each([
     expect(http.create.mock.calls[0][0].body.permission).toEqual(permissions);
   },
 );
+
+it('does not fall back to a package root when public client exports are missing', async () => {
+  unavailable.add(sdkV2);
+  unavailable.add(sdkV1);
+  const root = tempDirectory();
+  const dir = path.join(root, 'node_modules', '@opencode-ai/sdk');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'package.json'),
+    JSON.stringify({ main: './root.mjs', exports: { '.': './root.mjs' } }),
+  );
+  fs.writeFileSync(path.join(dir, 'root.mjs'), 'throw new Error("package root must never load");');
+  const result = await cliState.withBasePath(root, () => provider({ baseUrl }).callApi('hello'));
+  expect(result.error).toContain('Could not load @opencode-ai/sdk');
+  expect(http.requests).toHaveLength(0);
+  expect(http.servers).toHaveLength(0);
+});
 
 it('resumes remotely with deny-by-default tools and keeps local credentials private', async () => {
   const result = await provider(
@@ -614,6 +654,25 @@ describe('response cache', () => {
   });
 });
 describe('session lifecycle', () => {
+  it('keeps shared startup alive when one waiting caller aborts', async () => {
+    const instance = provider();
+    const gate = createDeferred<void>();
+    http.startup.mockReturnValue(gate.promise);
+    const controller = new AbortController();
+    const first = instance.callApi('first', undefined, { abortSignal: controller.signal });
+    await vi.waitFor(() => expect(http.startup).toHaveBeenCalledOnce());
+    const second = instance.callApi('second');
+    controller.abort();
+    gate.resolve();
+    const [cancelled, completed] = await Promise.all([first, second]);
+    expect(cancelled.error).toMatch(/aborted/);
+    expect(completed.error).toBeUndefined();
+    expect(completed.sessionId).toMatch(/^session-\d+$/);
+    expect(http.prompt).toHaveBeenCalledOnce();
+    expect(http.servers).toHaveLength(1);
+    expect(http.servers[0].kill).not.toHaveBeenCalled();
+  });
+
   it('shares one startup across concurrent first calls, each with its own ephemeral session', async () => {
     const instance = provider({ tools: { skill: false, bash: true } });
     const gate = createDeferred<void>();
@@ -806,6 +865,44 @@ describe('cancellation', () => {
   });
 });
 describe('environment and credential selection', () => {
+  it('lets OpenCode resolve model access locally or on an existing server', () => {
+    const instances = [
+      provider(),
+      provider({ provider_id: 'opencode', model: 'guest-model' }),
+      provider({ provider_id: 'openai', model: 'saved-login' }),
+      provider({ baseUrl }),
+    ];
+    const readKey = vi.spyOn(instances[0], 'getApiKey');
+    expect(checkProviderApiKeys(instances).size).toBe(0);
+    expect(readKey).not.toHaveBeenCalled();
+  });
+
+  it.each(['true', 'false', 'typo'])(
+    'checks a templated API key requirement (%s)',
+    async (value) => {
+      mockProcessEnv({ OPENCODE_REQUIRE_KEY: value });
+      const loaded = loadApiProvider('opencode:sdk', {
+        options: {
+          config: { provider_id: 'anthropic', apiKeyRequired: '{{env.OPENCODE_REQUIRE_KEY}}' },
+        },
+      });
+      if (value === 'typo') {
+        await expect(loaded).rejects.toThrow(/apiKeyRequired/);
+        return;
+      }
+      expect(checkProviderApiKeys([await loaded]).has('ANTHROPIC_API_KEY')).toBe(value === 'true');
+    },
+  );
+
+  it('still checks the local key when explicitly required', () => {
+    const config = { provider_id: 'anthropic', apiKeyRequired: true };
+    expect(checkProviderApiKeys([provider(config)])).toEqual(
+      new Map([['ANTHROPIC_API_KEY', ['opencode:sdk']]]),
+    );
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: 'key' })]).size).toBe(0);
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: ' ' })]).size).toBe(1);
+  });
+
   it.each([
     ['openai', 'OPENAI_API_KEY'],
     ['anthropic', 'ANTHROPIC_API_KEY'],
@@ -836,7 +933,7 @@ describe('environment and credential selection', () => {
     expect(instance.getApiKey()).toBe('fallback');
   });
 
-  it.each([undefined, 'provider'])(
+  it.each([undefined, '', 'provider'])(
     'merges Windows file and provider aliases with override %s at spawn',
     async (override) => {
       vi.spyOn(os, 'platform').mockReturnValue('win32');
@@ -852,13 +949,18 @@ describe('environment and credential selection', () => {
         Object.defineProperty(path, 'delimiter', { value: delimiter });
       });
       const instance = provider({}, { PATH: override, OPENAI_API_KEY: override });
-      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () =>
-        instance.callApi('hello'),
-      );
+      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () => {
+        expect(instance.getApiKey({ provider_id: 'openai' })).toBe(
+          (override ?? 'file') || undefined,
+        );
+        return instance.callApi('hello');
+      });
       const { env } = http.servers[0];
       const expected = override ?? 'file';
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
-      expect(env.Path).toBe(path.join(os.homedir(), '.opencode', 'bin') + ';' + expected);
+      expect(env.Path).toBe(
+        [path.join(os.homedir(), '.opencode', 'bin'), expected].filter(Boolean).join(';'),
+      );
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'OPENAI_API_KEY')).toEqual([
         'OPENAI_API_KEY',
       ]);

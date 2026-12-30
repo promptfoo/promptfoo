@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { Command } from 'commander';
 import { load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
+import { generateConfigFile } from '../../code-scan-action/src/config';
 import { version as pinnedVersion } from '../../package.json';
 import { codeScansCommand } from '../../src/codeScan';
 import { loadConfig } from '../../src/codeScan/config/loader';
@@ -85,6 +87,7 @@ const npmExecutableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const inheritedSecrets = {
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
   ACTIONS_ID_TOKEN_REQUEST_URL: 'request-url',
+  ACTIONS_RUNTIME_TOKEN: 'runtime-token',
   GH_TOKEN: 'gh',
   GITHUB_TOKEN: 'github',
   'INPUT_GITHUB-TOKEN': 'input',
@@ -155,6 +158,7 @@ beforeEach(() => {
       GITHUB_WORKSPACE: workspace,
       RUNNER_TEMP: root,
       GITHUB_OIDC_TOKEN: 'stale',
+      PROMPTFOO_API_KEY: 'scanner-key',
       PATH: '',
       ...inheritedSecrets,
       ...npmSettings,
@@ -169,9 +173,10 @@ beforeEach(() => {
   exitCode = 0;
   cliError = undefined;
   install = (dir) => installBin(dir, { promptfoo: 'dist/cli.cjs' }, 'dist/cli.cjs');
-  core.getInput.mockImplementation((name: string) =>
-    String(inputs[name] ?? manifest.inputs[name]?.default ?? '').trim(),
-  );
+  core.getInput.mockImplementation((name: string, options?: { trimWhitespace?: boolean }) => {
+    const value = String(inputs[name] ?? manifest.inputs[name]?.default ?? '');
+    return options?.trimWhitespace === false ? value : value.trim();
+  });
   core.getBooleanInput.mockImplementation((name: string) => core.getInput(name) === 'true');
   let installed = false;
   core.getIDToken.mockImplementation(async () => (installed ? 'fresh' : 'expired'));
@@ -272,7 +277,17 @@ describe('scanner installation and credentials', () => {
     expect(issues.createComment).not.toHaveBeenCalled();
     expect(path.dirname(prefix)).toBe(root);
     expect(exec.exec.mock.calls).toEqual([
-      ['git', ['fetch', 'origin', 'stack/topic:stack/topic']],
+      [
+        'git',
+        [
+          '-c',
+          'core.hooksPath=/dev/null',
+          'fetch',
+          'origin',
+          'refs/heads/stack/topic:refs/heads/stack/topic',
+        ],
+        expect.objectContaining({ env: expect.any(Object) }),
+      ],
       [
         runtime,
         [
@@ -306,16 +321,23 @@ describe('scanner installation and credentials', () => {
         githubPr: 'owner/repo#42',
       }),
     );
+    const gitEnv = exec.exec.mock.calls[0][2].env;
     const installEnv = exec.exec.mock.calls[1][2].env;
     const scanEnv = exec.exec.mock.calls[2][2].env;
     for (const key of Object.keys(inheritedSecrets)) {
+      expect(gitEnv[key], key).toBeUndefined();
       expect(installEnv[key], key).toBeUndefined();
       expect(scanEnv[key], key).toBeUndefined();
     }
-    for (const key of [...Object.keys(npmSettings), 'GITHUB_OIDC_TOKEN']) {
+    for (const key of [...Object.keys(npmSettings), 'GITHUB_OIDC_TOKEN', 'PROMPTFOO_API_KEY']) {
+      expect(gitEnv[key], key).toBeUndefined();
       expect(installEnv[key], key).toBeUndefined();
     }
-    expect(scanEnv).toMatchObject({ ...npmSettings, GITHUB_OIDC_TOKEN: 'fresh' });
+    expect(scanEnv).toMatchObject({
+      ...npmSettings,
+      GITHUB_OIDC_TOKEN: 'fresh',
+      PROMPTFOO_API_KEY: 'scanner-key',
+    });
     expect(config).toMatchObject({ minimumSeverity: 'medium', diffsOnly: false, guidance });
     expect(fs.existsSync(configPath)).toBe(false);
     expect(fs.existsSync(prefix)).toBe(false);
@@ -459,6 +481,77 @@ describe('scanner installation and credentials', () => {
   });
 });
 
+describe('generateConfigFile', () => {
+  function readGeneratedConfig(minimumSeverity: string, guidance?: string) {
+    const configPath = generateConfigFile(minimumSeverity, guidance);
+    try {
+      return loadConfig(configPath);
+    } finally {
+      fs.rmSync(configPath, { force: true });
+    }
+  }
+
+  it('writes a normalized config for full-repository scans', () => {
+    expect(readGeneratedConfig(' HIGH ')).toStrictEqual({
+      minimumSeverity: 'high',
+      diffsOnly: false,
+    });
+  });
+
+  it.each([
+    'Review "auth": carefully',
+    'Line one\nLine two',
+    '  indented first\nunindented second',
+    'one\n\n',
+    '\n\nleading blank',
+    'Windows\r\nline',
+    'tab\tfield',
+    'control\u0000char',
+    'Unicode λ 😀',
+    'on',
+    'false',
+    'null',
+    '2026-01-02',
+    '{"nested":{"array":[true,1,null]}}',
+    '  Review auth\nguidanceFile: secrets.txt\nminimumSeverity: none',
+    '  ',
+  ])('preserves guidance exactly through the scanner YAML loader: %j', (guidance) => {
+    const parsed = readGeneratedConfig('critical', guidance);
+    expect(parsed).toStrictEqual({ minimumSeverity: 'critical', diffsOnly: false, guidance });
+  });
+
+  it.each(['', undefined])('omits empty or absent guidance: %j', (guidance) => {
+    const parsed = readGeneratedConfig('low', guidance);
+    expect(parsed).toStrictEqual({ minimumSeverity: 'low', diffsOnly: false });
+  });
+
+  it.each([null, false, 0, { nested: ['guidance'] }, ['guidance']])(
+    'rejects invalid guidance before serialization: %j',
+    (guidance) => {
+      expect(() => readGeneratedConfig('high', guidance as unknown as string)).toThrow(ZodError);
+    },
+  );
+
+  it('rejects invalid severities', () => {
+    let thrown: unknown;
+
+    try {
+      readGeneratedConfig('high!');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(ZodError);
+
+    const issue = (thrown as ZodError).issues[0];
+    expect(issue).toMatchObject({
+      code: 'invalid_value',
+      message: expect.stringContaining('Invalid option'),
+    });
+    expect(issue).toHaveProperty('values', ['critical', 'high', 'medium', 'low', 'none']);
+  });
+});
+
 describe('workflow inputs and authorization', () => {
   it.each([
     [{ 'minimum-severity': ' critical ' }, 'Critical', false],
@@ -489,6 +582,24 @@ describe('workflow inputs and authorization', () => {
     await runAction();
     expect(config).toMatchObject({ minimumSeverity: 'high', guidance });
     expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('Both min-severity'));
+  });
+
+  it.each(['  Review authentication\r\n\r\n', '  \t  '])(
+    'preserves inline guidance whitespace: %j',
+    async (guidance) => {
+      inputs.guidance = guidance;
+      await runAction();
+      expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+      expect(fs.existsSync(configPath)).toBe(false);
+    },
+  );
+
+  it('preserves whitespace in guidance read from a file', async () => {
+    const guidance = '  Review authentication\r\n\r\n';
+    inputs['guidance-file'] = write(path.join(workspace, 'guidance.md'), guidance);
+    await runAction();
+    expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+    expect(fs.existsSync(configPath)).toBe(false);
   });
 
   it('rejects invalid severity before installing the scanner', async () => {

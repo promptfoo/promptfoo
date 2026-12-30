@@ -36,14 +36,29 @@ it('loads a configured chat target and sends model parameters without local sett
   const [provider] = await loadApiProviders(
     [
       {
-        [chat]: { config: { ...localOptions, ...parameters, seed: 11, passthrough: { seed: 42 } } },
+        [chat]: {
+          config: {
+            ...localOptions,
+            ...parameters,
+            tools: [{ type: 'function', function: { name: '{{tool}}' } }],
+            functions: [{ name: '{{tool}}' }],
+            response_format: { type: 'json_schema', json_schema: { name: '{{schema}}' } },
+            seed: 11,
+            passthrough: { seed: 42 },
+          },
+        },
       },
     ],
     { basePath: '/private/project' },
   );
   http.mockResolvedValueOnce(Response.json(chatReply));
   expect(provider.id()).toBe(chat);
-  expect(await provider.callApi('Name a city')).toMatchObject({ output: 'Chat reply', tokenUsage });
+  expect(
+    await provider.callApi('Name a city', {
+      prompt: { raw: 'Name a city', label: 'test' },
+      vars: { tool: 'weather', schema: 'forecast' },
+    }),
+  ).toMatchObject({ output: 'Chat reply', tokenUsage });
   expect(http).toHaveBeenCalledOnce();
   const request = http.mock.calls[0][0];
   expect(request.url).toBe(`${root}/configured-account/ai/v1/chat/completions`);
@@ -54,6 +69,9 @@ it('loads a configured chat target and sends model parameters without local sett
   const body = await request.json();
   expect(body).toMatchObject({
     ...parameters,
+    tools: [{ type: 'function', function: { name: 'weather' } }],
+    functions: [{ name: 'weather' }],
+    response_format: { type: 'json_schema', json_schema: { name: 'forecast' } },
     model,
     messages: [{ role: 'user', content: 'Name a city' }],
   });
@@ -77,7 +95,13 @@ it('routes legacy text completions with named credentials and additional model p
   mockProcessEnv(env);
   const provider = await loadApiProvider(`cloudflare-ai:completion:${model}`, {
     options: {
-      config: { ...named, temperature: 0.25, max_tokens: 17, custom_completion_param: 'value' },
+      config: {
+        ...named,
+        temperature: 0.25,
+        max_tokens: 17,
+        response_format: { type: 'json_object' },
+        custom_completion_param: 'value',
+      },
     },
   });
   http.mockResolvedValueOnce(Response.json({ choices: [{ text: 'Completed text' }], usage }));
@@ -94,6 +118,7 @@ it('routes legacy text completions with named credentials and additional model p
     prompt: 'Continue here',
     temperature: 0.25,
     max_tokens: 17,
+    response_format: { type: 'json_object' },
     custom_completion_param: 'value',
   });
   expect(body).not.toHaveProperty('accountIdEnvar');

@@ -33,9 +33,9 @@ it.each([{ protocols: ' json, , events ' }, { protocols: [' json, ', ' events'] 
   'negotiates $protocols and renders each request on the wire',
   async ({ protocols }) => {
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
-    const { server, url } = await websocketPeer((offered) =>
-      offered.has('events') ? 'events' : false,
-    );
+    const { server, url } = await websocketPeer({
+      handleProtocols: (offered) => (offered.has('events') ? 'events' : false),
+    });
     const requests: unknown[] = [];
     server.on('connection', (socket, req) => {
       socket.on('message', (data) => {
@@ -170,11 +170,23 @@ it.each([
   expect(await fromPeer(config, frame)).toEqual({ output: 'answer' });
 });
 
-it('rejects a failure returned by a frame parser', async () => {
-  await expect(
-    fromPeer({ transformResponse: 'data' }, '{"error":"session expired"}'),
-  ).rejects.toThrow('session expired');
+it.each([
+  '[{ output: data.data }, true]',
+  'const output = data.data; return [{ output }, true];',
+  '(_acc, event) => [{ output: event.data }, true]',
+  'function (acc, event) { return [{ output: event.data }, true]; }',
+])('runs the stream transform %s', async (streamResponse) => {
+  expect(await fromPeer({ streamResponse }, 'answer')).toEqual({ output: 'answer' });
 });
+
+it.each([{ transformResponse: 'data' }, { streamResponse: '[JSON.parse(data.data), true]' }])(
+  'rejects a failure returned by a frame parser',
+  async (config) => {
+    await expect(fromPeer(config, '{"error":"session expired"}')).rejects.toThrow(
+      'session expired',
+    );
+  },
+);
 
 function scheduler(queueTimeoutMs: number) {
   const registry = new RateLimitRegistry({ maxConcurrency: 1, queueTimeoutMs });

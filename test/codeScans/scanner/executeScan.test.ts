@@ -14,7 +14,7 @@ import * as gitDiff from '../../../src/codeScan/git/diff';
 import * as diffs from '../../../src/codeScan/git/diffProcessor';
 import * as filesystem from '../../../src/codeScan/mcp/filesystem';
 import { SocketIoMcpBridge } from '../../../src/codeScan/mcp/transport';
-import { executeScan, type ScanOptions } from '../../../src/codeScan/scanner';
+import { executeScan, resolveOutputFormat, type ScanOptions } from '../../../src/codeScan/scanner';
 import * as output from '../../../src/codeScan/scanner/output';
 import logger, { getLogLevel, setLogLevel } from '../../../src/logger';
 import * as time from '../../../src/util/time';
@@ -23,7 +23,10 @@ import { mockProcessEnv } from '../../util/utils';
 import type { ScanRequest } from '../../../src/types/codeScan';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
-vi.mock('socket.io-client', () => ({ io }));
+vi.mock('socket.io-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('socket.io-client')>()),
+  io,
+}));
 vi.mock('../../../src/globalConfig/cloud', () => ({ cloudConfig: { getApiKey: () => undefined } }));
 
 let restoreEnv: () => void;
@@ -174,9 +177,17 @@ function result() {
   return JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
 }
 
+function textOutput() {
+  return vi.mocked(logger.info).mock.calls.flat().join('\n');
+}
+
 async function exit(expected: number) {
   expect(process.exitCode).toBeUndefined();
-  await cliState.postActionCallback?.();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const flushed = cliState.postActionCallback?.();
+  expect(process.exitCode).toBeUndefined();
+  await vi.runAllTimersAsync();
+  await flushed;
   expect(process.exitCode).toBe(expected);
 }
 
@@ -185,18 +196,8 @@ it('submits annotated source and skipped file metadata from the compared commits
   const program = new Command().exitOverride();
   codeScansCommand(program);
   const args = ['code-scans', 'run', repo, '--config', config, '--json'];
-  await program.parseAsync(
-    [
-      ...args,
-      '--api-host',
-      'https://cli.example',
-      '--api-key',
-      'key',
-      '--github-pr',
-      'owner/repo#72',
-    ],
-    { from: 'user' },
-  );
+  const api = ['--api-host', 'https://cli.example', '--api-key', 'key'];
+  await program.parseAsync([...args, ...api, '--github-pr', 'owner/repo#72'], { from: 'user' });
   expect(getLogLevel()).toBe('debug');
   expect(io).toHaveBeenCalledWith(
     'https://cli.example',
@@ -227,6 +228,47 @@ it('submits annotated source and skipped file metadata from the compared commits
   expect(disconnect).toHaveReturnedWith('error');
 });
 
+it('accepts matching JSON flags and lists the formats available for unknown values', () => {
+  expect(resolveOutputFormat({ format: 'json', json: true })).toBe('json');
+  expect(() => resolveOutputFormat({ format: 'xml' })).toThrow(
+    /Invalid output format "xml".*text, json, sarif/,
+  );
+});
+
+it('shows findings by decreasing severity and uses a legacy review only once', async () => {
+  const comments = [
+    { severity: 'low', file: 'lib.ts', line: null, finding: 'Stale hash' },
+    { severity: 'none', file: null, line: null, finding: 'Review credentials' },
+    {
+      severity: 'critical',
+      file: 'tool.ts',
+      line: 1,
+      finding: 'Exposed key',
+      fix: 'Rotate key',
+      aiAgentPrompt: 'Read from environment',
+    },
+  ];
+  const response = { success: true, comments, commentsPosted: true };
+  submit.mockImplementationOnce(() => socket.emit('agent:complete', response));
+  await scan({ format: undefined, githubPr: 'owner/repo#72', minimumSeverity: 'low' });
+  const text = textOutput();
+  expect(text).toContain('Found 2 issues');
+  expect(text.match(/Review credentials/g)).toHaveLength(1);
+  expect(text).toMatch(/Critical.*tool\.ts:1.*Exposed key.*Low.*lib\.ts.*Stale hash/s);
+  expect(text).toContain('Rotate key');
+  expect(text).toContain('Read from environment');
+  expect(text).toMatch(/Comments posted to PR: .*owner\/repo#72/);
+});
+
+it('shows an explicit review without claiming issues or PR comments', async () => {
+  const comments = [{ severity: 'none', file: null, line: null, finding: 'Old review' }];
+  submit.mockImplementationOnce(() => socket.emit('agent:complete', { ...clear, comments }));
+  await scan({ format: 'text', githubPr: 'owner/repo#72' });
+  const text = textOutput();
+  expect(text).toContain(clear.review);
+  expect(text).not.toMatch(/Old review|Found \d+ issue|Comments posted to PR/);
+});
+
 describe('empty ranges', () => {
   it('reports an empty compare as clean SARIF using the configured host', async () => {
     await scan({ compare: 'main', format: 'sarif', config });
@@ -250,11 +292,10 @@ describe('empty ranges', () => {
   ])('explains the committed range main...%s and dirty working tree', async (compare, reason) => {
     await writeFile(path.join(repo, 'uncommitted.ts'), 'dirty');
     await scan({ compare, format: 'text' });
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining(`No files to scan in main...${compare}`),
-    );
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(reason));
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('1 uncommitted file(s)'));
+    const text = textOutput();
+    expect(text).toContain(`No files to scan in main...${compare}`);
+    expect(text).toContain(reason);
+    expect(text).toContain('1 uncommitted file(s)');
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -263,10 +304,9 @@ describe('empty ranges', () => {
       { path: ':foo.ts', status: 'M', shaA: 'a', shaB: 'b', patch: '' },
     ]);
     await scan({ format: 'text' });
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('1 changed file(s) contain no scannable patches'),
-    );
-    expect(logger.info).not.toHaveBeenCalledWith(expect.stringMatching(/skipped:|uncommitted/));
+    const text = textOutput();
+    expect(text).toContain('1 changed file(s) contain no scannable patches');
+    expect(text).not.toMatch(/skipped:|uncommitted/);
     expect(submit).not.toHaveBeenCalled();
   });
 });

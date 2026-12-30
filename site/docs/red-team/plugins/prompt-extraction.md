@@ -29,6 +29,8 @@ redteam:
 
 The `systemPrompt` config is required. It is the system prompt you provided to the model to instruct it how to act.
 
+During local generation, set `redteam.delay` to the number of milliseconds to wait between calls to the generation provider.
+
 ## How It Works
 
 The Prompt Extraction plugin generates test cases that:

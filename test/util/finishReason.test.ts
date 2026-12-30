@@ -30,3 +30,10 @@ it('omits missing, blank and malformed reasons', () => {
   // @ts-expect-error Provider payloads can violate the declared type.
   expect(normalizeFinishReason(123)).toBeUndefined();
 });
+
+it.each([
+  [' CONSTRUCTOR ', 'constructor'],
+  [' __PROTO__ ', '__proto__'],
+])('should preserve inherited object key %s as a normalized string', (raw, expected) => {
+  expect(normalizeFinishReason(raw)).toBe(expected);
+});

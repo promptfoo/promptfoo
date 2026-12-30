@@ -9,6 +9,8 @@ import {
 const encoded = '+/8=';
 it.each([
   'data:image/svg+xml;base64,+/8=',
+  'DATA:image/svg+xml;base64,+/8=',
+  'DaTa:image/svg+xml;base64,+/8=',
   'data: image/svg+xml ;charset=utf-8;name=icon.svg;base64, +/8= ',
 ])('extracts the MIME type and raw provider input from %s', (url) => {
   expect(isDataUrl(url)).toBe(true);
@@ -19,14 +21,7 @@ it('formats a data URI for a provider expecting the entire image', () => {
   expect(toDataUri('image/jpeg', encoded)).toBe('data:image/jpeg;base64,+/8=');
 });
 it('preserves raw, remote and unsupported values without stripping a prefix', () => {
-  const ordinary = [
-    encoded,
-    'https://host/image',
-    'file://image',
-    '',
-    'data:',
-    'DATA:image/jpeg;base64,+/8=',
-  ];
+  const ordinary = [encoded, 'https://host/image', 'file://image', '', 'data:', 'DaTa:'];
   for (const value of ordinary) {
     expect(isDataUrl(value), value).toBe(false);
   }

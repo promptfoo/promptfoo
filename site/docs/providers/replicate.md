@@ -27,17 +27,13 @@ For production use, always specify the version to ensure consistent results. You
 
 ## Examples
 
-Here's an example of using Llama on Replicate. In the case of Llama, the version hash and everything under `config` is optional:
+Use an [official model](https://replicate.com/collections/official) without a version hash. For [Llama 3 8B Instruct](https://replicate.com/meta/meta-llama-3-8b-instruct/api/schema), send plain text and set `max_tokens` to limit the response.
 
 ```yaml
 providers:
-  - id: replicate:meta/llama-2-7b-chat
+  - id: replicate:meta/meta-llama-3-8b-instruct
     config:
-      temperature: 0.01
-      max_length: 1024
-      prompt:
-        prefix: '[INST] '
-        suffix: ' [/INST]'
+      max_tokens: 1024
 ```
 
 Here's an example of using Gemma on Replicate. Note that unlike Llama, it does not have a default version, so we specify the model version:
@@ -80,6 +76,8 @@ These parameters are supported for all models:
 | `apiKey`        | The API key for authentication with Replicate.                           |
 | `prompt.prefix` | String added before each prompt. Useful for instruction/chat formatting. |
 | `prompt.suffix` | String added after each prompt. Useful for instruction/chat formatting.  |
+
+Replicate text models take a single prompt string. For a [chat-format prompt](/docs/configuration/prompts#chat-format-json), the system message is sent as `system_prompt` and a lone user message is sent as the prompt. A conversation with more user or assistant turns is sent as the JSON text of those turns.
 
 Supported environment variables:
 
@@ -136,94 +134,15 @@ Supported environment variables for images:
 - `REPLICATE_API_TOKEN` - Your Replicate API key.
 - `REPLICATE_API_KEY` - An alternative to `REPLICATE_API_TOKEN` for your API key.
 
-:::warning
-**Important:** Replicate image URLs are temporary and typically expire after 24 hours. If you need to preserve generated images, download them immediately or use the automated download hook described below.
-:::
-
 ## Downloading Generated Images
 
-Since Replicate image URLs expire, you may want to automatically download and save images during evaluation. You can use an `afterEach` hook for this purpose:
+Replicate normally removes API prediction files after one hour. See its [retention policy](https://replicate.com/docs/topics/predictions/data-retention). Save the image promptly and keep the signed URL private.
 
-Create a file `save-images.js`:
+The [image generation example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation) includes an optional `afterEach` hook. Copy `save-images.cjs` and `image-url.cjs` next to your config, then enable the hook.
 
-```javascript
-const fs = require('fs');
-const path = require('path');
-
-// For Node >= 20, fetch is available globally
-const { fetch } = globalThis;
-
-/**
- * Downloads and saves Replicate generated images after each test
- */
-module.exports = {
-  async hook(hookName, context) {
-    // Only run for afterEach hook and when we have an output
-    if (hookName !== 'afterEach') {
-      return;
-    }
-
-    // Extract URL from markdown image format
-    const output = context.result?.response?.output;
-    if (!output || typeof output !== 'string') {
-      return;
-    }
-
-    const match = output.match(/!\[.*?\]\((.*?)\)/);
-    const imageUrl = match?.[1];
-    if (!imageUrl || !imageUrl.includes('replicate.delivery')) {
-      return;
-    }
-
-    try {
-      // Create images directory if it doesn't exist
-      const imagesDir = path.join(__dirname, 'images');
-      await fs.promises.mkdir(imagesDir, { recursive: true });
-
-      // Generate filename from test description and timestamp
-      const testDesc = context.test.description || 'unnamed';
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const sanitizedName = testDesc
-        .replace(/[^a-z0-9\s-]/gi, '')
-        .trim()
-        .replace(/\s+/g, '-')
-        .toLowerCase();
-      const filename = `${sanitizedName}-${timestamp}.png`;
-      const filepath = path.join(imagesDir, filename);
-
-      // Download and save the image
-      const response = await fetch(imageUrl);
-      if (!response.ok) {
-        throw new Error(`HTTP error: ${response.status}`);
-      }
-
-      const buffer = await response.arrayBuffer();
-      await fs.promises.writeFile(filepath, Buffer.from(buffer));
-
-      console.log(`✓ Saved image: ${filename}`);
-    } catch (error) {
-      console.error(`❌ Failed to save image: ${error.message}`);
-    }
-  },
-};
-```
-
-Then reference it in your promptfoo configuration:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 extensions:
-  - file://save-images.js:hook
-
-prompts:
-  - 'Generate an image: {{subject}}'
-
-providers:
-  - replicate:image:black-forest-labs/flux-dev
-
-tests:
-  - vars:
-      subject: a beautiful sunset over mountains
+  - file://save-images.cjs:afterEach
 ```
 
-This hook will automatically download all generated images to an `images/` directory with descriptive filenames based on the test description and timestamp.
+The hook only fetches HTTPS URLs on Replicate's delivery domain. It rejects redirects, limits downloads to 10 MiB, and checks the declared media type and file signature. It writes accepted files under `images/`. A download failure produces a warning and does not change the evaluation score.

@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
 import { createDefaultProvider } from './providerCatalog';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 const targetId = () => screen.getByLabelText(/Target ID/);
 const editor = () => screen.getByPlaceholderText(/^\{/);
@@ -43,7 +43,12 @@ it.each([
   );
   expect(example).toBeVisible();
   expect(targetId()).toHaveValue(original.id);
-  expect(savedConfig().target).toEqual({ label: 'Target', ...original });
+  expect(liveTargetConfig()).toEqual(original.config);
+  expect(savedConfig().target).toEqual({
+    label: 'Target',
+    id: original.id,
+    config: { apiKey: '[Re-enter credential]' },
+  });
   if (type === 'llama.cpp') {
     expect(screen.getByText(/Set LLAMA_BASE_URL/)).toBeVisible();
     expect(example).not.toHaveTextContent('apiBaseUrl');
@@ -136,6 +141,7 @@ it('keeps the unsafe stored config blocked when saving a correction exceeds the 
 it.each([
   'openai:chat:tenant/model.js',
   'openai:chat:tenant/model.py:Q4_K_M',
+  'openai:chat:tenant/model.pytorch-v2',
   'openai:chat:tenant/model.json-v2',
   'https://example.test/provider.js',
   'https://example.test/providers.json',
@@ -150,7 +156,7 @@ it.each([
 
 it.each([
   'providers-prod.json',
-  './providers-prod.json',
+  './providers-prod.yml',
   '/configs/providers-prod.json',
   'C:\\configs\\providers-prod.json',
   './provider.py',
