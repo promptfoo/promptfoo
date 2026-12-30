@@ -4,7 +4,6 @@ import Eval from '../models/eval';
 import { generateTable, wrapTable } from '../table';
 import telemetry from '../telemetry';
 import { getDatasetFromHash, getPromptFromHash, hasRecentEvalWithIdPrefix } from '../util/database';
-import { comparePairedScores } from '../util/eval/pairedScores';
 import { printBorder, setupEnv } from '../util/index';
 import type { Command } from 'commander';
 
@@ -83,7 +82,7 @@ export async function handleEval(id?: string, compare?: string) {
         throw new Error('Expected two zero-based column indices, e.g. --compare 0,1.');
       }
       const [left, right] = compare.split(',').map(Number);
-      const result = await comparePairedScores(eval_.fetchResultsBatched(), left, right);
+      const result = await eval_.getPairedScores(left, right);
       const { count, missing, invalid, leftMean, rightMean, gap, bootstrap } = result;
       telemetry.record('command_used', { name: 'show eval compare' });
       logger.info(
