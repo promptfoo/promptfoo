@@ -1,15 +1,22 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as esm from '../../src/esm';
+import logger from '../../src/logger';
 import { runPython } from '../../src/python/pythonUtils';
 import { loadFileReference, processConfigFileReferences } from '../../src/util/fileReference';
+import { createDeferred } from '../util/utils';
 import { setupTempFiles } from './tempFiles';
 
 vi.mock('../../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
 
 describe('config file references', () => {
   const files = setupTempFiles();
-  afterEach(() => vi.resetAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  });
 
   it('resolves a literal __proto__ key as data without changing the object prototype', async () => {
     files.write('value.json', '{"answer":"preserved"}');
@@ -67,7 +74,55 @@ describe('config file references', () => {
     ).resolves.toEqual({
       limit: 3,
     });
-    expect(runPython).toHaveBeenCalledWith(path.join(files.directory, 'settings.py'), name, []);
+    expect(runPython).toHaveBeenCalledWith(path.join(files.directory, 'settings.py'), name, [], {
+      abortSignal: undefined,
+    });
+  });
+
+  it('passes cancellation through nested Python references and skips later files', async () => {
+    const controller = new AbortController();
+    vi.mocked(runPython).mockImplementationOnce(async (_path, _method, _args, options) => {
+      expect(options?.abortSignal).toBe(controller.signal);
+      controller.abort(new Error('Stopped'));
+      return {};
+    });
+    const config = { scripts: ['file://first.py', 'file://second.py'] };
+    await expect(
+      processConfigFileReferences(config, files.directory, controller.signal),
+    ).rejects.toThrow('Stopped');
+    expect(runPython).toHaveBeenCalledOnce();
+  });
+
+  it('propagates a canceled file read without logging it as a failure', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Stopped');
+    const error = new Error('Read aborted', { cause: reason });
+    const log = vi.spyOn(logger, 'error');
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementationOnce(async () => {
+      controller.abort(reason);
+      throw error;
+    });
+    await expect(
+      loadFileReference('file://config.yaml', files.directory, controller.signal),
+    ).rejects.toBe(error);
+    expect(read).toHaveBeenCalledWith(path.join(files.directory, 'config.yaml'), {
+      encoding: 'utf8',
+      signal: controller.signal,
+    });
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it('releases a canceled JavaScript import without invoking the late factory', async () => {
+    const controller = new AbortController();
+    const loading = createDeferred<() => string>();
+    const factory = vi.fn(() => 'late');
+    vi.spyOn(esm, 'importModule').mockReturnValueOnce(loading.promise);
+    const pending = loadFileReference('file://slow.js', files.directory, controller.signal);
+    controller.abort(new Error('Stopped'));
+    await expect(pending).rejects.toThrow('Stopped');
+    loading.resolve(factory);
+    await Promise.resolve();
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported formats', async () => {

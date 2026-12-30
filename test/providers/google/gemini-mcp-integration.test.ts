@@ -15,6 +15,26 @@ describe.each([
   { service: 'AI Studio', Provider: AIStudioChatProvider },
   { service: 'Vertex Express', Provider: VertexChatProvider },
 ])('$service MCP tools', ({ Provider }) => {
+  it('omits the tools field when the MCP server exposes no tools', async () => {
+    configure.mockImplementation((server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
+    });
+    http.mockResolvedValueOnce(
+      Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
+    );
+    const provider = new Provider('gemini-2.5-pro', {
+      config: { apiKey: 'key', expressMode: true, mcp: { enabled: true, servers } },
+    });
+    try {
+      expect(await withCacheEnabled(false, () => provider.callApi('test'))).toMatchObject({
+        output: 'ok',
+      });
+      expect(await http.mock.calls[0][0].json()).not.toHaveProperty('tools');
+    } finally {
+      await provider.cleanup();
+    }
+  });
+
   it('retries failed MCP startup and sends sanitized schemas alongside configured tools (#6902)', async () => {
     const startup = pauseConnection();
     const schema = [

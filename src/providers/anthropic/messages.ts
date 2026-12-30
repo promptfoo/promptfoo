@@ -23,6 +23,7 @@ import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { hasAnthropicSearchTool } from '../nativeSearch';
 import { transformToolChoice, transformTools } from '../shared';
 import {
   CLAUDE_CODE_IDENTITY_PROMPT,
@@ -228,16 +229,11 @@ function withTurnContainer(
 }
 
 function coerceMcpToolInput(input: unknown): Record<string, unknown> {
-  if (input == null || input === '') {
-    return {};
+  const parsed: unknown = typeof input === 'string' ? JSON.parse(input) : input;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Tool input must be a JSON object.');
   }
-  if (typeof input === 'string') {
-    const parsed = JSON.parse(input);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  }
-  return typeof input === 'object' && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
-    : {};
+  return parsed as Record<string, unknown>;
 }
 
 function mergeAnthropicUsage(
@@ -326,6 +322,14 @@ function toCachedMessage(
 }
 
 export class AnthropicMessagesProvider extends AnthropicGenericProvider {
+  getImageInputFormat(): 'anthropic' {
+    return 'anthropic';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasAnthropicSearchTool({ ...this.config, ...this.config.extra_body });
+  }
+
   declare config: AnthropicMessageOptions;
 
   protected calculateMessageCost(
@@ -492,6 +496,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     initialResponse,
     params,
     responses,
+    toolCalls,
     shouldStream,
   }: {
     config: AnthropicMessageOptions;
@@ -500,21 +505,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     params: Anthropic.Messages.MessageCreateParams;
     /** Every API call made so far, for usage and cost. */
     responses: Anthropic.Messages.Message[];
+    toolCalls: McpToolCallEntry[];
     shouldStream: boolean;
   }): Promise<{
     error?: string;
     response: Anthropic.Messages.Message;
-    responses: Anthropic.Messages.Message[];
-    toolCalls: McpToolCallEntry[];
   }> {
-    // Every return below carries `toolCalls`, including the bail-out paths: a run that
-    // trips max_tool_calls or mixes MCP and non-MCP blocks is exactly when you want to
-    // see which tools did run.
-    const toolCalls: McpToolCallEntry[] = [];
     const unchanged = () => ({
       response: withMergedAnthropicUsage(initialResponse, responses),
-      responses,
-      toolCalls,
     });
 
     if (!this.mcpClient) {
@@ -546,50 +544,57 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const toolUses = responseToolUses.filter((block) => mcpToolNames.has(block.name));
 
       if (toolUses.length === 0) {
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return { response: withMergedAnthropicUsage(response, responses) };
       }
 
       if (toolUses.length !== responseToolUses.length) {
         logger.warn(
           'Skipping Anthropic MCP continuation because the response mixes MCP and non-MCP tool_use blocks.',
         );
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return { response: withMergedAnthropicUsage(response, responses) };
       }
 
       if (executedMcpToolCalls + toolUses.length > maxToolCalls) {
         return {
           response: withMergedAnthropicUsage(response, responses),
-          responses,
           error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-          toolCalls,
         };
       }
 
       executedMcpToolCalls += toolUses.length;
-      const toolResultBlocks = await Promise.all(
-        toolUses.map((toolUse) => this.callMcpToolForAnthropic(toolUse)),
+      const continuation = await Promise.all(
+        response.content.map(async (block) => {
+          if (block.type !== 'tool_use') {
+            return { block };
+          }
+          const { input, result } = await this.callMcpToolForAnthropic(
+            block,
+            requestOptions.signal ?? undefined,
+          );
+          return {
+            block: { ...block, input: input ?? {} },
+            result,
+            call: {
+              id: block.id,
+              name: block.name,
+              // Keep the original value when parsing fails.
+              input: input ?? block.input,
+              output: result.content,
+              is_error: result.is_error ?? false,
+            },
+          };
+        }),
       );
-
-      toolUses.forEach((toolUse, index) => {
-        const resultBlock = toolResultBlocks[index];
-        toolCalls.push({
-          id: toolUse.id,
-          name: toolUse.name,
-          input: coerceMcpToolInput(toolUse.input),
-          output: resultBlock.content,
-          is_error: resultBlock.is_error ?? false,
-        });
-      });
-
+      toolCalls.push(...continuation.flatMap(({ call }) => (call ? [call] : [])));
       messages = [
         ...messages,
         {
           role: 'assistant',
-          content: response.content as Anthropic.Messages.ContentBlockParam[],
+          content: continuation.map(({ block }) => block) as Anthropic.Messages.ContentBlockParam[],
         },
         {
           role: 'user',
-          content: toolResultBlocks,
+          content: continuation.flatMap(({ result }) => (result ? [result] : [])),
         },
       ];
 
@@ -607,8 +612,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
     return {
       response: withMergedAnthropicUsage(response, responses),
-      responses,
-      toolCalls,
       ...(unresolvedToolUses.length > 0
         ? {
             error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
@@ -619,37 +622,37 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
   private async callMcpToolForAnthropic(
     toolUse: Anthropic.Messages.ToolUseBlock,
-  ): Promise<Anthropic.Messages.ToolResultBlockParam> {
+    signal?: AbortSignal,
+  ): Promise<{
+    input?: Record<string, unknown>;
+    result: Anthropic.Messages.ToolResultBlockParam;
+  }> {
+    let input: Record<string, unknown> | undefined;
+    let content: Anthropic.Messages.ToolResultBlockParam['content'];
+    let errorMessage: string | undefined;
     try {
-      const result = await this.mcpClient!.callTool(
-        toolUse.name,
-        coerceMcpToolInput(toolUse.input),
-      );
-
+      input = coerceMcpToolInput(toolUse.input);
+      const result = await this.mcpClient!.callTool(toolUse.name, input, signal);
       if (isMcpErrorResult(result)) {
-        return {
-          type: 'tool_result',
-          tool_use_id: toolUse.id,
-          content: `MCP Tool Error (${toolUse.name}): ${getMcpErrorMessage(result)}`,
-          is_error: true,
-        };
+        errorMessage = getMcpErrorMessage(result);
+      } else {
+        content = normalizeMcpToolContent(result.content);
       }
-
-      return {
-        type: 'tool_result',
-        tool_use_id: toolUse.id,
-        content: normalizeMcpToolContent(result.content),
-      };
     } catch (error) {
-      return {
+      signal?.throwIfAborted();
+      errorMessage = error instanceof Error ? error.message : String(error);
+    }
+
+    return {
+      input,
+      result: {
         type: 'tool_result',
         tool_use_id: toolUse.id,
-        content: `MCP Tool Error (${toolUse.name}): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-        is_error: true,
-      };
-    }
+        ...(errorMessage === undefined
+          ? { content }
+          : { content: `MCP Tool Error (${toolUse.name}): ${errorMessage}`, is_error: true }),
+      },
+    };
   }
 
   toString(): string {
@@ -1083,10 +1086,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(config.metadata ? { metadata: config.metadata } : {}),
       ...(allTools.length > 0 ? { tools: allTools as any } : {}),
       ...(resolvedToolChoice ? { tool_choice: resolvedToolChoice } : {}),
-      // The pinned SDK forwards between_tools unchanged but does not yet type it.
-      ...(resolvedThinking
-        ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
-        : {}),
+      ...(resolvedThinking ? { thinking: resolvedThinking } : {}),
       ...(processedOutputFormat || effort
         ? {
             output_config: {
@@ -1208,6 +1208,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
 
     const responses: Anthropic.Messages.Message[] = [];
+    // Keep completed tools alongside usage even if the next Messages request throws.
+    const toolCalls: McpToolCallEntry[] = [];
     try {
       const signal = options?.abortSignal;
       const requestOptions = {
@@ -1223,16 +1225,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       );
       signal?.throwIfAborted();
 
-      const {
-        error,
-        response: resolvedMessage,
-        toolCalls,
-      } = await this.resolveMcpToolUse({
+      const { error, response: resolvedMessage } = await this.resolveMcpToolUse({
         config,
         requestOptions,
         initialResponse: initialMessage,
         params,
         responses,
+        toolCalls,
         shouldStream,
       });
       const cost = this.calculateMessageCosts(config, responses);
@@ -1307,6 +1306,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const lastResponse = responses[responses.length - 1];
       return {
         error,
+        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

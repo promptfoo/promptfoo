@@ -183,3 +183,13 @@ describe('prompt rendering', () => {
     }
   });
 });
+
+it.each([
+  ['城市', '城市列表'],
+  ['城市', 'cities'],
+  ['city', '城市列表'],
+])('extracts the iterable from a loop binding %s in %s', (item, iterable) => {
+  const template = `{% for ${item} in ${iterable} %}{{ ${item} }}{% endfor %}`;
+
+  expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
+});

@@ -12,27 +12,13 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getOpenAiMissingApiKeyMessage } from '../providers/openai/shared';
-import { CLI_PATH, runCli } from './runCli';
+import { CLI_PATH, CONFIGS_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-configs');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Config Format Smoke Tests', () => {
-  beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   it.each(['js', 'mjs'])(
     'loads .%s configs with extensionless helper imports in a fresh CLI',
     (ext) => {
@@ -70,17 +56,25 @@ describe('Config Format Smoke Tests', () => {
     const directory = fs.mkdtempSync(path.join(OUTPUT_DIR, 'watch-cjs-'));
     const configPath = path.join(directory, 'promptfooconfig.js');
     const outputPath = path.join(directory, 'output.json');
+    const env = {
+      // Share an isolated, file-backed database between the watcher and list commands.
+      IS_TESTING: '',
+      PROMPTFOO_CONFIG_DIR: path.join(directory, 'state'),
+      PROMPTFOO_DISABLE_UPDATE: 'true',
+      PROMPTFOO_DISABLE_TELEMETRY: 'true',
+    };
     fs.writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
-    const writeConfig = (value: string, target = configPath) =>
+    const writeConfig = (value: string, write: boolean, target = configPath) =>
       fs.writeFileSync(
         target,
         `require('node:fs'); module.exports = ${JSON.stringify({
           prompts: [value],
           providers: ['echo'],
+          commandLineOptions: { write },
           tests: [{ assert: [{ type: 'equals', value }] }],
         })};`,
       );
-    writeConfig('before watch edit');
+    writeConfig('before watch edit', true);
     // Default discovery depends on CWD; the child has an isolated fixture and database.
     const child = spawn(
       process.execPath,
@@ -89,12 +83,10 @@ describe('Config Format Smoke Tests', () => {
         cwd: directory,
         env: {
           ...process.env,
+          ...env,
           NODE_OPTIONS: '',
           CHOKIDAR_USEPOLLING: backend === 'polling' ? '1' : '0',
           CHOKIDAR_INTERVAL: '10',
-          PROMPTFOO_CONFIG_DIR: path.join(directory, 'state'),
-          PROMPTFOO_DISABLE_UPDATE: 'true',
-          PROMPTFOO_DISABLE_TELEMETRY: 'true',
           NO_COLOR: '1',
         },
       },
@@ -115,13 +107,13 @@ describe('Config Format Smoke Tests', () => {
       expect(initial.results.results[0].response.output).toBe('before watch edit');
       if (backend === 'polling') {
         const replacement = path.join(directory, 'replacement.tmp');
-        writeConfig('after watch edit', replacement);
+        writeConfig('after watch edit', false, replacement);
         fs.renameSync(configPath, path.join(directory, 'previous.js'));
         // Let the child poll the missing path during Chokidar's 100 ms atomic-save window.
         await delay(40);
         fs.renameSync(replacement, configPath);
       } else {
-        writeConfig('after watch edit');
+        writeConfig('after watch edit', false);
       }
       await vi.waitFor(
         () => {
@@ -135,6 +127,9 @@ describe('Config Format Smoke Tests', () => {
         },
         { timeout: 10000 },
       );
+      const saved = runCli(['list', 'evals', '--ids-only'], { env });
+      expect(saved.exitCode, saved.stdout + saved.stderr).toBe(0);
+      expect(saved.stdout.trim()).toBe(initial.evalId);
     } finally {
       child.kill('SIGTERM');
       const forcedExit = setTimeout(() => child.kill('SIGKILL'), 1000);
@@ -145,32 +140,14 @@ describe('Config Format Smoke Tests', () => {
 
   describe('2.2 JSON Configs', () => {
     it('2.2.1 - parses JSON config format', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.json');
       const outputPath = path.join(OUTPUT_DIR, 'json-config-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      // Verify the eval ran correctly
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('basic.json', outputPath);
       expect(parsed.results.results[0].success).toBe(true);
     });
   });
 });
 
 describe('Provider Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   it('resolves a JavaScript provider entry to its TypeScript implementation', () => {
     const providerPath = path.join(OUTPUT_DIR, 'alias-provider.ts');
     const configPath = path.join(OUTPUT_DIR, 'alias-config.json');
@@ -208,15 +185,8 @@ describe('Provider Smoke Tests', () => {
 
   describe('3.1 Built-in Providers', () => {
     it('3.1.2 - exec provider executes shell commands', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/exec-provider.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'exec-provider-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('exec-provider.yaml', outputPath);
       const result = parsed.results.results[0];
 
       // Exec provider should have executed the echo command
@@ -226,15 +196,8 @@ describe('Provider Smoke Tests', () => {
     // Regression for #8686: exec provider must close the child's stdin so that
     // scripts reading from stdin (e.g. opencode) do not hang forever.
     it('3.1.3 - exec provider closes stdin on child process', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/exec-provider-stdin.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'exec-provider-stdin-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('exec-provider-stdin.yaml', outputPath);
       const result = parsed.results.results[0];
 
       expect(result.success).toBe(true);
@@ -244,18 +207,9 @@ describe('Provider Smoke Tests', () => {
 
   describe('3.3 OpenAI Providers', () => {
     it('3.3.1 - passes tools and tool_choice to providers', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/normalized-tools.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'normalized-tools-output.json');
-
       // Run from configs directory so relative script paths work
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: path.join(FIXTURES_DIR, 'configs'),
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('normalized-tools.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have results for all 3 providers
       expect(parsed.results.results.length).toBe(3);
@@ -289,7 +243,7 @@ describe('Provider Smoke Tests', () => {
     });
 
     it('3.3.2 - surfaces custom apiKeyEnvar in missing API key errors', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/openai-custom-api-key-envar.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'openai-custom-api-key-envar.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'openai-custom-api-key-envar-output.json');
 
       const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
@@ -313,13 +267,13 @@ describe('Provider Smoke Tests', () => {
 
   describe('3.4 Python Providers', () => {
     it('3.4.1 - Python provider with default call_api function', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/python-provider.yaml');
+      const configPath = path.join(CONFIGS_DIR, 'python-provider.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'python-provider-output.json');
 
       // Run from the configs directory so relative paths work
       const { exitCode, stdout, stderr } = runCli(
         ['eval', '-c', configPath, '-o', outputPath, '--no-cache'],
-        { cwd: path.join(FIXTURES_DIR, 'configs') },
+        { cwd: CONFIGS_DIR },
       );
 
       // Python provider requires Python to be installed
@@ -343,29 +297,10 @@ describe('Provider Smoke Tests', () => {
 });
 
 describe('Data Loading Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   describe('4.2 Tests Loading', () => {
     it('4.2.2 - loads tests from CSV file', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/csv-tests.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'csv-tests-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: path.join(FIXTURES_DIR, 'configs'),
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('csv-tests.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 2 test results (Alice and Bob from CSV)
       expect(parsed.results.results.length).toBe(2);
@@ -379,17 +314,8 @@ describe('Data Loading Smoke Tests', () => {
     });
 
     it('4.2.3 - loads tests from JSON file', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/json-tests.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'json-tests-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: path.join(FIXTURES_DIR, 'configs'),
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('json-tests.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 2 test results (Charlie and Diana from JSON)
       expect(parsed.results.results.length).toBe(2);
@@ -404,17 +330,8 @@ describe('Data Loading Smoke Tests', () => {
 
   describe('4.3 Prompts Loading', () => {
     it('4.3.2 - loads prompts from file:// reference', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/file-prompt.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'file-prompt-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: path.join(FIXTURES_DIR, 'configs'),
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('file-prompt.yaml', outputPath, { cwd: CONFIGS_DIR });
       const result = parsed.results.results[0];
 
       // The prompt should have been loaded from the file and rendered
@@ -424,27 +341,10 @@ describe('Data Loading Smoke Tests', () => {
 });
 
 describe('Assertion Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   describe('5.1 Built-in Assertions', () => {
     it('5.1.3, 5.1.5, 5.1.6, 5.2.1 - various assertion types work correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/assertions.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'assertions-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('assertions.yaml', outputPath);
 
       // All 6 tests should pass
       expect(parsed.results.results.length).toBe(6);
@@ -455,15 +355,8 @@ describe('Assertion Smoke Tests', () => {
     });
 
     it('5.1.3 - equals assertion matches exactly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/assertions.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'equals-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('assertions.yaml', outputPath);
 
       // First test uses equals assertion
       const equalsResult = parsed.results.results[0];
@@ -472,15 +365,8 @@ describe('Assertion Smoke Tests', () => {
     });
 
     it('5.1.5 - regex assertion matches patterns', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/assertions.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'regex-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('assertions.yaml', outputPath);
 
       // Second test uses regex assertion
       const regexResult = parsed.results.results[1];
@@ -488,15 +374,8 @@ describe('Assertion Smoke Tests', () => {
     });
 
     it('5.1.6 - is-json assertion validates JSON', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/assertions.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'isjson-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('assertions.yaml', outputPath);
 
       // Fourth test uses is-json assertion
       const jsonResult = parsed.results.results[3];
@@ -504,15 +383,8 @@ describe('Assertion Smoke Tests', () => {
     });
 
     it('5.2.1 - inline JavaScript assertion executes correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/assertions.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'js-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('assertions.yaml', outputPath);
 
       // Sixth test uses JavaScript assertion
       const jsResult = parsed.results.results[5];

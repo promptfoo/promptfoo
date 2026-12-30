@@ -238,3 +238,12 @@ describe('loading assertion traces', () => {
     expect(store.getTrace).toHaveBeenCalled();
   });
 });
+
+it.each([
+  ['trace-span-count', { pattern: 'exec*', max: 0 }],
+  ['trace-span-duration', { pattern: 'EXEC?ls', max: 100 }],
+  ['trace-error-spans', { pattern: '*', max_count: 0 }],
+] as const)('includes multiline names for %s', async (type, value) => {
+  const spans = createTrace([{ name: 'exec\nls', startTime: 1000, endTime: 1500, statusCode: 2 }]);
+  expect(await runTraceAssertion({ type, value }, spans)).toMatchObject({ pass: false });
+});

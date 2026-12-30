@@ -474,3 +474,16 @@ it('discovers late descriptions and legacy metrics, then writes rows before load
   expect(late.slice(9)).toEqual(Array(6).fill(''));
   expect(streamed).toBe(true);
 });
+
+it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
+  const record = await save(
+    [first],
+    [false, true, 0, null, { count: 0 }].map((output, testIdx) => ({
+      testIdx,
+      response: { output },
+    })),
+  );
+  for (const [, ...rows] of await bothExports(record)) {
+    expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
+  }
+});

@@ -31,6 +31,8 @@ npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273
 The provider checks for version `0.3.273` or later within `0.3.x` when called. It resolves the SDK from your config directory or its parents, including when Promptfoo is installed globally. Anthropic distributes the SDK under a [proprietary license](https://github.com/anthropics/claude-agent-sdk-typescript/blob/9f51899c3e04f15951949ceac81849265d545579/LICENSE.md).
 :::
 
+If Claude replies in multiple text blocks, older CLIs can return only the last one. A `not-contains` assertion can then pass even if the text appears in an earlier block. Use SDK `0.3.352` or later with its bundled CLI. If you supply your own executable, use Claude Code `2.1.352` or later.
+
 ## Setup
 
 The easiest way to get started is with an Anthropic API key. You can set it with the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
@@ -259,6 +261,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |
@@ -267,6 +271,10 @@ Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is
 | `bypassPermissions` | No restrictions (requires `allow_dangerously_skip_permissions: true`) |
 | `dontAsk`           | Deny permissions that aren't pre-approved (no prompts)                |
 | `auto`              | Use a model classifier to approve or deny permission prompts          |
+
+In SDK 0.3.347, even read-only Bash commands and commands allowed by `acceptEdits` can require review if they include `$`, brackets, comments, assignments, newlines, or non-ASCII letters. The SDK asks `can_use_tool` to review them. It denies them in `dontAsk` mode or without a callback.
+
+As of SDK 0.3.341, `acceptEdits` no longer approves `mv` automatically. Use the `can_use_tool` callback to review moves that your permission rules leave undecided.
 
 [Claude Code 2.1.278](https://github.com/anthropics/claude-code/releases/tag/v2.1.278), bundled with SDK 0.3.278, makes server-side permission classification the default for `auto` mode for Claude API and Enterprise users, as well as Bedrock, Vertex, Foundry, and gateway users. For Bedrock, Vertex, Foundry, and gateways, set `CLAUDE_CODE_AUTO_MODE_SERVER: '0'` in the provider's `config.env` to opt out and use the client-side classifier.
 
@@ -385,10 +393,27 @@ providers:
             args: ['mcp-server.js']
             env: # Optional: environment variables for the stdio server process
               MCP_SERVER_TOKEN: '{{ env.MCP_SERVER_TOKEN }}'
+            alwaysLoad: true # Optional: load this server's tools from the first turn
             name: local-server
 
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
+
+Starting with SDK 0.3.333, Claude Code reads MCP server configuration over stdin by default.
+If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use Claude Code
+2.1.326 or newer with MCP servers, or switch to the bundled executable. Older versions fail at
+startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
+headers and environment variables on the command line, where other users may see them.
+
+With SDK 0.3.347, a custom `spawn_claude_code_process` must write a newline after every output
+record, including the final result. The SDK discards an unterminated last line.
+
+When `ToolSearch` is among the available tools (for example, listed in `tools` or
+`append_allowed_tools`), the SDK defers MCP tool definitions until the model searches for them. Set
+`alwaysLoad: true` on a server to put its tools in the prompt from the first turn, for example when
+an eval measures tool choice without a search step. `alwaysLoad: false` defers all of the server's
+tools, and omitting it keeps the SDK default. The option applies to `url`, `command`, and `path`
+servers; other providers' MCP clients ignore it.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
@@ -406,6 +431,8 @@ For detailed MCP configuration, see [Claude Code MCP documentation](https://docs
 ## Setting Sources
 
 By default, the Claude Agent SDK provider does not look for settings files, CLAUDE.md, or slash commands. You can enable this by specifying `setting_sources`:
+
+Enable `project` or `local` only in directories you trust: settings in or above the working directory can run hook commands without another permission prompt. Keep `setting_sources: []` for untrusted directories. This disables settings discovery; configured tools can still run.
 
 ```yaml
 providers:
@@ -822,6 +849,8 @@ See the [Claude Code sandbox documentation](https://docs.claude.com/en/docs/clau
 
 ## Settings
 
+With SDK 0.3.347, inline `settings` and `sandbox` can appear in the process arguments, which other users on the machine may be able to read. Avoid secrets in these objects. When you don't set `sandbox`, you can use a settings file with restricted permissions. To grant an exception to `sandbox.filesystem.denyRead`, list it in `sandbox.filesystem.allowRead`. Listing it only in `settings.sandbox.filesystem.allowRead` no longer grants access.
+
 Apply additional settings via a file path or inline object. These load into the "flag settings" layer, which has the highest priority among user-controlled settings:
 
 ```yaml
@@ -1211,7 +1240,7 @@ assert:
 
 When [tracing](/docs/tracing/) is enabled, every provider call emits an `invoke_agent` span using the GenAI semantic conventions (`gen_ai.provider.name`, `gen_ai.agent.name`, and `gen_ai.usage.*`) plus a child span per completed tool call (`tool {name}` with `tool.input`, `tool.output`, and `tool.is_error`). The `gen_ai.request.model` attribute is included only when a specific model is configured. These spans join the eval trace, where they can inform assertions, grading, and the trace timeline.
 
-The provider also emits a `gen_ai.turn N` marker span per LLM round-trip (one per `assistant` message from the SDK stream). Each tool span is tagged with the `gen_ai.turn.index` of the assistant message that emitted it. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
+The provider emits a `gen_ai.turn N` marker span per LLM round-trip. The SDK [sends one `assistant` message per content block](https://code.claude.com/docs/en/agent-sdk/streaming-output), so messages that share a `message.id` share one marker, and their tool spans carry its `gen_ai.turn.index`. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
 
 ```yaml
 assert:

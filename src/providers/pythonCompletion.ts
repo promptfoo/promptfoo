@@ -9,14 +9,14 @@ import { getConfiguredPythonPath } from '../python/pythonUtils';
 import { PythonWorkerPool } from '../python/workerPool';
 import { sha256 } from '../util/createHash';
 import { processConfigFileReferences } from '../util/fileReference';
-import { safeJsonStringify } from '../util/json';
 import { providerRegistry } from './providerRegistry';
 import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import {
-  applyCachedCallApiMetadata,
+  applyFreshCallApiMetadata,
   buildScriptArgs,
   hasScriptResultError,
+  parseCachedScriptResult,
   validateScriptResult,
 } from './scriptResult';
 
@@ -37,33 +37,16 @@ interface PythonProviderConfig {
   [key: string]: any; // Allow arbitrary config properties for user scripts
 }
 
-function applyFreshCallApiMetadata(apiType: ScriptApiType, result: any) {
-  if (apiType !== 'call_api' || typeof result !== 'object' || result === null) {
-    return result;
-  }
-
-  logger.debug(`PythonProvider explicitly setting cached=false for fresh result`);
-  result.cached = false;
-
-  // Ensure tokenUsage includes numRequests for fresh results
-  if (result.tokenUsage && !result.tokenUsage.numRequests) {
-    result.tokenUsage.numRequests = 1;
-    logger.debug(
-      `Added numRequests to fresh result token usage: ${JSON.stringify(result.tokenUsage)}`,
-    );
-  }
-
-  return result;
-}
-
 export class PythonProvider implements ApiProvider {
   config: PythonProviderConfig;
 
   private scriptPath: string;
   private functionName: string | null;
   private isInitialized: boolean = false;
+  // Loaded config values can contain file URLs as application data.
+  private resolvedConfig?: PythonProviderConfig;
   private initializationPromise: Promise<void> | null = null;
-  private initializationGeneration = 0;
+  private initializationController?: AbortController;
   public label: string | undefined;
   private pool: PythonWorkerPool | null = null;
 
@@ -87,9 +70,7 @@ export class PythonProvider implements ApiProvider {
   }
 
   /**
-   * Process any file:// references in the configuration and initialize worker pool
-   * This should be called after initialization
-   * @returns A promise that resolves when all file references have been processed
+   * Resolve configuration file references and start the worker pool.
    */
   public async initialize(): Promise<void> {
     // If already initialized, return immediately
@@ -102,24 +83,29 @@ export class PythonProvider implements ApiProvider {
       return this.initializationPromise;
     }
 
-    const generation = ++this.initializationGeneration;
-    this.initializationPromise = (async () => {
-      let pool: PythonWorkerPool | undefined;
-      try {
-        const config = await processConfigFileReferences(
-          this.config,
-          this.options?.config.basePath || '',
-        );
-        if (generation !== this.initializationGeneration) {
-          throw new Error('Python provider initialization interrupted by cleanup');
+    const controller = new AbortController();
+    this.initializationController = controller;
+    const { signal } = controller;
+    // Publish the promise and register before config reads or worker startup can begin.
+    const initialization = Promise.resolve()
+      .then(async () => {
+        signal.throwIfAborted();
+        if (this.config !== this.resolvedConfig) {
+          const config = await processConfigFileReferences(
+            this.config,
+            this.options?.config.basePath || '',
+            signal,
+          );
+          signal.throwIfAborted();
+          this.config = config;
+          this.resolvedConfig = config;
         }
-        this.config = config;
 
         // Initialize worker pool
         const workerCount = this.getWorkerCount();
         const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
 
-        pool = new PythonWorkerPool(
+        const pool = new PythonWorkerPool(
           absPath,
           this.functionName || 'call_api',
           workerCount,
@@ -130,35 +116,36 @@ export class PythonProvider implements ApiProvider {
           this.config.timeout,
         );
         this.pool = pool;
-        providerRegistry.register(this);
 
         await pool.initialize();
-        if (generation !== this.initializationGeneration) {
-          throw new Error('Python provider initialization interrupted by cleanup');
-        }
+        signal.throwIfAborted();
 
-        this.isInitialized = true;
         logger.debug(`Initialized Python provider ${this.id()} with ${workerCount} workers`);
-      } catch (error) {
-        if (generation === this.initializationGeneration) {
+        this.isInitialized = true;
+        this.initializationController = undefined;
+        this.initializationPromise = null;
+      })
+      .catch(async (error) => {
+        if (!signal.aborted) {
+          const pool = this.pool;
+          this.pool = null;
+          this.initializationController = undefined;
           this.initializationPromise = null;
-          if (pool && this.pool === pool) {
-            this.pool = null;
-            providerRegistry.unregister(this);
-            try {
-              await pool.shutdown();
-            } catch (shutdownError) {
-              logger.warn('Failed to shut down a Python provider after initialization failed', {
-                error: shutdownError,
-              });
-            }
+          providerRegistry.unregister(this);
+          try {
+            await pool?.shutdown();
+          } catch (shutdownError) {
+            logger.warn('Failed to shut down a Python provider after initialization failed', {
+              error: shutdownError,
+            });
           }
         }
         throw error;
-      }
-    })();
-
-    return this.initializationPromise;
+      });
+    // Registration can synchronously trigger shutdown for a process that is already stopping.
+    this.initializationPromise = initialization;
+    providerRegistry.register(this);
+    return initialization;
   }
 
   /**
@@ -236,71 +223,45 @@ export class PythonProvider implements ApiProvider {
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('PythonProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(context?.vars)}`;
-    logger.debug(`PythonProvider cache key: ${cacheKey}`);
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
     }
 
     if (cachedResult) {
-      logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      const parsedResult = JSON.parse(cachedResult as string);
-
-      logger.debug(
-        `PythonProvider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-      );
-
-      return applyCachedCallApiMetadata(apiType, parsedResult, 'Python');
-    } else {
-      const sanitizedContext = sanitizeScriptContext('PythonProvider', context);
-
-      // Create a new options object with processed file references included in the config
-      // This ensures any file:// references are replaced with their actual content
-      const optionsWithProcessedConfig = {
-        ...this.options,
-        config: {
-          ...this.options?.config,
-          ...this.config, // Merge in the processed config containing resolved file references
-        },
-      };
-
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
-
-      logger.debug(
-        `Executing python script ${absPath} via worker pool with args: ${safeJsonStringify(args)}`,
-      );
-
-      const functionName = this.functionName || apiType;
-      // Use worker pool instead of runPython
-      const result = await this.pool!.execute(functionName, args);
-
-      validateScriptResult(apiType, functionName, result, 'Python');
-
-      // Store result in cache if enabled and no errors
-      const hasError = hasScriptResultError(result);
-
-      if (isCacheEnabled() && !hasError) {
-        logger.debug(`PythonProvider caching result: ${cacheKey}`);
-        await cache.set(cacheKey, JSON.stringify(result));
-      } else {
-        logger.debug(
-          `PythonProvider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
-        );
-      }
-
-      // Set cached=false on fresh results and ensure numRequests is set
-      return applyFreshCallApiMetadata(apiType, result);
+      return parseCachedScriptResult(apiType, cachedResult, absPath, 'Python');
     }
+
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext, this.config);
+
+    logger.debug(`Executing python script ${absPath} via worker pool`);
+
+    const functionName = this.functionName || apiType;
+    // Use worker pool instead of runPython
+    const result = await this.pool!.execute(functionName, args);
+
+    validateScriptResult(apiType, functionName, result, 'Python');
+    if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return applyFreshCallApiMetadata(apiType, result, 'Python');
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
@@ -329,13 +290,15 @@ export class PythonProvider implements ApiProvider {
   }
 
   async shutdown(): Promise<void> {
-    this.initializationGeneration++;
+    const controller = this.initializationController;
+    this.initializationController = undefined;
     const initialization = this.initializationPromise;
     this.initializationPromise = null;
     this.isInitialized = false;
     const pool = this.pool;
     this.pool = null;
     providerRegistry.unregister(this);
+    controller?.abort(new Error('Python provider initialization interrupted by cleanup'));
     await Promise.all([pool?.shutdown(), initialization?.catch(() => {})]);
   }
 }

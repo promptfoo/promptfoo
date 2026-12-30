@@ -30,13 +30,8 @@ import {
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
-import {
-  GEMINI_4_MODELS,
-  GEMINI_FLASH_MODELS,
-  GOOGLE_MODELS,
-  type GoogleModel,
-  type GoogleModelCost,
-} from './shared';
+import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
+import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
@@ -271,6 +266,24 @@ export function resolveGoogleToolConfig(config: CompletionOptions): {
   };
 }
 
+export function splitGenerateContentPassthrough(config: CompletionOptions) {
+  const {
+    service_tier,
+    serviceTier,
+    tools: passthroughTools,
+    // Already resolved by resolveGoogleToolConfig. Spreading either option again could
+    // restore mode ANY after disabling functions and stripping the declarations.
+    toolConfig: _toolConfig,
+    tool_config: _toolConfigSnakeCase,
+    ...passthrough
+  } = config.passthrough || {};
+  return {
+    passthrough,
+    passthroughTools,
+    serviceTier: normalizeGoogleServiceTier(service_tier ?? serviceTier ?? config.service_tier),
+  };
+}
+
 /** Merge configured tools with single-object or array passthrough tools. */
 export function mergeGoogleRequestTools(
   configuredTools: Tool[],
@@ -308,12 +321,17 @@ export function getGoogleApiBaseUrl(
   return resolveGoogleApiBaseUrl(config, env).replace(/\/+$/, '');
 }
 
+function googleUrlFromHost(host: string): string {
+  const rendered = getNunjucksEngine().renderString(host, {});
+  return /^https?:\/\//i.test(rendered) ? rendered : `https://${rendered}`;
+}
+
 function resolveGoogleApiBaseUrl(
   config: CompletionOptions,
   env?: Readonly<Record<string, string | undefined>>,
 ): string {
   if (config.apiHost) {
-    return `https://${getNunjucksEngine().renderString(config.apiHost, {})}`;
+    return googleUrlFromHost(config.apiHost);
   }
   if (config.apiBaseUrl) {
     return config.apiBaseUrl;
@@ -326,7 +344,12 @@ function resolveGoogleApiBaseUrl(
   if (endpoint?.name === 'GOOGLE_API_BASE_URL') {
     return endpoint.value;
   }
-  return `https://${getNunjucksEngine().renderString(endpoint?.value || 'generativelanguage.googleapis.com', {})}`;
+  return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
+}
+
+function nonFunctionToolConfig(config: CompletionOptions) {
+  const { functionCallingConfig: _, ...settings } = normalizeGoogleToolConfig(config) ?? {};
+  return Object.keys(settings).length ? settings : undefined;
 }
 
 export function mergeGoogleCompletionOptions(
@@ -362,13 +385,9 @@ export function mergeGoogleCompletionOptions(
     }
 
     if (promptHasToolChoice && !promptHasToolConfig && !promptHasSnakeToolConfig) {
-      const baseToolConfig = normalizeGoogleToolConfig(baseConfig);
+      const baseToolConfig = nonFunctionToolConfig(baseConfig);
       if (baseToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          baseToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          mergedConfig.toolConfig = nonFunctionToolConfig;
-        }
+        mergedConfig.toolConfig = baseToolConfig;
       }
     }
 
@@ -376,15 +395,11 @@ export function mergeGoogleCompletionOptions(
     // Preserve unrelated passthrough fields and non-function tool settings.
     if (promptConfig?.passthrough === undefined && baseConfig.passthrough) {
       const passthrough = { ...baseConfig.passthrough };
-      const inheritedToolConfig = normalizeGoogleToolConfig(passthrough);
+      const inheritedToolConfig = nonFunctionToolConfig(passthrough);
       delete passthrough.toolConfig;
       delete passthrough.tool_config;
       if (inheritedToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          inheritedToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          passthrough.toolConfig = nonFunctionToolConfig;
-        }
+        passthrough.toolConfig = inheritedToolConfig;
       }
       mergedConfig.passthrough = passthrough;
     }
@@ -406,6 +421,58 @@ export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
       ? []
       : [tool as Tool];
   });
+}
+
+export function getGoogleTtsGenerationConfig(
+  provider: { modelName: string },
+  config: CompletionOptions,
+) {
+  if (!provider.modelName.includes('-tts')) {
+    return undefined;
+  }
+  return {
+    response_modalities: undefined,
+    responseModalities: config.generationConfig?.responseModalities ??
+      config.generationConfig?.response_modalities?.map((modality) => modality.toUpperCase()) ?? [
+        'AUDIO',
+      ],
+    speechConfig: config.generationConfig?.speechConfig ?? {
+      voiceConfig: provider.modelName.startsWith('gemini-3.8-')
+        ? { voice: 'Kore' }
+        : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+    },
+  };
+}
+
+// Check the effective model after resolving redirects or Interactions model overrides.
+export function getGeminiThinkingError(
+  modelName: string,
+  thinkingLevel: unknown,
+  hasBudget = false,
+  requestedModelName = modelName,
+): string | undefined {
+  const isGemini4 = GEMINI_4_MODELS.some(({ id }) => modelName.startsWith(id));
+  if (
+    !isGemini4 &&
+    !modelName.startsWith('gemini-3.8-flash') &&
+    !modelName.startsWith('gemini-3.7-flash') &&
+    modelName !== 'gemini-flash-latest'
+  ) {
+    return undefined;
+  }
+  const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
+  const supportsMinimal = modelName === 'gemini-helium';
+  const levels = supportsXhigh
+    ? `${supportsMinimal ? 'MINIMAL, ' : ''}LOW, MEDIUM, HIGH, or XHIGH`
+    : 'LOW, MEDIUM, or HIGH';
+  if (hasBudget) {
+    return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
+  }
+  const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
+  if ((level === 'MINIMAL' && !supportsMinimal) || (level === 'XHIGH' && !supportsXhigh)) {
+    return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
+  }
+  return undefined;
 }
 
 /**
@@ -452,38 +519,19 @@ export function removeDeprecatedGeminiGenerationParams<T>(
     delete sanitized[field];
   }
 
-  if (
-    isGemini4 ||
-    modelName.startsWith('gemini-3.8-flash') ||
-    modelName.startsWith('gemini-3.7-flash') ||
-    modelName === 'gemini-flash-latest'
-  ) {
-    const supportedThinkingLevels = modelName.startsWith('gemini-4-hydrogen')
-      ? 'LOW, MEDIUM, HIGH, or XHIGH'
-      : 'LOW, MEDIUM, or HIGH';
-    for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
-      const thinkingConfig = config as
-        | {
-            thinkingBudget?: unknown;
-            thinking_budget?: unknown;
-            thinkingLevel?: unknown;
-            thinking_level?: unknown;
-          }
-        | undefined;
-      if (
-        thinkingConfig?.thinkingBudget !== undefined ||
-        thinkingConfig?.thinking_budget !== undefined
-      ) {
-        throw new Error(
-          `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${supportedThinkingLevels}).`,
-        );
-      }
-      const thinkingLevel = thinkingConfig?.thinkingLevel ?? thinkingConfig?.thinking_level;
-      if (typeof thinkingLevel === 'string' && thinkingLevel.toUpperCase() === 'MINIMAL') {
-        throw new Error(
-          `${requestedModelName} does not support MINIMAL thinking. Use ${supportedThinkingLevels}.`,
-        );
-      }
+  for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
+    if (!config || typeof config !== 'object') {
+      continue;
+    }
+    const thinking = config as Record<string, unknown>;
+    const error = getGeminiThinkingError(
+      modelName,
+      thinking.thinkingLevel ?? thinking.thinking_level,
+      thinking.thinkingBudget !== undefined || thinking.thinking_budget !== undefined,
+      requestedModelName,
+    );
+    if (error) {
+      throw new Error(error);
     }
   }
 
@@ -630,6 +678,7 @@ function applyGoogleRegionalPremium(
     output: modelCost.output * multiplier,
     cacheRead: scale(modelCost.cacheRead),
     cacheReadAudio: scale(modelCost.cacheReadAudio),
+    cacheReadImage: scale(modelCost.cacheReadImage),
     audioInput: scale(modelCost.audioInput),
     audioOutput: scale(modelCost.audioOutput),
     imageInput: scale(modelCost.imageInput),
@@ -647,10 +696,12 @@ function applyGoogleRegionalPremium(
 // Google keeps these Gemini API IDs callable while changing the model that serves them.
 // Vertex has a separate lifecycle. https://ai.google.dev/gemini-api/docs/changelog
 const GEMINI_API_REDIRECTS = [
+  { id: 'gemini-4-argon', target: 'gemini-4-carbon', from: Date.UTC(2026, 11, 15) },
   { id: 'gemini-3.5-flash', target: 'gemini-3.6-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-3.7-flash', target: 'gemini-3.8-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-2.5-pro', target: 'gemini-3.8-flash', from: Date.UTC(2026, 11, 1) },
   { id: 'gemini-2.5-flash', target: 'gemini-3.5-flash-lite', from: Date.UTC(2026, 11, 1) },
+  { id: 'gemini-omni-1.1-flash', target: 'gemini-omni-1.2-flash', from: Date.UTC(2026, 11, 10) },
 ];
 
 export function getEffectiveGeminiApiModel(modelName: string, timestamp = Date.now()): string {
@@ -780,7 +831,7 @@ export function calculateGoogleCost(
     serviceTier,
     catalogCacheRead ?? catalogInputCost,
     applyCatalogMultiplier(modelCost.cacheReadAudio) ?? catalogCacheRead ?? catalogAudioInputCost,
-    catalogCacheRead ?? catalogImageInputCost,
+    applyCatalogMultiplier(modelCost.cacheReadImage) ?? catalogCacheRead ?? catalogImageInputCost,
     catalogAudioInputCost,
   );
   const multiplier = tierCosts.serviceTierMultiplier;
@@ -863,19 +914,25 @@ export function calculateGoogleCost(
   );
 }
 
-const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export function getReportedGoogleModalityTokenCount(
+  details: unknown,
+  modalities: string[],
+): number | undefined {
   if (!Array.isArray(details)) {
-    return 0;
+    return undefined;
   }
-  return details.reduce((total, detail) => {
-    const tokenCount = detail?.tokenCount ?? detail?.token_count;
-    return modalities.includes(detail?.modality) &&
-      typeof tokenCount === 'number' &&
-      Number.isFinite(tokenCount)
-      ? total + Math.max(tokenCount, 0)
-      : total;
-  }, 0);
-};
+  let total: number | undefined;
+  for (const detail of details) {
+    const count = detail?.tokenCount ?? detail?.token_count;
+    if (modalities.includes(detail?.modality) && Number.isFinite(count)) {
+      total = (total ?? 0) + Math.max(count, 0);
+    }
+  }
+  return total;
+}
+
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number =>
+  getReportedGoogleModalityTokenCount(details, modalities) ?? 0;
 
 export function calculateGoogleCostFromUsage(
   modelName: string,
@@ -1009,12 +1066,6 @@ export interface GeminiResponseData {
 
 interface GeminiPromptFeedback {
   blockReason?: 'PROHIBITED_CONTENT';
-}
-
-interface GeminiUsageMetadata {
-  promptTokenCount: number;
-  totalTokenCount: number;
-  thoughtsTokenCount?: number;
 }
 
 interface GeminiBlockedResponse {
@@ -1584,6 +1635,34 @@ export function normalizeGeminiAudio(output: Part[] | string | undefined) {
   };
 }
 
+function normalizeBuiltInToolAliases(tool: Tool): Tool {
+  const { code_execution, google_search, google_search_retrieval, ...normalizedTool } = tool;
+  if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
+    normalizedTool.codeExecution = code_execution;
+  }
+  if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
+    normalizedTool.googleSearch = google_search;
+  }
+  if (normalizedTool.googleSearchRetrieval === undefined && google_search_retrieval !== undefined) {
+    normalizedTool.googleSearchRetrieval = google_search_retrieval;
+  }
+  return normalizedTool;
+}
+
+export function hasGoogleSearchTool(config?: CompletionOptions): boolean {
+  const tools = config?.tools;
+  const declarations = Array.isArray(tools) ? tools : tools ? [tools] : [];
+  return (
+    mergeGoogleRequestTools(declarations, config?.passthrough?.tools)?.some((tool) => {
+      if (!tool || typeof tool !== 'object') {
+        return false;
+      }
+      const { googleSearch, googleSearchRetrieval } = normalizeBuiltInToolAliases(tool);
+      return Boolean(googleSearch || googleSearchRetrieval);
+    }) ?? false
+  );
+}
+
 /**
  * Normalizes and sanitizes tools configuration for Gemini API compatibility.
  * - Canonicalizes snake_case aliases to camelCase for backwards compatibility
@@ -1599,25 +1678,7 @@ export function normalizeTools(tools: Tool[]): Tool[] {
   const seenNames = new Set<string>();
 
   return tools.flatMap((tool) => {
-    const { code_execution, google_search, google_search_retrieval, ...canonicalTool } =
-      tool as Tool & {
-        code_execution?: Tool['codeExecution'];
-        google_search?: Tool['googleSearch'];
-        google_search_retrieval?: Tool['googleSearchRetrieval'];
-      };
-    const normalizedTool: Tool = { ...canonicalTool };
-    if (normalizedTool.codeExecution === undefined && code_execution !== undefined) {
-      normalizedTool.codeExecution = code_execution;
-    }
-    if (normalizedTool.googleSearch === undefined && google_search !== undefined) {
-      normalizedTool.googleSearch = google_search;
-    }
-    if (
-      normalizedTool.googleSearchRetrieval === undefined &&
-      google_search_retrieval !== undefined
-    ) {
-      normalizedTool.googleSearchRetrieval = google_search_retrieval;
-    }
+    const normalizedTool = normalizeBuiltInToolAliases(tool);
 
     // Normalize declarations before sanitizing their schemas. Merge both aliases
     // without mutating the caller's tools or retaining duplicate wire fields.

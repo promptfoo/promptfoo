@@ -136,7 +136,7 @@ prompts:
   - 'Answer this question: {{prompt}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 # Red team config
 redteam:

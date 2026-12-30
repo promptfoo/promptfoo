@@ -17,31 +17,39 @@ When you omit `provider_id` and `model`, OpenCode selects the model using its ow
 
 ## Installation
 
-The OpenCode SDK provider requires both the OpenCode CLI and the SDK package.
+Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. If you previously relied on the bundled SDK, add it to your project or custom image.
 
 ### 1. Install OpenCode CLI
 
-```bash
-curl -fsSL https://opencode.ai/install | bash
-```
-
-Or via other package managers - see [opencode.ai](https://opencode.ai) for options.
+If Promptfoo starts a local server, [install the OpenCode CLI](https://opencode.ai/docs/) and make it available on `PATH`. You can skip this step when connecting to an existing server with `baseUrl`.
 
 ### 2. Install SDK Package
 
-```bash
-npm install @opencode-ai/sdk
+The SDK pins an older cross-spawn release. Add this scoped override to your project's root `package.json` before installing to keep that dependency on a patched, compatible version:
+
+```json
+{
+  "overrides": {
+    "@opencode-ai/sdk": {
+      "cross-spawn": "^7.1.2"
+    }
+  }
+}
 ```
 
-:::note
+```bash
+npm install promptfoo @opencode-ai/sdk@^1.19.6
+```
 
-Promptfoo treats the SDK package as an optional runtime dependency, so it only needs to be installed if you want to use the OpenCode SDK provider.
-
-:::
+Promptfoo independently starts the OpenCode CLI with cross-spawn 8 and uses the SDK's public client entrypoints. Keep the SDK's scoped override on version 7 if your application also calls its server helpers, which require that version's API.
 
 ## Setup
 
-Configure your LLM provider credentials. For Anthropic:
+OpenCode checks access to the selected model. If you've signed in through OpenCode or the model needs no key, you can run the eval without setting an API key in Promptfoo. A stored login can incur charges.
+
+Set `config.apiKeyRequired: true` to check for a local key before an eval. Promptfoo checks `config.apiKey` or the environment key for Anthropic, OpenAI or Google, according to `provider_id`. For other or unspecified providers, it checks for an Anthropic or OpenAI key. This only checks for a key's presence. It doesn't validate the key or inspect credentials on an existing server.
+
+You can also supply credentials to a local OpenCode server through the environment. For Anthropic:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key_here
@@ -132,7 +140,7 @@ providers:
   - id: opencode:sdk
     config:
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
       format:
         type: json_schema
         schema:
@@ -199,12 +207,13 @@ When enabling write/edit/bash tools, consider how you will reset files after eac
 
 | Parameter                 | Type              | Description                                                                | Default                                |
 | ------------------------- | ----------------- | -------------------------------------------------------------------------- | -------------------------------------- |
+| `apiKeyRequired`          | boolean           | Check for a local model API key before the eval starts                     | `false`                                |
 | `apiKey`                  | string            | Inject API key into a spawned OpenCode server for `provider_id`            | Environment variable                   |
 | `baseUrl`                 | string            | URL for an existing OpenCode server                                        | Auto-start server                      |
 | `hostname`                | string            | Server hostname when starting a new server                                 | `127.0.0.1`                            |
 | `port`                    | number            | Server port when starting a new server                                     | Auto-select                            |
 | `timeout`                 | number            | Server startup timeout in milliseconds                                     | `30000`                                |
-| `log_level`               | string            | OpenCode server log level (`debug`, `info`, `warn`, `error`, `off`)        | Provider default                       |
+| `log_level`               | string            | `debug`, `info`, `warn`, `error`, or `off` (server default)                | Provider default                       |
 | `working_dir`             | string            | Directory for file operations and read-only default tools                  | Temporary directory                    |
 | `copy_working_dir`        | boolean \| string | Fresh copy of `working_dir` per eval step ([details][isolated-workspaces]) | false                                  |
 | `workspace`               | string            | Workspace identifier for workspace-aware OpenCode requests                 | None                                   |
@@ -258,7 +267,7 @@ Configure your preferred default model in OpenCode's global configuration:
 }
 ```
 
-OpenCode's `model` setting uses the full `provider/model-id` format, such as `openai/gpt-4o` or `ollama/llama3`. Use the provider key and model ID configured on your OpenCode server, including any model path segments.
+OpenCode's `model` setting uses the full `provider/model-id` format, such as `openai/gpt-6.1-terra` or `ollama/llama3`. Use the provider key and model ID configured on your OpenCode server, including any model path segments.
 
 ## Tools and Permissions
 
@@ -633,6 +642,8 @@ permission rules, `session_id`, `persist_sessions`, and `restart_server_per_call
 process-local cache scope so different provider instances cannot share responses. Repeated calls
 through one locally started server retain a stable scope without storing or hashing its credentials
 or environment into the persistent cache key.
+
+For a test with a coding-agent assertion, the provider records intermediate tool calls from the assistant response to the current user prompt in `metadata.toolCalls`. Their inputs, outputs, and errors can appear in the local response cache, saved eval, or exported report. Use synthetic values for fixtures whose reports you plan to share. The `--no-cache` flag disables response caching; the eval can still retain tool evidence.
 
 To disable caching:
 
