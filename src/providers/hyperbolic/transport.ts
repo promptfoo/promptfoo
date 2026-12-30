@@ -1,5 +1,6 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { isSafeCost } from '../openai/util';
 import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
@@ -29,11 +30,23 @@ export function getHyperbolicMediaUrl(baseUrl?: string, path = ''): string {
   return url.href;
 }
 
+/** Media rates are per image or per input character. */
+export function getHyperbolicMediaCost(cached: boolean, rate?: number, units = 1) {
+  if (cached) {
+    return 0;
+  }
+  if (!isSafeCost(rate)) {
+    return undefined;
+  }
+  const cost = rate * units;
+  return isSafeCost(cost) ? cost : undefined;
+}
+
 type JsonResult<T> =
   | { ok: true; data: T; cached: boolean; latencyMs?: number }
   | { ok: false; error: string };
 
-// Model validation, media parsing, and pricing remain in the provider classes.
+// Model validation and media parsing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
   url: string,
   apiKey: string | undefined,

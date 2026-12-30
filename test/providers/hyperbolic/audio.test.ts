@@ -49,6 +49,14 @@ it('sends the prompt audio controls and replays the WAV for free', async () => {
   expect(await request.json()).toEqual({ text: 'Hello', language: 'EN', ...config });
 });
 
+it('leaves an overflowing audio charge unknown', async () => {
+  const p = await loadApiProvider(selector, {
+    options: { config: { apiKey: 'fixture', apiBaseUrl: custom, cost: Number.MAX_VALUE } },
+  });
+  send.mockResolvedValueOnce(Response.json({ audio: data }));
+  expect(await p.callApi('hello')).toMatchObject({ output: data, cost: undefined });
+});
+
 it('keeps custom audio model and voice overrides on the configured endpoint', async () => {
   const apiBaseUrl = custom + '/';
   const path = 'hyperbolic:audio:custom:model';

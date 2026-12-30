@@ -1,6 +1,6 @@
 import { resolveConfiguredApiKey } from '../credentials';
 import { serializeProvider } from '../serialization';
-import { getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
+import { getHyperbolicMediaCost, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -170,7 +170,7 @@ export class HyperbolicImageProvider implements ApiProvider {
         : `data:image/${imageType(imageData)};base64,${imageData}`,
       cached,
       latencyMs,
-      cost: cached ? 0 : config.cost,
+      cost: getHyperbolicMediaCost(cached, config.cost),
       ...(json ? { isBase64: true, format: 'json' } : {}),
     };
   }

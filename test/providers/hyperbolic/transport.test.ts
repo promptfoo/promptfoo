@@ -56,6 +56,18 @@ describe.each([
     },
   );
 
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+    'leaves invalid media charges unknown for a rate of %s',
+    async (cost) => {
+      vi.mocked(fetchWithCache).mockResolvedValue(createMockFetchResponse(data));
+      const provider = create();
+      provider.config.cost = cost;
+      const result = await provider.callApi('hello');
+      expect(result.output).toBeTruthy();
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
   it('does not dispatch a cancelled request', async () => {
     await expect(
       create().callApi('hello', undefined, {

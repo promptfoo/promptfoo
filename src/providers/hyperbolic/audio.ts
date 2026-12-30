@@ -1,6 +1,6 @@
 import { resolveConfiguredApiKey } from '../credentials';
 import { serializeProvider } from '../serialization';
-import { getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
+import { getHyperbolicMediaCost, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -108,13 +108,11 @@ export class HyperbolicAudioProvider implements ApiProvider {
       };
     }
 
-    const cost = cached ? 0 : config.cost === undefined ? undefined : prompt.length * config.cost;
-
     return {
       output: data.audio,
       cached,
       latencyMs,
-      cost,
+      cost: getHyperbolicMediaCost(cached, config.cost, prompt.length),
       isBase64: true,
       audio: {
         data: data.audio,
