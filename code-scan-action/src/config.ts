@@ -6,10 +6,14 @@ import * as path from 'path';
 import { type ScanConfig, ScanConfigSchema, validateSeverity } from '../../src/types/codeScan';
 
 /** Write validated action inputs to a temporary config and return its path. */
-export function generateConfigFile(minimumSeverity: string, guidance?: string): string {
+export function generateConfigFile(
+  minimumSeverity: string,
+  guidance?: string,
+  diffsOnly = false,
+): string {
   const validatedConfig = ScanConfigSchema.parse({
     minimumSeverity: validateSeverity(minimumSeverity),
-    diffsOnly: false, // Action scans include full-repository context.
+    diffsOnly,
     guidance: guidance === '' ? undefined : guidance,
   } satisfies ScanConfig);
 

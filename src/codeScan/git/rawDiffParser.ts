@@ -58,7 +58,8 @@ export function parseRawDiff(rawOutput: string, regularFilesOnly = false): RawDi
     const filePath = entries[i];
     i++;
 
-    if (!filePath) {
+    // Gitlinks refer to commits, not inspectable blobs. Numstat still counts them.
+    if (!filePath || parts[0] === ':160000' || parts[1] === '160000') {
       continue;
     }
 

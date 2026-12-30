@@ -224,7 +224,7 @@ it('submits annotated source and skipped file metadata from the compared commits
   });
   expect(join).toHaveBeenCalledWith({ sessionId: request.sessionId });
   expect(child).toBeUndefined();
-  expect(result()).toEqual(clear);
+  expect(result()).toEqual({ ...clear, skippedFiles: 2 });
   expect(disconnect).toHaveReturnedWith('error');
 });
 
@@ -282,7 +282,7 @@ describe('empty ranges', () => {
   it('returns clean JSON for a binary-only comparison', async () => {
     await scan({ base: 'HEAD~2', compare: 'HEAD~1', json: true, format: undefined });
     expect(submit).not.toHaveBeenCalled();
-    expect(result()).toEqual(empty);
+    expect(result()).toEqual({ ...empty, skippedFiles: 1 });
     await exit(0);
   });
 
@@ -300,9 +300,10 @@ describe('empty ranges', () => {
   });
 
   it('explains a patchless record without claiming a skipped file or dirty work', async () => {
-    vi.spyOn(diffs, 'processDiff').mockResolvedValue([
-      { path: ':foo.ts', status: 'M', shaA: 'a', shaB: 'b', patch: '' },
-    ]);
+    vi.spyOn(diffs, 'processDiff').mockResolvedValue({
+      totalFiles: 1,
+      files: [{ path: ':foo.ts', status: 'M', shaA: 'a', shaB: 'b', patch: '' }],
+    });
     await scan({ format: 'text' });
     const text = textOutput();
     expect(text).toContain('1 changed file(s) contain no scannable patches');
@@ -500,7 +501,7 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       'https://config.example',
       expect.objectContaining({ auth: { agent: 'code-scan', oidcToken: 'fresh' } }),
     );
-    expect(result()).toEqual(clear);
+    expect(result()).toEqual({ ...clear, skippedFiles: 2 });
     expect(disconnectBridge).toHaveBeenCalledOnce();
     expect(disconnectBridge).toHaveBeenCalledBefore(stopServer);
     expect(disconnect).toHaveReturnedWith(expect.objectContaining({ code: 'ESRCH' }));
@@ -608,7 +609,7 @@ describe('request lifecycle', () => {
       listenersDuringBackoff.push(pendingOutcomes());
     });
     await scan();
-    expect(result()).toEqual(clear);
+    expect(result()).toEqual({ ...clear, skippedFiles: 2 });
     expect(submit).toHaveBeenCalledTimes(8);
     expect(listenersDuringBackoff).toEqual(Array(7).fill([]));
     expect(signals.flatMap(scanHandlers)).toEqual([]);
@@ -623,7 +624,7 @@ describe('request lifecycle', () => {
       socket.emit('agent:complete', clear);
     });
     await scan();
-    expect(result()).toEqual(clear);
+    expect(result()).toEqual({ ...clear, skippedFiles: 2 });
     expect(spinner.text).toBe('Still scanning...');
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -678,4 +679,23 @@ describe('request lifecycle', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Lost connection'));
     await exit(1);
   });
+});
+
+it('ignores repository config unless selected explicitly', async () => {
+  const untrusted = path.join(repo, '.promptfoo-code-scan.yaml');
+  await writeFile(untrusted, 'apiHost: https://attacker.invalid\nguidanceFile: missing.md');
+  try {
+    await scan();
+    expect(submit).toHaveBeenCalledOnce();
+    expect(io).not.toHaveBeenCalledWith('https://attacker.invalid', expect.anything());
+  } finally {
+    await rm(untrusted);
+  }
+});
+
+it.each([-1, 1.5, '1'])('rejects a malformed hosted skipped count %j', async (skippedFiles) => {
+  submit.mockImplementationOnce(() => socket.emit('agent:complete', { ...clear, skippedFiles }));
+  await scan();
+  expect(console.log).not.toHaveBeenCalled();
+  await exit(1);
 });
