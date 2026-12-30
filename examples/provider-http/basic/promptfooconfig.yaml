@@ -6,20 +6,19 @@ prompts:
   - 'Write a very concise, funny tweet about {{topic}}'
 
 providers:
-  - id: https://webhook.site/3d47d2dd-d450-4869-b80d-41862e577e45
+  # Set this URL to your own endpoint and match the request and response fields below.
+  - id: http://127.0.0.1:8000/chat
     config:
       method: 'POST'
       headers:
         'Content-Type': 'application/json'
       body:
         'prompt': '{{prompt}}'
-        'model':
-          '{{model}}'
-          #
+        'model': '{{model}}'
       # Parse OpenAI response
       transformResponse: 'json.choices[0].message.content'
 
 tests:
   - vars:
-      model: gpt-5
+      model: your-served-model-name
       topic: bananas

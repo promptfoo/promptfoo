@@ -1,8 +1,9 @@
 import invariant from '../../util/invariant';
 import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
-import { getReportedChatUsage, isSafeCost } from '../openai/util';
+import { getReportedChatUsage } from '../openai/util';
 import { serializeProvider } from '../serialization';
+import { isSafeCost } from '../shared';
 import { parseHyperbolicUrl } from './transport';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';

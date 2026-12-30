@@ -1,7 +1,6 @@
-import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { isSafeCost } from '../openai/util';
-import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
+import { fetchProviderApi } from '../fetch';
+import { getRequestTimeoutMs, isSafeCost, shouldBustProviderCache } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
 
@@ -62,7 +61,7 @@ export async function requestHyperbolicJson<T>(
     );
   }
   try {
-    const { data, cached, status, statusText, latencyMs } = await fetchWithCache<unknown>(
+    const { data, cached, status, statusText, latencyMs } = await fetchProviderApi<unknown>(
       url,
       {
         method: 'POST',
