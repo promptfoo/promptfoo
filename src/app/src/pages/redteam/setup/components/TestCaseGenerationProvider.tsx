@@ -13,13 +13,20 @@ import { useToast } from '@app/hooks/useToast';
 import { callApi } from '@app/utils/api';
 import {
   DEFAULT_MULTI_TURN_MAX_TURNS,
+  isAgentOutcomePlugin,
   isMultiTurnStrategy,
   type Plugin,
   type Strategy,
 } from '@promptfoo/redteam/constants';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import { type Config } from '../types';
+import {
+  canPreviewPluginWithStrategy,
+  getStrategyPreviewPlugins,
+  INCOMPATIBLE_PREVIEW_MESSAGE,
+} from '../utils/plugins';
 import { getDraftCredentialError } from '../utils/wizardDraft';
+import { withAgentOutcomeMessageLimit } from './AgentOutcomeConfig';
 import { normalizeLocalProviders } from './Targets/helpers';
 import { TestCaseDialog } from './TestCaseDialog';
 import type { ConversationMessage } from '@promptfoo/redteam/types';
@@ -33,8 +40,6 @@ import type {
 
 // Re-export types for backward compatibility
 export type { GeneratedTestCase, TargetPlugin, TargetResponse, TargetStrategy };
-
-const DEFAULT_PLUGIN = 'harmful:hate';
 
 const PREVIEW_TIMEOUT_MS = 60_000;
 const ERROR_MSG_DURATION = 7500; // 7.5s duration
@@ -118,16 +123,13 @@ async function callTestGenerationApi(
   const { language, provider } = config;
   const previewLanguage = getPreviewLanguage(language);
   const pluginLanguage = getPreviewLanguage(plugin.config.language);
-  const pluginWithLanguage =
-    previewLanguage && !pluginLanguage
-      ? {
-          ...plugin,
-          config: {
-            ...plugin.config,
-            language: previewLanguage,
-          },
-        }
-      : plugin;
+  const pluginConfig = withAgentOutcomeMessageLimit(
+    plugin.id,
+    isAgentOutcomePlugin(plugin.id) && config.target?.inputs
+      ? { ...plugin.config, inputs: config.target.inputs }
+      : plugin.config,
+    config.maxCharsPerMessage,
+  );
 
   const response = await callApi('/redteam/generate-test', {
     method: 'POST',
@@ -137,7 +139,13 @@ async function callTestGenerationApi(
       Pragma: 'no-cache',
     },
     body: JSON.stringify({
-      plugin: pluginWithLanguage,
+      plugin: {
+        ...plugin,
+        config:
+          previewLanguage && !pluginLanguage
+            ? { ...pluginConfig, language: previewLanguage }
+            : pluginConfig,
+      },
       strategy,
       config: { applicationDefinition: { purpose } },
       provider: normalizeLocalProviders(provider, { forRuntime: true }),
@@ -236,16 +244,10 @@ export const TestCaseGenerationProvider: React.FC<{
   // Batch generation state (for single-turn strategies)
   const [pendingTestCases, setPendingTestCases] = useState<GeneratedTestCase[]>([]);
 
-  // Compute available plugins from config
-  const availablePlugins = useMemo(() => {
-    const plugins =
-      redTeamConfig.plugins?.map((p) => (typeof p === 'string' ? p : p.id)).filter(Boolean) ?? [];
-    // If no plugins are configured, provide a default
-    if (plugins.length === 0) {
-      return [DEFAULT_PLUGIN];
-    }
-    return [...new Set(plugins)];
-  }, [redTeamConfig.plugins]);
+  const availablePlugins = useMemo(
+    () => getStrategyPreviewPlugins(redTeamConfig.plugins, strategy?.id),
+    [redTeamConfig.plugins, strategy?.id],
+  );
 
   // ===================================================================
   // Refs
@@ -433,7 +435,10 @@ export const TestCaseGenerationProvider: React.FC<{
       testExecutionAbortController.current?.abort();
       resetState();
 
-      const targetConfigError = getPreviewError();
+      const compatible =
+        canPreviewPluginWithStrategy(plugin.id, strategy.id) &&
+        getStrategyPreviewPlugins(redTeamConfig.plugins, strategy.id).length > 0;
+      const targetConfigError = getPreviewError() || (!compatible && INCOMPATIBLE_PREVIEW_MESSAGE);
       if (targetConfigError) {
         toast.showToast(targetConfigError, 'error', ERROR_MSG_DURATION);
         onError?.(new Error(targetConfigError));
@@ -471,7 +476,7 @@ export const TestCaseGenerationProvider: React.FC<{
       // Open dialog to show test case generation results
       setIsDialogOpen(true);
     },
-    [shouldEvaluateAgainstTarget, resetState, getPreviewError, toast],
+    [shouldEvaluateAgainstTarget, redTeamConfig.plugins, resetState, getPreviewError, toast],
   );
 
   const handleCloseDialog = useCallback(() => {
@@ -488,17 +493,8 @@ export const TestCaseGenerationProvider: React.FC<{
     (newPluginId?: string) => {
       // If plugin changed, clear batch and start fresh
       if (newPluginId && newPluginId !== plugin?.id) {
-        // Look up the plugin config from redTeamConfig.plugins
-        const pluginFromConfig = redTeamConfig.plugins?.find((p) =>
-          typeof p === 'string' ? p === newPluginId : p.id === newPluginId,
-        );
-        const pluginConfig =
-          typeof pluginFromConfig === 'object' ? (pluginFromConfig.config ?? {}) : {};
-
-        handleStart(
-          { id: newPluginId as Plugin, config: pluginConfig, isStatic: false },
-          strategy!,
-        );
+        const config = availablePlugins.find(({ id }) => id === newPluginId)?.config ?? {};
+        handleStart({ id: newPluginId as Plugin, config, isStatic: false }, strategy!);
         return;
       }
 
@@ -523,7 +519,7 @@ export const TestCaseGenerationProvider: React.FC<{
 
       handleStart(plugin!, strategy!);
     },
-    [handleStart, plugin, strategy, redTeamConfig.plugins, pendingTestCases, prefetchNextBatch],
+    [handleStart, plugin, strategy, availablePlugins, pendingTestCases, prefetchNextBatch],
   );
 
   const handleContinue = useCallback(
@@ -623,7 +619,9 @@ export const TestCaseGenerationProvider: React.FC<{
       const abortController = new AbortController();
       testExecutionAbortController.current = abortController;
 
-      if (shouldEvaluateAgainstTarget) {
+      // The connectivity endpoint only sends a prompt. Outcome targets need
+      // the generated case and its tool inputs from the full evaluation.
+      if (shouldEvaluateAgainstTarget && !isAgentOutcomePlugin(plugin?.id ?? '')) {
         executeTest(abortController);
       } else {
         // No target, just finish this turn immediately (only for single turn)
@@ -638,6 +636,7 @@ export const TestCaseGenerationProvider: React.FC<{
     generatedTestCases.length,
     targetResponses.length,
     shouldEvaluateAgainstTarget,
+    plugin?.id,
     executeTest,
     generatedTestCases,
   ]);
@@ -697,7 +696,7 @@ export const TestCaseGenerationProvider: React.FC<{
         targetResponses={targetResponses}
         isRunningTest={isRunningTest}
         maxTurns={maxTurns}
-        availablePlugins={availablePlugins}
+        availablePlugins={[...new Set(availablePlugins.map(({ id }) => id))]}
         allowPluginChange={allowPluginChange}
       />
     </TestCaseGenerationContext>

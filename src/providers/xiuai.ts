@@ -18,9 +18,7 @@ type XiuAiAnthropicOptions = NonNullable<
 >;
 
 export type XiuAiProvider =
-  | XiuAiChatProvider
-  | XiuAiResponsesProvider
-  | XiuAiAnthropicMessagesProvider;
+  XiuAiChatProvider | XiuAiResponsesProvider | XiuAiAnthropicMessagesProvider;
 
 const XIUAI_DEFAULT_ORIGIN = 'https://router-api.xiu.ai';
 export const XIUAI_DEFAULT_API_BASE_URL = `${XIUAI_DEFAULT_ORIGIN}/v1`;

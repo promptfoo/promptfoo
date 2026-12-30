@@ -495,6 +495,24 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();
     send.mockResolvedValueOnce(
@@ -945,6 +963,75 @@ describe('Bedrock InvokeModel', () => {
       },
     );
 
+    it('prices standard Mistral Large 3 calls only with verified usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const response = { ...chatResponse('Hi'), usage };
+      const config = { region: 'us-east-1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const native = { ...response, usage: { inputTokens: 2, outputTokens: 3 } };
+      expect((await invoke(model, native, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
+      for (const counters of [cached, { usage: cached }]) {
+        const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
+        expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1);
+        expect(result.cost).toBeUndefined();
+      }
+      for (const overrides of [
+        { service_tier: 'priority' },
+        { cached_tokens: 1 },
+        {
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: {} },
+        },
+        { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        {
+          usage: {
+            ...usage,
+            prompt_tokens_details: {},
+            input_tokens_details: { cached_tokens: 1 },
+          },
+        },
+        { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
+        { usage: { ...usage, cache_write_input_tokens: 1 } },
+        { usage: { completion_tokens: 3 } },
+        { usage: { ...usage, prompt_tokens: ' ' } },
+      ]) {
+        expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('preserves cache meters split between the response and nested usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const result = await invoke(
+        model,
+        {
+          ...chatResponse('Hi'),
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 1 } },
+        },
+        { region: 'us-east-1' },
+      );
+      expect(result.tokenUsage?.completionDetails).toMatchObject({
+        cacheReadInputTokens: 1,
+        cacheCreationInputTokens: 1,
+      });
+      expect(result.cost).toBeUndefined();
+    });
+
+    it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {
+      const model = 'meta.llama3-8b-instruct-v1:0';
+      const config = { region: 'us-east-1' };
+      const response = { generation: 'Hi', prompt_token_count: '2', generation_token_count: '1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(1.2e-6, 12);
+      for (const counters of [
+        { cached_tokens: 1 },
+        { cache_write_input_tokens: 1 },
+        { prompt_token_count: '' },
+      ]) {
+        expect((await invoke(model, { ...response, ...counters }, config)).cost).toBeUndefined();
+      }
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
@@ -1089,6 +1176,7 @@ describe('Bedrock InvokeModel', () => {
       ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
       [cohere, { text: 'Hi', ...units }, computed],
       [gptOss, { ...chat, usage }, reported],
+      [nova, { usage: { inputTokens: 2, outputTokens: 3 } }, computed],
     ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
       const result = await invoke(model, payload);
       expect(result.tokenUsage).toEqual(expected);
@@ -1321,6 +1409,8 @@ describe('Bedrock InvokeModel', () => {
     ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
     ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-opus-5-6', cachedClaude(1000), 1300, 0.01454],
+    ['us.anthropic.claude-sonnet-5-6', cachedClaude(1000), 1300, 0.007997],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
     ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
@@ -1573,6 +1663,8 @@ describe('Claude InvokeModel parameters', () => {
     [sonnet55, disabled, betweenTools, 1024],
     [sonnet55, betweenTools, betweenTools, 1024],
     ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['us.anthropic.claude-opus-5-6', disabled, undefined, 2048],
+    ['global.anthropic.claude-sonnet-5-6', betweenTools, undefined, 2048],
     ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
     ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
   ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {
