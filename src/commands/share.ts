@@ -72,6 +72,8 @@ async function findShareRecord(id?: string) {
   );
 }
 
+type ShareOptions = { showAuth: boolean; browserLogin: boolean };
+
 export function shareCommand(program: Command) {
   program
     .command('share [id]')
@@ -83,13 +85,18 @@ export function shareCommand(program: Command) {
       'Show username/password authentication information in the URL if exists',
       false,
     )
+    .option(
+      '--browser-login',
+      'Request browser sign-in on promptfoo.openai.com if needed (requires a compatible welcome page)',
+      false,
+    )
     // NOTE: Added in 0.109.1 after migrating sharing to promptfoo.app in 0.108.0
     .option(
       '-y, --yes',
       'Flag does nothing (maintained for backwards compatibility only - shares are now private by default)',
       false,
     )
-    .action(async (id: string | undefined, { showAuth }: { showAuth: boolean }) => {
+    .action(async (id: string | undefined, { showAuth, browserLogin }: ShareOptions) => {
       try {
         const record = await findShareRecord(id);
         const isEval = record instanceof Eval;
@@ -99,7 +106,7 @@ export function shareCommand(program: Command) {
             `Eval ${chalk.bold(record.id)} cannot be shared. Check that it completed successfully and try again.`,
           );
         }
-        if (!(await prepareSavedShare(record, true))) {
+        if (!(await prepareSavedShare(record, browserLogin))) {
           notCloudEnabledShareInstructions();
           process.exitCode = 1;
           return;
