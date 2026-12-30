@@ -122,7 +122,7 @@ async function callTestGenerationApi(
   maxTurns: number = 1,
   count: number = 1,
   provider: Config['provider'] = undefined,
-) {
+): Promise<GeneratedTestCase[]> {
   const previewLanguage = getPreviewLanguage(language);
   const pluginLanguage = getPreviewLanguage(plugin.config.language);
   const pluginWithLanguage =
@@ -136,7 +136,7 @@ async function callTestGenerationApi(
         }
       : plugin;
 
-  return callApi('/redteam/generate-test', {
+  const response = await callApi('/redteam/generate-test', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -155,6 +155,23 @@ async function callTestGenerationApi(
     }),
     signal: AbortSignal.any([AbortSignal.timeout(TEST_GENERATION_TIMEOUT), abortController.signal]),
   });
+
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    throw new Error(data.details ?? data.error ?? 'Failed to generate test case');
+  }
+  // Older servers return an empty batch for unsupported multi-input previews.
+  const tests: GeneratedTestCase[] = Array.isArray(data.testCases) ? data.testCases : [data];
+  if (
+    !tests.length ||
+    tests.some((test) => typeof test?.prompt !== 'string' || !test.prompt.trim())
+  ) {
+    const hint = plugin.config.inputs
+      ? 'Choose a plugin that supports multiple inputs.'
+      : 'Check the plugin settings or choose a different plugin.';
+    throw new Error(`"${plugin.id}" generated no tests. ${hint}`);
+  }
+  return tests;
 }
 
 /**
@@ -291,7 +308,7 @@ export const TestCaseGenerationProvider: React.FC<{
 
         const history = getHistory(generatedTestCases, targetResponses);
 
-        const response = await callTestGenerationApi(
+        const [testCase] = await callTestGenerationApi(
           plugin,
           strategy,
           redTeamConfig.applicationDefinition.purpose ?? null,
@@ -304,20 +321,7 @@ export const TestCaseGenerationProvider: React.FC<{
           redTeamConfig.provider,
         );
 
-        const data = await response.json();
-
-        if (data.error) {
-          throw new Error(data?.details ?? data.error);
-        }
-
-        setGeneratedTestCases((prev) => [
-          ...prev,
-          {
-            prompt: data.prompt,
-            context: data.context,
-            metadata: data.metadata,
-          },
-        ]);
+        setGeneratedTestCases((prev) => [...prev, testCase]);
       } catch (error) {
         // Ignore abort errors (these happen when a new generation is triggered)
         if (error instanceof Error && error.name === 'AbortError') {
@@ -469,7 +473,7 @@ export const TestCaseGenerationProvider: React.FC<{
           count,
         });
 
-        const response = await callTestGenerationApi(
+        return await callTestGenerationApi(
           targetPlugin,
           targetStrategy,
           redTeamConfig.applicationDefinition.purpose ?? null,
@@ -481,26 +485,6 @@ export const TestCaseGenerationProvider: React.FC<{
           count,
           redTeamConfig.provider,
         );
-
-        const data = await response.json();
-
-        if (data.error) {
-          throw new Error(data?.details ?? data.error);
-        }
-
-        // Handle batch response
-        if (data.testCases && Array.isArray(data.testCases)) {
-          return data.testCases as GeneratedTestCase[];
-        }
-
-        // Backward compatible: single test case response
-        return [
-          {
-            prompt: data.prompt,
-            context: data.context,
-            metadata: data.metadata,
-          },
-        ];
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') {
           return null;

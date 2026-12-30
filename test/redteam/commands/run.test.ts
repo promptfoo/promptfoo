@@ -5,7 +5,7 @@ import { EmailValidationError } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
 import { redteamRunCommand } from '../../../src/redteam/commands/run';
 import { doRedteamRun } from '../../../src/redteam/shared';
-import { ProbeLimitExceededError } from '../../../src/redteam/types';
+import { PartialGenerationError, ProbeLimitExceededError } from '../../../src/redteam/types';
 import { getConfigFromCloud } from '../../../src/util/cloud';
 
 vi.mock('../../../src/redteam/shared', () => ({ doRedteamRun: vi.fn() }));
@@ -64,6 +64,7 @@ it('selects the requested cloud target, preserves its server settings and forwar
   expect(getConfigFromCloud).toHaveBeenCalledWith(config, target);
   const options = vi.mocked(doRedteamRun).mock.calls[0][0];
   expect(options).toMatchObject({
+    cache: true,
     loadedFromCloud: true,
     eventSource: 'cli',
     target,
@@ -83,8 +84,9 @@ it('supplies the selected target for older servers that omit it and preserves in
     targets: [],
     description: 'stored',
   });
-  await run('-c', config, '-t', target);
+  await run('-c', config, '-t', target, '--no-cache');
   const options = vi.mocked(doRedteamRun).mock.calls[0][0];
+  expect(options.cache).toBe(false);
   expect(options.liveRedteamConfig).toMatchObject({
     description: 'stored',
     targets: [{ id: 'promptfoo://provider/' + target }],
@@ -135,4 +137,12 @@ it('reports unexpected failures and releases the run-specific generation setting
   expect(process.exitCode).toBe(1);
   expect(cliState.remote).toBe(false);
   expect(cliState.maxConcurrency).toBeUndefined();
+});
+
+it('reports missing plugin coverage once without a stack trace', async () => {
+  const error = new PartialGenerationError([{ pluginId: 'xstest', requested: 3 }]);
+  vi.mocked(doRedteamRun).mockRejectedValue(error);
+  await run('--strict');
+  expect(process.exitCode).toBe(1);
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith(error.message);
 });

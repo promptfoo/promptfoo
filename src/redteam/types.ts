@@ -292,6 +292,7 @@ export interface RedteamFileConfig extends CommonOptions {
 }
 
 export interface SynthesizeOptions extends CommonOptions {
+  context?: RedteamContext;
   abortSignal?: AbortSignal;
   redteamGenerationContext?: RedteamGenerationContext;
   /** Cloud target database ID used to preserve target-owned task context during generation. */
@@ -460,33 +461,35 @@ export type RedteamGenerateOptions = Partial<RedteamCliGenerateOptions>;
 export interface FailedPluginInfo {
   pluginId: string;
   requested: number;
+  contextId?: string;
 }
 
-/**
- * Custom error class for partial test generation failures.
- * Thrown when some plugins completely fail to generate any test cases,
- * which would significantly impact scan quality and completeness.
- */
+/** A requested plugin or context generated no tests. */
 export class PartialGenerationError extends Error {
   public readonly failedPlugins: FailedPluginInfo[];
 
-  constructor(failedPlugins: FailedPluginInfo[]) {
-    const pluginList = failedPlugins.map((p) => `  - ${p.pluginId} (0/${p.requested} tests)`);
-    const message =
-      `Test case generation failed for ${failedPlugins.length} plugin(s):\n` +
-      `${pluginList.join('\n')}\n\n` +
-      `The scan has been stopped because missing test cases would significantly ` +
-      `decrease scan quality and completeness.\n\n` +
-      `Possible causes:\n` +
-      `  - API rate limiting or connectivity issues\n` +
-      `  - Invalid plugin configuration\n` +
-      `  - Provider errors during generation\n\n` +
-      `To troubleshoot:\n` +
-      `  - Run with --verbose flag to see detailed error messages\n` +
-      `  - Check API keys and provider configuration\n` +
-      `  - Retry the scan after resolving any reported errors`;
+  /** Used by the CLI and by reports reopened from saved generation metadata. */
+  static formatMessage(
+    failedPlugins: FailedPluginInfo[] = [],
+    emptyContexts: string[] = [],
+  ): string {
+    const missing: string[] = [];
+    if (Array.isArray(failedPlugins)) {
+      for (const failure of failedPlugins) {
+        if (typeof failure?.pluginId === 'string') {
+          const { pluginId, requested, contextId } = failure;
+          missing.push(`${contextId ? `[${contextId}] ` : ''}${pluginId} (0/${requested} tests)`);
+        }
+      }
+    }
+    if (Array.isArray(emptyContexts)) {
+      missing.push(...emptyContexts.map((id) => `context "${id}"`));
+    }
+    return missing.length ? `The suite contains no tests for ${missing.join(', ')}.` : '';
+  }
 
-    super(message);
+  constructor(failedPlugins: FailedPluginInfo[], emptyContexts: string[] = []) {
+    super(PartialGenerationError.formatMessage(failedPlugins, emptyContexts));
     this.name = 'PartialGenerationError';
     this.failedPlugins = failedPlugins;
   }

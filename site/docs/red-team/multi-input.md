@@ -344,7 +344,7 @@ Promptfoo automatically skips plugins that require a single string payload or da
 
 These plugins are skipped because their current implementations do not support multi-input mode yet.
 
-When one of these plugins is present in your configuration, Promptfoo logs the skipped IDs and continues with the supported plugins.
+The CLI lists skipped plugins and continues with the supported ones. Generation fails if no tests remain or if you use `--strict` and a plugin is skipped.
 
 ## Best Practices
 

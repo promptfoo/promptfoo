@@ -127,6 +127,17 @@ it('refuses a multi-turn preview without a target', async () => {
 });
 
 describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
+  it('stops an empty preview before sending a request to the target', async () => {
+    mockCallApiRoutes([{ ...generate, response: { testCases: [], count: 0 } }, execute]);
+    const onError = vi.fn();
+    const view = await preview({ target }, { strategy, onError });
+    expect(view.result.current.isGenerating).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/harmful:hate.*no tests/i);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(requests(execute.path)).toEqual([]);
+  });
+
   it('blocks generation for an unsafe target with an invalid draft', async () => {
     invalidation();
     await preview({ target: unsafe }, { strategy });
@@ -179,6 +190,16 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
       'Failed to generate test case',
     ],
     ['API', { status: 400, response: { error: 'Invalid configuration' } }, 'Invalid configuration'],
+    [
+      'bad status',
+      { status: 500, response: { prompt: 'ignored' } },
+      'Failed to generate test case',
+    ],
+    [
+      'blank prompt',
+      { response: { prompt: ' ' } },
+      '"harmful:hate" generated no tests. Check the plugin settings or choose a different plugin.',
+    ],
   ] as const)('reports %s through the real context and toast', async (_, failure, expected) => {
     mockCallApiRoutes([{ ...generate, ...failure }]);
     const onError = vi.fn();

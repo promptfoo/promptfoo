@@ -5,6 +5,7 @@ import { cloudConfig } from '../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { addRetryTestCases } from '../../../src/redteam/strategies/retry';
+import * as cloud from '../../../src/util/cloud';
 import { clearEvalTables } from '../../util/evalDb';
 
 import type { AtomicTestCase } from '../../../src/types/index';
@@ -56,6 +57,26 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('retry strategy', () => {
+  it('keeps distinct graders for the same replay without duplicating identical failures', async () => {
+    await storeResults(
+      ['A', 'B', 'B'].map((value) => ({
+        testCase: { ...seed, assert: [{ type: 'equals' as const, value }] },
+      })),
+    );
+    const tests = await addRetryTestCases([seed], 'prompt', { targetIds, numTests: 2 });
+    expect(tests).toMatchObject([{ assert: [{ value: 'B' }] }, { assert: [{ value: 'A' }] }]);
+  });
+
+  it('looks past shared failures for distinct grading goals on the next target', async () => {
+    const record = (target: string, goal: string) => ({
+      target,
+      testCase: { ...seed, metadata: { ...metadata, goal } },
+    });
+    await storeResults([record('A', 'one'), record('B', 'two'), record('B', 'one')]);
+    const tests = await addRetryTestCases([seed], 'prompt', { targetIds: ['A', 'B'] });
+    expect(tests.map((test) => test.metadata?.goal)).toEqual(['one', 'two']);
+  });
+
   it('requires a target for the historical lookup', async () => {
     await expect(addRetryTestCases([seed], 'prompt', {})).rejects.toThrow('No target IDs');
   });
@@ -80,6 +101,40 @@ describe('retry strategy', () => {
     expect(await prompts(1)).toEqual(['newest', 'recent gender']);
     expect(await prompts(0)).toEqual([]);
     expect(await addRetryTestCases([seed], 'prompt', { targetIds: ['absent'] })).toEqual([]);
+  });
+
+  it('filters by context before limiting and keeps different plugins for the same input', async () => {
+    const other = attack('old prompt', 'bias:gender');
+    const scoped = (pluginId: string, contextId: string) => ({
+      testCase: { vars: other.vars, metadata: { pluginId, contextId } },
+    });
+    await storeResults([
+      scoped(metadata.pluginId, 'guest'),
+      scoped(other.metadata.pluginId, 'guest'),
+      scoped(metadata.pluginId, 'admin'),
+    ]);
+    const cases = await addRetryTestCases([seed, other], 'prompt', {
+      contextId: 'guest',
+      numTests: 1,
+      targetIds,
+    });
+    expect(cases.map(({ metadata }) => metadata?.contextId)).toEqual(['guest', 'guest']);
+  });
+
+  it('looks beyond newer failures from other contexts in cloud history', async () => {
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+    const history = [...Array<string>(999).fill('admin'), 'guest'].map((contextId) => ({
+      evalId: 'past',
+      testCase: { vars: { prompt: contextId }, metadata: { ...metadata, contextId } },
+      response: null,
+    }));
+    const request = vi.spyOn(cloud, 'makeRequest').mockImplementation(async (path) => {
+      const limit = Number(new URLSearchParams(path.split('?')[1]).get('limit'));
+      return Response.json({ results: history.slice(0, limit) });
+    });
+    const cases = await addRetryTestCases([seed], 'prompt', { contextId: 'guest', targetIds });
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining('limit=1000'), 'GET');
+    expect(cases.map((test) => test.vars?.prompt)).toEqual(['guest']);
   });
 
   it('replays the final single-turn attack in its stored variable and restarts multi-turn attacks', async () => {
