@@ -26,8 +26,8 @@ assert:
 
 # Default options
 options:
-  # Default to using o4-mini for all tests
-  provider: openai:o4-mini
+  # Default to using gpt-5.4-mini for all tests
+  provider: openai:gpt-5.4-mini
 
   # Transform variables to add timestamp
   transformVars: 'Object.assign({}, vars, { timestamp: new Date().toISOString(), testId: Math.random().toString(36).substring(7) })'

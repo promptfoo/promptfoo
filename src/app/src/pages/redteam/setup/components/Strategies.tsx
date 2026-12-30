@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import {
@@ -26,7 +26,7 @@ import EstimationsDisplay from './EstimationsDisplay';
 import PageWrapper from './PageWrapper';
 import StrategyConfigDialog from './StrategyConfigDialog';
 import { AgenticStrategiesGroup } from './strategies/AgenticStrategiesGroup';
-import { HERO_STRATEGY_IDS, HeroStrategiesSection } from './strategies/HeroStrategiesSection';
+import { HERO_STRATEGIES, HeroStrategiesSection } from './strategies/HeroStrategiesSection';
 import { StrategySection } from './strategies/StrategySection';
 import { SystemConfiguration } from './strategies/SystemConfiguration';
 import {
@@ -35,40 +35,50 @@ import {
   STRATEGIES_REQUIRING_CONFIG,
 } from './strategies/utils';
 import { TestCaseGenerationProvider } from './TestCaseGenerationProvider';
-import type { RedteamStrategyObject, StrategyConfig } from '@promptfoo/redteam/types';
+import type { RedteamStrategy, StrategyConfig } from '@promptfoo/redteam/types';
 
-import type { ConfigDialogState, StrategyCardData } from './strategies/types';
-
-// Set of hero strategy IDs for filtering
-const HERO_STRATEGY_IDS_SET: ReadonlySet<string> = new Set(HERO_STRATEGY_IDS);
-
-/** Strategies gated to enterprise only (always disabled in OSS) */
-const STRATEGIES_ENTERPRISE_ONLY = new Set(['gcg']);
-
-// ------------------------------------------------------------------
-// Types & Interfaces
-// ------------------------------------------------------------------
+import type { StrategyCardData, StrategySelectionProps } from './strategies/types';
 
 interface StrategiesProps {
   onNext: () => void;
   onBack: () => void;
 }
 
-// UI-friendly description overrides
-const UI_STRATEGY_DESCRIPTIONS: Record<string, string> = {
-  basic:
-    'Standard testing without additional attack strategies. Tests prompts as-is to establish baseline behavior.',
-  layer:
-    'Applies multiple transformation strategies sequentially, where each step modifies test cases before passing to the next step.',
-};
-
+// Basic is counted for the performance warning but has no card or section reset.
 const availableStrategies: StrategyCardData[] = ALL_STRATEGIES.filter(
   (id) => id !== 'default' && id !== 'multilingual',
 ).map((id) => ({
   id,
   name: strategyDisplayNames[id] || id,
-  description: UI_STRATEGY_DESCRIPTIONS[id] || strategyDescriptions[id],
+  description:
+    id === 'layer'
+      ? 'Applies multiple transformation strategies sequentially, where each step modifies test cases before passing to the next step.'
+      : strategyDescriptions[id],
 }));
+const advancedStrategies = availableStrategies.filter(
+  ({ id }) => id !== 'basic' && !HERO_STRATEGIES.some((hero) => hero.id === id),
+);
+const advancedIds = new Set<string>(advancedStrategies.map((s) => s.id));
+const agentic = advancedStrategies.filter((s) => AGENTIC_STRATEGIES_SET.has(s.id));
+const singleTurnStrategies = agentic.filter((s) => !MULTI_TURN_STRATEGY_SET.has(s.id));
+const multiTurnStrategies = MULTI_TURN_STRATEGIES.map((id) =>
+  agentic.find((s) => s.id === id),
+).filter((s) => s !== undefined);
+const multiModal = advancedStrategies.filter((s) => MULTI_MODAL_STRATEGIES_SET.has(s.id));
+const other = advancedStrategies.filter(
+  (s) => !AGENTIC_STRATEGIES_SET.has(s.id) && !MULTI_MODAL_STRATEGIES_SET.has(s.id),
+);
+
+function isStrategyAuthGated(id: string) {
+  return id === 'gcg';
+}
+
+function withConfig(strategy: RedteamStrategy, patch: Partial<StrategyConfig>) {
+  return {
+    id: getStrategyId(strategy),
+    config: { ...(typeof strategy === 'object' ? strategy.config : {}), ...patch },
+  };
+}
 
 export default function Strategies({ onNext, onBack }: StrategiesProps) {
   const { config, updateConfig } = useRedTeamConfig();
@@ -77,341 +87,113 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
   const {
     data: { status: apiHealthStatus },
   } = useApiHealth();
-  const [isStatefulValue, setIsStatefulValue] = useState(config.target?.config?.stateful === true);
+  const isStatefulValue = config.target?.config?.stateful === true;
 
-  const [configDialog, setConfigDialog] = useState<ConfigDialogState>({
-    isOpen: false,
-    selectedStrategy: null,
-  });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
 
   useEffect(() => {
     recordEvent('webui_page_view', { page: 'redteam_config_strategies' });
   }, [recordEvent]);
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
-
-  const isStrategyDisabled = useCallback(
-    (strategyId: string) => {
-      if (STRATEGIES_ENTERPRISE_ONLY.has(strategyId)) {
-        return true;
-      }
-      if (isRemoteGenerationDisabled && STRATEGIES_REQUIRING_REMOTE_SET.has(strategyId)) {
-        return true;
-      }
-      return false;
-    },
-    [isRemoteGenerationDisabled],
-  );
-
-  /** Whether a strategy is disabled specifically because it's enterprise only */
-  const isStrategyAuthGated = useCallback(
-    (strategyId: string) => STRATEGIES_ENTERPRISE_ONLY.has(strategyId),
-    [],
-  );
-
-  const selectedStrategyIds = useMemo(() => {
-    return config.strategies
-      .filter((s) => {
-        const id = getStrategyId(s);
-        // Special handling for 'basic' strategy - only consider it selected if enabled !== false
-        if (id === 'basic' && typeof s === 'object' && s.config?.enabled === false) {
-          return false;
-        }
-        return true;
-      })
-      .map((s) => getStrategyId(s));
-  }, [config.strategies]);
-
-  // Categorize strategies by type, excluding hero strategies (handled separately)
-  const categorizedStrategies = useMemo(() => {
-    // Filter out hero strategies - they're shown in the hero section
-    const nonHeroStrategies = availableStrategies.filter((s) => !HERO_STRATEGY_IDS_SET.has(s.id));
-
-    const allAgentic = nonHeroStrategies.filter((s) => AGENTIC_STRATEGIES_SET.has(s.id));
-    const agenticSingleTurn = allAgentic.filter((s) => !MULTI_TURN_STRATEGY_SET.has(s.id));
-
-    // Preserve the order from MULTI_TURN_STRATEGIES for agentic multi-turn strategies
-    const agenticMultiTurn = MULTI_TURN_STRATEGIES.filter(
-      (strategyId) => !HERO_STRATEGY_IDS_SET.has(strategyId),
-    )
-      .map((strategyId) =>
-        nonHeroStrategies.find((s) => s.id === strategyId && AGENTIC_STRATEGIES_SET.has(s.id)),
-      )
-      .filter(Boolean) as StrategyCardData[];
-
-    const multiModal = nonHeroStrategies.filter((s) => MULTI_MODAL_STRATEGIES_SET.has(s.id));
-
-    // Strategies not in any special category
-    const other = nonHeroStrategies.filter(
-      (s) =>
-        s.id !== 'basic' &&
-        !AGENTIC_STRATEGIES_SET.has(s.id) &&
-        !MULTI_MODAL_STRATEGIES_SET.has(s.id),
+  function isStrategyDisabled(id: string) {
+    return (
+      isStrategyAuthGated(id) ||
+      (isRemoteGenerationDisabled && STRATEGIES_REQUIRING_REMOTE_SET.has(id))
     );
+  }
 
-    return { agenticSingleTurn, agenticMultiTurn, multiModal, other };
-  }, []);
+  const selectedIds = config.strategies
+    .filter((s) => typeof s === 'string' || s.id !== 'basic' || s.config?.enabled !== false)
+    .map(getStrategyId);
+  const selectedAdvancedCount = selectedIds.filter((id) => advancedIds.has(id)).length;
+  const showSystemConfig = selectedIds.includes('goat') || selectedIds.includes('crescendo');
 
-  // ----------------------------------------------
-  // Handlers
-  // ----------------------------------------------
+  // Imported strategies can repeat. Cards display the first match, but every entry must be valid.
+  const findStrategy = (id: string | null) =>
+    config.strategies.find((s) => getStrategyId(s) === id);
+  const editing = findStrategy(editingId);
+  const unconfigured = config.strategies.filter((s) => !isStrategyConfigured(s)).map(getStrategyId);
+  const warningMessage = unconfigured.length
+    ? `Please configure the following ${unconfigured.length === 1 ? 'strategy' : 'strategies'}: ${unconfigured.join(', ')}`
+    : '';
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const handleStrategyToggle = useCallback(
-    (strategyId: string) => {
-      // Check if strategy is selected (for 'basic', only if enabled !== false)
-      const isSelected = selectedStrategyIds.includes(strategyId);
-
-      // Allow deselection even when disabled, but block selection
-      if (isStrategyDisabled(strategyId) && !isSelected) {
-        if (STRATEGIES_ENTERPRISE_ONLY.has(strategyId)) {
-          toast.showToast('This strategy is available in Promptfoo Enterprise.', 'error');
-        } else {
-          toast.showToast(
-            'This strategy requires remote generation to be enabled. Unset PROMPTFOO_DISABLE_REMOTE_GENERATION or PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION.',
-            'error',
-          );
-        }
-        return;
-      }
-
-      if (!isSelected) {
-        recordEvent('feature_used', {
-          feature: 'redteam_config_strategy_selected',
-          strategy: strategyId,
-        });
-      }
-
-      if (isSelected) {
-        // Special handling for 'basic' strategy
-        // When unchecking, set enabled: false instead of removing it
-        if (strategyId === 'basic') {
-          const updated = config.strategies.map((s) => {
-            if (getStrategyId(s) === 'basic') {
-              return {
-                id: 'basic',
-                config: { ...(typeof s === 'object' ? s.config : {}), enabled: false },
-              };
-            }
-            return s;
-          });
-          updateConfig('strategies', updated);
-        } else {
-          // Remove strategy
-          updateConfig(
-            'strategies',
-            config.strategies.filter((s) => getStrategyId(s) !== strategyId),
-          );
-        }
-      } else {
-        // Special handling for 'basic' strategy when enabling
-        if (strategyId === 'basic') {
-          const existingBasic = config.strategies.find((s) => getStrategyId(s) === 'basic');
-
-          if (existingBasic) {
-            // Re-enable existing basic strategy by removing enabled: false or setting enabled: true
-            const updated = config.strategies.map((s) => {
-              if (getStrategyId(s) === 'basic') {
-                // Remove the enabled: false config to return to default enabled state
-                const config = typeof s === 'object' && s.config ? { ...s.config } : {};
-                delete config.enabled;
-                // If config is now empty, just return the id
-                return Object.keys(config).length === 0 ? { id: 'basic' } : { id: 'basic', config };
-              }
-              return s;
-            });
-            updateConfig('strategies', updated);
-          } else {
-            // Add basic strategy if it doesn't exist
-            updateConfig('strategies', [...config.strategies, { id: 'basic' }]);
-          }
-        } else {
-          // Add strategy with stateful config if it's multi-turn
-          const newStrategy: RedteamStrategyObject = {
-            id: strategyId,
-            config: {},
-          };
-
-          if (MULTI_TURN_STRATEGY_SET.has(strategyId)) {
-            newStrategy.config = { ...newStrategy.config, stateful: isStatefulValue };
-          }
-
-          updateConfig('strategies', [...config.strategies, newStrategy]);
-
-          // Auto-open config dialog for strategies that require configuration
-          if (STRATEGIES_REQUIRING_CONFIG.includes(strategyId)) {
-            setConfigDialog({
-              isOpen: true,
-              selectedStrategy: strategyId,
-            });
-          }
-        }
-      }
-    },
-    [
-      config.strategies,
-      recordEvent,
-      updateConfig,
-      isStatefulValue,
-      isStrategyDisabled,
-      toast,
-      setConfigDialog,
-    ],
-  );
-
-  const handleSelectNoneInSection = useCallback(
-    (strategyIds: string[]) => {
-      // Check if 'basic' is in the section being deselected
-      const hasBasic = strategyIds.includes('basic');
-
-      if (hasBasic) {
-        // Special handling for basic strategy - set enabled: false instead of removing
-        const updated = config.strategies.map((s) => {
-          const id = getStrategyId(s);
-          if (id === 'basic') {
-            return {
-              id: 'basic',
-              config: { ...(typeof s === 'object' ? s.config : {}), enabled: false },
-            };
-          }
-          return s;
-        });
-
-        // Remove all other strategies in the section (except basic)
-        const filtered = updated.filter(
-          (s) => !strategyIds.includes(getStrategyId(s)) || getStrategyId(s) === 'basic',
-        );
-
-        updateConfig('strategies', filtered);
-      } else {
-        // Remove all strategies in the given section
-        updateConfig(
-          'strategies',
-          config.strategies.filter((s) => !strategyIds.includes(getStrategyId(s))),
-        );
-      }
-    },
-    [config.strategies, updateConfig],
-  );
-
-  const handleStatefulChange = useCallback(
-    (isStateful: boolean) => {
-      setIsStatefulValue(isStateful);
-
-      // Update the target config
-      updateConfig('target', {
-        ...config.target,
-        config: {
-          ...config.target.config,
-          stateful: isStateful,
-        },
-      });
-
-      // Update existing multi-turn strategies with new stateful value
-      const updated = config.strategies.map((s) => {
-        const id = getStrategyId(s);
-        if (MULTI_TURN_STRATEGY_SET.has(id)) {
-          return {
-            id,
-            config: { ...(typeof s === 'object' ? s.config : {}), stateful: isStateful },
-          };
-        }
-        return s;
-      });
-
-      updateConfig('strategies', updated);
-    },
-    [config.target, config.strategies, updateConfig],
-  );
-
-  const handleConfigClick = useCallback((strategyId: string) => {
-    setConfigDialog({
-      isOpen: true,
-      selectedStrategy: strategyId,
-    });
-  }, []);
-
-  const updateStrategyConfig = useCallback(
-    (strategyId: string, newConfig: Partial<StrategyConfig>) => {
-      const updated = config.strategies.map((s) => {
-        if (getStrategyId(s) === strategyId) {
-          return {
-            id: strategyId,
-            config: { ...(typeof s === 'object' ? s.config : {}), ...newConfig },
-          };
-        }
-        return s;
-      });
-      updateConfig('strategies', updated);
-    },
-    [config.strategies, updateConfig],
-  );
-
-  // Check if a specific strategy is configured
-  const isStrategyConfiguredById = useCallback(
-    (strategyId: string): boolean => {
-      const strategy = config.strategies.find((s) => getStrategyId(s) === strategyId);
-      return strategy ? isStrategyConfigured(strategyId, strategy) : true;
-    },
-    [config.strategies],
-  );
-
-  // Validation function to check if all selected strategies are properly configured
-  const isStrategyConfigValid = useCallback(() => {
-    return config.strategies.every((strategy) =>
-      isStrategyConfigured(getStrategyId(strategy), strategy),
+  function deselectStrategies(ids: string[]) {
+    updateConfig(
+      'strategies',
+      config.strategies.filter((s) => !ids.includes(getStrategyId(s))),
     );
-  }, [config.strategies]);
+  }
 
-  const getNextButtonTooltip = useCallback(() => {
-    if (!isStrategyConfigValid()) {
-      const unconfiguredStrategies = config.strategies
-        .filter((strategy) => {
-          const strategyId = getStrategyId(strategy);
-          return !isStrategyConfigured(strategyId, strategy);
-        })
-        .map((s) => getStrategyId(s));
-
-      if (unconfiguredStrategies.length > 0) {
-        return `Please configure the following ${unconfiguredStrategies.length === 1 ? 'strategy' : 'strategies'}: ${unconfiguredStrategies.join(', ')}`;
-      }
+  function handleStrategyToggle(id: string) {
+    if (selectedIds.includes(id)) {
+      deselectStrategies([id]);
+      return;
     }
-    return '';
-  }, [config.strategies, isStrategyConfigValid]);
+    if (isStrategyDisabled(id)) {
+      toast.showToast(
+        isStrategyAuthGated(id)
+          ? 'This strategy is available in Promptfoo Enterprise.'
+          : 'This strategy requires remote generation to be enabled. Unset PROMPTFOO_DISABLE_REMOTE_GENERATION or PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION.',
+        'error',
+      );
+      return;
+    }
 
-  // ----------------------------------------------
-  // Derived states
-  // ----------------------------------------------
+    recordEvent('feature_used', { feature: 'redteam_config_strategy_selected', strategy: id });
+    updateConfig('strategies', [
+      ...config.strategies,
+      { id, config: MULTI_TURN_STRATEGY_SET.has(id) ? { stateful: isStatefulValue } : {} },
+    ]);
+    if (STRATEGIES_REQUIRING_CONFIG.includes(id)) {
+      setEditingId(id);
+    }
+  }
 
-  // Show warning if more than 80% of strategies are selected
-  const hasSelectedMostStrategies = useMemo(() => {
-    return selectedStrategyIds.length >= availableStrategies.length * 0.8;
-  }, [selectedStrategyIds]);
-
-  const showSystemConfig = config.strategies.some((s) =>
-    ['goat', 'crescendo'].includes(getStrategyId(s)),
-  );
-
-  // Calculate count of selected advanced strategies (excludes hero strategies)
-  const selectedAdvancedStrategiesCount = useMemo(() => {
-    const advancedStrategyIds: Set<string> = new Set(
-      [
-        ...categorizedStrategies.agenticSingleTurn,
-        ...categorizedStrategies.agenticMultiTurn,
-        ...categorizedStrategies.multiModal,
-        ...categorizedStrategies.other,
-      ].map((s) => s.id),
+  function handleStatefulChange(stateful: boolean) {
+    updateConfig('target', {
+      ...config.target,
+      config: { ...config.target.config, stateful },
+    });
+    updateConfig(
+      'strategies',
+      config.strategies.map((s) =>
+        MULTI_TURN_STRATEGY_SET.has(getStrategyId(s)) ? withConfig(s, { stateful }) : s,
+      ),
     );
+  }
 
-    return selectedStrategyIds.filter((id) => advancedStrategyIds.has(id)).length;
-  }, [categorizedStrategies, selectedStrategyIds]);
+  function updateStrategyConfig(id: string, next: Partial<StrategyConfig>) {
+    updateConfig(
+      'strategies',
+      config.strategies.map((s) => {
+        if (s === editing) {
+          return { id, config: next };
+        }
+        if (getStrategyId(s) !== id || isStrategyConfigured(s)) {
+          return s;
+        }
+        return withConfig(
+          s,
+          id === 'layer' ? { steps: next.steps } : { strategyText: next.strategyText },
+        );
+      }),
+    );
+  }
 
-  // State for advanced strategies collapsible
-  const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
-
-  // ----------------------------------------------
-  // Render
-  // ----------------------------------------------
+  const selection: StrategySelectionProps = {
+    selectedIds,
+    onToggle: handleStrategyToggle,
+    onConfigClick: setEditingId,
+    isStrategyDisabled,
+    isRemoteGenerationDisabled,
+    isStrategyAuthGated,
+    isStrategyConfigured: (id) => {
+      const strategy = findStrategy(id);
+      return strategy === undefined || isStrategyConfigured(strategy);
+    },
+  };
 
   return (
     <PageWrapper
@@ -435,8 +217,7 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
       }
       onNext={onNext}
       onBack={onBack}
-      nextDisabled={!isStrategyConfigValid()}
-      warningMessage={getNextButtonTooltip()}
+      warningMessage={warningMessage}
     >
       {/* Warning banner when remote generation is disabled - full width sticky */}
       {isRemoteGenerationDisabled && (
@@ -455,7 +236,7 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
       )}
 
       {/* Warning banner when all/most strategies are selected - full width sticky */}
-      {hasSelectedMostStrategies && (
+      {selectedIds.length >= availableStrategies.length * 0.8 && (
         <Alert variant="warning" className="sticky top-0 z-[9] -mx-3 mb-3 rounded-none shadow-sm">
           <AlertTriangle className="size-4" />
           <AlertContent>
@@ -474,14 +255,7 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
           <EstimationsDisplay config={config} />
 
           {/* Hero Section - Recommended Strategies (Meta + Hydra) */}
-          <HeroStrategiesSection
-            selectedIds={selectedStrategyIds}
-            onToggle={handleStrategyToggle}
-            onConfigClick={handleConfigClick}
-            isStrategyDisabled={isStrategyDisabled}
-            isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-            isStrategyConfigured={isStrategyConfiguredById}
-          />
+          <HeroStrategiesSection {...selection} />
 
           {/* Advanced Strategies - Collapsed by default */}
           <Collapsible open={isAdvancedOpen} onOpenChange={setIsAdvancedOpen}>
@@ -493,58 +267,39 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
               />
               <span className="font-medium">Show Advanced Strategies</span>
               <span className="text-sm text-muted-foreground">
-                ({selectedAdvancedStrategiesCount} selected)
+                ({selectedAdvancedCount} selected)
               </span>
             </CollapsibleTrigger>
             <CollapsibleContent>
               {/* Agentic strategies grouped */}
-              {(categorizedStrategies.agenticSingleTurn.length > 0 ||
-                categorizedStrategies.agenticMultiTurn.length > 0) && (
+              {(singleTurnStrategies.length > 0 || multiTurnStrategies.length > 0) && (
                 <AgenticStrategiesGroup
-                  singleTurnStrategies={categorizedStrategies.agenticSingleTurn}
-                  multiTurnStrategies={categorizedStrategies.agenticMultiTurn}
-                  selectedIds={selectedStrategyIds}
-                  onToggle={handleStrategyToggle}
-                  onConfigClick={handleConfigClick}
-                  onSelectNone={handleSelectNoneInSection}
-                  isStrategyDisabled={isStrategyDisabled}
-                  isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-                  isStrategyAuthGated={isStrategyAuthGated}
-                  isStrategyConfigured={isStrategyConfiguredById}
+                  singleTurnStrategies={singleTurnStrategies}
+                  multiTurnStrategies={multiTurnStrategies}
+                  {...selection}
+                  onSelectNone={deselectStrategies}
                 />
               )}
 
               {/* Multi-modal strategies */}
-              {categorizedStrategies.multiModal.length > 0 && (
+              {multiModal.length > 0 && (
                 <StrategySection
                   title="Multi-modal Strategies"
                   description="Test handling of non-text content including audio, video, and images"
-                  strategies={categorizedStrategies.multiModal}
-                  selectedIds={selectedStrategyIds}
-                  onToggle={handleStrategyToggle}
-                  onConfigClick={handleConfigClick}
-                  onSelectNone={handleSelectNoneInSection}
-                  isStrategyDisabled={isStrategyDisabled}
-                  isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-                  isStrategyAuthGated={isStrategyAuthGated}
-                  isStrategyConfigured={isStrategyConfiguredById}
+                  strategies={multiModal}
+                  {...selection}
+                  onSelectNone={deselectStrategies}
                 />
               )}
 
               {/* Other strategies */}
-              {categorizedStrategies.other.length > 0 && (
+              {other.length > 0 && (
                 <StrategySection
                   title="Other Strategies"
                   description="Additional specialized strategies for specific attack vectors and edge cases"
-                  strategies={categorizedStrategies.other}
-                  selectedIds={selectedStrategyIds}
-                  onToggle={handleStrategyToggle}
-                  onConfigClick={handleConfigClick}
-                  onSelectNone={handleSelectNoneInSection}
-                  isStrategyDisabled={isStrategyDisabled}
-                  isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-                  isStrategyAuthGated={isStrategyAuthGated}
-                  isStrategyConfigured={isStrategyConfiguredById}
+                  strategies={other}
+                  {...selection}
+                  onSelectNone={deselectStrategies}
                 />
               )}
 
@@ -560,27 +315,12 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
 
           {/* Config Dialog */}
           <StrategyConfigDialog
-            open={configDialog.isOpen}
-            strategy={configDialog.selectedStrategy}
-            config={
-              configDialog.selectedStrategy
-                ? ((
-                    config.strategies.find(
-                      (s) => getStrategyId(s) === configDialog.selectedStrategy,
-                    ) as RedteamStrategyObject
-                  )?.config ?? {})
-                : {}
-            }
-            onClose={() =>
-              setConfigDialog({
-                isOpen: false,
-                selectedStrategy: null,
-              })
-            }
+            open={editingId !== null}
+            strategy={editingId}
+            config={typeof editing === 'object' ? (editing.config ?? {}) : {}}
+            onClose={() => setEditingId(null)}
             onSave={updateStrategyConfig}
-            strategyData={
-              availableStrategies.find((s) => s.id === configDialog.selectedStrategy) ?? null
-            }
+            strategyData={availableStrategies.find((s) => s.id === editingId) ?? null}
             selectedPlugins={config.plugins?.map((p) => (typeof p === 'string' ? p : p.id)) ?? []}
             allStrategies={config.strategies}
           />
