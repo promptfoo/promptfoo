@@ -84,6 +84,29 @@ describe('calculateCost', () => {
     },
   ];
 
+  it('prices a model that has no catalog price at the rates in its config', () => {
+    const rates = { inputCost: 2e-6, outputCost: 1e-5 };
+    expect(calculateCost('unlisted', rates, 1000, 500, models)).toBeCloseTo(0.007, 12);
+    expect(calculateCost('unlisted', { cost: 5e-6 }, 1000, 500, models)).toBeCloseTo(0.0075, 12);
+    expect(calculateCost('unlisted', { cost: 0 }, 1000, 500, models)).toBe(0);
+  });
+
+  it.each([
+    [{}, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 500],
+    [{ outputCost: 1e-5 }, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 0],
+    [{ cost: 1 }, -1, 2],
+    [{ cost: -1 }, 1, 2],
+    [{ cost: Number.NaN }, 1, 2],
+    [{ cost: Infinity }, 1, 2],
+  ])(
+    'leaves a model with no catalog price unpriced for %j and %d/%d tokens',
+    (config, prompt, completion) => {
+      expect(calculateCost('unlisted', config, prompt, completion, models)).toBeUndefined();
+    },
+  );
+
   it('bills both directions at the selected model rates above and at the prompt threshold', () => {
     expect(calculateCost('model', {}, 10, 2, models)).toBe(14);
     expect(calculateCost('model', {}, 11, 2, models)).toBe(41);
