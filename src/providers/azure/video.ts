@@ -13,6 +13,9 @@
  * Or use Entra ID authentication with:
  * - AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TENANT_ID
  */
+import { randomUUID } from 'node:crypto';
+
+import { LRUCache } from 'lru-cache';
 import logger from '../../logger';
 import { storeMedia } from '../../storage';
 import { fetchWithProxy } from '../../util/fetch/index';
@@ -93,6 +96,51 @@ export function calculateAzureVideoCost(seconds: number, cached: boolean = false
   return AZURE_SORA_COST_PER_SECOND * seconds;
 }
 
+// A direct Azure resource is the account boundary for resource keys. Gateways, custom
+// headers and user tokens can switch accounts without changing the resource URL.
+const AZURE_VIDEO_RESOURCE =
+  /^https:\/\/[a-z0-9-]+\.(?:cognitiveservices|openai|services\.ai)\.azure\.com$/i;
+const videoCacheScopes = new LRUCache<string, string>({
+  max: 256,
+  ttl: 30 * 60 * 1000,
+  ttlAutopurge: true,
+  updateAgeOnGet: true,
+});
+
+function getVideoCacheScope(
+  baseUrl: string,
+  config: AzureVideoOptions,
+  headers: Record<string, string>,
+): Record<string, string> {
+  const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
+  const variants = config.n_variants || 1;
+  if (
+    AZURE_VIDEO_RESOURCE.test(baseUrl) &&
+    /^(?:preview|v1|\d{4}-\d{2}-\d{2}(?:-preview)?)$/.test(apiVersion) &&
+    Number.isSafeInteger(variants) &&
+    headers['api-key'] &&
+    Object.keys(headers).length === 1 &&
+    !Object.keys(config.headers ?? {}).length
+  ) {
+    return { resource: baseUrl.toLowerCase(), apiVersion, variants: String(variants) };
+  }
+
+  // Compare credentials only in bounded process memory. Only a random namespace
+  // enters the persistent cache, never a credential or its fingerprint.
+  const request = JSON.stringify([
+    baseUrl,
+    apiVersion,
+    variants,
+    Array.from(new Headers(headers).entries()),
+  ]);
+  let scope = videoCacheScopes.get(request);
+  if (!scope) {
+    scope = randomUUID();
+    videoCacheScopes.set(request, scope);
+  }
+  return { scope };
+}
+
 // =============================================================================
 // AzureVideoProvider
 // =============================================================================
@@ -135,8 +183,6 @@ export class AzureVideoProvider extends AzureGenericProvider {
     prompt: string,
     config: AzureVideoOptions,
   ): Promise<{ job: AzureVideoJob; error?: string }> {
-    await this.ensureInitialized();
-
     const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
     const baseUrl = this.getApiBaseUrl();
     if (!baseUrl) {
@@ -169,7 +215,6 @@ export class AzureVideoProvider extends AzureGenericProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...this.authHeaders,
           ...config.headers,
         },
         body: JSON.stringify(body),
@@ -215,7 +260,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
       try {
         const response = await fetchWithProxy(url, {
           method: 'GET',
-          headers: { ...this.authHeaders, ...config.headers },
+          headers: config.headers,
         });
 
         if (!response.ok) {
@@ -275,7 +320,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
     try {
       const response = await fetchWithProxy(url, {
         method: 'GET',
-        headers: { ...this.authHeaders, ...config.headers },
+        headers: config.headers,
       });
 
       if (!response.ok) {
@@ -310,7 +355,8 @@ export class AzureVideoProvider extends AzureGenericProvider {
   ): Promise<ProviderResponse> {
     await this.ensureInitialized();
 
-    if (!this.getApiBaseUrl()) {
+    const baseUrl = this.getApiBaseUrl();
+    if (!baseUrl) {
       throw new Error('Azure API base URL must be set.');
     }
 
@@ -336,7 +382,19 @@ export class AzureVideoProvider extends AzureGenericProvider {
       return { error: durValidation.message };
     }
 
-    // Generate deterministic cache key from inputs
+    // An Azure inpaint filename can point to different content on a later request.
+    const useCache = !config.inpaint_items?.length;
+    const headers = { ...this.authHeaders, ...config.headers };
+    let cacheScope: Record<string, string>;
+    try {
+      cacheScope = useCache
+        ? getVideoCacheScope(baseUrl, config, headers)
+        : { scope: randomUUID() };
+    } catch {
+      return { error: 'Failed to create video job: invalid request headers.' };
+    }
+    // Use the same credential snapshot for the entire job, including polling and download.
+    config.headers = headers;
     const size = `${width}x${height}`;
     const cacheKey = generateVideoCacheKey({
       provider: 'azure',
@@ -344,11 +402,13 @@ export class AzureVideoProvider extends AzureGenericProvider {
       model: this.deploymentName,
       size,
       seconds,
-      inputReference: null, // Azure uses inpaint_items instead
+      cacheScope,
     });
 
     // Check for cached video
-    const cachedVideoKey = (await checkVideoCache(cacheKey, PROVIDER_NAME))?.videoKey;
+    const cachedVideoKey = useCache
+      ? (await checkVideoCache(cacheKey, PROVIDER_NAME))?.videoKey
+      : undefined;
     if (cachedVideoKey) {
       logger.info(`[${PROVIDER_NAME}] Cache hit for video: ${cacheKey}`);
 
@@ -430,7 +490,9 @@ export class AzureVideoProvider extends AzureGenericProvider {
     const cost = calculateAzureVideoCost(seconds, false);
 
     // Store cache mapping for future lookups
-    await storeCacheMapping(cacheKey, storageRef.key, undefined, undefined, PROVIDER_NAME);
+    if (useCache) {
+      await storeCacheMapping(cacheKey, storageRef.key, undefined, undefined, PROVIDER_NAME);
+    }
 
     // Build output
     const videoUrl = buildStorageRefUrl(storageRef.key);

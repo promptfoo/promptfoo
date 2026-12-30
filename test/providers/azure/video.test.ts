@@ -178,6 +178,83 @@ describe('Azure video generation', () => {
     }
   });
 
+  it.each<[string, AzureVideoOptions, AzureVideoOptions]>([
+    ['the endpoint', { apiHost: 'other.example' }, {}],
+    ['the gateway account', { apiKey: 'other-account' }, {}],
+    ['the API version', {}, { apiVersion: '2025-04-01-preview' }],
+    ['the prompt route', {}, { headers: { 'X-Route': 'other' } }],
+    ['the prompt credentials', {}, { headers: { 'api-key': 'other-account' } }],
+    ['the variant count', {}, { n_variants: 2 }],
+  ])('isolates cached clips when changing %s', async (_, config, override) => {
+    for (const content of ['original', 'other']) {
+      create();
+      complete();
+      download(content);
+    }
+    const original = await provider().callApi('Clouds');
+    const other = await provider(config).callApi('Clouds', {
+      prompt: { raw: 'Clouds', label: 'Clouds', config: override },
+      vars: {},
+    });
+    expect(other.cached).toBe(false);
+    expect(other.output).not.toBe(original.output);
+    expect(await provider().callApi('Clouds')).toMatchObject({
+      cached: true,
+      output: original.output,
+    });
+    expect(http).toHaveBeenCalledTimes(6);
+  });
+
+  it('reuses equivalent effective headers across prompt and provider settings', async () => {
+    create();
+    complete();
+    download('clip');
+    const original = await provider({ headers: { 'X-Route': 'A', 'X-Org': 'B' } }).callApi(
+      'Clouds',
+    );
+    const replay = await provider().callApi('Clouds', {
+      prompt: {
+        raw: 'Clouds',
+        label: 'Clouds',
+        config: { headers: { 'x-org': 'B', 'x-route': 'A' }, apiVersion: 'preview' },
+      },
+      vars: {},
+    });
+    expect(replay).toMatchObject({ cached: true, output: original.output });
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['studio.openai.azure.com', true],
+    ['studio.openai.azure.com.gateway.example', false],
+    ['studio.openai.azure.com/proxy', false],
+  ] as const)('scopes resource key rotation for %s', async (apiHost, reusable) => {
+    for (const content of ['original', 'other']) {
+      create();
+      complete();
+      download(content);
+    }
+    const original = await provider({ apiHost }).callApi('Clouds');
+    const rotated = await provider({ apiHost, apiKey: 'rotated' }).callApi('Clouds');
+    expect(rotated.cached).toBe(reusable);
+    expect(rotated.output === original.output).toBe(reusable);
+    expect(http).toHaveBeenCalledTimes(reusable ? 3 : 6);
+  });
+
+  it('regenerates when the contents of an inpaint filename may have changed', async () => {
+    const video = provider({ inpaint_items: inpaint });
+    for (const content of ['original', 'replacement']) {
+      create();
+      complete();
+      download(content);
+      const result = await video.callApi('Clouds');
+      expect(result.cached).toBe(false);
+      const stored = await getMediaStorage().retrieveWithMetadata!(result.video!.storageRef!.key!);
+      expect(stored.data.toString()).toBe(content);
+    }
+    expect(http).toHaveBeenCalledTimes(6);
+  });
+
   it('supports the Azure sizes and durations', () => {
     for (const [width, height] of [
       [480, 480],
