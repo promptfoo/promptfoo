@@ -31,6 +31,15 @@ import type { AnthropicBaseOptions } from './types';
 
 const MAX_TIMER_MS = 2_147_483_647;
 
+// Environment templates can render the scheduler's retry limit as a string.
+// The SDK requires a number and uses its own default when the option is unset.
+function resolveSdkMaxRetries(value: unknown): number | undefined {
+  const retries = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  return typeof retries === 'number' && Number.isSafeInteger(retries) && retries >= 0
+    ? retries
+    : undefined;
+}
+
 function getScopedCustomHeaders(env?: EnvOverrides): string | undefined {
   return (
     getExplicitProviderEnv(env)?.ANTHROPIC_CUSTOM_HEADERS ??
@@ -397,6 +406,7 @@ export class AnthropicGenericProvider implements ApiProvider {
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
+        maxRetries: resolveSdkMaxRetries(this.config.maxRetries),
         streamIdleTimeout,
         openTelemetry: telemetry.client,
         middleware: [

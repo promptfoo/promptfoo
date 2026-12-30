@@ -1,6 +1,6 @@
 # openai-realtime (OpenAI Realtime API Example)
 
-This example demonstrates how to use promptfoo to test OpenAI's Realtime API capabilities. The Realtime API allows for real-time communication with `gpt-realtime-2`, `gpt-realtime-1.5`, and `gpt-realtime` using WebSockets, supporting text, audio, and model-dependent image inputs plus text/audio outputs.
+Use these examples to test text and audio conversations over the OpenAI Realtime API.
 
 ## Quick Start
 
@@ -384,12 +384,10 @@ The Realtime API supports both text and audio interactions. promptfoo now includ
 
 ### Supported Models and Features
 
-- **gpt-realtime-2**: Reasoning-capable realtime model with text and audio support
-- **gpt-realtime-1.5**: Flagship audio model for voice agents and customer support
-- **gpt-realtime**: General-availability realtime model with text and audio support
-  - Supports new voices: `cedar` and `marin` (in addition to existing voices)
-  - Audio output is automatically converted from PCM16 to WAV format for browser playback
-  - Use `promptfoo view` to access the WebUI and play generated audio files
+The main example pins `gpt-realtime-1.5`. For a reasoning model, choose
+`gpt-realtime-2.1` or `gpt-realtime-2.1-mini`. Check [OpenAI's shutdown schedule](https://developers.openai.com/api/docs/deprecations)
+before selecting an older model. Promptfoo converts PCM16 audio to WAV for browser playback.
+Use `promptfoo view` to play generated audio files.
 
 ### Audio Configuration
 
@@ -407,7 +405,7 @@ providers:
 ### Audio Examples
 
 - `test-webui-audio.yaml`: Simple audio test for WebUI playback
-- `promptfooconfig-gpt-realtime.yaml`: Comprehensive gpt-realtime model demonstration
+- `promptfooconfig-gpt-realtime.yaml`: Conversation with `gpt-realtime-1.5`
 
 ## Running the Example
 
