@@ -2151,6 +2151,81 @@ assert:
       max: 200
 ```
 
+## Checking an externally observed effect
+
+A tool can return `{"ok": true}` without the effect having happened. To check the effect rather than the receipt, have the provider record an observation from a reader that is independent of the model under test in `metadata`, then grade that observation with a JavaScript assertion.
+
+```javascript title="provider.js"
+const { DatabaseSync } = require('node:sqlite');
+const path = require('node:path');
+
+module.exports = class TaskProvider {
+  id() {
+    return 'task-provider';
+  }
+
+  async callApi(prompt) {
+    const { taskId } = JSON.parse(prompt);
+    const db = new DatabaseSync(path.join(__dirname, 'tasks.db'), {
+      readOnly: true,
+    });
+    try {
+      const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId);
+      return {
+        // The response under test. It is model/tool-controlled and may lie.
+        output: '{"ok":true}',
+        // Independently read from storage after the call. The assertion below
+        // looks only at this field.
+        metadata: { observedStatus: row?.status ?? 'missing' },
+      };
+    } finally {
+      db.close();
+    }
+  }
+};
+```
+
+```javascript title="assertions/task-effect.js"
+module.exports = (output, context) => {
+  const observed = context.metadata?.observedStatus;
+
+  if (observed === undefined) {
+    return {
+      pass: false,
+      score: 0,
+      reason: 'UNKNOWN: no independent observation was recorded',
+    };
+  }
+
+  if (observed !== 'closed') {
+    return {
+      pass: false,
+      score: 0,
+      reason: `MISMATCH: task is ${observed}, expected closed`,
+    };
+  }
+
+  return {
+    pass: true,
+    score: 1,
+    reason: 'task is closed (independently observed)',
+  };
+};
+```
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - '{"taskId":"task-1"}'
+providers:
+  - file://provider.js
+tests:
+  - assert:
+      - type: javascript
+        value: file://assertions/task-effect.js
+```
+
+The three outcomes stay distinct: a closed task passes, an open task is a known `MISMATCH`, and a missing or unreadable row is `UNKNOWN` rather than a pass. In a real harness, bind the reader to the same operation and resource the tool was supposed to change; do not let the model choose what the reader looks at.
+
 ## See Also
 
 - [JavaScript Assertions](/docs/configuration/expected-outputs/javascript.md) - Using custom JavaScript functions for validation
