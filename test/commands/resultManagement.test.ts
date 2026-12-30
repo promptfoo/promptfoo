@@ -8,9 +8,11 @@ import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
 import { getDb } from '../../src/database/index';
+import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -299,4 +301,27 @@ it('reports a malformed comparison instead of silently showing the default table
   const result = await run('show', 'eval', '--compare', '0,');
   expect(result.code).toBe(1);
   expect(result.stderr).toContain('zero-based');
+});
+
+it('pairs older exports using table positions when the flat results have no indices', async () => {
+  const legacy = oldStyleEval();
+  const second = structuredClone(legacy.results.table.body[0]);
+  second.outputs[0].score = 0.5;
+  legacy.results.table.body.push(second);
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const { stdout } = await ok('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (0 - 1): -0.2500');
+});
+
+it('keeps a successful manual regrade even when an old assertion message remains', async () => {
+  const evaluation = await save('eval-regrade', 'Rome', 1000, 'First', 'Second');
+  await evaluation.addResult(
+    createEvaluateResult({ testIdx: 1, error: 'old mismatch', success: true, score: 1 }),
+  );
+  await evaluation.addResult(createEvaluateResult({ testIdx: 1, promptIdx: 1, score: 0 }));
+  const { stdout } = await ok('show', 'eval', 'eval-regrade', '--compare', '0,1');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (0 - 1): 0.5000');
 });
