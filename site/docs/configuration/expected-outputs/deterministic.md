@@ -60,7 +60,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [is-xml](#is-xml)                                               | output is a supported well-formed XML document                     |
 | [javascript](/docs/configuration/expected-outputs/javascript)   | provided Javascript function validates the output                  |
 | [latency](#latency)                                             | Latency is below a threshold (milliseconds)                        |
-| [levenshtein](#levenshtein-distance)                            | Levenshtein distance is below a threshold                          |
+| [levenshtein](#levenshtein-distance)                            | Levenshtein distance is at most the threshold                      |
 | [perplexity-score](#perplexity-score)                           | Normalized perplexity                                              |
 | [perplexity](#perplexity)                                       | Perplexity is below a threshold                                    |
 | [python](/docs/configuration/expected-outputs/python)           | provided Python function validates the output                      |

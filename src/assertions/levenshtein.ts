@@ -15,7 +15,7 @@ export function handleLevenshtein({
   );
   const threshold = assertion.threshold ?? 5;
   invariant(
-    typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0,
+    Number.isFinite(threshold) && threshold >= 0,
     '"levenshtein" assertion threshold must be a finite, non-negative number',
   );
   const levDistance = distance(outputString, renderedValue);
