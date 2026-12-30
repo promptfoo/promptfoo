@@ -25,15 +25,17 @@ describe('Agents archive dependency', () => {
       Buffer.alloc((512 - (content.length % 512)) % 512),
       Buffer.alloc(1024),
     ]);
-    const entries: Promise<{ path: string; content: Buffer }>[] = [];
+    const bodies: Promise<ArrayBuffer>[] = [];
     await tar.list({
       input: [input],
       onEntry: (entry: { path: string; arrayBuffer: () => Promise<ArrayBuffer> }) => {
-        entries.push(
-          entry.arrayBuffer().then((body) => ({ path: entry.path, content: Buffer.from(body) })),
-        );
+        expect(entry.path).toBe(filename);
+        bodies.push(entry.arrayBuffer());
       },
     });
-    expect(await Promise.all(entries)).toEqual([{ path: filename, content }]);
+    const [body] = await Promise.all(bodies);
+    expect(bodies).toHaveLength(1);
+    // A regressed reader can return unrelated memory. Never print it in a test diff.
+    expect(Buffer.from(body).equals(content)).toBe(true);
   });
 });
