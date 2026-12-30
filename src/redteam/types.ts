@@ -292,6 +292,7 @@ export interface RedteamFileConfig extends CommonOptions {
 }
 
 export interface SynthesizeOptions extends CommonOptions {
+  retryDefaults?: Pick<TestCase, 'assert' | 'vars'> & { metadata?: Record<string, unknown> };
   abortSignal?: AbortSignal;
   redteamGenerationContext?: RedteamGenerationContext;
   /** Cloud target database ID used to preserve target-owned task context during generation. */

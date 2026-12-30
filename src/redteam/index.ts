@@ -603,6 +603,7 @@ async function applyStrategies(
   maxCharsPerMessage?: number,
   redteamGenerationContext?: RedteamGenerationContext,
   wrapGenerationProvider?: (provider: ApiProvider) => ApiProvider,
+  retryDefaults?: SynthesizeOptions['retryDefaults'],
 ): Promise<{
   testCases: TestCaseWithPlugin[];
   strategyResults: Record<string, { requested: number; generated: number }>;
@@ -678,6 +679,7 @@ async function applyStrategies(
       injectVar,
       {
         ...(strategy.config || {}),
+        ...(retryDefaults && { retryDefaults }),
         ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
         excludeTargetOutputFromAgenticAttackGeneration,
         ...remoteGenerationContextPayload(redteamGenerationContext),
@@ -967,6 +969,7 @@ export function synthesize(options: SynthesizeOptions) {
 }
 
 async function synthesizeTestCases({
+  retryDefaults,
   abortSignal,
   cloudTargetDatabaseId: explicitCloudTargetDatabaseId,
   delay,
@@ -1687,6 +1690,7 @@ async function synthesizeTestCases({
       maxCharsPerMessage,
       redteamGenerationContext,
       (providerToWrap) => trackGenerationTokenUsage(providerToWrap, generationTokenUsage),
+      retryDefaults,
     );
     pluginTestCases.push(...retryTestCases);
     Object.assign(strategyResults, retryResults);

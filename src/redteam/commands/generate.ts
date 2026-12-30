@@ -409,9 +409,9 @@ async function doGenerateRedteamInternal(
       );
     }
   } else if (options.purpose) {
-    // There is a purpose, so we can just have a dummy test suite for standalone invocation
+    const raw = `{{${options.injectVar || 'query'}}}`;
     testSuite = {
-      prompts: [],
+      prompts: [{ raw, label: raw }],
       providers: [],
       tests: [],
     };
@@ -636,6 +636,10 @@ async function doGenerateRedteamInternal(
     providerTargetIds,
   );
   const targetIds = redteamGenerationContext.providerTargetIds;
+  const [first, ...rest] = testSuite.prompts.map((prompt) => prompt.raw);
+  invariant(first !== undefined, 'Red team generation requires at least one prompt');
+  const prompts: SynthesizeOptions['prompts'] = [first, ...rest];
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   const cloudTargetDatabaseId = redteamGenerationContext.cloudTargetId;
 
   logger.debug(
@@ -714,8 +718,17 @@ async function doGenerateRedteamInternal(
             ...parsedConfig.data,
             inputs: targetInputs,
             purpose: contextPurpose,
+            retryDefaults: {
+              assert: defaults?.assert,
+              vars: { ...defaults?.vars, ...context.vars },
+              metadata: {
+                ...defaults?.metadata,
+                contextId: context.id,
+                contextVars: context.vars,
+              },
+            },
             numTests: config.numTests,
-            prompts: testSuite.prompts.map((prompt) => prompt.raw),
+            prompts,
             maxConcurrency: config.maxConcurrency,
             delay: config.delay,
             abortSignal: options.abortSignal,
@@ -781,8 +794,9 @@ async function doGenerateRedteamInternal(
         ...parsedConfig.data,
         inputs: targetInputs,
         purpose: effectivePurpose,
+        retryDefaults: defaults,
         numTests: config.numTests,
-        prompts: testSuite.prompts.map((prompt) => prompt.raw),
+        prompts,
         maxConcurrency: config.maxConcurrency,
         delay: config.delay,
         abortSignal: options.abortSignal,
