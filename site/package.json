@@ -62,7 +62,7 @@
     "satori": "^0.63.0",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2",
-    "webpack": "5.113.0"
+    "webpack": "5.114.1"
   },
   "optionalDependencies": {
     "sharp": "^0.35.5"
@@ -91,8 +91,8 @@
     "@mui/material": "^9.0.0",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "dompurify": "^3.5.0",
-    "js-yaml": "5.6.0",
+    "dompurify": "^3.5.2",
+    "js-yaml": "5.6.1",
     "react-turnstile": "^1.1.5",
     "swiper": "^14.0.0"
   }
