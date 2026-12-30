@@ -11,6 +11,8 @@ providers:
       apiBaseUrl: http://localhost:8427/v1
       apiKeyRequired: false
       useDefaultApiKey: false # keep OPENAI_API_KEY away from this server
+      headers:
+        OpenAI-Organization: ''
       max_tokens: 16384 # includes the thinking
       showThinking: false
   - id: openai:chat:dory2-4b-k2
