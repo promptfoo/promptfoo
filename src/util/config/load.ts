@@ -21,6 +21,7 @@ import {
   type CommandLineOptions,
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
+  isApiProvider,
   type Prompt,
   type ProviderOptions,
   ProvidersSchema,
@@ -34,7 +35,6 @@ import {
   type UnifiedConfig,
   UnifiedConfigSchema,
 } from '../../types/index';
-import { isApiProvider } from '../../types/providers';
 import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
@@ -1021,6 +1021,7 @@ async function resolveLoadedConfig(
       const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
         vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
+        metadata: { __promptfoo: { standaloneModelOutput: true } },
         assert: assertions,
       };
     });

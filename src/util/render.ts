@@ -1,9 +1,9 @@
 import { getEnvBool } from '../envars';
 import logger from '../logger';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { getNunjucksEngine } from './templates';
 
-import type { VarValue } from '../types';
-import type { EnvOverrides } from '../types/env';
+import type { EnvOverrides, VarValue } from '../types';
 
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the
@@ -118,20 +118,23 @@ export function renderEnvOnlyInObject<T>(
       return match;
     });
 
-  const render = (value: unknown): unknown => {
+  const render = (value: unknown, literalKeys?: string[]): unknown => {
     if (typeof value === 'string') {
       return renderString(value);
     }
 
     if (Array.isArray(value)) {
-      return value.map(render);
+      return value.map((item) => render(item));
     }
 
     if (typeof value === 'object' && value !== null) {
-      return mapObjectValues(value, (key, child) =>
-        // Conversation history is runtime data and may contain untrusted model output.
-        key === '_conversation' ? child : render(child),
-      );
+      return mapObjectValues(value, (key, child) => {
+        // Conversation history and recorded answers are data, including during config reload.
+        if (key === '_conversation' || literalKeys?.includes(key)) {
+          return child;
+        }
+        return render(child, key === 'vars' ? recordedOutputKeys(value) : undefined);
+      });
     }
 
     return value;

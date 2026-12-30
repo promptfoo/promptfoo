@@ -795,6 +795,27 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+/** Keep only fields required to replay a saved test. Local provider paths belong only in non-remote config rows. */
+export function replayMetadata(marker: unknown, destination: 'config' | 'result') {
+  if (!marker || typeof marker !== 'object') {
+    return undefined;
+  }
+  const replay: { remote?: true; providerBasePath?: string; standaloneModelOutput?: true } = {};
+  if ('remote' in marker && marker.remote === true) {
+    replay.remote = true;
+  } else if (
+    destination === 'config' &&
+    'providerBasePath' in marker &&
+    typeof marker.providerBasePath === 'string'
+  ) {
+    replay.providerBasePath = marker.providerBasePath;
+  }
+  if ('standaloneModelOutput' in marker && marker.standaloneModelOutput === true) {
+    replay.standaloneModelOutput = true;
+  }
+  return Object.keys(replay).length > 0 ? replay : undefined;
+}
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -881,13 +902,9 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
-      // Remote-row safety and local replay origins are operational metadata.
-      if (test.metadata?.__promptfoo?.remote === true) {
-        test.metadata = { __promptfoo: { remote: true } };
-      } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
-        test.metadata = {
-          __promptfoo: { providerBasePath: test.metadata.__promptfoo.providerBasePath },
-        };
+      const replay = replayMetadata(test.metadata?.__promptfoo, 'config');
+      if (replay) {
+        test.metadata = { __promptfoo: replay };
       } else {
         delete test.metadata;
       }

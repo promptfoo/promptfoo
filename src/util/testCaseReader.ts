@@ -19,6 +19,7 @@ import { loadApiProvider } from '../providers/index';
 import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
@@ -516,7 +517,11 @@ export async function readTestConfig(
   );
 }
 
-function resolveVarsFileReferences(value: unknown, basePath: string): unknown {
+function resolveVarsFileReferences(
+  value: unknown,
+  basePath: string,
+  literalKeys?: string[],
+): unknown {
   if (typeof value === 'string') {
     if (!value.startsWith('file://')) {
       return value;
@@ -529,7 +534,10 @@ function resolveVarsFileReferences(value: unknown, basePath: string): unknown {
   }
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, resolveVarsFileReferences(item, basePath)]),
+      Object.entries(value).map(([key, item]) => [
+        key,
+        literalKeys?.includes(key) ? item : resolveVarsFileReferences(item, basePath),
+      ]),
     );
   }
   return value;
@@ -582,7 +590,11 @@ async function readTestWithEnv(
   }
 
   if (!loadProviders) {
-    testCase.vars = resolveVarsFileReferences(testCase.vars, basePath) as TestCase['vars'];
+    testCase.vars = resolveVarsFileReferences(
+      testCase.vars,
+      basePath,
+      recordedOutputKeys(testCase),
+    ) as TestCase['vars'];
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = resolveVarsFileReferences(testCase.provider, effectiveBasePath) as string;
     } else if (

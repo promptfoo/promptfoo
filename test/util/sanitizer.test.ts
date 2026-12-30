@@ -22,6 +22,20 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('keeps only replay fields on recorded tests when stripping metadata', () => {
+    const marker = { standaloneModelOutput: true, note: 'private' };
+    const tests = [
+      { metadata: { __promptfoo: { ...marker, providerBasePath: '/local' } } },
+      { metadata: { __promptfoo: { ...marker, providerBasePath: '/local', remote: true } } },
+      { metadata: { __promptfoo: { standaloneModelOutput: 'true' } } },
+    ];
+    expect(sanitizeConfigForOutput({ tests }, { shouldStripMetadata: true }).tests).toEqual([
+      { metadata: { __promptfoo: { standaloneModelOutput: true, providerBasePath: '/local' } } },
+      { metadata: { __promptfoo: { standaloneModelOutput: true, remote: true } } },
+      {},
+    ]);
+  });
+
   it('redacts credentials on saved provider endpoints and preserves public resource URLs', () => {
     const resourceUrl = 'https://gateway.example/resources/2e163f4d-28e2-4f84-b6d2-05e13058d6aa';
     const settings = (address: string, user: string) => ({

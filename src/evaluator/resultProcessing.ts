@@ -15,6 +15,7 @@ import {
   isSecretField,
   mapTestProviderRefs,
   REDACTED,
+  replayMetadata,
   sanitizeObject,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
@@ -225,8 +226,11 @@ export function projectTestCase(
   if (options.stripOutput) {
     delete projectedTestCase.providerOutput;
   }
-  if (options.stripMetadata && testCase.metadata?.__promptfoo?.remote === true) {
-    projectedTestCase.metadata = { __promptfoo: { remote: true } };
+  if (options.stripMetadata) {
+    const replay = replayMetadata(testCase.metadata?.__promptfoo, 'result');
+    if (replay) {
+      projectedTestCase.metadata = { __promptfoo: replay };
+    }
   }
 
   return options.stripPromptText

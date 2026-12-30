@@ -13,6 +13,7 @@ import Eval from '../../src/models/eval';
 import { getTraceStore } from '../../src/tracing/store';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { readConfig } from '../../src/util/config/load';
+import { filterTestsByResults } from '../../src/util/eval/filterTestsUtil';
 import { createJunitXml } from '../../src/util/junit';
 import {
   createOutputMetadata,
@@ -458,6 +459,32 @@ it.each(['json', 'yaml'])(
     expect(record.results[0]).toMatchObject(stored);
   },
 );
+
+it('keeps recorded answers literal when --filter-failing extracts stripped result rows', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_STRIP_METADATA: 'true' }));
+  const record = new Eval({});
+  const vars = { output: 'Hello {{ tags }}!\n', tags: 'books' };
+  await add(record, {
+    success: false,
+    vars,
+    testCase: {
+      vars,
+      metadata: {
+        note: 'private-note',
+        __promptfoo: { standaloneModelOutput: true, providerBasePath: '/private-path' },
+      },
+    },
+  });
+  const text = await artifact('json', record);
+  expect(text).not.toContain('private-');
+  const [test] = await filterTestsByResults(
+    { tests: [], prompts: [], providers: [] },
+    file('json'),
+    (result) => !result.success,
+  );
+  expect(test.metadata).toEqual({ __promptfoo: { standaloneModelOutput: true } });
+  expect(test.vars).toEqual(vars);
+});
 
 it('redacts transport credentials in no-write reports while keeping live results intact', async () => {
   const record = new Eval({});

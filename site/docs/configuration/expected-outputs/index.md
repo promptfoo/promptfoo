@@ -691,7 +691,7 @@ See also:
 
 If you already have LLM outputs and want to run assertions on them, the `eval` command supports standalone assertion files.
 
-Put your outputs in a JSON string array, like this `output.json`:
+Put your outputs in a JSON string array, like this `outputs.json`:
 
 ```json
 ["Hello world", "Greetings, planet", "Salutations, Earth"]
@@ -715,6 +715,8 @@ Then run the eval command:
 ```
 promptfoo eval --assertions asserts.yaml --model-outputs outputs.json
 ```
+
+Assertions receive the recorded text, including trailing newlines. Placeholders such as `{{ tags }}` stay literal even when the record has tags. An answer beginning with `file://` is text, so Promptfoo does not open the file.
 
 ### Tagging outputs
 
