@@ -20,7 +20,11 @@ describe('Python assertions', { timeout: 15000 }, () => {
     "'; return' not in output",
     '"; return" not in output\n',
     'bool(output)  # ; return True',
+    '"""a"; return""" not in output',
     "answer = '; return'; return answer not in output\n",
+    String.raw`'can\'t; return' not in output`,
+    String.raw`"\"; return" not in output`,
+    String.raw`answer = '#; return'; return answer not in output`,
   ])('handles a one-line body %s', async (value) => {
     expect(await grade({ type: 'python', value })).toMatchObject({ pass: true });
   });

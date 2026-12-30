@@ -5,19 +5,32 @@ import { normalizeScriptResult, type ScriptAssertionResult } from './scriptResul
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
+function hasInlineReturn(body: string): boolean {
+  // Scan delimiters once, including escaped quotes and unterminated strings.
+  let quote: string | undefined;
+  for (const [token, delimiter] of body.matchAll(/\\.|("""|'''|['"])|#|;[ \t]*return\b/g)) {
+    if (delimiter) {
+      if (!quote || quote === delimiter) {
+        quote = quote ? undefined : delimiter;
+      }
+    } else if (!quote && !token.startsWith('\\')) {
+      return token.startsWith(';');
+    }
+  }
+  return false;
+}
+
 function buildScriptBody(value: string, language: 'Python' | 'Ruby'): string {
   const defaultIndent = language === 'Python' ? '    ' : '  ';
   // YAML block scalars often append a newline to a single expression.
   const body = value.trimEnd();
-  if (language === 'Python' && !body.includes('\n')) {
-    // Only statement separators outside strings and comments can introduce a return.
-    const code = body.replace(/\\.|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|#.*/g, '_');
-    if (
-      !/^\s*(?:return|if|for|while|with|from|import|raise|assert)\b/.test(code) &&
-      !/;[ \t]*return\b/.test(code)
-    ) {
-      return `${defaultIndent}return ${body}`;
-    }
+  if (
+    language === 'Python' &&
+    !body.includes('\n') &&
+    !/^\s*(?:return|if|for|while|with|from|import|raise|assert)\b/.test(body) &&
+    !hasInlineReturn(body)
+  ) {
+    return `${defaultIndent}return ${body}`;
   }
   const indent = body.match(/^[ \t]+(?=\S)/m)?.[0] ?? defaultIndent;
   return indent + body.replaceAll('\n', `\n${indent}`);
