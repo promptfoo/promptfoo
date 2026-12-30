@@ -219,34 +219,7 @@ See also: [Standalone GitHub Action example](https://github.com/promptfoo/prompt
 
 ### GitLab CI
 
-See our [detailed GitLab CI guide](/docs/integrations/gitlab-ci).
-
-```yaml title=".gitlab-ci.yml"
-image: node:24
-
-evaluate:
-  script:
-    - |
-      npx promptfoo@latest eval \
-        -c promptfooconfig.yaml \
-        --share \
-        -o output.json \
-        -o report.html \
-        -o output.junit.xml
-  variables:
-    OPENAI_API_KEY: ${OPENAI_API_KEY}
-    PROMPTFOO_CACHE_PATH: .cache/promptfoo
-  cache:
-    key: ${CI_COMMIT_REF_SLUG}-promptfoo
-    paths:
-      - .cache/promptfoo
-  artifacts:
-    reports:
-      junit: output.junit.xml
-    paths:
-      - output.json
-      - report.html
-```
+The reusable GitLab job checks your pass rate and publishes JSON and JUnit reports. Add the pinned include and pipeline rules from the [GitLab CI guide](/docs/integrations/gitlab-ci/) to `.gitlab-ci.yml`.
 
 ### Jenkins
 
