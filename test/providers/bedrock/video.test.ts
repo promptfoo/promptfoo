@@ -19,10 +19,12 @@ vi.mock('../../../src/blobs', () => ({ storeBlob: vi.fn() }));
 
 const destination = 's3://video-bucket/requests';
 const invocationArn = 'arn:aws:bedrock:us-east-1:123456789012:async-invoke/job123';
-const completed = {
+const completedAt = (s3Uri: string) => ({
   status: 'Completed',
-  outputDataConfig: { s3OutputDataConfig: { s3Uri: 's3://video-bucket/requests/job123' } },
-};
+  outputDataConfig: { s3OutputDataConfig: { s3Uri } },
+});
+const jobUri = 's3://video-bucket/requests/job123';
+const completed = completedAt(jobUri);
 const outputUrl = 's3://video-bucket/requests/job123/output.mp4';
 const bytes = Buffer.from([0, 255, 128, 7]);
 const ref = {
@@ -92,14 +94,7 @@ describe.each([
 
   function startPolling() {
     usePollingClock();
-    start(
-      { status: 'InProgress' },
-      { status: 'InProgress' },
-      {
-        status: 'Completed',
-        outputDataConfig: { s3OutputDataConfig: { s3Uri: 's3://video-bucket/requests/job123/' } },
-      },
-    );
+    start({ status: 'InProgress' }, { status: 'InProgress' }, completedAt(jobUri + '/'));
   }
 
   it('identifies the default video target or honors the configured ID', () => {
@@ -179,27 +174,36 @@ describe.each([
     });
   });
 
-  it('uses the completed S3 location without downloading when opted out', async () => {
-    start(completed);
-    const provider = new VideoProvider(model, { config: { ...config, downloadFromS3: false } });
-    const result = await provider.callApi('Sunset');
-    expect(result.error).toBeUndefined();
-    expect(result.video?.url).toBe(outputUrl);
-    expect(result.video?.blobRef).toBeUndefined();
-    expect(send).toHaveBeenCalledTimes(2);
-  });
+  it.each([jobUri, jobUri + '/'])(
+    'links to the video under %s without downloading when opted out',
+    async (uri) => {
+      start(completedAt(uri));
+      const provider = new VideoProvider(model, { config: { ...config, downloadFromS3: false } });
+      const result = await provider.callApi('Sunset');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe(`[Video: Sunset](${outputUrl})`);
+      expect(result.metadata?.s3OutputUri).toBe(uri);
+      expect(result.video?.url).toBe(outputUrl);
+      expect(result.video?.blobRef).toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
 
-  it('keeps the S3 link available after a denied download', async () => {
-    start(completed);
-    send.mockRejectedValueOnce(new Error('S3 access denied'));
-    const result = await new VideoProvider(model, { config }).callApi('Sunset');
-    expect(send.mock.calls[2][0].path).toBe('/requests/job123/output.mp4');
-    expect(result.error).toBeUndefined();
-    expect(result.video?.url).toBe(outputUrl);
-    expect(result.video?.blobRef).toBeUndefined();
-    expect(storeBlob).not.toHaveBeenCalled();
-    expect(S3Client.prototype.destroy).toHaveBeenCalledOnce();
-  });
+  it.each([jobUri, jobUri + '/'])(
+    'keeps the S3 link under %s after a denied download',
+    async (uri) => {
+      start(completedAt(uri));
+      send.mockRejectedValueOnce(new Error('S3 access denied'));
+      const result = await new VideoProvider(model, { config }).callApi('Sunset');
+      expect(send.mock.calls[2][0].path).toBe('/requests/job123/output.mp4');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe(`[Video: Sunset](${outputUrl})`);
+      expect(result.video?.url).toBe(outputUrl);
+      expect(result.video?.blobRef).toBeUndefined();
+      expect(storeBlob).not.toHaveBeenCalled();
+      expect(S3Client.prototype.destroy).toHaveBeenCalledOnce();
+    },
+  );
 
   it('returns the service error when submission fails', async () => {
     send.mockResolvedValueOnce(reply({ message: 'Access denied' }, 403));

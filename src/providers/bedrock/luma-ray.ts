@@ -8,7 +8,7 @@
 import logger from '../../logger';
 import { ellipsize } from '../../util/text';
 import { AwsBedrockGenericProvider, loadBedrockImageData } from './base';
-import { runBedrockVideoJob, storeBedrockVideo } from './videoJob';
+import { getBedrockVideoOutputPath, runBedrockVideoJob, storeBedrockVideo } from './videoJob';
 
 import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
@@ -300,7 +300,7 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
 
       // Download and store video (if enabled)
       let blobRef: BlobRef | undefined;
-      const outputUrl = `${outputS3Uri}/output.mp4`;
+      const outputUrl = getBedrockVideoOutputPath(outputS3Uri);
 
       if (config.downloadFromS3 !== false) {
         const { blobRef: ref, error: downloadError } = await storeBedrockVideo(

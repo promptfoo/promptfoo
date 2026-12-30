@@ -150,6 +150,10 @@ export async function runBedrockVideoJob(
   }
 }
 
+export function getBedrockVideoOutputPath(prefix: string): string {
+  return `${prefix.replace(/\/$/, '')}/output.mp4`;
+}
+
 // Store downloaded videos with evaluation metadata and release the S3 client.
 export async function storeBedrockVideo(
   provider: VideoProvider,
@@ -166,7 +170,7 @@ export async function storeBedrockVideo(
       return { error: `Invalid S3 URI: ${s3Uri}` };
     }
     const [, bucket, prefix] = match;
-    const key = `${prefix.replace(/\/$/, '')}/output.mp4`;
+    const key = getBedrockVideoOutputPath(prefix);
     const { S3Client, GetObjectCommand } = await awaitVideoOperation(
       import('@aws-sdk/client-s3'),
       signal,
