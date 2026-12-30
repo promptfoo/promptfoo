@@ -15,10 +15,26 @@ import type { Command } from 'commander';
 import type { CommandLineOptions, UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
+function removeImplicitDefaults(opts: EvalCommandOptions, command: Command) {
+  // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
+  // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
+  if (command.getOptionValueSource('cache') !== 'cli') {
+    delete opts.cache;
+  }
+  // An explicit config supplies its own table setting after option parsing.
+  if (opts.config && command.getOptionValueSource('table') !== 'cli') {
+    delete opts.table;
+  }
+  // Resolve the write default from the active config on each fresh run, including watch reruns.
+  if (!opts.resume && !opts.retryErrors && command.getOptionValueSource('write') !== 'cli') {
+    delete opts.write;
+  }
+}
+
 export function evalCommand(
   program: Command,
-  defaultConfig: Partial<UnifiedConfig>,
-  defaultConfigPath: string | undefined,
+  defaultConfig: Partial<UnifiedConfig> = {},
+  defaultConfigPath?: string,
 ) {
   const evaluateOptions: InternalEvaluateOptions = {};
   if (defaultConfig.evaluateOptions) {
@@ -190,19 +206,7 @@ export function evalCommand(
           // Commander may consume common options on the parent command.
           optsWithAliases.envPath = command.optsWithGlobals().envPath;
         }
-        // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
-        // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
-        if (command.getOptionValueSource('cache') !== 'cli') {
-          delete optsWithAliases.cache;
-        }
-        // Resolve the write default from the active config on each fresh run, including watch reruns.
-        if (
-          !optsWithAliases.resume &&
-          !optsWithAliases.retryErrors &&
-          command.getOptionValueSource('write') !== 'cli'
-        ) {
-          delete optsWithAliases.write;
-        }
+        removeImplicitDefaults(optsWithAliases, command);
         validatedOpts = EvalCommandSchema.parse(optsWithAliases);
         // The shared schema supplies zero, so recover omission for config and env fallback.
         if (ordinaryEval && opts.delay === undefined) {

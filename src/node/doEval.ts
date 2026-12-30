@@ -10,7 +10,7 @@ import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
-import { clearCjsModuleCache } from '../esm';
+import { clearCjsModuleCache, ensureTypescriptLoader } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
 import {
@@ -345,6 +345,13 @@ async function doEvalWithEnv(
       : [];
   const uuidConfigArgs = configArgs.filter((configArg) => isUuid(configArg));
 
+  const explicitCliConfig = isCliInvocation && configArgs.length > 0 && !defaultConfigPath;
+  if (explicitCliConfig) {
+    // Explicit eval configs skip discovery, which normally registers tsx while
+    // probing TypeScript candidates. JS configs can rely on it for extensionless imports.
+    await ensureTypescriptLoader();
+  }
+
   if (configArgs.length > 1 && uuidConfigArgs.length > 0) {
     throw new Error(
       'Cloud config UUID mode supports exactly one -c value. Use: promptfoo eval -c <cloud-config-uuid>',
@@ -555,7 +562,12 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, explicitCliConfig ? 'CliEval' : undefined));
+    }
+
+    if (explicitCliConfig) {
+      cmdObj.grader ??= commandLineOptions?.grader;
+      cmdObj.table ??= commandLineOptions?.table ?? true;
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.

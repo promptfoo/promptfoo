@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
 import { getGlobalDispatcher } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { evalCommand } from '../src/commands/eval';
 import * as database from '../src/database';
 import * as logs from '../src/logger';
 import {
@@ -133,9 +134,13 @@ describe('CLI startup', () => {
     expect(action).toHaveBeenCalledWith('warn', 'scan');
   });
 
-  it('skips default config discovery only for the leading code-scans command', () => {
+  function skipsDiscovery(argv: string[]) {
+    return shouldSkipDefaultConfigLoading(argv, evalCommand);
+  }
+
+  it('recognizes code-scans only as the leading command', () => {
     expect(
-      shouldSkipDefaultConfigLoading([
+      skipsDiscovery([
         '-v',
         '--verbose',
         '--env-file',
@@ -145,10 +150,35 @@ describe('CLI startup', () => {
         'run',
       ]),
     ).toBe(true);
-    expect(shouldSkipDefaultConfigLoading(['--env-path', 'code-scans', 'eval', 'code-scans'])).toBe(
-      false,
-    );
-    expect(shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
+    expect(skipsDiscovery(['--env-path', 'code-scans', 'eval', 'code-scans'])).toBe(false);
+    expect(skipsDiscovery(['--', 'code-scans'])).toBe(false);
+  });
+
+  it('leaves missing config arguments to the CLI without loading defaults', () => {
+    expect(skipsDiscovery(['eval', '-c'])).toBe(true);
+  });
+
+  it.each([
+    { argv: ['eval', '-c', 'invoice-access.yaml'] },
+    { argv: ['eval', '--no-cache', '--config', 'first.yaml', 'second.yaml'] },
+    { argv: ['--env-file', '.env', 'eval', '--config=selected.yaml'] },
+    { argv: ['-vv', 'eval', '-cselected.yaml'] },
+    { argv: ['eval', '-wcselected.yaml'] },
+    { argv: ['redteam', '--verbose', 'eval', '-c', 'selected.yaml'] },
+  ])('skips default discovery for explicit eval configs ($argv)', ({ argv }) => {
+    expect(skipsDiscovery(argv)).toBe(true);
+  });
+
+  it.each([
+    { argv: ['eval'] },
+    { argv: ['redteam', 'eval'] },
+    { argv: ['eval', '--', '-c', 'positional'] },
+    { argv: ['eval', '--env-path', '-config.env'] },
+    { argv: ['eval', '--description', '--config=description'] },
+    { argv: ['eval', '--config-dir', 'somewhere'] },
+    { argv: ['redteam', 'run', '-c', 'selected.yaml'] },
+  ])('preserves discovery without an explicit eval config ($argv)', ({ argv }) => {
+    expect(skipsDiscovery(argv)).toBe(false);
   });
 
   it('recognizes the executable through a relative chain of symlinks', () => {

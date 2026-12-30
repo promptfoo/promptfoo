@@ -63,7 +63,7 @@ async function main() {
   await checkForUpdates();
   await runDbMigrations({ suppressBindingErrorLogging: true });
 
-  const skipDefaultConfigLoading = shouldSkipDefaultConfigLoading(argv);
+  const skipDefaultConfigLoading = shouldSkipDefaultConfigLoading(argv, evalCommand);
   const { defaultConfig, defaultConfigPath } = skipDefaultConfigLoading
     ? { defaultConfig: {}, defaultConfigPath: undefined }
     : await loadDefaultConfig();

@@ -33,6 +33,42 @@ describe('Config Format Smoke Tests', () => {
     }
   });
 
+  it.each([
+    { args: ['eval', '-c', 'invoice-access.yaml'], expected: 'invoice' },
+    { args: ['redteam', 'eval', '--config=invoice-access.yaml'], expected: 'invoice' },
+    { args: ['eval'], expected: 'promptfooconfig' },
+    { args: ['redteam', 'eval'], expected: 'redteam' },
+  ])('selects the $expected config for $args', ({ args, expected }) => {
+    const cwd = fs.mkdtempSync(path.join(OUTPUT_DIR, 'discovery-'));
+    const output = path.join(cwd, 'output.json');
+    fs.writeFileSync(
+      path.join(cwd, 'invoice-access.yaml'),
+      'prompts: [invoice]\nproviders: [echo]\n',
+    );
+    for (const name of ['promptfooconfig', 'redteam']) {
+      fs.writeFileSync(
+        path.join(cwd, `${name}.cjs`),
+        `require('node:fs').writeFileSync('${name}.loaded', '');
+         module.exports = { prompts: ['${name}'], providers: ['echo'] };`,
+      );
+    }
+
+    const result = runCli([...args, '--no-cache', '--no-write', '--no-share', '-o', output], {
+      cwd,
+      env: { PROMPTFOO_CONFIG_DIR: path.join(cwd, 'state') },
+    });
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8')).results.results[0]).toMatchObject({
+      success: true,
+      response: { output: expected },
+    });
+    if (expected === 'invoice') {
+      expect(fs.existsSync(path.join(cwd, 'redteam.loaded'))).toBe(false);
+      expect(fs.existsSync(path.join(cwd, 'promptfooconfig.loaded'))).toBe(false);
+    }
+  });
+
   it.each(['js', 'mjs'])(
     'loads .%s configs with extensionless helper imports in a fresh CLI',
     (ext) => {

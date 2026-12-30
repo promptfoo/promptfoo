@@ -135,8 +135,9 @@ declare const BUILD_FORMAT: 'esm' | 'cjs' | undefined;
 
 let tsxLoaderPromise: Promise<unknown> | undefined;
 
-export async function ensureTypescriptLoader(modulePath: string): Promise<void> {
-  if (!/\.[cm]?ts$/.test(modulePath)) {
+/** Omit the path to initialize the loader before resolving a config and its imports. */
+export async function ensureTypescriptLoader(modulePath?: string): Promise<void> {
+  if (modulePath !== undefined && !/\.[cm]?ts$/.test(modulePath)) {
     return;
   }
 
