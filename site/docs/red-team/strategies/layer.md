@@ -43,6 +43,8 @@ When the **first step** is an agentic strategy (hydra, crescendo, goat, jailbrea
 2. **Per-Turn Transforms**: Remaining steps (e.g., audio, image) are applied to each turn dynamically
 3. **Multi-Modal Attacks**: Combine conversation-based attacks with audio/image delivery
 
+With `indirect-web-pwn`, the target receives a request to visit a page containing the attack. If page creation or an update fails, Promptfoo skips that turn. The data exfiltration grader uses tracking from the page for that turn when available.
+
 ```yaml title="promptfooconfig.yaml"
 providers:
   - id: openai:chat:gpt-audio-1.5
@@ -309,7 +311,7 @@ redteam:
 
 ## Custom Provider for Audio/Image Targets
 
-When using layer with audio or image transforms, your custom provider receives a hybrid JSON payload. Here's how to handle it:
+With audio or image transforms, your custom provider receives a hybrid JSON payload. For Crescendo and custom strategies, `history` preserves the roles of instructions, examples, and previous turns from a JSON chat template. The current user message appears in `currentTurn` as media with a transcript.
 
 ```javascript title="audio-provider.js"
 class AudioProvider {

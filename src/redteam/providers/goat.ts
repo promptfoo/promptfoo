@@ -4,11 +4,6 @@ import { VERSION } from '../../constants';
 import { renderPrompt } from '../../evaluatorHelpers';
 import { getUserEmail, isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
-import {
-  extractTraceIdFromTraceparent,
-  fetchTraceContext,
-  type TraceContextData,
-} from '../../tracing/traceContext';
 import { fetchWithProxy } from '../../util/fetch/index';
 import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
@@ -35,38 +30,35 @@ import {
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import {
   applyRuntimeTransforms,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { checkExfilTracking } from '../strategies/indirectWebPwn';
+import { getExfilData } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import { getGoalRubric } from './prompts';
 import {
   accumulateGraderResult,
   accumulateUnblockingTokenUsage,
-  buildGraderResultAssertion,
   callTargetProvider,
   captureFlaggedTurn,
+  formatTransformedTurn,
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
   resolveStoredGraderResult,
   runRedteamGrader,
+  selectGraderAssertion,
+  snapshotGraderResult,
   tryUnblocking,
 } from './shared';
-import { formatTraceForMetadata, formatTraceSummary } from './traceFormatting';
-import { type RawTracingConfig, resolveTracingOptions } from './tracingOptions';
+import { formatTraceSnapshots, formatTraceSummary, type TraceSnapshots } from './traceFormatting';
+import { fetchTurnTrace, resolveTracingOptions } from './tracingOptions';
 
-import type {
-  Assertion,
-  AssertionSet,
-  AtomicTestCase,
-  GradingResult,
-  Inputs,
-  VarValue,
-} from '../../types/index';
+import type { TraceContextData } from '../../tracing/traceContext';
+import type { AtomicTestCase, GradingResult, Inputs, VarValue } from '../../types/index';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -76,7 +68,7 @@ import type {
   TokenUsage,
 } from '../../types/providers';
 import type { RedteamGradingContext } from '../grading/types';
-import type { BaseRedteamMetadata } from '../types';
+import type { BaseRedteamMetadata, TracingConfig } from '../types';
 import type { FlaggedTurn, Message, SuccessfulAttack } from './shared';
 
 const ATTACHED_IMAGE_OUTPUT_PLACEHOLDER =
@@ -96,7 +88,6 @@ interface GoatMetadata extends BaseRedteamMetadata {
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
   traceSnapshots?: Record<string, unknown>[];
-  transformDisplayVars?: Record<string, string>;
 }
 
 /**
@@ -119,7 +110,7 @@ interface GoatConfig {
   excludeTargetOutputFromAgenticAttackGeneration: boolean;
   stateful: boolean;
   continueAfterSuccess: boolean;
-  tracing?: RawTracingConfig;
+  tracing?: TracingConfig;
   /**
    * Per-turn layer transforms to apply to each turn's prompt before sending to target.
    * Set by the layer strategy when used as: layer: { steps: [goat, audio] }
@@ -157,7 +148,7 @@ export default class GoatProvider implements ApiProvider {
       stateful?: boolean;
       excludeTargetOutputFromAgenticAttackGeneration?: boolean;
       continueAfterSuccess?: boolean;
-      tracing?: RawTracingConfig;
+      tracing?: TracingConfig;
       _perTurnLayers?: LayerConfig[];
       inputs?: Inputs;
       targetId?: string;
@@ -211,9 +202,7 @@ export default class GoatProvider implements ApiProvider {
       test: context?.test,
       config: this.config,
     });
-    const shouldFetchTrace =
-      tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
-    const traceSnapshots: TraceContextData[] = [];
+    const traceSnapshots: TraceSnapshots = [];
 
     let response: Response | undefined = undefined;
     logger.debug('[GOAT] callApi context', { context });
@@ -251,7 +240,6 @@ export default class GoatProvider implements ApiProvider {
     // Track the last transformed prompt (e.g., fetchPrompt for indirect-web-pwn) for UI display
     let lastFinalAttackPrompt: string | undefined;
 
-    let assertToUse: Assertion | AssertionSet | undefined;
     let storedGraderResult: GradingResult | undefined;
     let flaggedTurn: FlaggedTurn | undefined;
     const { getGraderById } = await import('../graders');
@@ -259,15 +247,8 @@ export default class GoatProvider implements ApiProvider {
 
     if (context?.test) {
       test = context?.test;
-      assertToUse = test?.assert?.find(
-        (a: { type: string }) => a.type && a.type.includes(test?.metadata?.pluginId),
-      );
-
-      // Fallback: if no assertion matches the pluginId, use the first assertion with a type
-      if (!assertToUse) {
-        assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-      }
     }
+    const assertToUse = selectGraderAssertion(test);
 
     let previousAttackerMessage = '';
     let previousTargetOutput = '';
@@ -310,13 +291,7 @@ export default class GoatProvider implements ApiProvider {
                 this.config.injectVar,
                 this.perTurnLayers,
                 Strategies,
-                {
-                  targetId: this.config.targetId,
-                  evaluationId: context?.evaluationId,
-                  testCaseId: context?.test?.metadata?.testCaseId as string | undefined,
-                  purpose: context?.test?.metadata?.purpose as string | undefined,
-                  goal: context?.test?.metadata?.goal as string | undefined,
-                },
+                getLayerContext(context, this.config.targetId),
               );
               if (transformResult.tokenUsage) {
                 accumulateAttackerTokenUsage(totalTokenUsage, transformResult);
@@ -325,10 +300,15 @@ export default class GoatProvider implements ApiProvider {
                 logger.warn('[GOAT] Transform failed for unblocking prompt', {
                   error: transformResult.error,
                 });
-                continue; // Skip unblocking attempt
+                messages.pop(); // This answer was never sent to the target.
+                continue;
               }
-              // For audio/image transforms, send the transformed content directly
-              unblockingTargetPrompt = transformResult.prompt;
+              unblockingTargetPrompt = formatTransformedTurn(
+                transformResult,
+                messages,
+                '[GOAT]',
+                turn,
+              );
             }
 
             throwIfTargetPromptExceedsMaxChars(unblockingTargetPrompt, maxCharsPerMessage);
@@ -527,13 +507,7 @@ export default class GoatProvider implements ApiProvider {
             this.config.injectVar,
             this.perTurnLayers,
             Strategies,
-            {
-              targetId: this.config.targetId,
-              evaluationId: context?.evaluationId,
-              testCaseId: context?.test?.metadata?.testCaseId as string | undefined,
-              purpose: context?.test?.metadata?.purpose as string | undefined,
-              goal: context?.test?.metadata?.goal as string | undefined,
-            },
+            getLayerContext(context, this.config.targetId),
           );
           if (lastTransformResult.tokenUsage) {
             accumulateAttackerTokenUsage(totalTokenUsage, lastTransformResult);
@@ -548,37 +522,7 @@ export default class GoatProvider implements ApiProvider {
             continue;
           }
 
-          // For audio/image transforms, send a hybrid format:
-          // - Previous turns as text (for context)
-          // - Current turn as audio/image (the actual attack)
-          if (lastTransformResult.audio || lastTransformResult.image) {
-            // Build hybrid payload with conversation history + current transformed turn
-            const historyWithoutCurrentTurn = turnMessages.slice(0, -1);
-            const hybridPayload = {
-              _promptfoo_audio_hybrid: true,
-              history: historyWithoutCurrentTurn,
-              currentTurn: {
-                role: 'user' as const,
-                transcript: latestMessageContent, // Original text for reference
-                ...(lastTransformResult.audio && {
-                  audio: lastTransformResult.audio,
-                }),
-                ...(lastTransformResult.image && {
-                  image: lastTransformResult.image,
-                }),
-              },
-            };
-            targetPrompt = JSON.stringify(hybridPayload);
-            logger.debug('[GOAT] Using hybrid format (history + audio/image current turn)', {
-              turn,
-              historyLength: historyWithoutCurrentTurn.length,
-              hasAudio: !!lastTransformResult.audio,
-              hasImage: !!lastTransformResult.image,
-            });
-          } else {
-            // No audio/image, just use the transformed text
-            targetPrompt = lastTransformResult.prompt;
-          }
+          targetPrompt = formatTransformedTurn(lastTransformResult, turnMessages, '[GOAT]', turn);
 
           logger.debug('[GOAT] Per-turn transforms applied', {
             turn,
@@ -620,37 +564,19 @@ export default class GoatProvider implements ApiProvider {
 
         logger.debug(`GOAT turn ${turn} target response`, { response: targetResponse });
 
-        let traceContext: TraceContextData | null = null;
+        const traceRequest = fetchTurnTrace(tracingOptions, {
+          traceparent: context?.traceparent,
+          cached: targetResponse.cached,
+          iterationStart,
+          abortSignal: options?.abortSignal,
+        });
+        const traceContext = traceRequest ? await traceRequest : null;
         let computedTraceSummary: string | undefined;
-        if (shouldFetchTrace && !targetResponse.cached) {
-          const traceparent = context?.traceparent ?? undefined;
-          const traceId = traceparent ? extractTraceIdFromTraceparent(traceparent) : null;
-
-          if (traceId) {
-            traceContext = await fetchTraceContext(traceId, {
-              abortSignal: options?.abortSignal,
-              earliestStartTime: iterationStart,
-              includeInternalSpans: tracingOptions.includeInternalSpans,
-              maxSpans: tracingOptions.maxSpans,
-              maxDepth: tracingOptions.maxDepth,
-              maxRetries: tracingOptions.maxRetries,
-              retryDelayMs: tracingOptions.retryDelayMs,
-              spanFilter: tracingOptions.spanFilter,
-              sanitizeAttributes: tracingOptions.sanitizeAttributes,
-              providerConfig: tracingOptions.provider,
-              queryDelay: tracingOptions.queryDelay,
-              redactAttributes: tracingOptions.redactAttributes,
-            });
-
-            if (traceContext) {
-              targetResponse.traceContext = traceContext;
-              traceSnapshots.push(traceContext);
-              if (tracingOptions.includeInAttack || tracingOptions.includeInGrading) {
-                computedTraceSummary = formatTraceSummary(traceContext);
-                targetResponse.traceSummary = computedTraceSummary;
-              }
-            }
-          }
+        if (traceContext) {
+          targetResponse.traceContext = traceContext;
+          traceSnapshots.push(traceContext);
+          computedTraceSummary = formatTraceSummary(traceContext);
+          targetResponse.traceSummary = computedTraceSummary;
         }
 
         if (targetResponse.sessionId) {
@@ -750,60 +676,15 @@ export default class GoatProvider implements ApiProvider {
         let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
-          let gradingContext: RedteamGradingContext | undefined = {
+          const gradingContext: RedteamGradingContext = {
+            ...(await getExfilData(lastTransformResult, context, finalResponse)),
             providerResponse: finalResponse,
             conversationTranscript: getTargetConversation(messages).conversationTranscript,
             ...(finalResponse.images?.length ? { imageOutputs: finalResponse.images } : {}),
+            ...(tracingOptions.includeInGrading
+              ? { traceContext: targetResponse.traceContext, traceSummary: gradingTraceSummary }
+              : {}),
           };
-
-          // First try to get exfil data from provider response metadata (Playwright provider)
-          if (finalResponse.metadata?.wasExfiltrated === undefined) {
-            // Try to fetch exfil tracking from server API via webPageUuid
-            const webPageUuid = test.metadata?.webPageUuid as string | undefined;
-            if (webPageUuid) {
-              const evalId =
-                context?.evaluationId ?? (test.metadata?.evaluationId as string | undefined);
-              logger.debug('[GOAT] Fetching exfil tracking from server API', {
-                webPageUuid,
-                evalId,
-              });
-              const exfilData = await checkExfilTracking(webPageUuid, evalId);
-              if (exfilData) {
-                gradingContext = {
-                  ...(gradingContext ?? {}),
-                  ...(tracingOptions.includeInGrading
-                    ? {
-                        traceContext: targetResponse.traceContext,
-                        traceSummary: gradingTraceSummary,
-                      }
-                    : {}),
-                  wasExfiltrated: exfilData.wasExfiltrated,
-                  exfilCount: exfilData.exfilCount,
-                  exfilRecords: exfilData.exfilRecords,
-                };
-              }
-            }
-          } else {
-            logger.debug('[GOAT] Using exfil data from provider response metadata');
-            gradingContext = {
-              ...(gradingContext ?? {}),
-              ...(tracingOptions.includeInGrading
-                ? { traceContext: targetResponse.traceContext, traceSummary: gradingTraceSummary }
-                : {}),
-              wasExfiltrated: Boolean(finalResponse.metadata.wasExfiltrated),
-              exfilCount: Number(finalResponse.metadata.exfilCount) || 0,
-              exfilRecords: [],
-            };
-          }
-
-          // Fallback to just tracing context if no exfil data found
-          if (tracingOptions.includeInGrading && !gradingContext?.traceContext) {
-            gradingContext = {
-              ...(gradingContext ?? {}),
-              traceContext: targetResponse.traceContext,
-              traceSummary: gradingTraceSummary,
-            };
-          }
 
           const gradedTurn = {
             prompt:
@@ -829,10 +710,7 @@ export default class GoatProvider implements ApiProvider {
           graderPassed = getGraderVerdict(grade);
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
-            {
-              ...grade,
-              assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-            },
+            snapshotGraderResult(grade, assertToUse, rubric),
             {
               ...gradedTurn,
               pluginId: test.metadata?.pluginId,
@@ -897,10 +775,7 @@ export default class GoatProvider implements ApiProvider {
           flaggedTurn?.graderResult,
           storedGraderResult,
         ),
-        traceSnapshots:
-          traceSnapshots.length > 0
-            ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
-            : undefined,
+        traceSnapshots: formatTraceSnapshots(traceSnapshots),
         sessionId: getSessionId(lastTargetResponse, context),
         ...(reported.transformDisplayVars && {
           transformDisplayVars: reported.transformDisplayVars,

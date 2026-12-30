@@ -8,17 +8,17 @@
  * It reuses existing strategy implementations, avoiding code duplication.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import logger from '../../logger';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
-import type { MediaData } from '../../storage/types';
-import type { TestCaseWithPlugin, TokenUsage } from '../../types';
-// Import type only to avoid circular dependency - actual Strategies loaded dynamically
+import type { CallApiContextParams, TestCaseWithPlugin, TokenUsage } from '../../types';
 import type { Strategy } from '../strategies/types';
+import type { TransformResult } from '../types';
 
-// Re-export MediaData for backward compatibility
-export type { MediaData };
+export type { MediaData, TransformResult } from '../types';
 
 /**
  * Layer configuration - can be a simple string ID or an object with config.
@@ -26,32 +26,10 @@ export type { MediaData };
 export type LayerConfig = string | { id: string; config?: Record<string, unknown> };
 
 /**
- * Result of runtime transform, including original prompt and any media data.
- */
-export interface TransformResult {
-  /** The transformed prompt (may be audio/image base64) */
-  prompt: string;
-  /** Original text before transform */
-  originalPrompt: string;
-  /** Audio data if audio layer was applied */
-  audio?: MediaData;
-  /** Image data if image layer was applied */
-  image?: MediaData;
-  /** Error message if transform failed - caller should skip the turn */
-  error?: string;
-  /** Additional display vars from the transform (e.g., fetchPrompt, embeddedInjection) */
-  displayVars?: Record<string, string>;
-  /** Metadata from the transform (e.g., webPageUuid, webPageUrl from indirect-web-pwn) */
-  metadata?: Record<string, unknown>;
-  /** Auxiliary model usage consumed while producing the transformed attack prompt. */
-  tokenUsage?: TokenUsage;
-}
-
-/**
  * Context metadata to pass to runtime transforms.
  * This allows multi-turn providers to pass evaluation context to layer strategies.
  */
-export interface RuntimeTransformContext {
+interface RuntimeTransformContext {
   /** Cloud target database ID used to resolve target-owned task context. */
   targetId?: string;
   /** The evaluation ID (for server-side tracking) */
@@ -62,6 +40,29 @@ export interface RuntimeTransformContext {
   purpose?: string;
   /** The goal/target of the attack */
   goal?: string;
+}
+
+// A goal can be shared by concurrent rows. Keep the same page for retries of
+// one conversation without sharing it with a different evaluation or target.
+const localCaseIds = new WeakMap<CallApiContextParams, string>();
+
+export function getLayerContext(
+  context: CallApiContextParams | undefined,
+  targetId: unknown,
+): RuntimeTransformContext {
+  const metadata = context?.test?.metadata;
+  let testCaseId = context?.testCaseId || metadata?.testCaseId;
+  if (!testCaseId && context) {
+    testCaseId = localCaseIds.get(context) ?? randomUUID();
+    localCaseIds.set(context, testCaseId);
+  }
+  return {
+    targetId: typeof targetId === 'string' ? targetId : undefined,
+    evaluationId: context?.evaluationId,
+    testCaseId,
+    purpose: metadata?.purpose,
+    goal: metadata?.goal,
+  };
 }
 
 /**

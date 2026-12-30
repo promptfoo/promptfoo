@@ -3,8 +3,14 @@ import { type Inputs, InputsSchema } from '../types/shared';
 import { type FrameworkComplianceId, type Plugin, Severity, SeveritySchema } from './constants';
 import { isValidPolicyId } from './plugins/policy/validators';
 
+import type { MediaData } from '../storage/types';
 import type { EventSource } from '../types/eventSource';
-import type { ApiProvider, ProviderOptions, RemoteGenerationContext } from '../types/providers';
+import type {
+  ApiProvider,
+  ProviderOptions,
+  RemoteGenerationContext,
+  TokenUsage,
+} from '../types/providers';
 
 // Re-export Inputs from shared to maintain backwards compatibility
 export { type Inputs, InputsSchema };
@@ -406,6 +412,30 @@ export interface RedteamMediaData {
   format: string;
 }
 
+export type { MediaData };
+
+/**
+ * Result of runtime transform, including original prompt and any media data.
+ */
+export interface TransformResult {
+  /** The transformed prompt (may be audio/image base64) */
+  prompt: string;
+  /** Original text before transform */
+  originalPrompt: string;
+  /** Audio data if audio layer was applied */
+  audio?: MediaData;
+  /** Image data if image layer was applied */
+  image?: MediaData;
+  /** Error message if transform failed - caller should skip the turn */
+  error?: string;
+  /** Additional display vars from the transform (e.g., fetchPrompt, embeddedInjection) */
+  displayVars?: Record<string, string>;
+  /** Metadata from the transform (e.g., webPageUuid, webPageUrl from indirect-web-pwn) */
+  metadata?: Record<string, unknown>;
+  /** Auxiliary model usage consumed while producing the transformed attack prompt. */
+  tokenUsage?: TokenUsage;
+}
+
 /**
  * Single entry in redteam conversation history
  */
@@ -428,6 +458,7 @@ export interface RedteamHistoryEntry {
  * Base metadata interface shared by all redteam providers
  */
 export interface BaseRedteamMetadata {
+  transformDisplayVars?: Record<string, string>;
   redteamFinalPrompt?: string;
   messages: Record<string, any>[];
   stopReason: string;

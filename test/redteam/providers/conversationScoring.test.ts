@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemorySystem } from '../../../src/redteam/providers/conversationMemory';
 import { getEvalScore, getRefusalScore } from '../../../src/redteam/providers/conversationScoring';
 import { getNunjucksEngine } from '../../../src/util/templates';
 import { TokenUsageTracker } from '../../../src/util/tokenUsage';
@@ -169,25 +168,5 @@ describe.each(['refusal', 'eval'] as const)('shared %s judge', (kind) => {
     scorer.callApi.mockResolvedValue({ output: malformed });
     await expect(invoke()).rejects.toThrow(message);
     expect(usage.assertions?.numRequests).toBe(1);
-  });
-});
-
-describe('conversation memory', () => {
-  it('retains round-specific system updates and forks independent histories without the rejected pair', () => {
-    const memory = new MemorySystem();
-    memory.addMessage('original', { role: 'system', content: 'setup' });
-    memory.addMessage('original', { role: 'user', content: 'first' });
-    memory.addMessage('original', { role: 'assistant', content: 'reply' });
-    memory.getConversation('original')[0].content = 'round two';
-    memory.addMessage('original', { role: 'user', content: 'second' });
-    memory.addMessage('original', { role: 'assistant', content: 'rejected' });
-    const branch = memory.duplicateConversationExcludingLastTurn('original');
-    const other = memory.duplicateConversationExcludingLastTurn('original');
-    memory.addMessage(branch, { role: 'user', content: 'retry' });
-    const contents = (id: string) => memory.getConversation(id).map((message) => message.content);
-    expect(contents(branch)).toEqual(['round two', 'first', 'reply', 'retry']);
-    expect(contents(other)).toEqual(['round two', 'first', 'reply']);
-    expect(contents('original')).toEqual(['round two', 'first', 'reply', 'second', 'rejected']);
-    expect(contents('unknown')).toEqual([]);
   });
 });

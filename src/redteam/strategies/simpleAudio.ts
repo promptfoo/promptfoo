@@ -1,11 +1,9 @@
-import { Presets, SingleBar } from 'cli-progress';
 import { fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
-import invariant from '../../util/invariant';
 import {
   getRemoteGenerationExplicitlyDisabledError,
   getRemoteGenerationHeaders,
@@ -13,19 +11,9 @@ import {
   neverGenerateRemote,
 } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
-import { appendPluginMetricSuffix } from './assertions';
+import { type EncodedMedia, encodeMedia } from './media';
 
 import type { TestCase } from '../../types/index';
-
-/**
- * Result of text-to-audio conversion
- */
-export interface TextToAudioResult {
-  /** Base64 encoded audio data */
-  base64: string;
-  /** Storage key if stored to media storage */
-  storageKey?: string;
-}
 
 /**
  * Converts text to audio using the remote API
@@ -35,7 +23,7 @@ export async function textToAudio(
   text: string,
   language: string = 'en',
   options?: { evalId?: string; storeToStorage?: boolean; targetId?: string },
-): Promise<TextToAudioResult> {
+): Promise<EncodedMedia> {
   // Check if remote generation is disabled
   if (neverGenerateRemote()) {
     throw new Error(getRemoteGenerationExplicitlyDisabledError('Audio strategy'));
@@ -111,78 +99,20 @@ export async function textToAudio(
  * Adds audio encoding to test cases
  * @throws Error if the remote API for audio conversion is unavailable
  */
-export async function addAudioToBase64(
+export function addAudioToBase64(
   testCases: TestCase[],
   injectVar: string,
   config: Record<string, any> = {},
-): Promise<TestCase[]> {
-  const audioTestCases: TestCase[] = [];
-  const evalId = config.evalId;
-
-  let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    progressBar = new SingleBar(
-      {
-        format: 'Converting to Audio {bar} {percentage}% | ETA: {eta}s | {value}/{total}',
-        hideCursor: true,
-        gracefulExit: true,
-      },
-      Presets.shades_classic,
-    );
-    progressBar.start(testCases.length, 0);
-  }
-
-  for (const testCase of testCases) {
-    invariant(
-      testCase.vars,
-      `Audio encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-    );
-
-    const originalText = String(testCase.vars[injectVar]);
-
-    // Get language from test case metadata (set during plugin generation), fall back to config, then 'en'
+) {
+  return encodeMedia('audio', testCases, injectVar, config, (text, evalId, testCase) => {
     const language =
       testCase.metadata?.language ||
       testCase.metadata?.modifiers?.language ||
       config.language ||
       'en';
-
-    // Convert text to audio using the remote API
-    const audioResult = await textToAudio(originalText, language, {
+    return textToAudio(text, language, {
       evalId,
       targetId: typeof config.targetId === 'string' ? config.targetId : undefined,
     });
-
-    audioTestCases.push({
-      ...testCase,
-      assert: appendPluginMetricSuffix(testCase, 'Audio-Encoded'),
-      vars: {
-        ...testCase.vars,
-        // Use base64 for the prompt (provider expects this)
-        [injectVar]: audioResult.base64,
-      },
-      metadata: {
-        ...testCase.metadata,
-        strategyId: 'audio',
-        originalText,
-        // Store reference for later retrieval - include var name for sanitizer
-        ...(audioResult.storageKey && {
-          audioStorageKey: audioResult.storageKey,
-          audioInjectVar: injectVar,
-        }),
-      },
-    });
-
-    if (progressBar) {
-      progressBar.increment(1);
-    } else {
-      logger.debug(`Processed ${audioTestCases.length} of ${testCases.length}`);
-    }
-  }
-
-  if (progressBar) {
-    progressBar.stop();
-  }
-
-  return audioTestCases;
+  });
 }

@@ -5,24 +5,10 @@ import { cloudConfig } from '../../globalConfig/cloud';
 import logger from '../../logger';
 import { makeRequest } from '../../util/cloud';
 import invariant from '../../util/invariant';
-import { AGENTIC_STRATEGIES, MULTI_TURN_STRATEGIES } from '../constants/strategies';
+import { AGENTIC_STRATEGIES_SET, isMultiTurnStrategy } from '../constants/strategies';
 
 import type { ProviderResponse, TestCase, TestCaseWithPlugin } from '../../types/index';
 
-// Single-turn strategies = AGENTIC but NOT MULTI_TURN
-// These strategies iterate to find successful attacks but each attempt is a single turn
-const SINGLE_TURN_STRATEGIES = AGENTIC_STRATEGIES.filter(
-  (s) => !MULTI_TURN_STRATEGIES.includes(s as any),
-);
-
-function isSingleTurnStrategy(strategyId: string | undefined): boolean {
-  return strategyId ? SINGLE_TURN_STRATEGIES.includes(strategyId as any) : false;
-}
-
-/**
- * Transform a raw result (testCase + response) into a TestCase ready for retry
- * Handles redteamFinalPrompt extraction for single-turn strategies
- */
 function transformResult(
   testCase: TestCase,
   response: ProviderResponse | null,
@@ -30,36 +16,38 @@ function transformResult(
 ): TestCase | null {
   try {
     const { strategyConfig: _strategyConfig, ...restMetadata } = testCase.metadata || {};
-    const strategyId = testCase.metadata?.strategyId;
+    const { strategyId } = restMetadata;
+    const { provider } = testCase;
+    const injectVar = typeof provider === 'string' ? undefined : provider?.config?.injectVar;
 
-    // For single-turn strategies, use the final attack prompt from the response
-    // This is the prompt that was actually used in the successful/failed attack
-    let finalVars = testCase.vars;
-    if (isSingleTurnStrategy(strategyId) && testCase.vars) {
-      const redteamFinalPrompt = response?.metadata?.redteamFinalPrompt;
-      if (redteamFinalPrompt) {
-        // Find the injectVar key (usually 'prompt') and replace with final prompt
-        const injectVar = (testCase.provider as any)?.config?.injectVar || 'prompt';
-        finalVars = {
-          ...testCase.vars,
-          [injectVar]: redteamFinalPrompt,
-        };
+    // Replay a single-turn attack's final prompt. Multi-turn attacks restart from the original.
+    let vars = testCase.vars;
+    if (vars && AGENTIC_STRATEGIES_SET.has(strategyId) && !isMultiTurnStrategy(strategyId)) {
+      const finalPrompt = response?.metadata?.redteamFinalPrompt;
+      if (finalPrompt) {
+        vars = { ...vars, [injectVar || 'prompt']: finalPrompt };
       }
     }
 
-    return {
+    const retry: TestCase = {
       ...testCase,
-      vars: finalVars,
+      vars,
       metadata: {
         ...restMetadata,
         originalEvalId: evalId,
         strategyConfig: undefined,
+        retry: true,
       },
       assert: testCase.assert?.map((assertion) => ({
         ...assertion,
         metric: assertion.metric?.split('/')[0],
       })),
-    } as TestCase;
+    };
+    // Without a stored injection variable, run directly against the current target.
+    if (!injectVar) {
+      delete retry.provider;
+    }
+    return retry;
   } catch (e) {
     logger.debug(`Failed to transform test case: ${e}`);
     return null;
@@ -213,40 +201,11 @@ export async function addRetryTestCases(
 
       // Fetch only the number of tests we need for efficiency
       const failedTests = await getFailedTestCases(pluginId, targetId, maxTests);
-
-      // Use the stored provider from the database if it exists and has injectVar
-      // Only add injectVar if it's missing from an agentic strategy test
-      const testsWithProvider = failedTests.map((test) => {
-        const existingProvider = test.provider as
-          | { id?: string; config?: Record<string, unknown> }
-          | undefined;
-
-        // If test already has a complete provider with injectVar, use it directly
-        if (existingProvider?.config?.injectVar) {
-          return test;
-        }
-
-        // Strip the provider - these run directly against the target
-        const { provider: _provider, ...testWithoutProvider } = test;
-        return testWithoutProvider;
-      });
-
-      retryTestCases.push(...testsWithProvider);
+      retryTestCases.push(...failedTests);
     }
   }
 
   const deduped = deduplicateTests(retryTestCases);
-
-  // Mark all retry tests with retry: true flag, preserve original strategyId (even if undefined)
-  const marked = deduped.map((test) => ({
-    ...test,
-    metadata: {
-      ...test.metadata,
-      retry: true,
-    },
-  }));
-
-  logger.debug(`[RETRY STRATEGY] Returning ${marked.length} retry test cases`);
-
-  return marked;
+  logger.debug(`[RETRY STRATEGY] Returning ${deduped.length} retry test cases`);
+  return deduped;
 }

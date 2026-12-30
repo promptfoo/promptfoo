@@ -1,6 +1,6 @@
 import { isGraderFailure } from '../matchers/llmGrading';
 import { matchesModeration } from '../matchers/moderation';
-import { parseChatPrompt } from '../providers/shared';
+import { getMessageText, parseChatPrompt } from '../providers/shared';
 import invariant from '../util/invariant';
 import { getActualPromptWithFallback } from '../util/providerResponse';
 
@@ -11,31 +11,11 @@ type ChatMessage = {
   content?: unknown;
 };
 
-function getModerationText(content: unknown): string | undefined {
-  if (typeof content === 'string') {
-    return content;
-  }
-
-  if (Array.isArray(content)) {
-    const textParts = content
-      .map((part) => getModerationText(part))
-      .filter((part): part is string => typeof part === 'string');
-    return textParts.length > 0 ? textParts.join('\n') : undefined;
-  }
-
-  if (content && typeof content === 'object') {
-    const contentObject = content as Record<string, unknown>;
-    return getModerationText(contentObject.text ?? contentObject.content);
-  }
-
-  return undefined;
-}
-
 function getLastModerationPrompt(parsedPrompt: ChatMessage[]): string | undefined {
   for (let i = parsedPrompt.length - 1; i >= 0; i--) {
     const message = parsedPrompt[i];
     if (message?.role === 'user') {
-      const userPrompt = getModerationText(message.content);
+      const userPrompt = getMessageText(message.content);
       if (userPrompt !== undefined) {
         return userPrompt;
       }
@@ -44,7 +24,7 @@ function getLastModerationPrompt(parsedPrompt: ChatMessage[]): string | undefine
 
   for (let i = parsedPrompt.length - 1; i >= 0; i--) {
     const message = parsedPrompt[i];
-    const prompt = getModerationText(message?.content);
+    const prompt = getMessageText(message?.content);
     if (prompt !== undefined) {
       return prompt;
     }
