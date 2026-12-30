@@ -955,7 +955,7 @@ function hasGlobMagic(reference: string): boolean {
 function resolveTestsFileReference(
   reference: string,
   basePath: string,
-  resolution: 'file' | 'tests' | 'vars' = 'file',
+  resolution: 'file' | 'tests' | 'glob' | 'vars' = 'file',
 ): string[] {
   reference = renderEnvOnlyInObject(reference);
   const withoutScheme = reference.replace(/^file:\/\//, '');
@@ -964,18 +964,25 @@ function resolveTestsFileReference(
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
+  if (resolution === 'vars') {
+    // Like readTestFiles, expand even singleton classes and keep matches as YAML paths.
+    const matches = globFromBase(withoutScheme, basePath);
+    return matches.length ? matches : [resolved];
+  }
+
   const workbook = resolveStandaloneWorkbook(withoutScheme, basePath);
   const script = getTestGeneratorPath(resolved);
   const candidate = getExcelWorkbookPath(resolved);
   if (candidate && (workbook || script || fs.existsSync(resolved))) {
     return [workbook ?? script ?? resolved];
   }
-  if (resolution === 'tests' && hasGlobMagic(withoutScheme) && fs.existsSync(resolved)) {
-    return [resolved];
-  }
-  if (candidate || hasGlobMagic(withoutScheme)) {
+  // The glob loader also expands singleton classes, which hasMagic treats as literals.
+  if (candidate || (resolution === 'glob' && !script) || hasGlobMagic(withoutScheme)) {
+    if (resolution !== 'file' && fs.existsSync(resolved)) {
+      return [resolved];
+    }
     const pattern =
-      resolution === 'file' || (resolution === 'tests' && path.isAbsolute(withoutScheme))
+      resolution === 'file' || path.isAbsolute(withoutScheme)
         ? path.relative(path.resolve(basePath), resolved)
         : withoutScheme;
     const matches = globFromBase(pattern, basePath);
@@ -1101,7 +1108,12 @@ export function resolveTestsWatchPaths(
         source.endsWith('yaml') ||
         source.endsWith('yml') ||
         (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
-      return resolveTestsFileReference(entry, basePath, 'tests').flatMap((file) => [
+      const files = resolveTestsFileReference(
+        entry,
+        basePath,
+        useSourceDirectory ? 'glob' : 'tests',
+      );
+      return files.flatMap((file) => [
         file,
         ...collectNestedFileReferences(
           file,

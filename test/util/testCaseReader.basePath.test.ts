@@ -51,6 +51,22 @@ describe('vars files under a bracketed base directory', () => {
     });
   });
 
+  it('watches the matched vars file even when its name looks like a worksheet', async () => {
+    const basePath = path.join(directory, 'suite[ab]');
+    const file = path.join(basePath, 'data.xlsx#vars.yaml');
+    fs.writeFileSync(path.join(basePath, 'data.xlsx'), '');
+    fs.writeFileSync(file, 'chosen: own');
+    const reference = 'data.xlsx#var[s].yaml';
+
+    await expect(readTestFiles(reference, basePath)).resolves.toEqual({ chosen: 'own' });
+    expect(
+      resolveTestsWatchPaths(
+        [{ vars: reference }] as unknown as TestSuiteConfig['tests'],
+        basePath,
+      ),
+    ).toEqual([file]);
+  });
+
   it('keeps base directory braces literal while expanding the file pattern', async () => {
     await expect(
       readTestFiles('vars.{yaml,json}', path.join(directory, 'suite{a,b}')),
@@ -146,6 +162,22 @@ describe('vars files under a bracketed base directory', () => {
       );
     },
   );
+
+  it('watches a singleton glob match and its nested vars file', async () => {
+    const basePath = path.join(directory, 'suite[a]');
+    fs.mkdirSync(basePath);
+    const file = path.join(directory, 'suitea', 'cases.yaml');
+    fs.writeFileSync(file, '- vars: vars.yaml');
+    const reference = '../suite[a]/cases.yaml';
+
+    await expect(loadTestsFromGlob(reference, basePath)).resolves.toMatchObject([
+      { vars: { wrongA: 'sibling' } },
+    ]);
+    expect(resolveTestsWatchPaths(reference, basePath)).toEqual([
+      file,
+      path.join(directory, 'suitea', 'vars.yaml'),
+    ]);
+  });
 
   it('preserves an authored sibling glob after a drive-relative prefix', async () => {
     const basePath = path.join(directory, 'suite[ab]');
