@@ -14,7 +14,7 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from './shared';
-import { getTargetResponseHandler } from './targetResponse';
+import { getTargetFetchObserver } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -581,31 +581,27 @@ abstract class OllamaGenerationProvider implements ApiProvider {
 
     logger.debug(chat ? '[Ollama Chat] Calling Ollama API' : 'Calling Ollama API', { params });
 
-    const onTargetResponse = getTargetResponseHandler(this);
-    let prepared: ProviderResponse | undefined;
-    const response = await fetchOllamaGeneration(
-      chat ? 'chat' : 'generate',
-      params,
-      this.env,
-      context,
-      signal,
-      onTargetResponse
-        ? (result) => {
-            if (getOllamaResponseError(result)) {
-              return;
-            }
-            const generation = this.normalizeGeneration(result, chat);
-            prepared = generation.response;
-            if (generation.completed) {
-              onTargetResponse(prompt, prepared);
-            }
-          }
-        : undefined,
-    );
-    if ('error' in response) {
-      return response;
+    const observer = getTargetFetchObserver<string>(this, signal);
+    try {
+      const response = await fetchOllamaGeneration(
+        chat ? 'chat' : 'generate',
+        params,
+        this.env,
+        context,
+        signal,
+        observer?.onPrepared,
+      );
+      return 'error' in response ? response : this.normalizeGeneration(response, chat).response;
+    } catch (error) {
+      await observer?.publishOnAbort(error, prompt, (result) => {
+        if (getOllamaResponseError(result)) {
+          return undefined;
+        }
+        const generation = this.normalizeGeneration(result, chat);
+        return generation.completed ? generation.response : undefined;
+      });
+      throw error;
     }
-    return prepared ?? this.normalizeGeneration(response, chat).response;
   }
 
   private normalizeGeneration(

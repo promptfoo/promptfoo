@@ -4,7 +4,7 @@ import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tra
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
-import { callTargetDelegate, getTargetResponseHandler } from './targetResponse';
+import { callTargetDelegate, getTargetFetchObserver } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -340,26 +340,18 @@ export class HuggingfaceTextGenerationProvider
     };
 
     let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
-    const onTargetResponse = getTargetResponseHandler(this);
+    const observer = getTargetFetchObserver<HuggingfaceTextGenerationResponse>(this, signal);
     try {
       response = await this.post<HuggingfaceTextGenerationResponse>(
         params,
         { context, signal, accept: 'application/json' },
-        onTargetResponse
-          ? (result) => {
-              if (result.status >= 200 && result.status < 300) {
-                const completed = normalize(result);
-                if (!completed.error) {
-                  onTargetResponse(prompt, completed);
-                }
-              }
-            }
-          : undefined,
+        observer?.onPrepared,
       );
       signal?.throwIfAborted();
       logger.debug('Huggingface Inference API response', { data: response.data });
       return normalize(response);
     } catch (err) {
+      await observer?.publishOnAbort(err, prompt, normalize);
       signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,

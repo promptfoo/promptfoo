@@ -5,6 +5,7 @@ import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
+import { CohereChatCompletionProvider } from '../../src/providers/cohere';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
@@ -192,6 +193,93 @@ describeCancellationEvaluator('plain chat delivery pause', () => {
       return response;
     });
   }
+
+  it.each([
+    {
+      model: 'command-r',
+      body: {
+        text: 'paid answer',
+        token_count: { prompt_tokens: 2, response_tokens: 3, total_tokens: 5 },
+      },
+      expected: { output: 'paid answer' },
+    },
+    {
+      model: 'command-a-plus-05-2026',
+      body: {
+        finish_reason: 'COMPLETE',
+        message: { content: [{ type: 'text', text: 'paid answer' }] },
+        usage: { tokens: { input_tokens: 2, output_tokens: 3 } },
+      },
+      expected: { output: 'paid answer', finishReason: 'stop' },
+    },
+    {
+      model: 'command-a-plus-05-2026',
+      body: {
+        finish_reason: 'MAX_TOKENS',
+        message: { content: [] },
+        usage: { tokens: { input_tokens: 2, output_tokens: 3 } },
+      },
+      expected: { error: expect.stringContaining('did not contain text'), finishReason: 'length' },
+    },
+    {
+      model: 'north-mini-code-1-0',
+      body: {
+        finish_reason: 'TIMEOUT',
+        usage: { billed_units: { input_tokens: 2, output_tokens: 3 } },
+      },
+      expected: { error: expect.stringContaining('TIMEOUT'), finishReason: 'timeout' },
+    },
+  ])(
+    'retains delivered Cohere work from $model without replay (%#)',
+    async ({ model, body, expected }) => {
+      const target = new CohereChatCompletionProvider(model, { config: { apiKey: 'fixture-key' } });
+      const controller = new AbortController();
+      const suite = suiteFor(target);
+      vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json(body));
+      const spy = pauseAfterBody(controller);
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      spy.mockRestore();
+
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      const tokenUsage = { prompt: 2, completion: 3, total: 5, numRequests: 1 };
+      expect(rows[0].response).toMatchObject({
+        tokenUsage,
+        metadata: {
+          interruptedStrategy: true,
+          completedTargetResponses: [{ response: { ...expected, cached: false, tokenUsage } }],
+        },
+      });
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(await record.getResults()).toEqual(rows);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('retries a Cohere timeout without reported work after resume', async () => {
+    const target = new CohereChatCompletionProvider('command-a-plus-05-2026', {
+      config: { apiKey: 'fixture-key' },
+    });
+    const controller = new AbortController();
+    const suite = suiteFor(target);
+    vi.mocked(globalThis.fetch)
+      .mockResolvedValueOnce(Response.json({ finish_reason: 'TIMEOUT' }))
+      .mockResolvedValueOnce(
+        Response.json({ message: { content: [{ type: 'text', text: 'retry' }] } }),
+      );
+    const spy = pauseAfterBody(controller);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    spy.mockRestore();
+    expect(await record.getResults()).toHaveLength(0);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(await record.getResults()).toMatchObject([{ success: true }]);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
 
   function geminiTarget(
     interactions: boolean,

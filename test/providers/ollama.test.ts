@@ -9,6 +9,7 @@ import {
   OllamaCompletionProvider,
   OllamaEmbeddingProvider,
 } from '../../src/providers/ollama';
+import { callTargetProvider } from '../../src/redteam/providers/shared';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import * as util from '../../src/util/index';
@@ -229,22 +230,45 @@ describe.each([
     expect(http).toHaveBeenCalledOnce();
   });
 
+  function pauseAfterDelivery() {
+    const controller = new AbortController();
+    const fetch = cache.fetchWithCache;
+    vi.spyOn(cache, 'fetchWithCache').mockImplementationOnce(async (...args) => {
+      const result = await fetch(...args);
+      controller.abort(new Error('pause after delivery'));
+      return result;
+    });
+    return controller.signal;
+  }
+
+  it('reports a successful target exactly once', async () => {
+    const provider = new Provider(model);
+    const onTargetResponse = vi.fn();
+    stream({ ...text('answer'), done: true, prompt_eval_count: 2, eval_count: 3 });
+    const result = await withProviderCallExecutionContext({ onTargetResponse }, () =>
+      callTargetProvider(provider, 'hi', undefined, { abortSignal: new AbortController().signal }),
+    );
+    expect(result).toMatchObject({ output: 'answer', tokenUsage: { total: 5, numRequests: 1 } });
+    expect(onTargetResponse).toHaveBeenCalledOnce();
+    expect(onTargetResponse).toHaveBeenCalledWith('hi', result);
+  });
+
   it.each([true, false])(
     'records delivered generation only for its own target (%s)',
     async (target) => {
       const provider = new Provider(model);
-      const controller = new AbortController();
-      const onTargetResponse = vi.fn(() => controller.abort(new Error('pause after delivery')));
+      const abortSignal = pauseAfterDelivery();
+      const onTargetResponse = vi.fn();
       stream({ ...text('answer'), done: true, prompt_eval_count: 2, eval_count: 3 });
       const call = withProviderCallExecutionContext(
         { targetProvider: target ? provider : undefined, onTargetResponse },
-        () =>
-          cache.withCacheEnabled(false, () =>
-            provider.callApi('hi', undefined, { abortSignal: controller.signal }),
-          ),
+        () => provider.callApi('hi', undefined, { abortSignal }),
       );
+      await expect(call).rejects.toMatchObject({
+        name: 'AbortError',
+        message: 'pause after delivery',
+      });
       if (target) {
-        await expect(call).rejects.toMatchObject({ name: 'AbortError' });
         expect(onTargetResponse).toHaveBeenCalledOnce();
         expect(onTargetResponse).toHaveBeenCalledWith(
           'hi',
@@ -254,7 +278,6 @@ describe.each([
           }),
         );
       } else {
-        await expect(call).resolves.toMatchObject({ output: 'answer' });
         expect(onTargetResponse).not.toHaveBeenCalled();
       }
     },
@@ -267,11 +290,16 @@ describe.each([
       const onTargetResponse = vi.fn();
       const partial = kind === 'partial';
       reply(partial ? JSON.stringify({ ...text('start'), done: false }) : '');
-      const result = await withProviderCallExecutionContext(
+      const abortSignal = pauseAfterDelivery();
+      const call = withProviderCallExecutionContext(
         { targetProvider: provider, onTargetResponse },
-        () => provider.callApi('hi'),
+        () => provider.callApi('hi', undefined, { abortSignal }),
       );
-      expect(result.output).toBe(partial ? 'start' : '');
+      await expect(call).rejects.toMatchObject({
+        name: 'AbortError',
+        message: 'pause after delivery',
+      });
+      expect((await provider.callApi('hi')).output).toBe(partial ? 'start' : '');
       expect(onTargetResponse).not.toHaveBeenCalled();
     },
   );

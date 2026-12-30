@@ -9,6 +9,7 @@ import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import { createLiteLLMProvider } from '../../src/providers/litellm';
 import { NovitaCompletionProvider } from '../../src/providers/novita';
 import { OpenAiCompletionProvider } from '../../src/providers/openai/completion';
+import { OpenAiDecisionsProvider } from '../../src/providers/openai/decisions';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
@@ -284,6 +285,33 @@ describeCancellationEvaluator('Responses completed body and cache publication pa
       const rows = await expectRetained(record, canonical);
       await finish();
       expect(await record.getResults()).toEqual(rows);
+      await resumeWithoutReplay(suite, record);
+      expect(requests).toBe(2);
+    });
+  });
+
+  it('retains a delivered Decisions answer without replaying it after a pause', async () => {
+    const target = new OpenAiDecisionsProvider('gpt-6-luna', {
+      config: {
+        ...completionConfig,
+        questions: [{ type: 'predicate', name: 'ok', instructions: 'Is this correct?' }],
+      },
+    });
+    const answers = [{ type: 'predicate', name: 'ok', probability: 0.8 }];
+    respondWith(
+      { model: 'gpt-6-luna', answers, usage, diagnostic: completionConfig.apiKey },
+      200,
+      `${completionConfig.apiBaseUrl}/decisions`,
+    );
+    const canonical = await target.callApi(promptText);
+    delete canonical.latencyMs;
+    expect(JSON.parse(canonical.output)).toEqual({ answers });
+    expect(canonical.cost).toBe(0.25);
+    expect(JSON.stringify(canonical)).not.toContain(completionConfig.apiKey);
+    const suite = suiteFor(target);
+    await withPausedPublication(suite, async (record) => {
+      // SQLite JSON omits absent header and cached-token fields.
+      await expectRetained(record, JSON.parse(JSON.stringify(canonical)));
       await resumeWithoutReplay(suite, record);
       expect(requests).toBe(2);
     });

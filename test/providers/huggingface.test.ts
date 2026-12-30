@@ -1,4 +1,5 @@
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../src/cache';
 import {
   HuggingfaceChatCompletionProvider,
   HuggingfaceFeatureExtractionProvider,
@@ -8,6 +9,7 @@ import {
 } from '../../src/providers/huggingface';
 import { loadApiProvider } from '../../src/providers/index';
 import { getTargetResponseHandler } from '../../src/providers/targetResponse';
+import { callTargetProvider } from '../../src/redteam/providers/shared';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
@@ -153,23 +155,43 @@ it.each(['text-classification', 'token-classification'])(
 );
 
 describe('Hugging Face text generation', () => {
+  it('reports a successful target exactly once', async () => {
+    const provider = await loadApiProvider('huggingface:text-generation:fixture/generator');
+    const onTargetResponse = vi.fn();
+    reply([{ generated_text: 'answer' }]);
+    const result = await withProviderCallExecutionContext({ onTargetResponse }, () =>
+      callTargetProvider(provider, 'hi', undefined, { abortSignal: new AbortController().signal }),
+    );
+    expect(result).toMatchObject({ output: 'answer' });
+    expect(onTargetResponse).toHaveBeenCalledOnce();
+    expect(onTargetResponse).toHaveBeenCalledWith('hi', result);
+  });
+
   it.each([true, false])(
     'retains delivered inference only for its own target (%s)',
     async (target) => {
       const provider = await loadApiProvider('huggingface:text-generation:fixture/generator');
       const controller = new AbortController();
-      const onTargetResponse = vi.fn(() => controller.abort(new Error('pause after delivery')));
+      const reason = new Error('pause after delivery');
+      const onTargetResponse = vi.fn();
+      const fetch = cache.fetchWithCache;
+      using _transport = vi
+        .spyOn(cache, 'fetchWithCache')
+        .mockImplementationOnce(async (...args) => {
+          const result = await fetch(...args);
+          controller.abort(reason);
+          return result;
+        });
       reply([{ generated_text: 'answer' }]);
       const call = withProviderCallExecutionContext(
         { targetProvider: target ? provider : undefined, onTargetResponse },
         () => provider.callApi('hi', undefined, { abortSignal: controller.signal }),
       );
+      await expect(call).rejects.toBe(reason);
       if (target) {
-        await expect(call).rejects.toThrow('pause after delivery');
         expect(onTargetResponse).toHaveBeenCalledOnce();
         expect(onTargetResponse).toHaveBeenCalledWith('hi', { output: 'answer', cached: false });
       } else {
-        await expect(call).resolves.toMatchObject({ output: 'answer' });
         expect(onTargetResponse).not.toHaveBeenCalled();
       }
     },
