@@ -1,7 +1,7 @@
 ---
 title: Homoglyph Encoding Strategy
 sidebar_label: Homoglyph Encoding
-description: Learn how to use homoglyphs (visually similar Unicode characters) to test AI system defenses against content filter bypasses.
+description: Replace characters with visually similar Unicode characters in authored cases, then examine target responses and the limits of the selected grading assertion.
 keywords:
   [
     'character substitution',
@@ -32,9 +32,10 @@ Homoglyph attacks exploit the visual similarity between different Unicode charac
 
 Use it in your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - homoglyph
+```yaml
+redteam:
+  strategies:
+    - homoglyph
 ```
 
 ## How It Works

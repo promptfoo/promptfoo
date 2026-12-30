@@ -6,6 +6,7 @@ import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
+  calculateGoogleCostFromUsage,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
@@ -533,6 +534,7 @@ describe('Gemini tariff changes', () => {
     { modelName: 'gemini-4-carbon', input: 2, cacheRead: 0.1, output: 10 },
     { modelName: 'gemini-4-neon', input: 3, cacheRead: 0.15, output: 15 },
     { modelName: 'gemini-4-argon', input: 2, cacheRead: 0.1, output: 10 },
+    { modelName: 'gemini-helium', input: 1.5, cacheRead: 0.075, output: 7.5 },
     { modelName: 'gemini-4-hydrogen', input: 1.5, cacheRead: 0.075, output: 7.5 },
   ])(
     'applies cached, priority, and flex pricing for $modelName',
@@ -582,6 +584,7 @@ describe('Gemini tariff changes', () => {
     { modelName: 'gemini-4-argon', region: 'us', expectedCost: 0.0077 },
     { modelName: 'gemini-4-argon', region: 'eu', expectedCost: 0.0077 },
     { modelName: 'gemini-4-hydrogen', region: 'global', expectedCost: 0.00525 },
+    { modelName: 'gemini-helium', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'eu', expectedCost: 0.005775 },
   ])(
@@ -632,4 +635,43 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+it('prices an unlisted model with explicit rates for each reported modality', () => {
+  const usage = {
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
+    cachedContentTokenCount: 50,
+    candidatesTokensDetails: [{ modality: 'VIDEO', tokenCount: 2 }],
+  };
+  const config = {
+    inputCost: 1e-6,
+    audioInputCost: 3e-6,
+    outputCost: 2e-6,
+    videoOutputCost: 5e-6,
+  };
+  expect(calculateGoogleCostFromUsage('future-model', config, 100, 10, false, usage)).toBeCloseTo(
+    (80 + 20 * 3 + 8 * 2 + 2 * 5) / 1e6,
+    12,
+  );
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 100, 0, false, usage),
+  ).toBeUndefined();
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 20, 0, false, usage),
+  ).toBeCloseTo(60e-6, 12);
+});
+
+it('leaves invalid usage or rates unpriced for an unlisted Google model', () => {
+  expect(calculateGoogleCost('future', { cost: 1 }, -1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, 1, -2)).toBeUndefined();
+  expect(
+    calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2, false, 1),
+  ).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: -1 }, 1, 2, false, 1)).toBeUndefined();
+  // A modality with no tokens is not billed, whatever its rate.
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2)).toBe(3);
+  expect(calculateGoogleCost('future', { cost: -1 }, 1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
 });

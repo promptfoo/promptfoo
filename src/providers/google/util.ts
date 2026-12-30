@@ -15,12 +15,12 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { parseFileUrl } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
+import { isSafeCost } from '../../util/numeric';
 import { getNunjucksEngine } from '../../util/templates';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
-  calculateCost,
   clampCachedTokens,
   type ProviderConfig,
   parseChatPrompt,
@@ -30,14 +30,8 @@ import {
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
-import {
-  GEMINI_4_MODELS,
-  GEMINI_4_XHIGH_MODELS,
-  GEMINI_FLASH_MODELS,
-  GOOGLE_MODELS,
-  type GoogleModel,
-  type GoogleModelCost,
-} from './shared';
+import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
+import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
@@ -467,12 +461,15 @@ export function getGeminiThinkingError(
     return undefined;
   }
   const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
-  const levels = supportsXhigh ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+  const supportsMinimal = modelName === 'gemini-helium';
+  const levels = supportsXhigh
+    ? `${supportsMinimal ? 'MINIMAL, ' : ''}LOW, MEDIUM, HIGH, or XHIGH`
+    : 'LOW, MEDIUM, or HIGH';
   if (hasBudget) {
     return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
   }
   const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
-  if (level === 'MINIMAL' || (level === 'XHIGH' && !supportsXhigh)) {
+  if ((level === 'MINIMAL' && !supportsMinimal) || (level === 'XHIGH' && !supportsXhigh)) {
     return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
   }
   return undefined;
@@ -681,6 +678,7 @@ function applyGoogleRegionalPremium(
     output: modelCost.output * multiplier,
     cacheRead: scale(modelCost.cacheRead),
     cacheReadAudio: scale(modelCost.cacheReadAudio),
+    cacheReadImage: scale(modelCost.cacheReadImage),
     audioInput: scale(modelCost.audioInput),
     audioOutput: scale(modelCost.audioOutput),
     imageInput: scale(modelCost.imageInput),
@@ -729,6 +727,34 @@ function getGoogleCatalogCost(
     return model.vertexCost;
   }
   return model?.cost;
+}
+
+/**
+ * Prices a model that has no catalog price. Each modality is billed at its configured rate,
+ * cached tokens included. A modality with no tokens needs no rate and is not billed.
+ */
+function calculateUnlistedGoogleCost(
+  config: ProviderConfig,
+  [textInput, audioInput, imageInput, textOutput, audioOutput, videoOutput]: number[],
+): number | undefined {
+  const input = config.inputCost ?? config.cost;
+  const output = config.outputCost ?? config.cost;
+  const charges: [tokens: number, rate: number | undefined][] = [
+    [textInput, input],
+    [audioInput, config.audioInputCost ?? config.audioCost ?? input],
+    [imageInput, config.imageInputCost ?? input],
+    [textOutput, output],
+    [audioOutput, config.audioOutputCost ?? config.audioCost ?? output],
+    [videoOutput, config.videoOutputCost ?? output],
+  ];
+  if (
+    charges.every(([, rate]) => rate === undefined) ||
+    charges.some(([tokens, rate]) => tokens < 0 || (tokens > 0 && !isSafeCost(rate)))
+  ) {
+    return undefined;
+  }
+  const total = charges.reduce((sum, [tokens, rate]) => sum + (tokens && tokens * (rate ?? 0)), 0);
+  return isSafeCost(total) ? total : undefined;
 }
 
 /**
@@ -782,7 +808,7 @@ export function calculateGoogleCost(
     !Number.isFinite(promptTokens) ||
     !Number.isFinite(completionTokens)
   ) {
-    return calculateCost(modelName, config, promptTokens, completionTokens, GOOGLE_MODELS);
+    return undefined;
   }
 
   const effectiveVertexRegion = vertexRegion ?? config.region;
@@ -794,8 +820,27 @@ export function calculateGoogleCost(
     isVertexMode,
     usesNonGlobalVertexEndpoint,
   );
+  const audioInputTokens = clampCachedTokens(audioPromptTokens, promptTokens);
+  const imageInputTokens = clampCachedTokens(
+    imagePromptTokens,
+    Math.max(promptTokens - audioInputTokens, 0),
+  );
+  const textInputTokens = Math.max(promptTokens - audioInputTokens - imageInputTokens, 0);
+  const audioOutputTokens = clampCachedTokens(audioCompletionTokens, completionTokens);
+  const videoOutputTokens = clampCachedTokens(
+    videoCompletionTokens,
+    Math.max(completionTokens - audioOutputTokens, 0),
+  );
+
   if (!baseModelCost) {
-    return undefined;
+    return calculateUnlistedGoogleCost(config, [
+      promptTokens - audioInputTokens - imageInputTokens,
+      audioInputTokens,
+      imageInputTokens,
+      completionTokens - audioOutputTokens - videoOutputTokens,
+      audioOutputTokens,
+      videoOutputTokens,
+    ]);
   }
 
   const vertexRegionalMultiplier =
@@ -833,18 +878,12 @@ export function calculateGoogleCost(
     serviceTier,
     catalogCacheRead ?? catalogInputCost,
     applyCatalogMultiplier(modelCost.cacheReadAudio) ?? catalogCacheRead ?? catalogAudioInputCost,
-    catalogCacheRead ?? catalogImageInputCost,
+    applyCatalogMultiplier(modelCost.cacheReadImage) ?? catalogCacheRead ?? catalogImageInputCost,
     catalogAudioInputCost,
   );
   const multiplier = tierCosts.serviceTierMultiplier;
   const inputCost = config.inputCost ?? config.cost ?? catalogInputCost * multiplier;
   const outputCost = config.outputCost ?? config.cost ?? catalogOutputCost * multiplier;
-  const audioInputTokens = clampCachedTokens(audioPromptTokens, promptTokens);
-  const imageInputTokens = clampCachedTokens(
-    imagePromptTokens,
-    Math.max(promptTokens - audioInputTokens, 0),
-  );
-  const textInputTokens = Math.max(promptTokens - audioInputTokens - imageInputTokens, 0);
   const cachedTokens = clampCachedTokens(cachedPromptTokens, promptTokens);
   let cachedAudioTokens = clampCachedTokens(
     cachedAudioPromptTokens,
@@ -865,11 +904,6 @@ export function calculateGoogleCost(
   const cachedTextTokens = Math.min(
     Math.max(cachedTokens - cachedAudioTokens - cachedImageTokens, 0),
     textInputTokens,
-  );
-  const audioOutputTokens = clampCachedTokens(audioCompletionTokens, completionTokens);
-  const videoOutputTokens = clampCachedTokens(
-    videoCompletionTokens,
-    Math.max(completionTokens - audioOutputTokens, 0),
   );
   const audioInputCost =
     config.audioInputCost ??
@@ -916,19 +950,25 @@ export function calculateGoogleCost(
   );
 }
 
-export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export function getReportedGoogleModalityTokenCount(
+  details: unknown,
+  modalities: string[],
+): number | undefined {
   if (!Array.isArray(details)) {
-    return 0;
+    return undefined;
   }
-  return details.reduce((total, detail) => {
-    const tokenCount = detail?.tokenCount ?? detail?.token_count;
-    return modalities.includes(detail?.modality) &&
-      typeof tokenCount === 'number' &&
-      Number.isFinite(tokenCount)
-      ? total + Math.max(tokenCount, 0)
-      : total;
-  }, 0);
-};
+  let total: number | undefined;
+  for (const detail of details) {
+    const count = detail?.tokenCount ?? detail?.token_count;
+    if (modalities.includes(detail?.modality) && Number.isFinite(count)) {
+      total = (total ?? 0) + Math.max(count, 0);
+    }
+  }
+  return total;
+}
+
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number =>
+  getReportedGoogleModalityTokenCount(details, modalities) ?? 0;
 
 export function calculateGoogleCostFromUsage(
   modelName: string,

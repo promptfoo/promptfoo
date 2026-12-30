@@ -6,7 +6,7 @@ import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
-import { isLiveOnlyModel } from './liveModels';
+import { getLiveModelRouteError } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
 import {
@@ -276,13 +276,6 @@ function hasSemanticInteractionInput(value: unknown): boolean {
   return value !== null && value !== undefined;
 }
 
-function getLiveOnlyModelRouteError(modelName: string): string | undefined {
-  if (isLiveOnlyModel(modelName)) {
-    return `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`;
-  }
-  return undefined;
-}
-
 const INTERACTION_GENERATION_FIELDS = new Set([
   'max_output_tokens',
   'seed',
@@ -534,43 +527,6 @@ function normalizeInteractionSafetySettings(
     type: category.replace(/^HARM_CATEGORY_/i, '').toLowerCase(),
     ...(threshold || probability ? { threshold: (threshold || probability)?.toLowerCase() } : {}),
   }));
-}
-
-function calculateExplicitInteractionCost(
-  config: CompletionOptions,
-  promptTokens: number,
-  completionTokens: number,
-  audioPromptTokens: number,
-  audioCompletionTokens: number,
-  videoCompletionTokens: number,
-  imagePromptTokens: number,
-): number | undefined {
-  const inputCost = config.inputCost ?? config.cost;
-  const outputCost = config.outputCost ?? config.cost;
-  const audioInput = Math.max(0, Math.min(audioPromptTokens, promptTokens));
-  const imageInput = Math.max(0, Math.min(imagePromptTokens, promptTokens - audioInput));
-  const audioOutput = Math.max(0, Math.min(audioCompletionTokens, completionTokens));
-  const videoOutput = Math.max(0, Math.min(videoCompletionTokens, completionTokens - audioOutput));
-  const charges: [number, number | undefined][] = [
-    [promptTokens - audioInput - imageInput, inputCost],
-    [audioInput, config.audioInputCost ?? config.audioCost ?? inputCost],
-    [imageInput, config.imageInputCost ?? inputCost],
-    [completionTokens - audioOutput - videoOutput, outputCost],
-    [audioOutput, config.audioOutputCost ?? config.audioCost ?? outputCost],
-    [videoOutput, config.videoOutputCost ?? outputCost],
-  ];
-  if (
-    !charges.some(([, rate]) => rate !== undefined) ||
-    charges.some(
-      ([tokens, rate]) =>
-        !Number.isFinite(tokens) ||
-        tokens < 0 ||
-        (tokens > 0 && (rate === undefined || !Number.isFinite(rate))),
-    )
-  ) {
-    return undefined;
-  }
-  return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
 }
 
 function countModalityTokens(
@@ -861,7 +817,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const effectiveModel = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     // REST model resource names and short SDK names refer to the same catalog entry.
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const routeError = getLiveOnlyModelRouteError(catalogModelName);
+    const routeError = getLiveModelRouteError(catalogModelName);
     if (routeError) {
       return { error: routeError };
     }
@@ -1452,7 +1408,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
     }
     const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
     const serviceTier = getGoogleResponseServiceTier(
       options.responseHeaders,
       undefined,
@@ -1529,34 +1484,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
     const cost = skipCost
       ? undefined
-      : hasCatalogModel
-        ? calculateGoogleCost(
-            catalogModelName,
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            config.vertexai,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-            usage?.total_cached_tokens,
-            cachedAudioTokens,
-            cachedImageTokens,
-            serviceTier,
-            options.region,
-            undefined,
-            options.pricingTime,
-          )
-        : calculateExplicitInteractionCost(
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-          );
+      : calculateGoogleCost(
+          catalogModelName,
+          config,
+          promptTokens,
+          outputTokens + thoughtTokens,
+          config.vertexai,
+          audioInputTokens,
+          audioOutputTokens,
+          videoTokens,
+          imageInputTokens,
+          usage?.total_cached_tokens,
+          cachedAudioTokens,
+          cachedImageTokens,
+          serviceTier,
+          options.region,
+          undefined,
+          options.pricingTime,
+        );
 
     if (!videoRequest) {
       if (!text) {

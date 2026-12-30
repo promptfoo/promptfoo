@@ -5,17 +5,17 @@ prompts:
   - '{{prompt}}'
 
 providers:
-  - id: hyperbolic:deepseek-ai/DeepSeek-V3
-    label: DeepSeek V3
+  - id: hyperbolic:deepseek-v4.1-flash
+    label: DeepSeek V4.1 Flash
     config:
       temperature: 0.1
-      max_tokens: 2048
+      max_tokens: 8192
 
-  - id: hyperbolic:meta-llama/Meta-Llama-3.1-70B-Instruct
-    label: Llama 3.1-70B
+  - id: hyperbolic:glm-5.3-flash
+    label: GLM 5.3 Flash
     config:
       temperature: 0.3
-      max_tokens: 1024
+      max_tokens: 8192
 
 tests:
   # Classic puzzle with a twist
