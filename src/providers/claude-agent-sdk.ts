@@ -35,7 +35,6 @@ import { ANTHROPIC_MODELS } from './anthropic/util';
 import { transformMCPConfigToClaudeCode, validateMCPConfigForClaudeCode } from './mcp/transform';
 import {
   getConfiguredTracingExport,
-  hasNativeTraceExport,
   isActiveTracingExport,
   waitForNativeTraceExport,
 } from './tracing';
@@ -2237,7 +2236,6 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // the next result in the same session.
           let workflowBatchSessionId: string | undefined;
 
-          let streamCompleted = false;
           try {
             for await (const msg of res) {
               if (msg.type === 'assistant') {
@@ -2339,35 +2337,10 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 }
               }
             }
-            streamCompleted = true;
           } finally {
+            // Runs when the stream aborts or throws too, so a tool that was still
+            // running keeps its span instead of vanishing from the trace.
             drainOrphans();
-            if (nativeTraceContext) {
-              const { traceId, spanId } = nativeTraceContext;
-              let nativeSpansArrived = false;
-              try {
-                // On error the SDK may have exported earlier turns already.
-                // Check once, without polling or hiding the original error.
-                nativeSpansArrived = streamCompleted
-                  ? await waitForNativeTraceExport(traceId, spanId, env, callOptions?.abortSignal)
-                  : await hasNativeTraceExport(traceId, spanId);
-              } catch (error) {
-                logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
-                  error: error instanceof Error ? error.message : String(error),
-                });
-              }
-
-              if (!nativeSpansArrived && (!streamCompleted || !callOptions?.abortSignal?.aborted)) {
-                if (streamCompleted) {
-                  logger.warn(
-                    '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
-                  );
-                }
-                for (const emit of deferredSyntheticSpans) {
-                  emit();
-                }
-              }
-            }
           }
 
           // Prefer the origin-tagged main result; fall back to the last result
@@ -2375,6 +2348,31 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // — when every result was a task-notification, which would indicate
           // the main agent's result never arrived).
           const finalMsg = lastMainResultMsg ?? lastResultMsg;
+
+          if (nativeTraceContext) {
+            let nativeSpansArrived = false;
+            try {
+              nativeSpansArrived = await waitForNativeTraceExport(
+                nativeTraceContext.traceId,
+                nativeTraceContext.spanId,
+                env,
+                callOptions?.abortSignal,
+              );
+            } catch (error) {
+              logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+
+            if (!nativeSpansArrived && !callOptions?.abortSignal?.aborted) {
+              logger.warn(
+                '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
+              );
+              for (const emit of deferredSyntheticSpans) {
+                emit();
+              }
+            }
+          }
 
           if (!finalMsg) {
             return { error: "Claude Agent SDK call didn't return a result" };

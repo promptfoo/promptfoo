@@ -107,15 +107,6 @@ function getPositiveExportTimeout(value: string | undefined, fallback: number): 
   return Number.isSafeInteger(timeout) && timeout > 0 ? timeout : fallback;
 }
 
-/** Check once, without delaying a failed stream for the next export interval. */
-export async function hasNativeTraceExport(
-  traceId: string,
-  parentSpanId: string,
-): Promise<boolean> {
-  const traceData = await getTraceStore().getTrace(traceId);
-  return traceData?.spans.some((span) => span.parentSpanId === parentSpanId) ?? false;
-}
-
 /** Wait until a subprocess span is stored under its Promptfoo provider span. */
 export async function waitForNativeTraceExport(
   traceId: string,
@@ -135,7 +126,8 @@ export async function waitForNativeTraceExport(
   const deadline = Date.now() + timeoutMs;
 
   while (!abortSignal?.aborted) {
-    if (await hasNativeTraceExport(traceId, parentSpanId)) {
+    const traceData = await getTraceStore().getTrace(traceId);
+    if (traceData?.spans.some((span) => span.parentSpanId === parentSpanId)) {
       return true;
     }
 
