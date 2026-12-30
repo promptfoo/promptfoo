@@ -496,6 +496,24 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['meta.llama3-8b-instruct-v1:0', { generation: 'Hi', stop_reason: 'length' }],
     [
@@ -1611,6 +1629,8 @@ describe('Bedrock InvokeModel', () => {
     ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
     ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-opus-5-6', cachedClaude(1000), 1300, 0.01454],
+    ['us.anthropic.claude-sonnet-5-6', cachedClaude(1000), 1300, 0.007997],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
     ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
@@ -1863,6 +1883,8 @@ describe('Claude InvokeModel parameters', () => {
     [sonnet55, disabled, betweenTools, 1024],
     [sonnet55, betweenTools, betweenTools, 1024],
     ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['us.anthropic.claude-opus-5-6', disabled, undefined, 2048],
+    ['global.anthropic.claude-sonnet-5-6', betweenTools, undefined, 2048],
     ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
     ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
   ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {

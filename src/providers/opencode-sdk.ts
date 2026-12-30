@@ -91,10 +91,7 @@ export interface OpenCodeToolConfig {
  * Pattern-based permissions use glob patterns as keys (e.g., "*.ts": "allow")
  */
 export type OpenCodePermissionValue =
-  | 'ask'
-  | 'allow'
-  | 'deny'
-  | Record<string, 'ask' | 'allow' | 'deny'>;
+  'ask' | 'allow' | 'deny' | Record<string, 'ask' | 'allow' | 'deny'>;
 
 /**
  * Permission configuration for specific tools

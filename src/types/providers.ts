@@ -30,11 +30,7 @@ export type ProviderLabel = string;
 export type ProviderFunction = ApiProvider['callApi'];
 export type ProviderOptionsMap = Record<ProviderId, ProviderOptions>;
 export type ProviderConfig =
-  | ProviderId
-  | ProviderFunction
-  | ApiProvider
-  | ProviderOptions
-  | ProviderOptionsMap;
+  ProviderId | ProviderFunction | ApiProvider | ProviderOptions | ProviderOptionsMap;
 export type ProvidersConfig = ProviderId | ProviderFunction | ApiProvider | ProviderConfig[];
 
 export interface RemoteGenerationContext {

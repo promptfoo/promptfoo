@@ -36,14 +36,7 @@ interface DataTableFilterProps<TData> {
 }
 
 export type ComparisonOperator =
-  | 'contains'
-  | 'equals'
-  | 'startsWith'
-  | 'endsWith'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte';
+  'contains' | 'equals' | 'startsWith' | 'endsWith' | 'gt' | 'gte' | 'lt' | 'lte';
 
 export type SelectOperator = 'equals' | 'notEquals' | 'isAny';
 

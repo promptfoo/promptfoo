@@ -6,6 +6,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   formatLegacyCompletionPrompt,
   getRefusalDetails,
   getTokenUsage,
@@ -2307,6 +2308,8 @@ const INFERENCE_PROFILE_ONLY_MODELS = new Set([
   'anthropic.claude-mythos-5-1',
   'anthropic.claude-fable-5-2',
   'anthropic.claude-mythos-5-2',
+  'anthropic.claude-opus-5-6',
+  'anthropic.claude-sonnet-5-6',
 ]);
 
 /** Reject withdrawn models and IDs that require a cross-region inference profile. */
@@ -2589,6 +2592,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
         return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
+      const error =
+        model === BEDROCK_MODEL.CLAUDE_MESSAGES && claudeSchemaError(output?.stop_reason);
+      if (error) {
+        return { error };
+      }
       // InvokeModel returns each model's native envelope, including on cache hits.
       const reason =
         output.stop_reason ??
@@ -2614,12 +2622,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     const cachedResponse = await cache?.get(cacheKey);
     if (cachedResponse) {
       try {
-        const output = JSON.parse(cachedResponse as string);
-        return {
-          ...parseOutput(output),
-          tokenUsage: createEmptyTokenUsage(),
-          cached: true,
-        };
+        const parsed = parseOutput(JSON.parse(cachedResponse as string));
+        if (parsed.output != null) {
+          return { ...parsed, tokenUsage: createEmptyTokenUsage(), cached: true };
+        }
       } catch {
         logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
       }
