@@ -12,7 +12,15 @@ Sharing uploads the eval/report snapshot needed to view the result. This can inc
 
 ## Quick Start (Cloud)
 
-Most users will share to promptfoo.app cloud:
+For OpenAI-hosted Promptfoo, open the [welcome page](https://promptfoo.openai.com/welcome), select your project, and use **Generate CLI Token**. Run the login command from the page, then run `promptfoo share`. Keep the command private because it contains a secret.
+
+`promptfoo share --browser-login` opts into automatic sign-in for evals and model audits. This option requires an interactive terminal on the same computer as your browser and a welcome page that offers **Connect and share**. It always opens `https://promptfoo.openai.com` when sign-in is needed. Other deployments require manual login. If you only see **Generate CLI Token**, press Ctrl+C, follow the manual steps above, and rerun `promptfoo share` with the same eval or scan ID.
+
+When **Connect and share** is available, match the request ID to your terminal, check the account and project, and confirm the project ID in your terminal. The CLI saves your login and resumes the upload. New browser sign-ins leave automatic uploads off by default. Use `promptfoo eval --share` to share a future run or `promptfoo auth logout` to disconnect.
+
+Even with `--no-share`, hosted permission checks use provider or target names and config and project IDs. For a command, URL, file path or other complex provider ID, set a plain, non-sensitive `label` (for example, `label: My Agent`) or link a Cloud target. This protects the permission request. Explicitly sharing a report can still upload the underlying provider settings.
+
+For promptfoo.app or a remote terminal, use the login command from your deployment's welcome page. For example, on promptfoo.app you can run the following commands.
 
 ```sh
 # Login (one-time setup)
@@ -54,7 +62,7 @@ The share button is visible by default for all evals. If sharing isn't configure
 - **Cloud users**: Generates private sharing URLs automatically
 - **Enterprise users**: Creates team-accessible links with role-based permissions
 - **Self-hosted users**: Uses your configured sharing endpoints
-- **Unconfigured setups**: Displays clear setup instructions with next steps
+- **Unconfigured setups**: `promptfoo share` displays manual login instructions. Noninteractive runs require a configured destination.
 
 ## Sharing Specific Evals
 

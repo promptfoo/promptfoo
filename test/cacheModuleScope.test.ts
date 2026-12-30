@@ -83,8 +83,7 @@ describe('cache policy across module copies', () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(second.isCacheEnabled()).toBe(false);
         const disabled = await agentic.initializeAgenticCache(options, keyData);
-        expect(disabled.shouldReadCache).toBe(false);
-        expect(disabled.shouldWriteCache).toBe(false);
+        expect(disabled).toBeUndefined();
         expect(await agentic.getCachedResponse(disabled)).toBeUndefined();
         await agentic.cacheResponse(disabled, { output: 'must not persist' });
       }),
