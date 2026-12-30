@@ -9,6 +9,7 @@ import {
 } from './mantle';
 import {
   BEDROCK_OPENAI_MANTLE_REGIONS,
+  BEDROCK_ULTRAFAST_MODELS,
   getBedrockCapabilityModelName,
   getBedrockMantleBillingModelName,
 } from './openaiModels';
@@ -252,11 +253,10 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       delete (result.body as Record<string, unknown>).service_tier;
       return result;
     }
-    const ultrafastInUsEast1 = model === 'openai.gpt-6-astra' || model === 'openai.gpt-6.1-sol';
-    const supportsUltrafast = ultrafastInUsEast1 || model === 'openai.gpt-6.2-astra';
+    const supportsUltrafast = BEDROCK_ULTRAFAST_MODELS.has(model);
     if (serviceTier === 'ultrafast' && supportsUltrafast) {
       const region = getMantleEndpointRegion(new URL(this.getApiUrl())) ?? this.bedrockRegion;
-      if (ultrafastInUsEast1 && region !== 'us-east-1') {
+      if (region !== 'us-east-1') {
         throw new Error(
           `Amazon Bedrock Mantle serves ${model} Ultrafast in us-east-1. Select the us-east-1 endpoint or use the default service tier.`,
         );
