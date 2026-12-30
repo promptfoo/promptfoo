@@ -91,6 +91,21 @@ export function getResponsesTokenUsage(data: any, cached: boolean): Partial<Toke
   return {};
 }
 
+function hasCompletedRootAnswer(items: ResponseOutputItem[]): boolean {
+  const answers = items.filter(isRootFinalAnswer);
+  return (
+    answers.length === 1 &&
+    (answers[0].status == null || answers[0].status === 'completed') &&
+    items.every(
+      (item) =>
+        item?.type !== 'function_call' ||
+        (typeof item.agent?.agent_name === 'string' &&
+          item.agent.agent_name.startsWith('/root/') &&
+          (item.status == null || item.status === 'completed')),
+    )
+  );
+}
+
 /**
  * Shared response processor for OpenAI and Azure Responses APIs.
  * Handles all response types with identical logic to ensure feature parity.
@@ -154,6 +169,16 @@ export class ResponsesProcessor {
         metadata: extractMetadata(data, processedOutput),
         ...(finishReason && { finishReason }),
       };
+
+      // Only the root answer is graded. Completed child calls remain in raw for tracing.
+      if (
+        options.binaryRubric &&
+        options.multiAgent &&
+        data.status === 'completed' &&
+        hasCompletedRootAnswer(data.output)
+      ) {
+        result.metadata = { ...result.metadata, completedRootAnswer: true };
+      }
 
       if (flagged) {
         const output = filtered

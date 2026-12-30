@@ -620,7 +620,12 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         thinking,
         context?.binaryRubric ? false : this.config.showThinking,
       );
-      const finishReason = normalizeFinishReason(finalChunk?.done_reason);
+      // A partial stream may already contain syntactically valid verdict JSON.
+      const finishReason =
+        context?.binaryRubric &&
+        (finalChunk?.done !== true || frames[frames.length - 1] !== finalChunk)
+          ? 'incomplete'
+          : normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
       return withResponseCacheMetadata(

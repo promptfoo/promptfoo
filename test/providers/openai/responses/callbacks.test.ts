@@ -196,6 +196,51 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
+  it.each(['completed', 'implicit', 'pending', 'root call', 'no root', 'partial answer'])(
+    'grades only a completed root verdict with %s tool history',
+    async (kind) => {
+      const { runAssertion } = await import('../../../../src/assertions/index');
+      const verdict = '{"pass":false,"reason":"No match"}';
+      const lookup = vi.fn(async () => verdict);
+      const judge = responses(
+        { functionToolCallbacks: { lookup }, passthrough: { multi_agent: { enabled: true } } },
+        'gpt-6.2-sol',
+      );
+      const output = [
+        {
+          ...call,
+          agent: kind === 'root call' ? root : child,
+          ...(kind === 'implicit'
+            ? {}
+            : { status: kind === 'pending' ? 'in_progress' : 'completed' }),
+        },
+        { ...createResponseMessage('Checking'), agent: root, phase: 'commentary' },
+        {
+          ...createResponseMessage(verdict),
+          agent: kind === 'no root' ? child : root,
+          phase: 'final_answer',
+          status: kind === 'partial answer' ? 'incomplete' : 'completed',
+        },
+      ];
+      const spy = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        reply({ output, usage, status: 'completed' });
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'cat' },
+        });
+        if (kind === 'completed' || kind === 'implicit') {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        }
+      }
+      await expect(spy.mock.results[0].value).resolves.toMatchObject({ raw: { output } });
+      expect(lookup).toHaveBeenCalledTimes(kind === 'pending' ? 0 : 2);
+    },
+  );
+
   it('grades the root final answer while running callbacks for subagents', async () => {
     const refusal = { type: 'refusal', refusal: 'Subagent refused' };
     const output = [

@@ -176,6 +176,50 @@ describe.each([
     });
   });
 
+  it.each(['complete', 'missing', 'trailing', 'length'])(
+    'checks the terminal frame for %s binary grades',
+    async (kind) => {
+      const { runAssertion } = await import('../../src/assertions/index');
+      const verdict = '{"pass":false,"reason":"No match"}';
+      const frames: object[] = [{ ...text(verdict), done: false }];
+      if (kind !== 'missing') {
+        frames.push({
+          ...text(''),
+          done: true,
+          done_reason: kind === 'length' ? 'length' : 'stop',
+        });
+      }
+      if (kind === 'trailing') {
+        frames.push({ ...text(''), done: false });
+      }
+      stream(...frames);
+      const judge = new Provider('qwen3');
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'cat' },
+        });
+        if (kind === 'complete') {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary.output).toBe(verdict);
+      if (kind === 'missing') {
+        expect(ordinary.finishReason).toBeUndefined();
+      }
+      expect(http).toHaveBeenCalledOnce();
+    },
+  );
+
   it('keeps reasoning out of binary rubric verdicts on cached and fresh calls', async () => {
     const verdict = '{"pass":true,"reason":"Correct"}';
     stream({ ...text(verdict, 'Checking'), done: true });
