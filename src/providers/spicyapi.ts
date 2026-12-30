@@ -1,13 +1,15 @@
+import { resolveProviderCreatorInput } from './creator';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { serializeProvider } from './serialization';
 
-import type { EnvOverrides } from '../types/env';
-import type { ApiProvider, ProviderOptions } from '../types/providers';
+import type { ProviderCreatorOptions } from './creator';
 
 const SPICYAPI_API_BASE = 'https://api.spicyapi.ai/v1';
 
+type OpenAiChatProviderOptions = ConstructorParameters<typeof OpenAiChatCompletionProvider>[1];
+
 export class SpicyApiProvider extends OpenAiChatCompletionProvider {
-  constructor(modelName: string, providerOptions: ProviderOptions = {}) {
+  constructor(modelName: string, providerOptions: OpenAiChatProviderOptions = {}) {
     super(modelName, {
       ...providerOptions,
       config: {
@@ -33,11 +35,8 @@ export class SpicyApiProvider extends OpenAiChatCompletionProvider {
 
 export function createSpicyApiProvider(
   providerPath: string,
-  options: { config?: ProviderOptions; env?: EnvOverrides } = {},
-): ApiProvider {
+  options: ProviderCreatorOptions = {},
+): SpicyApiProvider {
   const modelName = providerPath.split(':').slice(1).join(':');
-  return new SpicyApiProvider(modelName, {
-    ...options.config,
-    env: options.config?.env ?? options.env,
-  });
+  return new SpicyApiProvider(modelName, resolveProviderCreatorInput(options));
 }
