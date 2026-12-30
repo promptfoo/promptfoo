@@ -1,3 +1,4 @@
+import { isBedrockGemma4Model } from './gemma';
 import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
@@ -17,6 +18,14 @@ const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-m
 export function isBedrockErgoProfile(modelName: string): boolean {
   const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
   return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
+}
+
+export function getBedrockGlmProfile(modelName: string) {
+  const match =
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.zai\.glm-(5\.[34])$/.exec(
+      modelName,
+    );
+  return match && { region: match[1], scope: match[2], version: match[3] };
 }
 
 export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
@@ -40,14 +49,24 @@ export function getBedrockModelRouteError(
   const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
   const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
   const isFoundationModelArn = foundationModel !== modelName;
-  if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
+  const runtimeOnly = /^(?:[^:/]+\.)?(amazon\.ergo-1\.0|zai\.glm-5\.4)$/.exec(profileModel)?.[1];
+  if (runtimeOnly) {
+    const ergo = runtimeOnly === 'amazon.ergo-1.0';
+    const name = ergo ? 'Ergo 1.0' : 'GLM 5.4';
     if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
       const api = mode === 'chat' ? 'chat' : 'responses';
-      return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+      return `${name} requires Bedrock Runtime. Use bedrock:runtime:${api}:us.${runtimeOnly} or bedrock:runtime:${api}:global.${runtimeOnly}.`;
     }
-    if (!isBedrockErgoProfile(modelName)) {
-      return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+    if (!isBedrockErgoProfile(modelName) && !getBedrockGlmProfile(modelName)) {
+      return `${name} requires a ${ergo ? 'cross-region' : 'system'} inference profile. Use us.${runtimeOnly} or global.${runtimeOnly}.`;
     }
+  }
+  const bareGemma = profileModel.replace(/^[^.]+\.(?=google\.)/, '');
+  if (
+    isBedrockGemma4Model(bareGemma) &&
+    (modelName !== bareGemma || (mode !== 'chat' && mode !== 'responses'))
+  ) {
+    return `Gemma 4 requires Bedrock Mantle. Use bedrock:responses:${bareGemma} or bedrock:mantle:${bareGemma}.`;
   }
   if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
     return undefined;
@@ -61,10 +80,7 @@ export function getBedrockModelRouteError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  if (
-    /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
-  ) {
+  if (/^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) && !getBedrockGlmProfile(modelName)) {
     return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
   }
   if (
@@ -77,27 +93,28 @@ export function getBedrockModelRouteError(
     /^(?:[^:/]+\.)?xai\.grok-4\.[67]$/.test(profileModel) &&
     (isFoundationModelArn || !NATIVE_GROK_PROFILE_MODELS.has(profileModel))
   ) {
-    return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
+    const grok = profileModel.slice(profileModel.lastIndexOf('xai.'));
+    return `Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.${grok} or global.${grok}.`;
   }
-  const mantleOnlyGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-5\.6-cyber|gpt-daybreak-blue-5\.6-sol)$/.exec(profileModel);
-  if (mantleOnlyGpt) {
-    return `Use the Mantle provider bedrock:responses:openai.${mantleOnlyGpt[1]} for this model.`;
+  // Leave opaque ARNs alone. Without a prefix, slice(0) keeps the bare ID.
+  const gpt = /[:/]/.test(profileModel)
+    ? undefined
+    : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
+  if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
+    return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
-      profileModel,
-    )?.[1];
+  const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
-    profileModel === `us.openai.${knownGpt}` ||
-    profileModel === `global.openai.${knownGpt}` ||
+    profileModel === `us.openai.${gpt}` ||
+    profileModel === `global.openai.${gpt}` ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
     (knownGpt && (isFoundationModelArn || !supportedGptProfile))
   ) {
-    return 'Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol.';
+    const example = knownGpt ? gpt : 'gpt-5.6-sol';
+    return `Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.${example} or global.openai.${example}.`;
   }
   return undefined;
 }
@@ -185,25 +202,39 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // Models without a default Mantle Region can still use a configured Region.
-  return (
-    modelName === 'openai.gpt-6.3-astra' ||
-    modelName === 'openai.gpt-6.2-astra' ||
-    modelName === 'openai.gpt-6.2-sol' ||
-    BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
-  );
+  return BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName);
 }
 
 export function isBedrockGptOssResponsesModel(modelName: string): boolean {
   return /^openai\.gpt-oss-(?:safeguard-)?(?:20b|120b)$/.test(modelName);
 }
 
+export function isBedrockOpenWeightResponsesModel(model: string): boolean {
+  return isBedrockGptOssResponsesModel(model) || isBedrockGemma4Model(model);
+}
+
 export function isBedrockGrokModel(modelName: string): boolean {
   return modelName.startsWith('xai.grok-');
 }
 
+// These bare IDs used to select Runtime. Explicit selectors must stay explicit,
+// and an implicit switch to Mantle must respect configured Runtime endpoints.
+export function getImplicitMantleMode(model: string): 'messages' | 'responses' | undefined {
+  if (model === 'anthropic.claude-haiku-4-5') {
+    return 'messages';
+  }
+  // Safeguard remains opt-in.
+  return isBedrockOpenWeightResponsesModel(model) && !model.includes('-safeguard-')
+    ? 'responses'
+    : undefined;
+}
+
 export function isBedrockMantleResponsesModel(modelName: string): boolean {
-  return isBedrockOpenAiResponsesModel(modelName) || isBedrockGrokModel(modelName);
+  return (
+    isBedrockOpenAiResponsesModel(modelName) ||
+    isBedrockGrokModel(modelName) ||
+    isBedrockGemma4Model(modelName)
+  );
 }
 
 export function requiresBedrockAnthropicMessagesModel(modelName: string): boolean {
@@ -211,6 +242,14 @@ export function requiresBedrockAnthropicMessagesModel(modelName: string): boolea
     modelName === 'anthropic.claude-mythos-5' || modelName === 'anthropic.claude-mythos-preview'
   );
 }
+
+const EXPLICIT_MODES = new Map<string, BedrockApiMode>([
+  ['completion', 'invoke'],
+  ['converse', 'converse'],
+  ['responses', 'responses'],
+  ['mantle', 'chat'],
+  ['messages', 'messages'],
+]);
 
 /** Resolve text API aliases, not model availability or regional access. */
 export function getBedrockTextRoute(id: string):
@@ -229,38 +268,25 @@ export function getBedrockTextRoute(id: string):
       ? { apiMode: api === 'chat' ? 'runtime-chat' : 'runtime-responses', modelId: model.join(':') }
       : undefined;
   }
-  const explicitModes: Record<string, BedrockApiMode> = {
-    completion: 'invoke',
-    converse: 'converse',
-    responses: 'responses',
-    mantle: 'chat',
-    messages: 'messages',
-  };
-  const explicitMode = Object.prototype.hasOwnProperty.call(explicitModes, subtype)
-    ? explicitModes[subtype]
-    : undefined;
+  const explicitMode = EXPLICIT_MODES.get(subtype);
   const modelId = explicitMode ? parts.join(':') : id.slice('bedrock:'.length);
-  if (explicitMode === 'responses' || explicitMode === 'chat' || explicitMode === 'messages') {
-    return { apiMode: explicitMode, modelId };
-  }
-  // Only bare IDs and legacy completion/converse aliases get automatic Responses routing.
-  if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
+  // Only frontier and Grok accept completion/converse as legacy Responses aliases.
+  if (
+    (explicitMode === 'invoke' || explicitMode === 'converse' || !parts.length) &&
+    (isBedrockOpenAiResponsesModel(modelId) || isBedrockGrokModel(modelId))
+  ) {
     return { apiMode: 'responses', modelId };
-  }
-  if (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5') {
-    return { apiMode: explicitMode ?? 'messages', modelId };
   }
   if (explicitMode) {
     return { apiMode: explicitMode, modelId };
-  }
-  // The base GPT OSS models have distinct Mantle and versioned Runtime IDs.
-  if (modelId === 'openai.gpt-oss-20b' || modelId === 'openai.gpt-oss-120b') {
-    return { apiMode: 'responses', modelId };
   }
   // Do not interpret specialized providers (kb, agents, embeddings, etc.) as text models.
   // Native model IDs may contain version colons; application profile ARNs contain several.
   if (parts.length > 0 && !subtype.includes('.') && subtype !== 'arn') {
     return undefined;
   }
-  return { apiMode: 'invoke', modelId };
+  const apiMode =
+    getImplicitMantleMode(modelId) ??
+    (requiresBedrockAnthropicMessagesModel(modelId) ? 'messages' : 'invoke');
+  return { apiMode, modelId };
 }
