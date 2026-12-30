@@ -226,26 +226,7 @@ npx promptfoo@latest init --example provider-perplexity
 
 ## Pricing and Rate Limits
 
-Token prices are only part of each request's cost:
-
-| Model               | Input Tokens (per million) | Output Tokens (per million) |
-| ------------------- | -------------------------- | --------------------------- |
-| sonar               | $1                         | $1                          |
-| sonar-pro           | $3                         | $15                         |
-| sonar-reasoning-pro | $2                         | $8                          |
-| sonar-deep-research | $2                         | $8                          |
-
-Search request fees vary by `web_search_options.search_context_size`:
-
-| Model               | Low (per 1K requests) | Medium (per 1K requests) | High (per 1K requests) |
-| ------------------- | --------------------- | ------------------------ | ---------------------- |
-| sonar               | $5                    | $8                       | $12                    |
-| sonar-pro           | $6                    | $10                      | $14                    |
-| sonar-reasoning-pro | $6                    | $10                      | $14                    |
-
-Deep Research also charges $2 per million citation tokens, $5 per 1,000 search queries, and $3 per million reasoning tokens.
-
-Check [Perplexity's pricing page](https://docs.perplexity.ai/docs/getting-started/pricing) for current rates.
+See [Perplexity's pricing page](https://docs.perplexity.ai/docs/getting-started/pricing) for token and request charges. Deep Research can also incur charges for citations, search queries, and reasoning.
 
 ## Troubleshooting
 

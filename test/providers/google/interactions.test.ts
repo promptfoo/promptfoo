@@ -31,6 +31,7 @@ useVideoStore();
 const robotics = 'gemini-robotics-er-2-preview';
 const preview = 'gemini-omni-flash-preview';
 const stable = 'gemini-omni-1.1-flash';
+const omni12 = 'gemini-omni-1.2-flash';
 const studio = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const express = 'https://aiplatform.googleapis.com/v1beta1/interactions';
 const revision = '2026-05-20';
@@ -74,10 +75,12 @@ describe('model selection and pricing', () => {
   it.each([
     [preview, undefined],
     [stable, undefined],
+    [omni12, undefined],
     [robotics, preview],
   ] as const)(
     'sends the native video request and prices the latest %s result',
     async (selector, override) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 15));
       const model = override ?? selector;
       const target = await loadApiProvider('google:' + selector, {
         options: {
@@ -172,9 +175,80 @@ describe('model selection and pricing', () => {
         numRequests: 1,
         completionDetails: { reasoning: 20 },
       });
-      expect(result.cost).toBeCloseTo(0.00998, 12);
+      expect(result.cost).toBeCloseTo(model === omni12 ? 0.00723 : 0.00998, 12);
     },
   );
+
+  it.each(['google:', 'vertex:', 'vertex:interactions:'])(
+    'keeps %s Omni 1.2 stateless by default',
+    async (prefix) => {
+      const vertex = prefix.startsWith('vertex');
+      const format = { type: 'video', duration: '3s', resolution: '360p' };
+      const target = await loadApiProvider(prefix + omni12, {
+        options: {
+          config: { apiKey: key, passthrough: { response_format: vertex ? [format] : format } },
+        },
+      });
+      reply({
+        ...complete(output(video)),
+        usage: {
+          total_input_tokens: 18,
+          total_output_tokens: 5793,
+          total_thought_tokens: 427,
+          output_tokens_by_modality: [{ modality: 'video', tokens: 5793 }],
+        },
+      });
+      const result = await target.callApi('Generate a three-second clip');
+      expectApiKey(vertex ? express : studio, key);
+      expect(await body()).toMatchObject({
+        model: omni12,
+        store: false,
+        response_format: vertex ? [format] : format,
+      });
+      expect(result.cost).toBeCloseTo(0.073386, 12);
+    },
+  );
+
+  it('returns Omni video inline for --no-write without creating a blob or referencing an unsaved eval', async () => {
+    reply(complete(output(video)));
+    const result = await provider(omni12).callApi('Draw', {
+      ...context({}),
+      evaluationId: 'not-in-the-database',
+      evaluationPersisted: false,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[Video: Draw]');
+    expect(result.video?.url).toBe('data:video/webm;base64,AP9BgA==');
+    expect(result.video?.blobRef).toBeUndefined();
+    await expectNoAssets();
+  });
+
+  it('sends a stateful Vertex Omni 1.2 upscale using the preceding interaction', async () => {
+    const response_format = [{ type: 'video', resolution: '1080p' }];
+    const generation_config = { video_config: { task: 'upscale' } };
+    const target = await loadApiProvider('vertex:' + omni12, {
+      options: { config: { projectId: 'owner', store: true } },
+    });
+    reply(complete(output(video)));
+    const result = await target.callApi(
+      'Upsample video.',
+      context({
+        previousInteractionId: 'turn-1',
+        passthrough: { response_format, generation_config },
+      }),
+    );
+    expectOAuth(
+      'https://aiplatform.googleapis.com/v1beta1/projects/owner/locations/global/interactions',
+    );
+    expect(await body()).toMatchObject({
+      model: omni12,
+      store: true,
+      previous_interaction_id: 'turn-1',
+      response_format,
+      generation_config,
+    });
+    expect(result.metadata?.interactionId).toBe('turn-2');
+  });
 
   const sampling = { temperature: 0, topP: 0.7 };
   const vertexModel = 'gemini-omni-1.1-flash-preview';
@@ -220,6 +294,42 @@ describe('model selection and pricing', () => {
       expect(result.cost).toBeCloseTo(0.00555, 12);
     },
   );
+
+  it('routes Transcribe 1 audio and transcription options through native Interactions', async () => {
+    const input = [
+      {
+        type: 'audio',
+        uri: 'https://generativelanguage.googleapis.com/v1beta/files/sample',
+        mime_type: 'audio/mp3',
+      },
+    ];
+    const annotations = [{ type: 'word_info', text: 'Hello', start_offset: '0.1s' }];
+    const generation_config = {
+      transcription_config: { mode: { type: 'verbatim', timestamp_granularities: ['word'] } },
+    };
+    reply({
+      ...complete(output({ ...text('Hello'), annotations })),
+      usage: { total_input_tokens: 100, total_output_tokens: 10 },
+    });
+    const transcribe = await loadApiProvider('google:gemini-transcribe-1', {
+      options: { config: { apiKey: key, store: false, passthrough: { generation_config } } },
+    });
+    const result = await transcribe.callApi(JSON.stringify(input));
+    expect(request().url).toBe(studio);
+    expect(await body()).toEqual({
+      model: 'gemini-transcribe-1',
+      input,
+      generation_config,
+      store: false,
+      stream: false,
+      background: false,
+    });
+    expect(result).toMatchObject({
+      output: 'Hello',
+      metadata: { annotations },
+      cost: expect.closeTo((1.25 * 100 + 7.5 * 10) / 1e6, 10),
+    });
+  });
 
   it('transcribes an uploaded audio file and retains word annotations and paid-tier usage', async () => {
     const input = [
@@ -287,6 +397,14 @@ describe('model selection and pricing', () => {
     ],
     [{ vertexai: true }, 'For file transcription on Vertex AI, use vertex:gemini-3.5-transcribe.'],
     [
+      { vertexai: true, passthrough: { model: 'gemini-transcribe-1' } },
+      'For file transcription on Vertex AI, use vertex:gemini-transcribe-1.',
+    ],
+    [
+      { passthrough: { model: 'models/gemini-transcribe-live-1' } },
+      'Model "gemini-transcribe-live-1" requires the Gemini Live API. Use google:live:gemini-transcribe-live-1.',
+    ],
+    [
       { passthrough: { tools: [{ type: 'google_search' }] } },
       'Gemini Transcribe does not support tools.',
     ],
@@ -306,13 +424,45 @@ describe('model selection and pricing', () => {
       expect(http).not.toHaveBeenCalled();
     },
   );
-  it('sends Gemini 4 Hydrogen XHIGH thinking as xhigh without sampling fields', async () => {
+  it.each([
+    ['gemini-4-carbon', 'XHIGH'],
+    ['gemini-4-argon', 'XHIGH'],
+    ['gemini-4-carbon', 'MINIMAL'],
+    ['gemini-4-neon', 'MINIMAL'],
+  ] as const)('rejects %s thinking level %s before dispatch', async (model, level) => {
+    const result = await provider(model, {
+      generationConfig: { thinkingConfig: { thinkingLevel: level } },
+    }).callApi('Hello');
+    expect(result.error).toContain(`${model} does not support ${level}`);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('validates the effective model and the final native thinking override', async () => {
+    const result = await provider('gemini-4-neon', {
+      generationConfig: { thinkingLevel: 'low' },
+    }).callApi(
+      'Hello',
+      context({
+        passthrough: {
+          model: 'models/gemini-4-carbon',
+          generation_config: { thinking_level: 'xhigh' },
+        },
+      }),
+    );
+    expect(result.error).toContain('gemini-4-carbon does not support XHIGH');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['gemini-4-hydrogen', 0.000858],
+    ['gemini-4-neon', 0.001716],
+  ] as const)('sends %s XHIGH thinking as xhigh without sampling fields', async (model, cost) => {
     reply({
       status: 'completed',
       steps: [{ type: 'model_output', content: [{ type: 'text', text: '130' }] }],
       usage: { total_input_tokens: 47, total_output_tokens: 7, total_thought_tokens: 98 },
     });
-    const provider = new GoogleInteractionsProvider('gemini-4-hydrogen', {
+    const provider = new GoogleInteractionsProvider(model, {
       config: {
         apiKey: 'test-key',
         generationConfig: {
@@ -328,10 +478,10 @@ describe('model selection and pricing', () => {
     const result = await provider.callApi('What is 13 * 10?');
 
     const sent = await body();
-    expect(sent.model).toBe('gemini-4-hydrogen');
+    expect(sent.model).toBe(model);
     expect(sent.generation_config).toEqual({ thinking_level: 'xhigh' });
     expect(result.output).toBe('130');
-    expect(result.cost).toBeCloseTo(0.000858, 12);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
   it('uses Robotics capabilities and pricing when the prompt overrides an Omni deployment', async () => {
@@ -472,6 +622,8 @@ describe('model selection and pricing', () => {
   });
 
   it.each([
+    ['gemini-4-live', 'provider'],
+    ['gemini-4-live-translate', 'prompt'],
     ['gemini-3.5-live-translate-preview', 'provider'],
     ['gemini-robotics-er-2-streaming-preview', 'prompt'],
   ])('rejects a %s override on the %s before dispatch', async (model, scope) => {
@@ -1499,6 +1651,8 @@ describe('polling and cache policy', () => {
       method: 'GET',
       headers: { 'api-revision': revision, 'x-goog-api-key': key },
     };
+    expect(request(0).redirect).toBe('manual');
+    expect(request(1).redirect).toBe('manual');
     expect(request(1)).toMatchObject(poll);
     await vi.advanceTimersByTimeAsync(1);
     expect(request(2)).toMatchObject(poll);
@@ -1509,6 +1663,19 @@ describe('polling and cache policy', () => {
     expect(signal.aborted).toBe(true);
     expect((await result).error).toMatch(/polling.*timed out/i);
   });
+
+  it.each(['<a href="https://cdn.example/?signature=private">redirect</a>', '{"url":"private"}'])(
+    'rejects a job redirect once without exposing its body (%s)',
+    async (body) => {
+      http.mockResolvedValueOnce(
+        new Response(body, { status: 307, headers: { location: 'https://other.example/' } }),
+      );
+      const result = await omni().callApi('edit');
+      expect(result.error).toContain('307');
+      expect(JSON.stringify(result)).not.toContain('private');
+      expect(http).toHaveBeenCalledOnce();
+    },
+  );
 
   it('honors a zero prompt timeout without even the first poll', async () => {
     reply(pending);
@@ -1581,7 +1748,14 @@ describe('video selection and authenticated downloads', () => {
     reply(complete(output(remoteVideo('gs://video-bucket/out/a%20b.mp4'))));
     http.mockResolvedValueOnce(new Response(bytes));
     const target = new GoogleInteractionsProvider(preview, {
-      config: { vertexai: true, headers: { 'x-proxy-secret': 'private' } },
+      config: {
+        vertexai: true,
+        headers: {
+          Authorization: 'Bearer proxy',
+          'x-goog-user-project': 'proxy',
+          'x-proxy-secret': 'private',
+        },
+      },
     });
     const result = await target.callApi('edit');
     expect(request(1)).toMatchObject({
@@ -1591,6 +1765,18 @@ describe('video selection and authenticated downloads', () => {
       redirect: 'manual',
     });
     expect(request(1).headers).not.toHaveProperty('x-proxy-secret');
+    expect(request(1).headers).not.toHaveProperty('x-goog-api-key');
+    await expectStoredVideo(result, 'video/webm');
+  });
+
+  it('keeps Vertex Express credentials off Studio file requests', async () => {
+    reply(complete(output(remoteVideo(file))));
+    http.mockResolvedValueOnce(new Response(bytes));
+    const target = new GoogleInteractionsProvider(preview, {
+      config: { vertexai: true, expressMode: true, apiKey: 'vertex-key', region: 'global' },
+    });
+    const result = await target.callApi('edit');
+    expect(request(0).headers['x-goog-api-key']).toBe('vertex-key');
     expect(request(1).headers).not.toHaveProperty('x-goog-api-key');
     await expectStoredVideo(result, 'video/webm');
   });
@@ -1646,20 +1832,23 @@ describe('video selection and authenticated downloads', () => {
     await expectStoredVideo(result, 'video/webm');
   });
 
-  it.each(['http://169.254.169.254', 'https://notstorage.googleapis.com'])(
-    'refuses a redirect to %s before contacting it',
-    async (origin) => {
-      reply(complete(output(remoteVideo(file))));
-      redirect(origin + '/latest/meta-data');
-      const result = await omni().callApi('edit');
-      expect(result.error).toContain('untrusted Gemini interaction video redirect: ' + origin);
-      expect(http).toHaveBeenCalledTimes(2);
-      await expectNoAssets();
-    },
-  );
+  it.each([
+    'http://169.254.169.254',
+    'https://notstorage.googleapis.com',
+    'https://storage.googleapis.com:8443',
+  ])('refuses a redirect to %s before contacting it', async (origin) => {
+    reply(complete(output(remoteVideo(file))));
+    redirect(origin + '/latest/meta-data');
+    const result = await omni().callApi('edit');
+    expect(result.error).toContain('untrusted Gemini interaction video redirect: ' + origin);
+    expect(http).toHaveBeenCalledTimes(2);
+    await expectNoAssets();
+  });
 
-  it('preserves an external URL for the caller without fetching or storing it', async () => {
-    const uri = 'https://evil.example/video.mp4';
+  it.each([
+    'https://evil.example/video.mp4',
+    'https://generativelanguage.googleapis.com:8443/video.mp4',
+  ])('preserves %s for the caller without fetching or storing it', async (uri) => {
     reply(complete(output(remoteVideo(uri))));
     const result = await omni().callApi('city [at]\ndusk');
     expect(result).toMatchObject({
@@ -1667,6 +1856,14 @@ describe('video selection and authenticated downloads', () => {
       video: { url: uri },
     });
     expect(http).toHaveBeenCalledOnce();
+    await expectNoAssets();
+  });
+
+  it('rejects embedded credentials before following a signed redirect', async () => {
+    reply(complete(output(remoteVideo(file))));
+    redirect('https://user:pass@storage.googleapis.com/signed');
+    expect((await omni().callApi('edit')).error).toMatch(/untrusted/i);
+    expect(http).toHaveBeenCalledTimes(2);
     await expectNoAssets();
   });
 

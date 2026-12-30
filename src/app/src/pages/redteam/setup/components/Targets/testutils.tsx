@@ -11,6 +11,8 @@ import type { Config } from '../../types';
 
 vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent: vi.fn() }) }));
 
+export const liveTargetConfig = () => useRedTeamConfig.getState().config.target.config;
+
 export function savedConfig(): Config {
   return JSON.parse(localStorage.getItem('redTeamConfig')!).state.config;
 }

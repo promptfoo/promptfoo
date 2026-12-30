@@ -143,6 +143,25 @@ describe.each([
     expect(body).not.toHaveProperty('think');
   });
 
+  it('keeps the first terminal usage and reads all text from its own channel', async () => {
+    stream(
+      {
+        response: 'completion',
+        message: { content: 'chat' },
+        done: true,
+        done_reason: 'length',
+        eval_count: 4,
+      },
+      { ...text('!', 'thought'), done: true, done_reason: 'stop', eval_count: 50 },
+    );
+    expect(await new Provider(model).callApi('hi')).toEqual({
+      output: 'Thinking: thought\n\n' + (endpoint === 'chat' ? 'chat!' : 'completion!'),
+      cached: false,
+      finishReason: 'length',
+      tokenUsage: { prompt: 0, completion: 4, total: 4, numRequests: 1 },
+    });
+  });
+
   it('shows accumulated reasoning when the token budget expires before the answer', async () => {
     stream(
       { ...text('', 'Let me '), done: false },
@@ -473,7 +492,9 @@ describe('Ollama chat', () => {
       { message: { tool_calls: [{ function: { name: 'date', arguments: null } }] }, done: false },
       { done: true, done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 },
     );
-    const provider = new OllamaChatProvider('qwen3', { config: { tools } });
+    const provider = new OllamaChatProvider('qwen3', {
+      config: { tools, passthrough: { tools: [] } },
+    });
     const result = await provider.callApi('Check the time and date');
     expect(result.output).toEqual([
       { function: { name: 'clock', arguments: '{}' } },

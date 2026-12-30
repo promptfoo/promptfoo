@@ -33,17 +33,7 @@ providers:
 
 ## Supported models
 
-Any model available on HuggingFace's [Inference Providers](https://huggingface.co/docs/inference-providers/tasks/chat-completion) that supports chat completions:
-
-- `deepseek-ai/DeepSeek-R1`
-- `openai/gpt-oss-120b`
-- `zai-org/GLM-4.5`
-- `Qwen/Qwen2.5-Coder-32B-Instruct`
-- `meta-llama/Llama-3.3-70B-Instruct`
-- `google/gemma-3-27b-it`
-- And many more...
-
-Browse models at [huggingface.co/models?other=conversational](https://huggingface.co/models?other=conversational).
+Choose an ID from the [Hugging Face router catalog](https://router.huggingface.co/v1/models). Check the `providers` array for a live route. A repository on the Hub may have no hosted endpoint.
 
 ## Inference Provider routing
 
@@ -52,12 +42,12 @@ Some models require routing to a specific [Inference Provider](https://huggingfa
 ```yaml
 providers:
   # Provider suffix
-  - id: huggingface:chat:Qwen/QwQ-32B:featherless-ai
+  - id: huggingface:chat:Qwen/Qwen4-35B-A3B:deepinfra
 
   # Or config option
-  - id: huggingface:chat:Qwen/QwQ-32B
+  - id: huggingface:chat:Qwen/Qwen4-35B-A3B
     config:
-      inferenceProvider: featherless-ai
+      inferenceProvider: deepinfra
 ```
 
 ## Configuration options

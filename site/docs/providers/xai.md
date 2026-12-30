@@ -133,7 +133,7 @@ Promptfoo recognizes older `grok-2`, `grok-beta`, and vision IDs for existing co
 
 The provider uses [OpenAI-compatible configuration options](/docs/providers/openai) plus Grok-specific options, subject to the model restrictions below. Example usage:
 
-When xAI returns [`usage.cost_in_usd_ticks`](https://docs.x.ai/developers/cost-tracking), Promptfoo uses that exact billed amount, including cache discounts and request-level pricing adjustments. If ticks are unavailable, Promptfoo falls back to the model's catalog rates and applies the documented 2x premium when the response confirms `service_tier: priority`. Custom pricing can be set with `cost`, `inputCost`, `outputCost`, and `cacheReadCost` (all per-token rates); explicit overrides take precedence over reported ticks and are used as final rates without an additional priority multiplier.
+Promptfoo uses the billed amount from [`usage.cost_in_usd_ticks`](https://docs.x.ai/developers/cost-tracking) when available. Otherwise, it estimates costs using the model, region and reported service tier. Custom per-token rates in `cost`, `inputCost`, `outputCost` or `cacheReadCost` take precedence over both.
 
 ```yaml
 providers:
@@ -171,7 +171,7 @@ For Grok 4.7, cap output with `max_completion_tokens` for Chat Completions or `m
 
 ### Grok 4.7 Specific Behavior
 
-The [xAI release notes](https://docs.x.ai/developers/release-notes) list $2/M input, $0.50/M cached input, and $6/M output. At 200K or more input tokens, the rates are $4/M, $1/M, and $12/M respectively. When the API does not return a billed cost, Promptfoo uses these rates, including the 10% premium on xAI's US endpoint; explicit custom rates still take precedence. As with other Grok 4 reasoning models, Promptfoo strips `presence_penalty`, `frequency_penalty`, and `stop`.
+As with other Grok 4 reasoning models, Promptfoo strips `presence_penalty`, `frequency_penalty`, and `stop`.
 
 The Responses API returns encrypted reasoning even when `include` is omitted. Promptfoo keeps it in `response.raw.output`; pass these items back unchanged when managing conversation history yourself.
 
@@ -181,7 +181,6 @@ Grok 4.5 is an earlier model for coding, agentic tasks, and knowledge work:
 
 - **500K context window** with text and image input
 - **Configurable reasoning**: `reasoning.effort` accepts `low`, `medium`, or `high` (defaults to `high`); `none` is rejected
-- **Long-context pricing**: requests with at least 200K input tokens use the higher catalog rate ($4/M input, $0.60/M cached input, and $12/M output instead of $2/M, $0.30/M, and $6/M); Promptfoo uses the exact billed ticks when xAI returns them
 - **Unsupported parameters**: `presence_penalty`, `frequency_penalty`, and `stop` are rejected, and Promptfoo strips them automatically
 - **Ignored parameters**: xAI silently ignores `logprobs` and `top_logprobs` on Grok 4.20 and newer models
 - **Server-side tools**: use `xai:responses:grok-4.5` for web search, X search, code execution, and MCP
@@ -282,7 +281,7 @@ providers:
 
 This is equivalent to setting `base_url="https://eu-west-1.api.x.ai/v1"` in the Python client. The same `region` option is also accepted by the xAI image, video, and realtime voice providers.
 
-xAI's global endpoint automatically routes requests to models available to your team. Regional endpoints are useful for data-residency requirements, but model availability varies by region and account. The [US endpoint](https://docs.x.ai/developers/advanced-api-usage/regions) (`region: us`) currently serves only Grok 4.7 and 4.6, at a 10% token-price premium; `grok-4.3` and image, video, and voice APIs are unavailable there. Check the xAI Console or the model's documentation before selecting a regional endpoint.
+xAI's global endpoint routes requests to models available to your team. For data residency, check [regional availability](https://docs.x.ai/developers/advanced-api-usage/regions) before selecting an endpoint. The US endpoint (`region: us`) currently serves only Grok 4.7 and 4.6. It does not serve `grok-4.3` or the image, video, and voice APIs.
 
 ### Live Search (Beta)
 
@@ -610,14 +609,7 @@ Current Grok Imagine image model IDs include:
 - `xai:image:grok-imagine-image-quality`
 - `xai:image:grok-imagine-image-pro`
 
-`grok-imagine-image-2.0` is xAI's latest image model. It prices per quality/resolution tier rather than at a flat per-image rate, and accepts only `low`, `medium`, and `auto` for `quality` (not `high`):
-
-| `quality`      | `resolution` | Price per image |
-| -------------- | ------------ | --------------- |
-| `low` / `auto` | `1k`         | $0.04           |
-| `low` / `auto` | `2k`         | $0.06           |
-| `medium`       | `1k`         | $0.06           |
-| `medium`       | `2k`         | $0.08           |
+`grok-imagine-image-2.0` accepts `low`, `medium`, or `auto` for `quality` and `1k` or `2k` for `resolution`.
 
 `grok-imagine-image-quality` remains available as a quality-oriented alternative. Older image-model aliases may continue to resolve through xAI-managed redirects.
 
@@ -777,11 +769,6 @@ restricted to trusted partners in the United States.
 
 Promptfoo uses the exact `usage.cost_in_usd_ticks` value returned by xAI when available. For generation requests where the output resolution is known, Promptfoo falls back to the video provider's local duration-based estimate when the API omits usage.
 
-| Model                    | Media input                         | 480p output | 720p output | 1080p output  |
-| ------------------------ | ----------------------------------- | ----------- | ----------- | ------------- |
-| `grok-imagine-video-1.5` | $0.01 per image; preset voices free | $0.08/sec   | $0.14/sec   | $0.25/sec     |
-| `grok-imagine-video`     | $0.002/image or $0.01/video second  | $0.05/sec   | $0.07/sec   | Not supported |
-
 The local fallback includes image-input and output-video charges. For a video edit without API
 usage data, Promptfoo leaves cost undefined because the edit endpoint ignores the configured
 resolution and the completed response does not report the actual output resolution.
@@ -827,11 +814,7 @@ Use any lowercase [built-in voice ID or custom voice ID](https://docs.x.ai/devel
 | eve   | Female voice |
 | leo   | Male voice   |
 
-Use `grok-voice-think-fast-2.0` for the current flagship model, or
-`grok-voice-latest` to follow xAI's recommended alias. xAI's July 29 release
-notes say the alias moves from 1.0 to 2.0 on August 5, 2026. Version 2.0 costs
-$0.08 per audio minute; the previous-generation `grok-voice-think-fast-1.0` costs
-$0.05 per audio minute. Both also charge per text input; see [Pricing](#voice-pricing).
+Use `grok-voice-think-fast-2.0` to pin the current flagship model or `grok-voice-latest` to follow xAI's recommended alias. See [voice pricing](#voice-pricing).
 
 #### Turn Detection
 
@@ -1033,10 +1016,7 @@ tests:
 
 <a id="pricing-2"></a>
 
-[Grok Voice 2.0 pricing](https://docs.x.ai/developers/models/speech-to-speech) is
-$0.08 per minute plus $0.004 per text input. The default `server_vad` mode bills
-session duration; push-to-talk mode bills input and output audio. Tool results
-have no text-input charge.
+See [Grok Voice pricing](https://docs.x.ai/developers/models/speech-to-speech) for audio and text charges. The default `server_vad` mode uses session duration for billing. Push-to-talk mode uses input and output audio duration.
 
 Promptfoo keeps elapsed connection time in `metadata.durationMs`, but it does not
 have the complete billing duration. Response `cost` remains unavailable.
