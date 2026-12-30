@@ -60,3 +60,18 @@ it('dismisses the generation hint when the pointer leaves or the preview opens',
   expect(generate).toHaveBeenCalledOnce();
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 });
+
+it.each([
+  ['disabled', true, true],
+  ['disabled', false, false],
+  ['blocked', true, false],
+] as const)('handles remote status %s with local preview %s', (status, localPreview, enabled) => {
+  useRedTeamTargetConfigValidation.setState({ targetConfigError: null });
+  vi.mocked(useApiHealth, { partial: true }).mockReturnValue({ data: { status, message: '' } });
+  render(
+    <TooltipProvider>
+      <TestCaseGenerateButton localPreview={localPreview} onClick={vi.fn()} />
+    </TooltipProvider>,
+  );
+  expect(screen.getByRole('button')).toHaveProperty('disabled', !enabled);
+});

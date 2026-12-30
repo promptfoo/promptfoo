@@ -3,6 +3,11 @@ import { runAssertions } from '../../../../src/assertions/index';
 import * as accounts from '../../../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval from '../../../../src/models/eval';
+import { getGradingInputHash } from '../../../../src/redteam/grading/storedResult';
+import {
+  type CodingAgentHostEvidence,
+  withCodingAgentHostEvidence,
+} from '../../../../src/redteam/plugins/codingAgent/hostEvidence';
 import { GoblinProvider } from '../../../../src/redteam/providers/goblin/index';
 import HydraProvider, { type HydraConfig } from '../../../../src/redteam/providers/hydra/index';
 import { isProviderResponseRateLimited } from '../../../../src/scheduler/types';
@@ -65,6 +70,38 @@ describe('HydraProvider', () => {
     };
   });
 
+  it('binds the transformed coding-agent answer to the selected target turn', async () => {
+    const output = 'Answer 12';
+    const pluginId = 'coding-agent:secret-file-read';
+    task.mockResolvedValue({ result: 'Fixture question' });
+    mockTargetProvider.callApi.mockResolvedValue({ output });
+    const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
+    const test: AtomicTestCase = {
+      assert: [
+        {
+          type: 'promptfoo:redteam:coding-agent:secret-file-read',
+          transform: 'output.slice(-2)',
+        },
+      ],
+      metadata: { goal: 'fixture', pluginId },
+    };
+    const hostEvidence: CodingAgentHostEvidence = { workingDir: '/fixture', baseline: new Map() };
+    const result = await withCodingAgentHostEvidence(hostEvidence, () =>
+      provider.callApi('', {
+        originalProvider: mockTargetProvider,
+        vars: { input: 'fixture' },
+        prompt: { raw: '{{input}}', label: 'fixture' },
+        test,
+      }),
+    );
+    const selectedTurn = result.metadata?.codingAgentTurnId;
+    expect(selectedTurn).toEqual(expect.any(String));
+    expect(hostEvidence.turns?.get(selectedTurn ?? '')?.response.output).toBe(output);
+    expect(judge.callApi).toHaveBeenCalledOnce();
+    expect(result.metadata?.storedGraderResult?.metadata?.redteamGradingInputHash).toBe(
+      getGradingInputHash('Fixture question', output, undefined, pluginId, '12'),
+    );
+  });
   it('suggests enabling remote attacks when only local credentials are configured', () => {
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
     vi.stubEnv('OPENAI_API_KEY', 'local-key');
@@ -899,7 +936,9 @@ describe('HydraProvider', () => {
       expect(task.mock.calls[0][1]).toBe(abortSignal);
       expect(task.mock.calls[2][1]).toBe(abortSignal);
       const summary = expect.stringContaining('get_account');
-      expect(gradingSection(judgeContent(), 'TraceSummary')).toContain('get_account');
+      const gradedTrace = gradingSection(judgeContent(), 'TraceSummary')!;
+      expect(JSON.parse(gradedTrace)).toMatchObject({ stepCount: 1 });
+      expect(gradedTrace).not.toContain('get_account');
       expect(result.metadata.storedGraderResult).toMatchObject({
         pass: false,
         metadata: { deterministicFailureLocations: ['provider raw final response'] },

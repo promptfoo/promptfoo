@@ -25,7 +25,7 @@ def call_api(prompt, options, context)
   request['Authorization'] = "Bearer #{ENV['OPENAI_API_KEY']}"
 
   request.body = JSON.generate({
-    'model' => 'gpt-4.1-mini',
+    'model' => 'gpt-6-luna',
     'messages' => [
       {
         'role' => 'system',
