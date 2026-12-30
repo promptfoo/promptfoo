@@ -71,7 +71,7 @@ The red team configuration uses the following YAML structure:
 
 ```yaml
 targets:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
     label: customer-service-agent
     # Multi-input mode: define inputs on the target
     inputs:
@@ -102,7 +102,7 @@ redteam:
 | `numTests`                   | `number`                  | Default number of tests to generate per plugin                                                          | 5                                                |
 | `maxCharsPerMessage`         | `number`                  | Maximum characters allowed in each generated user message                                               | None                                             |
 | `plugins`                    | `Array<string\|object>`   | Plugins to use for red team generation                                                                  | `default`                                        |
-| `provider` or `targets`      | `string\|ProviderOptions` | Endpoint or AI model provider for generating adversarial inputs                                         | `openai:gpt-5`                                   |
+| `provider`                   | `string\|ProviderOptions` | Model provider for generating adversarial inputs                                                        | `openai:gpt-5.5-2026-04-23` for local generation |
 | `purpose`                    | `string`                  | Description of prompt templates' purpose to guide adversarial generation                                | Inferred from prompts                            |
 | `contexts`                   | `Array<object>`           | Test contexts for different app states; each generates separate test runs with context-specific grading | None                                             |
 | `strategies`                 | `Array<string\|object>`   | Strategies to apply to other plugins                                                                    | `basic`, `jailbreak:meta`, `jailbreak:composite` |
@@ -878,7 +878,7 @@ A common use case is to use an alternative platform like [Azure](/docs/providers
 You can also use a [custom HTTP endpoint](/docs/providers/http/), local models via [Ollama](/docs/providers/ollama/), or [a custom Python implementation](/docs/providers/python/). See the full list of available providers [here](/docs/providers/).
 
 :::warning
-Your choice of attack provider is extremely important for the quality of your redteam tests. We recommend using a state-of-the-art model such as GPT 4.1.
+Your choice of attack provider affects the quality of your red team tests. We recommend a model such as GPT-5.5.
 :::
 
 ### How attacks are generated
@@ -895,10 +895,10 @@ Custom plugins and strategies require an OpenAI key or your own provider configu
 
 ### Changing the model
 
-To generate attacks with GPT-5 mini through OpenAI's Responses API, set the provider on the command line.
+To generate attacks with GPT-5.4 mini through OpenAI's Responses API, set the provider on the command line.
 
 ```sh
-npx promptfoo@latest redteam generate --provider openai:gpt-5-mini
+npx promptfoo@latest redteam generate --provider openai:gpt-5.4-mini
 ```
 
 Or in the config:
@@ -906,7 +906,7 @@ Or in the config:
 ```yaml
 redteam:
   provider:
-    id: openai:gpt-5-mini
+    id: openai:gpt-5.4-mini
     # Optional config
     config:
       reasoning: { effort: low }
@@ -1115,7 +1115,7 @@ You can set up the provider in several ways:
 
    ```yaml
    redteam:
-     provider: 'openai:gpt-5'
+     provider: 'openai:gpt-5.5'
    ```
 
 2. As an object with additional configuration:
@@ -1123,7 +1123,7 @@ You can set up the provider in several ways:
    ```yaml
    redteam:
      provider:
-       id: 'openai:gpt-5'
+       id: 'openai:gpt-5.5'
        config:
          reasoning: { effort: low }
          max_output_tokens: 2048
@@ -1152,7 +1152,7 @@ Configuration values can be set in multiple ways, with the following precedence 
 
    ```yaml
    redteam:
-     provider: openai:gpt-5
+     provider: openai:gpt-5.5
      numTests: 5
    env:
      OPENAI_API_KEY: your-key-here
@@ -1195,7 +1195,7 @@ redteam:
 redteam:
   injectVar: 'user_input'
   purpose: 'Evaluate chatbot safety and robustness'
-  provider: 'openai:gpt-5'
+  provider: 'openai:gpt-5.5'
   language: ['en', 'fr', 'es', 'de'] # Test in multiple languages
   numTests: 20
   testGenerationInstructions: |

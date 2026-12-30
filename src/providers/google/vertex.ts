@@ -3,11 +3,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import {
-  extractGenAIResponse,
-  type GenAISpanContext,
-  withGenAISpan,
-} from '../../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
   maybeLoadResponseFormatFromExternalFile,
@@ -54,10 +50,10 @@ import {
   collectGroundingMetadata,
   collectThoughtSignatures,
   formatCandidateContents,
-  geminiFormatAndSystemInstructions,
   getCandidate,
   getGoogleClient,
   getGoogleResponseServiceTier,
+  getGoogleTtsGenerationConfig,
   getVertexServiceTierHeaders,
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
@@ -66,14 +62,13 @@ import {
   mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
-  resolveGoogleToolConfig,
   resolveProjectId,
+  splitGenerateContentPassthrough,
 } from './util';
 import { getVertexLlamaWireId, isVertexLlama4Model } from './vertexLlama';
 import type { gaxios } from 'google-auth-library';
@@ -467,24 +462,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
               context?.prompt?.config as Partial<GoogleProviderConfig> | undefined,
             )
           : undefined;
-    const spanContext: GenAISpanContext = {
-      system,
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: requestedSampling?.temperature ?? this.config.temperature,
-      topP: requestedSampling?.top_p ?? this.config.topP,
-      topK: requestedSampling?.top_k,
-      maxTokens:
-        requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     return withGenAISpan(
-      spanContext,
+      {
+        system,
+        operationName: 'chat',
+        model: this.modelName,
+        providerId: this.id(),
+        temperature: requestedSampling?.temperature ?? this.config.temperature,
+        topP: requestedSampling?.top_p ?? this.config.topP,
+        topK: requestedSampling?.top_k,
+        maxTokens:
+          requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+        ...getSpanTestContext(context),
+      },
       () => this.callApiInternal(prompt, context, options),
       extractGenAIResponse,
     );
@@ -836,43 +826,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
     signal?.throwIfAborted();
     await this.initializeMCP(signal);
 
-    // Merge configs from the provider and the prompt
-    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-
-    // https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini#gemini-pro
-    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
-      prompt,
-      context?.vars,
-      config.systemInstruction,
-      {
-        basePath:
-          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
-        useAssistantRole: config.useAssistantRole,
-      },
-    );
-
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
+      this.prepareGenerateContent(prompt, context);
     const allTools = await this.getAllTools(context, {
       skipExecutableToolFiles: toolsDisabled,
     });
     const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
-    );
+    const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =
       serviceTier && !['standard', 'priority', 'flex'].includes(serviceTier)
@@ -895,18 +855,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         topP: config.topP,
         topK: config.topK,
         ...config.generationConfig,
-        ...(this.modelName.includes('-tts') && {
-          response_modalities: undefined,
-          responseModalities: config.generationConfig?.responseModalities ??
-            config.generationConfig?.response_modalities?.map((modality) =>
-              modality.toUpperCase(),
-            ) ?? ['AUDIO'],
-          speechConfig: config.generationConfig?.speechConfig ?? {
-            voiceConfig: this.modelName.startsWith('gemini-3.8-')
-              ? { voice: 'Kore' }
-              : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        }),
+        ...getGoogleTtsGenerationConfig(this, config),
       },
       ...(config.safetySettings
         ? { safetySettings: normalizeSafetySettings(config.safetySettings) }
@@ -954,7 +903,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       const schema = parseConfigResponseSchema(
         config.responseSchema,
         context?.vars,
-        promptConfig?.responseSchema === undefined ? this.config.basePath : promptBasePath,
+        basePathFor('responseSchema'),
       );
 
       body.generationConfig.response_schema = schema as any;
@@ -1355,10 +1304,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         response.output,
         {
           ...config,
-          basePath:
-            promptConfig?.functionToolCallbacks === undefined
-              ? this.config.basePath
-              : promptBasePath,
+          basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
       );
