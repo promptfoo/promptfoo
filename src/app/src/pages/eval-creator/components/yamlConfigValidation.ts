@@ -21,29 +21,3 @@ export function validateYamlConfigDraft(
       : 'Invalid YAML configuration',
   };
 }
-
-export const INVALID_FULL_CONFIG_YAML_MESSAGE =
-  'Invalid YAML configuration. Upload a full configuration with top-level fields such as providers, prompts, and tests. To import individual test cases, use Import CSV or YAML in Test Cases.';
-
-const TEST_CASE_FIELDS = new Set([
-  'description',
-  'vars',
-  'provider',
-  'providers',
-  'prompts',
-  'providerOutput',
-  'assert',
-  'assertScoringFunction',
-  'options',
-  'threshold',
-  'metadata',
-]);
-
-export function isFullYamlConfig(value: unknown): value is ConfigDraft {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-
-  const keys = Object.keys(value);
-  return keys.length === 0 || keys.some((key) => !TEST_CASE_FIELDS.has(key));
-}

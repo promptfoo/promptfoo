@@ -93,6 +93,16 @@ it('saves an incomplete draft with Ctrl+S without adding defaults or dropping fi
   expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/saved/i), 'success');
 });
 
+it('removes deleted draft fields and preserves custom YAML when reopening', async () => {
+  useStore.getState().setConfig({ env: { OLD: 'value' } });
+  const { user, replace, unmount } = openEditor();
+  await replace('custom: keep\ndescription: |+\n  Keep whitespace\n\n');
+  await user.click(button('Save'));
+  expect(config()).toEqual({ custom: 'keep', description: 'Keep whitespace\n\n' });
+  unmount();
+  expect(load(openEditor().editor.value)).toMatchObject(config());
+});
+
 it('retains the authored target alias and comment after saving and discarding a syntax error', async () => {
   const { editor, user, replace, showToast } = openEditor();
   const save = button('Save');

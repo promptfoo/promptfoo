@@ -1,7 +1,9 @@
 import { useRedTeamConfig } from '@app/pages/redteam/setup/hooks/useRedTeamConfig';
 import { generateOrderedYaml } from '@app/pages/redteam/setup/utils/yamlHelpers';
+import useApiConfig from '@app/stores/apiConfig';
 import { useStore } from '@app/stores/evalConfig';
 import {
+  deferred,
   delayedJsonResponse,
   getCallApiMock,
   mockCallApiRoutes,
@@ -58,11 +60,12 @@ async function submit(config?: Partial<UnifiedConfig>) {
 it.each([
   ['prompts', { prompts: ['  '] }],
   ['scalar prompts', { prompts: '  ' }],
+  ['map without usable text', { prompts: { '  ': 'label' } }],
   ['missing prompts', { prompts: undefined }],
   ['tests', { tests: '' }],
   ['blank tests', { tests: '  ' }],
   ['missing tests', { tests: undefined }],
-  ['providers', { providers: [{ label: 'Missing id', config: { foo: 'bar' } }] }],
+  ['providers', { providers: ['echo', { label: 'Missing id', config: { foo: 'bar' } }] }],
 ] as const)('disables Run if only %s are unusable', (_, config) => {
   useStore.getState().updateConfig(config as Partial<UnifiedConfig>);
   render(<RunTestSuiteButton />);
@@ -77,7 +80,7 @@ it.each([
       '': 'Missing raw',
       'file://blank.txt': '  ',
     },
-    expected: [{ raw: 'file://prompt.txt', label: 'Friendly prompt' }],
+    expected: [{ raw: 'file://prompt.txt', label: 'Friendly prompt' }, 'file://blank.txt'],
   },
 ])(
   'serializes $prompts and preserves scalar providers and tests',
@@ -209,21 +212,13 @@ it('drops inline credentials on reload while retaining the endpoint and named ke
   expect((await submit()).providers).toEqual([inline, selected]);
 });
 
-function defer<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 const complete = (evalId: string) => ({ status: 'complete', evalId });
 const slowJob = () => getCallApiMock().mockResolvedValueOnce(Response.json({ id: 'slow-job' }));
 
 it.each(['request', 'body'])(
   'waits for the poll %s before requesting progress again',
   async (phase) => {
-    const pending = defer<unknown>();
+    const pending = deferred<unknown>();
     slowJob()
       .mockImplementationOnce(async () =>
         phase === 'body'
@@ -294,7 +289,7 @@ it.each(['submit', 'progress'])(
 );
 
 it('ignores job creation completing after unmount', async () => {
-  const pending = defer<Response>();
+  const pending = deferred<Response>();
   getCallApiMock().mockReturnValueOnce(pending.promise);
   const { unmount } = render(<RunTestSuiteButton />);
   await clickRun();
@@ -305,7 +300,7 @@ it('ignores job creation completing after unmount', async () => {
 });
 
 it('aborts the current poll, ignores a late body and stops polling on unmount', async () => {
-  const pending = defer<unknown>();
+  const pending = deferred<unknown>();
   slowJob().mockResolvedValueOnce(delayedJsonResponse(pending.promise));
   const { unmount } = render(<RunTestSuiteButton />);
   await clickRun();
@@ -318,6 +313,21 @@ it('aborts the current poll, ignores a late body and stops polling on unmount', 
   expect(mockNavigate).not.toHaveBeenCalled();
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(getCallApiMock()).toHaveBeenCalledTimes(2);
+});
+
+it('never polls the old server’s job after switching API servers', async () => {
+  const { apiBaseUrl } = useApiConfig.getState();
+  slowJob();
+  render(<RunTestSuiteButton />);
+  await clickRun();
+  act(() => useApiConfig.setState({ apiBaseUrl: 'http://localhost:17777' }));
+  try {
+    await advance(2000);
+    expect(getCallApiMock()).toHaveBeenCalledOnce();
+    expect(runButton()).toBeEnabled();
+  } finally {
+    act(() => useApiConfig.setState({ apiBaseUrl }));
+  }
 });
 
 it('cancels the scheduled first poll on unmount', async () => {

@@ -22,6 +22,51 @@ function dialog(initialProvider?: ProviderOptions) {
   return { user: userEvent.setup(), onSave, onClose };
 }
 
+it.each(['Custom Target', 'Together AI'])(
+  'validates a cleared ID after reselecting %s',
+  async (name) => {
+    const { user, onSave, onClose } = dialog();
+    await user.click(screen.getByText(name));
+    const targetId = () => screen.getByRole('textbox', { name: /Target ID/ });
+    await user.clear(targetId());
+    await user.click(button('Back'));
+    const card = screen.getByRole('button', { name: new RegExp('^' + name) });
+    expect(card).toHaveClass('border-primary');
+    card.focus();
+    await user.keyboard('{Enter}');
+    await user.click(add());
+    expect(add()).toBeDisabled();
+    await user.type(targetId(), 'tenant:custom');
+    const config = screen.getByPlaceholderText(/^\{/);
+    await user.clear(config);
+    await user.paste('{"option":}');
+    expect(add()).toBeDisabled();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.clear(config);
+    await user.paste('{"option":1}');
+    await user.click(add());
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      id: 'tenant:custom',
+      label: 'tenant:custom',
+      config: { option: 1 },
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+  },
+);
+
+it('blocks a cleared ID in the red team custom editor until corrected', async () => {
+  const { user, onNext, replace } = renderTarget('litellm', { id: 'litellm:model', config: {} });
+  const id = screen.getByRole('textbox', { name: /Target ID/ });
+  await replace(id, '  ');
+  await user.click(button('Next'));
+  expect(onNext).not.toHaveBeenCalled();
+  expect(button('Next')).toBeDisabled();
+  await replace(id, 'litellm:other');
+  await user.click(button('Next'));
+  expect(onNext).toHaveBeenCalledOnce();
+});
+
 it('requires a repository for a new Codex Security scan', async () => {
   const { user, onSave } = dialog();
   await user.click(screen.getByText('Codex Security SDK'));

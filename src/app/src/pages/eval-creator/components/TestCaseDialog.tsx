@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -12,7 +12,7 @@ import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import AssertsForm from './AssertsForm';
 import VarsForm from './VarsForm';
-import type { Assertion, TestCase } from '@promptfoo/types';
+import type { TestCase } from '@promptfoo/types';
 
 interface TestCaseFormProps {
   open: boolean;
@@ -23,39 +23,17 @@ interface TestCaseFormProps {
 }
 
 const TestCaseForm = ({ open, onAdd, varsList, initialValues, onCancel }: TestCaseFormProps) => {
-  const [description, setDescription] = useState(initialValues?.description || '');
-  const [vars, setVars] = useState(initialValues?.vars || {});
-  const [asserts, setAsserts] = useState(initialValues?.assert || []);
-  const [assertsFormKey, setAssertsFormKey] = useState(0);
+  const [draft, setDraft] = useState(initialValues);
+  const description = draft?.description || '';
+  const asserts = draft?.assert || [];
 
-  React.useEffect(() => {
-    if (initialValues) {
-      setDescription(initialValues.description || '');
-      setVars(initialValues.vars || {});
-      setAsserts(initialValues.assert || []);
-    } else {
-      setDescription('');
-      setVars({});
-      setAsserts([]);
-    }
-  }, [initialValues]);
+  useEffect(() => {
+    setDraft(open ? initialValues : undefined);
+  }, [open, initialValues]);
 
   const handleAdd = (close: boolean) => {
-    onAdd(
-      {
-        description,
-        vars,
-        assert: asserts,
-      },
-      close,
-    );
-    if (close) {
-      onCancel();
-    }
-    setDescription('');
-    setVars({});
-    setAsserts([]);
-    setAssertsFormKey((prevKey) => prevKey + 1);
+    onAdd({ ...draft, description, vars: draft?.vars || {}, assert: asserts }, close);
+    setDraft(undefined);
   };
 
   return (
@@ -80,23 +58,15 @@ const TestCaseForm = ({ open, onAdd, varsList, initialValues, onCancel }: TestCa
               id="test-case-description"
               placeholder="Enter a description for this test case"
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => setDraft({ ...draft, description: e.target.value })}
             />
           </div>
           <VarsForm
-            onAdd={(vars) => setVars(vars)}
             varsList={varsList}
-            initialValues={initialValues?.vars as Record<string, string>}
+            values={draft?.vars}
+            onChange={(vars) => setDraft({ ...draft, vars })}
           />
-          <AssertsForm
-            key={assertsFormKey}
-            onAdd={(asserts) => setAsserts(asserts)}
-            initialValues={
-              ((initialValues?.assert || []).filter(
-                (item) => item.type !== 'assert-set',
-              ) as Assertion[]) || []
-            }
-          />
+          <AssertsForm asserts={asserts} onChange={(assert) => setDraft({ ...draft, assert })} />
         </div>
 
         <DialogFooter data-testid="test-case-dialog-footer" className="shrink-0 gap-2 sm:gap-0">

@@ -179,6 +179,7 @@ it('saves the retried JSON while the CSV download is pending, then saves the CSV
 it.each([
   ['CSV', JSON.stringify({ error: 'Invalid filter', message: 'Fallback' }), 'Invalid filter'],
   ['JSON', JSON.stringify({ message: 'Missing evaluation' }), 'Missing evaluation'],
+  ['CSV', JSON.stringify({ error: {}, message: 'Try again' }), 'Try again'],
   ['CSV', 'Bad gateway', 'Bad gateway'],
   ['JSON', null, 'HTTP 503: Service Unavailable'],
 ])('surfaces the %s download error for body %s', async (format, body, reason) => {
@@ -192,10 +193,15 @@ it.each([
   fetchFile.mockResolvedValueOnce(response);
   renderDialog();
   await userEvent.click(button('Download Results ' + format));
-  expect(toast).toHaveBeenCalledWith(
-    expect.stringContaining('Failed to download ' + format + ': ' + reason),
-    'error',
-  );
+  expect(toast).toHaveBeenCalledWith('Failed to download ' + format + ': ' + reason, 'error');
+  expect(files).toHaveLength(0);
+});
+
+it('reports a failed download even when the rejection has no message', async () => {
+  fetchFile.mockRejectedValueOnce(null);
+  renderDialog();
+  await userEvent.click(button('Download Results JSON'));
+  expect(toast).toHaveBeenCalledWith('Failed to download JSON: Unknown error', 'error');
   expect(files).toHaveLength(0);
 });
 
@@ -208,6 +214,19 @@ it('recovers when the browser fails to save a fetched file', async () => {
   await userEvent.click(download);
   expect(toast).toHaveBeenCalledWith('Failed to download CSV: save failed', 'error');
   expect(download).toBeEnabled();
+
+  fetchFile.mockResolvedValueOnce(new Response('result bytes'));
+  let link!: HTMLAnchorElement;
+  vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(function (
+    this: HTMLAnchorElement,
+  ) {
+    link = this;
+    throw new Error('click failed');
+  });
+  await userEvent.click(download);
+  expect(toast).toHaveBeenCalledWith('Failed to download CSV: click failed', 'error');
+  expect(link).not.toBeInTheDocument();
+  expect(resolveObjectURL(link.href)).toBeUndefined();
 });
 
 it('rejects a results download without an eval ID before calling the server', async () => {

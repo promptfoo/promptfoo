@@ -80,10 +80,29 @@ describe('TestCasesSection', () => {
     };
     expect(savedCases()).toEqual([first]);
     expect(text('Description')).toHaveValue('');
+    expect(text('name')).toHaveValue('');
     expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
     await user.click(button('Add Test Case'));
     expect(savedCases()).toEqual([first, { description: '', vars: {}, assert: [] }]);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['Cancel', 'Escape'])('discards a new case on %s', async (action) => {
+    const { user } = renderCases([], ['name']);
+    await user.click(button('Add Test Case'));
+    await user.type(text('Description'), 'Draft');
+    await user.type(text('name'), 'Ada');
+    await user.click(button('Add Assertion'));
+    if (action === 'Escape') {
+      await user.keyboard('{Escape}');
+    } else {
+      await user.click(button('Cancel'));
+    }
+
+    expect(savedCases()).toEqual([]);
+    await user.click(button('Add Test Case'));
+    await user.click(button('Add Test Case'));
+    expect(savedCases()).toEqual([{ description: '', vars: {}, assert: [] }]);
   });
 
   it('edits the selected case from the keyboard and preserves untouched fields', async () => {
@@ -164,16 +183,43 @@ describe('TestCasesSection', () => {
     await user.click(button('Open test case 1 for editing'));
     expect(text('Description')).toHaveValue('Original');
     expect(text('name')).toHaveValue('Ada');
+    expect(text('Value')).toHaveValue('hello');
+    await user.type(text('name'), ' edit');
     changeVariables(['name', 'new']);
+    expect(text('name')).toHaveValue('Ada edit');
     expect(text('new')).toHaveValue('');
-    const incoming = { ...original, vars: { name: 'Bob', old: 'removed' } };
+    const incoming = { ...original, vars: { name: 'Bob', old: 'removed' }, assert: [] };
     act(() => {
       useStore.getState().setConfig({ tests: [incoming] });
     });
     expect(text('name')).toHaveValue('Bob');
     expect(savedCases()).toEqual([incoming]);
     expect(screen.queryByRole('textbox', { name: 'old' })).toBeNull();
-    expect(text('Value')).toHaveValue('hello');
+    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
+  });
+
+  it('preserves untouched YAML fields and assertion sets when editing a case', async () => {
+    const group = { type: 'assert-set' as const, assert: [{ type: 'is-json' as const }] };
+    const imported: TestCase = {
+      vars: { visible: false, hidden: 0, name: 'Ada' },
+      options: { prefix: 'Ask' },
+      assert: [group, { type: 'equals', value: 'Hi' }],
+    };
+    const { user } = renderCases([imported], ['visible', 'name', 'missing']);
+    await user.click(button('Open test case 1 for editing'));
+    expect(text('visible')).toHaveValue('false');
+    await user.type(text('Description'), 'Edit');
+    await user.type(text('name'), '!');
+    await user.type(text('Value'), '!');
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([
+      {
+        ...imported,
+        description: 'Edit',
+        vars: { ...imported.vars, name: 'Ada!' },
+        assert: [group, { type: 'equals', value: 'Hi!' }],
+      },
+    ]);
   });
 
   it('supplies empty defaults for an imported case with missing fields', async () => {
@@ -236,10 +282,27 @@ describe('test case upload', () => {
     const { user, showToast } = renderCases([original]);
     const input = uploadInput();
     await user.upload(input, file);
-    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    await waitFor(() => expect(showToast).toHaveBeenCalled(), { timeout: 5000 });
     expect(input).toHaveValue('');
     return showToast;
   }
+
+  it('does not overwrite a new draft with a late import', async () => {
+    const { user, showToast } = renderCases([original]);
+    const read = FileReader.prototype.readAsText;
+    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementationOnce(function (
+      this: FileReader,
+      file,
+    ) {
+      read.call(this, file);
+      useStore.getState().setConfig({ tests: [] });
+    });
+    await user.upload(uploadInput(), new File(['- description: Late'], 'test.yaml'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/draft changed/), 'warning'),
+    );
+    expect(savedCases()).toEqual([]);
+  });
 
   it('appends parsed CSV rows without generating descriptions', async () => {
     const csv = 'question,__expected\n"Yes, no?",equals:yes\nCapital?,contains:Paris';
@@ -299,7 +362,11 @@ describe('test case upload', () => {
 
   it.each([
     ['empty.csv', '', /empty/i],
-    ['invalid-cases.yaml', '[null, 42, text]', /no valid test cases/i],
+    [
+      'invalid-cases.yaml',
+      '[null, 42, text, [], {assert: [null]}, {vars: []}, {description: {}}]',
+      /no valid test cases/i,
+    ],
     ['scalar.yaml', 'text', /expected an array of test cases or a single test case/i],
     ['malformed.yaml', 'vars: [', /valid YAML syntax/i],
   ])('rejects %s without changing existing cases', async (filename, content, message) => {

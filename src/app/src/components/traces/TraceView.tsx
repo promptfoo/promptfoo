@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { Download } from 'lucide-react';
 import TraceTimeline from './TraceTimeline';
 import type { TraceSpan } from '@promptfoo/types/tracing';
@@ -50,14 +51,7 @@ export default function TraceView({
         traces: tracesToExport,
       };
       const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `traces-${evaluationId}${testCaseId ? `-${testCaseId}` : ''}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `traces-${evaluationId}${testCaseId ? `-${testCaseId}` : ''}.json`);
     },
     [evaluationId, testCaseId],
   );

@@ -112,7 +112,9 @@ describe('setup progress', () => {
   });
 
   it('does not count provider options without an id as ready', async () => {
-    await renderCreator({ providers: [{ label: 'Missing id', config: { foo: 'bar' } }] });
+    await renderCreator({ providers: ['echo', { label: 'Missing id', config: { foo: 'bar' } }] });
+    expect(button('Edit YAML')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Provider' })).toBeNull();
     expect(screen.getByText('0 of 3 required steps complete')).toBeVisible();
     expect(button('Providers: Missing')).toBeVisible();
   });
@@ -138,6 +140,15 @@ describe('setup progress', () => {
     expect(
       screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'YAML configuration editor' }).value,
     ).toContain('file://prompt.txt');
+  });
+
+  it('keeps an aliased provider route out of the flat provider editor', async () => {
+    const providers = [{ echo: { id: 'comparison' } }];
+    const { user } = await renderCreator({ providers });
+    expect(button('Providers: 1 ready')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Provider' })).toBeNull();
+    await user.click(button('Edit YAML'));
+    expect(config().providers).toEqual(providers);
   });
 
   it('offers fields for the complete variable names extracted from the prompts', async () => {
@@ -219,6 +230,20 @@ providers:
     expect(button('Providers: Missing')).toBeVisible();
     await user.upload(input(), file);
     await waitFor(() => expect(config().providers).toEqual(providers));
+  });
+
+  it('replaces the previous draft with the latest upload without inheriting credentials', async () => {
+    const { user, showToast } = await renderCreator();
+    // Keep the first read pending until the next upload cancels it.
+    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementationOnce(() => {});
+    const abort = vi.spyOn(FileReader.prototype, 'abort');
+    act(() => useStore.getState().setConfig({ env: { OPENAI_API_KEY: 'old' }, tests: [{}] }));
+    for (const yaml of ['providers: [first]', 'providers: [echo]']) {
+      await user.upload(input(), new File([yaml], 'config.yaml'));
+    }
+    await waitFor(() => expect(config()).toEqual({ providers: ['echo'] }));
+    expect(abort).toHaveBeenCalledOnce();
+    expect(showToast).toHaveBeenCalledOnce();
   });
 
   it('submits target aliases and derived metrics from an uploaded draft', async () => {

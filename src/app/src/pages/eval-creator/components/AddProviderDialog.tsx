@@ -35,34 +35,22 @@ export default function AddProviderDialog({
 }: AddProviderDialogProps) {
   const [step, setStep] = useState<'select' | 'configure'>('select');
   const [provider, setProvider] = useState<ProviderOptions | undefined>(initialProvider);
-  const [providerType, setProviderType] = useState<string | undefined>(
-    initialProvider ? getProviderTypeFromId(initialProvider.id, initialProvider.config) : undefined,
+  const [providerType, setProviderType] = useState(() =>
+    getProviderEditorType(initialProvider?.id, initialProvider?.config),
   );
   const [error, setError] = useState<string | null>(null);
   const [shouldValidate, setShouldValidate] = useState(false);
   const validateRef = useRef<(() => boolean) | null>(null);
 
-  const handleValidationRequest = useCallback(
-    (validator: () => boolean) => {
-      validateRef.current = validator;
-      if (shouldValidate) {
-        validator();
-      }
-    },
-    [shouldValidate],
-  );
+  const handleValidationRequest = useCallback((validator: () => boolean) => {
+    validateRef.current = validator;
+  }, []);
 
   useEffect(() => {
     if (open) {
-      if (initialProvider) {
-        setProvider(initialProvider);
-        setProviderType(getProviderTypeFromId(initialProvider.id, initialProvider.config));
-        setStep('configure');
-      } else {
-        setProvider(undefined);
-        setProviderType(undefined);
-        setStep('select');
-      }
+      setProvider(initialProvider);
+      setProviderType(getProviderEditorType(initialProvider?.id, initialProvider?.config));
+      setStep(initialProvider ? 'configure' : 'select');
       setError(null);
       setShouldValidate(false);
     }
@@ -79,7 +67,7 @@ export default function AddProviderDialog({
 
   const handleSave = () => {
     setShouldValidate(true);
-    if (provider && (validateRef.current?.() ?? false)) {
+    if (provider && validateRef.current?.()) {
       // Auto-generate label from ID if not provided
       const providerToSave = provider.label
         ? provider
@@ -98,91 +86,71 @@ export default function AddProviderDialog({
   };
 
   return (
-    <>
-      {/* Ensure MUI Menu components appear above Dialog */}
-      <style>
-        {`
-          .MuiMenu-root,
-          .MuiPopover-root {
-            z-index: 9999 !important;
-          }
-        `}
-      </style>
-      <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-        <DialogContent className="flex max-h-[90vh] max-w-5xl flex-col overflow-hidden">
-          <DialogHeader>
-            <DialogTitle>
-              {initialProvider
-                ? 'Edit Provider'
-                : step === 'select'
-                  ? 'Select Provider Type'
-                  : 'Configure Provider'}
-            </DialogTitle>
-            <DialogDescription>
-              {step === 'select'
-                ? 'Choose the type of provider you want to evaluate'
-                : 'Configure the settings for your provider'}
-            </DialogDescription>
-          </DialogHeader>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent className="flex max-h-[90vh] max-w-5xl flex-col overflow-hidden">
+        <DialogHeader>
+          <DialogTitle>
+            {initialProvider
+              ? 'Edit Provider'
+              : step === 'select'
+                ? 'Select Provider Type'
+                : 'Configure Provider'}
+          </DialogTitle>
+          <DialogDescription>
+            {step === 'select'
+              ? 'Choose the type of provider you want to evaluate'
+              : 'Configure the settings for your provider'}
+          </DialogDescription>
+        </DialogHeader>
 
-          <div
-            key={step}
-            data-testid="add-provider-dialog-scroll-body"
-            className="min-h-0 flex-1 overflow-y-auto py-4"
-          >
-            {step === 'select' ? (
-              <div className="w-full">
-                <ProviderTypeSelector
-                  provider={provider as RedteamProviderOptions | undefined}
-                  setProvider={handleProviderTypeSelect}
-                  providerType={providerType}
-                />
-              </div>
-            ) : (
-              provider && (
-                <ProviderConfigEditor
-                  provider={provider as RedteamProviderOptions}
-                  setProvider={setProvider as (provider: RedteamProviderOptions) => void}
-                  setError={setError}
-                  validateAll={shouldValidate || providerType === 'codex-security'}
-                  onValidationRequest={handleValidationRequest}
-                  providerType={providerType}
-                  mode="eval"
-                />
-              )
-            )}
-          </div>
+        <div
+          key={step}
+          data-testid="add-provider-dialog-scroll-body"
+          className="min-h-0 flex-1 overflow-y-auto py-4"
+        >
+          {step === 'select' ? (
+            <ProviderTypeSelector
+              provider={provider as RedteamProviderOptions | undefined}
+              setProvider={handleProviderTypeSelect}
+              providerType={providerType}
+            />
+          ) : (
+            provider && (
+              <ProviderConfigEditor
+                provider={provider as RedteamProviderOptions}
+                setProvider={setProvider}
+                setError={setError}
+                validateAll={shouldValidate || providerType === 'codex-security'}
+                onValidationRequest={handleValidationRequest}
+                providerType={providerType}
+                mode="eval"
+              />
+            )
+          )}
+        </div>
 
-          <DialogFooter data-testid="add-provider-dialog-footer" className="shrink-0">
-            <Button variant="outline" onClick={handleBack}>
-              {step === 'configure' ? 'Back' : 'Cancel'}
-            </Button>
-            {step === 'configure' && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div>
-                    <Button onClick={handleSave} disabled={!!error}>
-                      {initialProvider ? 'Save Changes' : 'Add Provider'}
-                    </Button>
-                  </div>
-                </TooltipTrigger>
-                {error && (
-                  <TooltipContent>
-                    <p>{error}</p>
-                  </TooltipContent>
-                )}
-              </Tooltip>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+        <DialogFooter data-testid="add-provider-dialog-footer" className="shrink-0">
+          <Button variant="outline" onClick={handleBack}>
+            {step === 'configure' ? 'Back' : 'Cancel'}
+          </Button>
+          {step === 'configure' && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <div>
+                  <Button onClick={handleSave} disabled={!!error}>
+                    {initialProvider ? 'Save Changes' : 'Add Provider'}
+                  </Button>
+                </div>
+              </TooltipTrigger>
+              {error && (
+                <TooltipContent>
+                  <p>{error}</p>
+                </TooltipContent>
+              )}
+            </Tooltip>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
-}
-
-export function getProviderTypeFromId(
-  id: string | undefined,
-  config?: Record<string, unknown>,
-): string | undefined {
-  return getProviderEditorType(id, config);
 }

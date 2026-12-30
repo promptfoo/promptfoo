@@ -25,7 +25,7 @@ import PromptsSection from './PromptsSection';
 import { ProvidersListSection } from './ProvidersListSection';
 import { RunOptionsSection } from './RunOptionsSection';
 import { StepSection } from './StepSection';
-import { countTests, normalizePrompts, normalizeProviders } from './setupReadiness';
+import { countTests, getProviderSetup, normalizePrompts } from './setupReadiness';
 import TestCasesSection from './TestCasesSection';
 import YamlEditor from './YamlEditor';
 import { validateYamlConfigDraft } from './yamlConfigValidation';
@@ -86,13 +86,15 @@ const EvaluateTestSuiteCreator = () => {
   const [resetKey, setResetKey] = useState(0);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  const { config, updateConfig, reset } = useStore();
+  const upload = React.useRef<FileReader>(null);
+  const { config, setConfig, updateConfig, reset } = useStore();
   const { providers = [], prompts = [] } = config;
 
-  const normalizedProviders = React.useMemo(() => normalizeProviders(providers), [providers]);
+  const providerSetup = React.useMemo(() => getProviderSetup(providers), [providers]);
 
   useEffect(() => {
     useStore.persist.rehydrate();
+    return () => upload.current?.abort();
   }, []);
 
   // Fetch config status to determine if ConfigureEnvButton should be shown
@@ -135,16 +137,15 @@ const EvaluateTestSuiteCreator = () => {
 
   const testCount = React.useMemo(() => countTests(config.tests), [config.tests]);
 
-  const isReadyToRun =
-    normalizedProviders.length > 0 && normalizedPrompts.length > 0 && testCount > 0;
+  const isReadyToRun = providerSetup.ready && normalizedPrompts.length > 0 && testCount > 0;
 
   const setupSteps: SetupStep[] = [
     {
       id: 1,
       label: 'Providers',
       title: 'Choose Providers',
-      isComplete: normalizedProviders.length > 0,
-      count: normalizedProviders.length,
+      isComplete: providerSetup.ready,
+      count: providerSetup.options.length,
       required: true,
     },
     {
@@ -187,8 +188,17 @@ const EvaluateTestSuiteCreator = () => {
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) {
+      upload.current?.abort();
       const reader = new FileReader();
+      upload.current = reader;
       reader.onload = (e) => {
+        if (config !== useStore.getState().config) {
+          showToast(
+            'The configuration changed while loading. Upload the file again to replace it.',
+            'warning',
+          );
+          return;
+        }
         const content = e.target?.result as string;
         if (content.trim() === '') {
           showToast(
@@ -199,7 +209,7 @@ const EvaluateTestSuiteCreator = () => {
           try {
             const validation = validateYamlConfigDraft(loadYaml(content));
             if (validation.success) {
-              updateConfig(validation.config);
+              setConfig(validation.config);
               setResetKey((k) => k + 1);
               showToast('Configuration loaded successfully', 'success');
             } else {
@@ -215,6 +225,9 @@ const EvaluateTestSuiteCreator = () => {
       };
       reader.onerror = () => {
         showToast('Failed to read file', 'error');
+      };
+      reader.onloadend = () => {
+        upload.current = null;
       };
       reader.readAsText(file);
     }
@@ -427,9 +440,9 @@ const EvaluateTestSuiteCreator = () => {
                     stepNumber={1}
                     title="Choose Providers"
                     description="Add a model, API, or script to test. Add more to compare results side by side."
-                    isComplete={normalizedProviders.length > 0}
+                    isComplete={providerSetup.ready}
                     isRequired
-                    count={normalizedProviders.length}
+                    count={providerSetup.options.length}
                   >
                     <ErrorBoundary
                       FallbackComponent={ErrorFallback}
@@ -437,10 +450,23 @@ const EvaluateTestSuiteCreator = () => {
                         updateConfig({ providers: [] });
                       }}
                     >
-                      <ProvidersListSection
-                        providers={normalizedProviders}
-                        onChange={(p) => updateConfig({ providers: p })}
-                      />
+                      {providerSetup.managed ? (
+                        <InfoBox>
+                          <p>
+                            {providerSetup.ready
+                              ? 'Edit provider references in YAML to preserve their routes and IDs.'
+                              : 'Check each provider ID and route in YAML before running.'}
+                          </p>
+                          <Button variant="outline" size="sm" onClick={() => setEditorTab('yaml')}>
+                            Edit YAML
+                          </Button>
+                        </InfoBox>
+                      ) : (
+                        <ProvidersListSection
+                          providers={providerSetup.options}
+                          onChange={(p) => updateConfig({ providers: p })}
+                        />
+                      )}
                     </ErrorBoundary>
                   </StepSection>
                 )}

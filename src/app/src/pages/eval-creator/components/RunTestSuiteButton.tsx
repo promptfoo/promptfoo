@@ -1,20 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
 import { Spinner } from '@app/components/ui/spinner';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useToast } from '@app/hooks/useToast';
-import { normalizeLocalProviders } from '@app/pages/redteam/setup/components/Targets/helpers';
+import useApiConfig from '@app/stores/apiConfig';
 import { useStore } from '@app/stores/evalConfig';
 import { callApi } from '@app/utils/api';
 import { useLocation, useNavigate } from 'react-router';
-import {
-  countTests,
-  normalizePrompts,
-  normalizePromptsForJob,
-  normalizeProviders,
-} from './setupReadiness';
+import { countTests, getProviderSetup, normalizePromptsForJob } from './setupReadiness';
 import type { CreateJobResponse, GetJobResponse } from '@promptfoo/types/api/eval';
 
 const POLL_TIMEOUT_MS = 30_000;
@@ -22,53 +17,28 @@ const POLL_TIMEOUT_MS = 30_000;
 const RunTestSuiteButton = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { config } = useStore();
+  const { config, getTestSuite } = useStore();
   const { showToast } = useToast();
-  const {
-    defaultTest,
-    derivedMetrics,
-    description,
-    env,
-    evaluateOptions,
-    prompts,
-    providers,
-    scenarios,
-    tests,
-    tracing,
-    extensions,
-  } = config;
+  const { prompts, providers, tests } = config;
   const [isRunning, setIsRunning] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
   const [runError, setRunError] = useState<string | null>(null);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pollAbortRef = useRef<AbortController | null>(null);
-  const isMountedRef = useRef(true);
+  const apiBaseUrl = useApiConfig((state) => state.apiBaseUrl);
+  const stop = useRef<() => void>(() => {});
 
-  const clearPollInterval = useCallback(() => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-  }, []);
-
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Switching servers invalidates this job and its pending requests.
   useEffect(() => {
-    isMountedRef.current = true;
+    setIsRunning(false);
+    setRunError(null);
+    return () => stop.current();
+  }, [apiBaseUrl]);
 
-    return () => {
-      isMountedRef.current = false;
-      pollAbortRef.current?.abort();
-      clearPollInterval();
-    };
-  }, [clearPollInterval]);
-
-  const normalizedProviders = normalizeProviders(providers);
-  const normalizedPrompts = normalizePrompts(prompts);
-  const jobPrompts = normalizePromptsForJob(prompts);
+  const normalizedPrompts = normalizePromptsForJob(prompts);
   const testCount = countTests(tests);
 
   const isDisabled =
     isRunning ||
-    normalizedProviders.length === 0 ||
+    !getProviderSetup(providers).ready ||
     normalizedPrompts.length === 0 ||
     testCount === 0;
 
@@ -85,25 +55,26 @@ const RunTestSuiteButton = () => {
         ? location.state.sourceEvalId
         : undefined;
     const testSuite = {
-      defaultTest,
-      derivedMetrics,
-      description,
-      env,
-      evaluateOptions,
-      prompts: jobPrompts,
-      providers: normalizeLocalProviders(providers, { forRuntime: true }),
-      scenarios,
-      tests, // Note: This is 'tests' in the API, not 'testCases'
-      tracing,
-      extensions,
+      ...getTestSuite(),
+      prompts: normalizedPrompts,
       ...(sourceEvalId && { sourceEvalId }),
     };
 
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    stop.current = () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+    const isCurrent = () => !signal.aborted && apiBaseUrl === useApiConfig.getState().apiBaseUrl;
+
     const handleRunError = (error: unknown) => {
-      if (!isMountedRef.current) {
+      if (!isCurrent()) {
         return;
       }
 
+      stop.current();
       const message = error instanceof Error ? error.message : 'An unknown error occurred';
       setIsRunning(false);
       setRunError(message);
@@ -112,6 +83,7 @@ const RunTestSuiteButton = () => {
 
     try {
       const response = await callApi('/eval/job', {
+        signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -124,69 +96,43 @@ const RunTestSuiteButton = () => {
       }
 
       const job: CreateJobResponse = await response.json();
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      clearPollInterval();
-      let isPolling = false;
-      const intervalId = setInterval(async () => {
-        if (isPolling) {
+      async function poll() {
+        if (!isCurrent()) {
           return;
         }
-        isPolling = true;
-        const controller = new AbortController();
-        pollAbortRef.current = controller;
-        const timeout = setTimeout(() => {
-          controller.abort(new Error('Evaluation progress request timed out'));
-        }, POLL_TIMEOUT_MS);
+        timer = setTimeout(
+          () => handleRunError(new Error('Evaluation progress request timed out')),
+          POLL_TIMEOUT_MS,
+        );
         try {
-          const progressResponse = await callApi(`/eval/job/${job.id}/`, {
-            signal: controller.signal,
-          });
-          if (!isMountedRef.current) {
-            clearPollInterval();
+          const response = await callApi(`/eval/job/${encodeURIComponent(job.id)}/`, { signal });
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+          }
+          const data: GetJobResponse = await response.json();
+          if (!isCurrent()) {
             return;
           }
-
-          if (!progressResponse.ok) {
-            clearPollInterval();
-            throw new Error(`HTTP error! status: ${progressResponse.status}`);
+          clearTimeout(timer);
+          if (data.status === 'error') {
+            throw new Error(data.logs?.join('\n') || 'Job failed');
           }
-
-          const progressData: GetJobResponse = await progressResponse.json();
-          if (!isMountedRef.current) {
-            clearPollInterval();
-            return;
-          }
-
-          if (progressData.status === 'complete') {
-            clearPollInterval();
+          if (data.status === 'complete') {
             setIsRunning(false);
-            if (progressData.evalId) {
-              navigate(EVAL_ROUTES.DETAIL(progressData.evalId));
+            if (data.evalId) {
+              navigate(EVAL_ROUTES.DETAIL(data.evalId));
             }
-          } else if (progressData.status === 'error') {
-            clearPollInterval();
-            setIsRunning(false);
-            throw new Error(progressData.logs?.join('\n') || 'Job failed');
-          } else {
-            const percent =
-              progressData.total === 0
-                ? 0
-                : Math.round((progressData.progress / progressData.total) * 100);
-            setProgressPercent(percent);
+            return;
           }
+          setProgressPercent(data.total === 0 ? 0 : Math.round((data.progress / data.total) * 100));
+          timer = setTimeout(poll, 1000);
         } catch (error) {
-          clearPollInterval();
-          handleRunError(controller.signal.aborted ? controller.signal.reason : error);
-        } finally {
-          clearTimeout(timeout);
-          pollAbortRef.current = null;
-          isPolling = false;
+          handleRunError(error);
         }
-      }, 1000);
-      pollIntervalRef.current = intervalId;
+      }
+      if (isCurrent()) {
+        timer = setTimeout(poll, 1000);
+      }
     } catch (error) {
       handleRunError(error);
     }

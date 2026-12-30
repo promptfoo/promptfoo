@@ -5,8 +5,8 @@ import AssertsForm from './AssertsForm';
 it('shows imported boolean schemas in the value inputs', () => {
   render(
     <AssertsForm
-      onAdd={vi.fn()}
-      initialValues={[
+      onChange={vi.fn()}
+      asserts={[
         { type: 'is-json', value: false },
         { type: 'contains-json', value: true },
       ]}
