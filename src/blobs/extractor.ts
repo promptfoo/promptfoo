@@ -8,7 +8,7 @@ import { type BlobRef, recordBlobReference, storeBlob } from './index';
 
 import type { ProviderResponse } from '../types/providers';
 
-interface BlobContext {
+export interface BlobContext {
   evalId?: string;
   testIdx?: number;
   promptIdx?: number;
