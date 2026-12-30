@@ -292,10 +292,7 @@ export function isPromptfooSampleTarget(provider: ApiProvider) {
  * Providers transform this to their native format.
  */
 export type OpenAIToolChoice =
-  | 'auto'
-  | 'none'
-  | 'required'
-  | { type: 'function'; function: { name: string } };
+  'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
 
 export type ToolChoiceFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
 

@@ -970,6 +970,8 @@ providers:
 
 Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
 
+Use a Runtime inference profile for Claude 5.6, such as `bedrock:global.anthropic.claude-opus-5-6` or `bedrock:global.anthropic.claude-sonnet-5-6`. The same profile IDs work with `bedrock:converse:` and `bedrock:messages:`. Check the [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html) model cards for regional profiles and data retention requirements.
+
 Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
 
 | Provider ID                                                        | Endpoint            |
@@ -1060,13 +1062,7 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-AWS requires provider data sharing to be enabled for Fable 5 and Mythos 5 — without
-it every request fails with `data retention mode 'default' is not available for this
-model`. Opt in per region via the Data Retention API:
-
-```bash
-aws bedrock put-account-data-retention --mode provider_data_share --region us-east-1
-```
+AWS requires `aws_review` or a more permissive regional/project data-retention mode for Fable 5, 5.1, and 5.2. Review the [current AWS data-retention requirements](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html) and your account and project settings before changing them. The legacy `provider_data_share` mode grants broader permission; AWS states that provider content sharing is not currently supported, so that mode does not establish an actual transfer to Anthropic. Check Mythos requirements separately.
 
 Both models use always-on adaptive thinking, so promptfoo omits sampling controls,
 converts manual thinking budgets (`thinking: { type: 'enabled', budget_tokens: N }`)
@@ -2053,14 +2049,7 @@ aws sso login --profile YOUR_PROFILE
 
 #### Debugging Authentication
 
-Enable debug logging to see which credentials are being used:
-
-```bash
-export AWS_SDK_JS_LOG=1
-npx promptfoo eval
-```
-
-This will show detailed AWS SDK logs including credential resolution.
+Verify the intended AWS profile or role with trusted local AWS tooling before running an eval. Debug logging can retain credential-resolution details, prompts, or responses; use it only with synthetic inputs and do not paste raw logs into an issue. `--no-share` prevents automatic Promptfoo Cloud sharing but does not disable local results or AWS requests.
 
 ### Model Configuration Issues
 
@@ -2215,7 +2204,7 @@ tests:
 
 ### Citations
 
-The Knowledge Base provider returns both the generated response and citations from the source documents. These citations are included in the eval results and can be used to verify the accuracy of the responses.
+The Knowledge Base provider returns the generated response and citation text from retrieved documents. Citations can support a source comparison, but their presence alone does not verify that the answer is accurate or that the source is trustworthy. The cited content can be retained in evaluation results.
 
 :::info
 
@@ -2258,12 +2247,7 @@ tests:
         threshold: 0.6
 ```
 
-This approach allows you to:
-
-- **Evaluate real retrieval**: Test against the actual context retrieved by your Knowledge Base
-- **Measure faithfulness**: Verify responses don't hallucinate beyond the retrieved content
-- **Assess relevance**: Check if retrieved context is relevant to the query
-- **Validate recall**: Ensure important information appears in retrieved context
+These assertions grade the answer against retrieved citation text and assess whether that text is relevant to the query. Add `context-recall` separately if the test includes the expected information needed to measure recall. Neither assertion guarantees that an answer contains no hallucinations.
 
 See the [Knowledge Base contextTransform example](https://github.com/promptfoo/promptfoo/tree/main/examples/amazon-bedrock) for complete configuration examples.
 
