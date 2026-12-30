@@ -63,20 +63,22 @@ beforeEach(async () => {
 
 const read = () => JSON.parse(fs.readFileSync(filename, 'utf8'));
 
-it.each([['eval', 'latest'], ['logs']])(
-  'requires a path when --output is set for export %s',
-  async (...args) => {
-    const command = new Command().exitOverride().configureOutput({ writeErr: () => {} });
-    exportCommand(command);
+it.each([
+  ['eval', 'latest', '--output'],
+  ['eval', 'latest', '-o', '--include-media'],
+  ['logs', '--output'],
+  ['logs', '--output='],
+  ['logs', '--output', '--count=1'],
+  ['logs', '-o', '-n1'],
+])('requires a path when --output is set for export %s', async (...args) => {
+  const command = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+  exportCommand(command);
 
-    await expect(
-      command.parseAsync(['export', ...args, '--output'], { from: 'user' }),
-    ).rejects.toMatchObject({
-      code: 'commander.optionMissingArgument',
-      message: expect.stringContaining('--output <outputPath>'),
-    });
-  },
-);
+  await expect(command.parseAsync(['export', ...args], { from: 'user' })).rejects.toMatchObject({
+    code: 'commander.optionMissingArgument',
+    message: expect.stringContaining('--output <outputPath>'),
+  });
+});
 
 it('exports every row and replay setting from the latest eval, or the saved table for a requested legacy ID', async () => {
   const prompt = createCompletedPrompt('Write {{topic}}', {

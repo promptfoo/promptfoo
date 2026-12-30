@@ -104,10 +104,20 @@ async function createLogArchive(logFiles: string[], outputPath: string): Promise
 export function exportCommand(program: Command) {
   const exportCmd = program.command('export').description('Export eval records or logs');
 
+  // A required Commander argument would consume the next flag as a filename.
+  exportCmd.hook('preAction', (_, command) => {
+    const { output } = command.opts();
+    if (output === true || output === '') {
+      command.error("error: option '-o, --output <outputPath>' argument missing", {
+        code: 'commander.optionMissingArgument',
+      });
+    }
+  });
+
   exportCmd
     .command('eval <evalId>')
     .description('Export an eval record to a JSON file')
-    .option('-o, --output <outputPath>', 'Output path for the exported file')
+    .option('-o, --output [outputPath]', 'Specify a path for the exported file')
     .option('--include-media', 'Embed referenced blob media bytes for portable imports')
     .action(async (evalId, cmdObj) => {
       try {
@@ -155,7 +165,7 @@ export function exportCommand(program: Command) {
     .command('logs')
     .description('Collect and zip log files for debugging')
     .option('-n, --count <number>', 'Number of recent log files to include (default: all)')
-    .option('-o, --output <outputPath>', 'Output path for the compressed log file')
+    .option('-o, --output [outputPath]', 'Specify a path for the compressed log file')
     .action(async (cmdObj) => {
       try {
         const logDir = getLogDirectory();
