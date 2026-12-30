@@ -10,12 +10,13 @@ import {
 } from './mantle';
 import {
   BEDROCK_OPENAI_MANTLE_REGIONS,
+  BEDROCK_ULTRAFAST_MODELS,
   getBedrockCapabilityModelName,
   getBedrockMantleBillingModelName,
 } from './openaiModels';
 import { getBedrockPricing } from './pricing';
 import {
-  getBedrockModelRouteError,
+  assertBedrockModelRoute,
   isBedrockGptOssResponsesModel,
   isBedrockGrokModel,
   isBedrockMantleResponsesModel,
@@ -219,9 +220,13 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
         'Amazon Bedrock Responses uses service_tier. Replace serviceTier with service_tier to select an inference tier.',
       );
     }
-    const modelError = getBedrockModelRouteError('responses', model);
-    if (modelError && getMantleEndpointRegion(new URL(this.getApiUrl()))) {
-      throw new Error(modelError);
+    const url = new URL(this.getApiUrl());
+    const endpoint = getBedrockBillingEndpoint(url.hostname);
+    if (endpoint) {
+      assertBedrockModelRoute(
+        endpoint.service === 'runtime' ? 'runtime-responses' : 'responses',
+        model,
+      );
     }
     if (this.usesRuntimeApi()) {
       return super.getOpenAiBody(prompt, context, callApiOptions);
@@ -235,8 +240,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       isBedrockGemma4Model(model) ||
       (isBedrockOpenAiResponsesModel(model) && model !== this.modelName)
     ) {
-      const url = new URL(this.getApiUrl());
-      if (getMantleEndpointRegion(url) && url.pathname.replace(/\/+$/, '') !== '/openai/v1') {
+      if (endpoint?.service === 'mantle' && url.pathname.replace(/\/+$/, '') !== '/openai/v1') {
         throw new Error(
           `Bedrock model ${model} requires the /openai/v1 Mantle endpoint. Configure a separate provider using bedrock:responses:${model}, or set apiBaseUrl to the /openai/v1 endpoint.`,
         );
@@ -252,11 +256,10 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       delete (result.body as Record<string, unknown>).service_tier;
       return result;
     }
-    const ultrafastInUsEast1 = model === 'openai.gpt-6-astra' || model === 'openai.gpt-6.1-sol';
-    const supportsUltrafast = ultrafastInUsEast1 || model === 'openai.gpt-6.2-astra';
+    const supportsUltrafast = BEDROCK_ULTRAFAST_MODELS.has(model);
     if (serviceTier === 'ultrafast' && supportsUltrafast) {
       const region = getMantleEndpointRegion(new URL(this.getApiUrl())) ?? this.bedrockRegion;
-      if (ultrafastInUsEast1 && region !== 'us-east-1') {
+      if (region !== 'us-east-1') {
         throw new Error(
           `Amazon Bedrock Mantle serves ${model} Ultrafast in us-east-1. Select the us-east-1 endpoint or use the default service tier.`,
         );

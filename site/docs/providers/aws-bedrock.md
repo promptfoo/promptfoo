@@ -1197,7 +1197,9 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol, and GPT-6.3 Astra default to `us-east-1`. GPT-6.2 Astra Ultrafast also requires this Region on Mantle. For Runtime, use the inference profile ID from the model card.
+
+Promptfoo estimates [GPT-6.3 Astra Standard costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing) for Mantle and US or global Runtime profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request.
 
 To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 
@@ -1512,12 +1514,6 @@ providers:
   reached via `bedrock:<id>` or `bedrock:converse:<id>`.
 
 :::
-
-### Google Gemma 4
-
-`bedrock:google.gemma-4-31b`, `bedrock:google.gemma-4-26b-a4b` and `bedrock:google.gemma-4-e2b` select Mantle Responses. Use `bedrock:responses:<id>` to select it explicitly or `bedrock:mantle:<id>` for Chat Completions. Both accept `reasoning_effort`, but [AWS returns reasoning content only with Responses](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-31b.html).
-
-Promptfoo estimates Standard, Priority and Flex costs in `us-east-1`, `us-east-2`, `us-west-2`, `us-gov-west-1` and `eu-central-1` using the [AWS Price List](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/index.csv).
 
 ### Qwen Models
 
