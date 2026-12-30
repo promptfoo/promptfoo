@@ -1,7 +1,7 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { BEDROCK_OPENAI_MANTLE_REGIONS, BEDROCK_ULTRAFAST_MODELS } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model } from './gpt6';
+import { getGpt6Variant, isGpt6Model, normalizeGpt6DaybreakAlias } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -729,7 +729,7 @@ export function getBedrockBillingEndpoint(
 export function getBedrockGptInferenceProfile(modelId: string, region?: string) {
   const match =
     /^(?:arn:(aws|aws-us-gov):bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
-      modelId,
+      normalizeGpt6DaybreakAlias(modelId),
     );
   if (!match) {
     return null;
@@ -985,7 +985,9 @@ function getBedrockTextRates(
       : null;
   const billingModelName =
     runtimeProfile?.model ??
-    (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
+    normalizeGpt6DaybreakAlias(
+      endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId,
+    );
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
@@ -1726,7 +1728,7 @@ export function calculateOpenAIUsageCost(
 
   const textInputCost = inputOverride ?? rates.text.input;
   const cacheWriteInputCost = inputOverride ?? rates.text.cacheWriteInput ?? textInputCost;
-  // Bedrock Daybreak supports prompt caching only on Responses. Chat Completions
+  // Bedrock GPT-5.6 Daybreak supports prompt caching only on Responses. Chat Completions
   // reports prompt_tokens and can omit cache-write counts entirely.
   const isBedrockDaybreakChat =
     bedrockTextRates &&
