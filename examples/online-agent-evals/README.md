@@ -97,7 +97,9 @@ no `Stop` follows. A prompt that is only an image has no text to grade a reply a
 
 Prompts and replies can contain private data. They are queued, graded and sent to the judge as
 captured. Eval results show a prompt that looks like a credential as `[REDACTED]`, but that
-filter guesses, and the test cases stored with the eval keep the prompt readable.
+filter guesses, and the test cases stored with the eval keep the prompt readable. The hooks for an
+event all run at the same time, so a message that another hook blocks is captured too, and goes to
+the judge if it was sent while a turn ran.
 
 - **Queue:** `~/.promptfoo/online`, or `$PROMPTFOO_CONFIG_DIR/online`. Its folders must belong to
   you with mode `0700`; records are written with mode `0600`. Windows has no such modes, so keep
@@ -129,7 +131,7 @@ Capture never reads `.env` files or project configuration. The worker does, like
 Promptfoo command: it loads the `.env` of the folder it starts in and the file named by
 `--env-file`. A `PROMPTFOO_CONFIG_DIR` that comes from `--env-file` moves the worker's queue but
 not capture's, so pass the same `--dir /absolute/private/path` to both. Either command creates
-that folder; one that already exists must have mode `0700`.
+that folder; one that already exists must have mode `0700` and should hold nothing else.
 
 ## Add a quality rubric
 
