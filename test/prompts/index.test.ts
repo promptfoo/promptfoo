@@ -265,9 +265,13 @@ describe('prompt files', () => {
   });
 });
 
-it.each(['file://missing.20', './missing.20', 'dir/missing.20', 'C:missing.20', 'missing.txt'])(
-  'keeps missing file errors for %s',
-  async (ref) => {
-    await expect(readPrompts([ref])).rejects.toThrow();
-  },
-);
+it.each([
+  'file://missing.20',
+  './missing.20',
+  'dir/missing.20',
+  'C:missing.20',
+  'missing.txt',
+  'missing.out',
+])('keeps missing file errors for %s', async (ref) => {
+  await expect(readPrompts([ref])).rejects.toThrow();
+});
