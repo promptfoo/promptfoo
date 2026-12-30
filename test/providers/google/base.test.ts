@@ -1,5 +1,6 @@
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
+import logger from '../../../src/logger';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import * as tracing from '../../../src/providers/tracing';
 import { mockHttp } from '../mockHttp';
@@ -191,6 +192,7 @@ describe('function callback selection and results', () => {
   });
 
   it('traces each native callback with the ID and arguments of its own call', async () => {
+    const debug = vi.spyOn(logger, 'debug');
     const span = vi.spyOn(tracing, 'withGenAIToolSpan');
     const collect = vi.fn();
     await generate(
@@ -201,6 +203,7 @@ describe('function callback selection and results', () => {
       { functionToolCallbacks: { collect } },
     );
     expect(collect).toHaveBeenCalledTimes(2);
+    expect(debug).toHaveBeenCalledWith('Executing Google function', { name: 'collect' });
     expect(span.mock.calls.map(([attributes]) => attributes)).toEqual([
       { name: 'collect', arguments: '{"value":1}', callId: 'a' },
       { name: 'collect', arguments: '{"value":2}', callId: 'b' },

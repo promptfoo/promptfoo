@@ -97,8 +97,21 @@ export default function EvalHeader({
   );
 
   const probesCount = React.useMemo(() => {
-    return head.prompts[0]?.metrics?.tokenUsage?.numRequests || totalResultsCount;
-  }, [head.prompts, totalResultsCount]);
+    // Older reports normalize the stats count to zero even when no column
+    // recorded requests. Comparison columns cannot supply that evidence.
+    const selected = stats?.tokenUsage?.numRequests;
+    if (selected) {
+      return selected;
+    }
+    let total: number | undefined;
+    for (const prompt of head.prompts.slice(0, head.basePromptCount)) {
+      const count = prompt.metrics?.tokenUsage?.numRequests;
+      if (count != null) {
+        total = (total ?? 0) + count;
+      }
+    }
+    return total === undefined ? totalResultsCount : (selected ?? total);
+  }, [stats, head, totalResultsCount]);
 
   const handleEvalIdCopyClick = () => {
     if (evalId) {

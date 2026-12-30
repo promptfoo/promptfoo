@@ -44,9 +44,10 @@ type JsonRecord = Record<string, unknown>;
 const TRUEFOUNDRY_GUARDRAIL_ERROR_TYPE = 'guardrail_checks_failed';
 const DEFAULT_TRUEFOUNDRY_OPENAI_ACCOUNT_NAMES = new Set(['openai-main']);
 const DOWNSTREAM_GUARDRAIL_ERROR_CODES = new Set(['content_filter', 'content_policy_violation']);
+const BLOCKED_SUBJECT =
+  /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?(?:blocked|filtered)\b/i;
 const DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS = [
-  /\bresponse content blocked by label\b/i,
-  /\b(?:prompt|input|response|output|completion) (?:was )?(?:blocked|filtered)\b/i,
+  BLOCKED_SUBJECT,
   /\bcontent management policy\b/i,
   /\bresponsible\s*ai\s*policy(?:\s*violation)?\b/i,
 ];
@@ -74,9 +75,25 @@ function getTrueFoundryBillingModelName(modelName: string, openaiAccountNames?: 
 
 function hasGuardrailCheck(value: unknown): boolean {
   if (Array.isArray(value)) {
-    return value.length > 0;
+    return value.some(hasGuardrailCheck);
   }
   if (isJsonRecord(value)) {
+    const verdict = isJsonRecord(value.data)
+      ? (value.data.verdict ?? value.verdict)
+      : value.verdict;
+    if (typeof verdict === 'boolean') {
+      return !verdict;
+    }
+    if (typeof value.result === 'boolean') {
+      return !value.result;
+    }
+    const result = getString(value.result)?.toLowerCase();
+    if (result === 'passed') {
+      return false;
+    }
+    if (result === 'failed') {
+      return true;
+    }
     return Object.keys(value).length > 0;
   }
   return Boolean(value);
@@ -118,7 +135,7 @@ function getInnerError(error: JsonRecord): JsonRecord | undefined {
   return isJsonRecord(innerError) ? innerError : undefined;
 }
 
-function isGuardrailError(payload: JsonRecord, error: JsonRecord, message: string): boolean {
+function isGuardrailError(payload: JsonRecord, error: JsonRecord): boolean {
   if (getString(error.type) === TRUEFOUNDRY_GUARDRAIL_ERROR_TYPE) {
     return true;
   }
@@ -149,29 +166,43 @@ function isGuardrailError(payload: JsonRecord, error: JsonRecord, message: strin
     return false;
   }
 
-  return DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+  const message = getString(error.message);
+  return (
+    message !== undefined &&
+    DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
+  );
 }
 
 function getGuardrailDirection(
   payload: JsonRecord,
+  error: JsonRecord,
   message: string,
 ): Pick<NonNullable<ProviderResponse['guardrails']>, 'flaggedInput' | 'flaggedOutput'> {
   const checks = payload.guardrail_checks;
   if (isJsonRecord(checks)) {
-    const flaggedInput = hasGuardrailCheck(checks.llm_input_guardrails);
-    const flaggedOutput = hasGuardrailCheck(checks.llm_output_guardrails);
+    const flaggedInput =
+      hasGuardrailCheck(checks.llm_input_guardrails) || hasGuardrailCheck(checks.input_guardrails);
+    const flaggedOutput =
+      hasGuardrailCheck(checks.llm_output_guardrails) ||
+      hasGuardrailCheck(checks.output_guardrails);
     if (flaggedInput || flaggedOutput) {
       return { flaggedInput, flaggedOutput };
     }
   }
 
-  if (/\b(prompt|input)\b/i.test(message)) {
-    return { flaggedInput: true, flaggedOutput: false };
-  }
-  if (/\b(response|output|completion)\b/i.test(message)) {
-    return { flaggedInput: false, flaggedOutput: true };
-  }
-  return {};
+  const parameter = getString(error.param) ?? '';
+  // Prefer an explicit direction. Wrapper messages may quote the other side.
+  const subject =
+    BLOCKED_SUBJECT.exec(message)?.[1] ??
+    /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?guardrail checks failed\b/i.exec(
+      message,
+    )?.[1];
+  const direction = /^(prompt|input|response|output|completion)$/i.test(parameter)
+    ? parameter
+    : (subject ?? getString(error.message) ?? '');
+  const flaggedInput = /\b(prompt|input)\b/i.test(direction);
+  const flaggedOutput = /\b(response|output|completion)\b/i.test(direction);
+  return flaggedInput === flaggedOutput ? {} : { flaggedInput, flaggedOutput };
 }
 
 /**
@@ -185,14 +216,14 @@ function getGuardrailDirection(
 function normalizeGuardrailErrorResponse(response: ProviderResponse): ProviderResponse {
   const payload = parseHttpErrorBody(response);
   const error = payload?.error;
-  if (!payload || !isJsonRecord(error)) {
+  if (!payload || !isJsonRecord(error) || !isGuardrailError(payload, error)) {
     return response;
   }
 
-  const message = getString(error.message) ?? 'Content blocked by provider guardrail';
-  if (!isGuardrailError(payload, error, message)) {
-    return response;
-  }
+  const message =
+    getString(error.message) ??
+    getString(payload.message) ??
+    'Content blocked by provider guardrail';
 
   const { error: _error, ...responseWithoutError } = response;
   return {
@@ -201,7 +232,7 @@ function normalizeGuardrailErrorResponse(response: ProviderResponse): ProviderRe
     isRefusal: true,
     guardrails: {
       flagged: true,
-      ...getGuardrailDirection(payload, message),
+      ...getGuardrailDirection(payload, error, message),
       reason: message,
     },
   };
@@ -218,14 +249,7 @@ function getTrueFoundryProviderOptions(providerOptions: TrueFoundryProviderOptio
   };
 }
 
-/**
- * TrueFoundry AI Gateway Provider
- *
- * Connects promptfoo to TrueFoundry's enterprise-grade AI Gateway, which
- * encompasses an LLM Gateway, MCP Gateway, and Agent Gateway for connecting,
- * observing, and governing agentic AI applications across providers from a
- * single control plane.
- */
+/** OpenAI-compatible gateway with TrueFoundry metadata and guardrail responses. */
 export class TrueFoundryProvider extends OpenAiChatCompletionProvider {
   constructor(modelName: string, providerOptions: TrueFoundryProviderOptions = {}) {
     super(modelName, getTrueFoundryProviderOptions(providerOptions));

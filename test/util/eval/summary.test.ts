@@ -144,6 +144,20 @@ describe('token usage', () => {
     expect(output).not.toContain('Probes:');
   });
 
+  it.each([
+    { total: 1000, cached: 1000, numRequests: 0 },
+    { generation: { numRequests: 1 }, numRequests: 0 },
+    { attacker: { total: 73, numRequests: 3 }, numRequests: 0 },
+    { numRequests: 0 },
+    { numRequests: 2 },
+  ])('shows the reported target count for %j', (tokenUsage) => {
+    const output = summary({ isRedteam: true, tokenUsage });
+    expect(output).toContain(`Probes: ${tokenUsage.numRequests}`);
+    if (tokenUsage.cached) {
+      expect(output).toContain('Target: 1,000 (cached)');
+    }
+  });
+
   it('separates the cached target footprint from freshly incurred grading', () => {
     const output = summary({
       isRedteam: true,

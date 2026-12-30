@@ -186,6 +186,26 @@ describe('Veo credentials and routing', () => {
     },
   );
 
+  it.each(['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_LOCATION'] as const)(
+    'keeps the provider host and scoped %s when submitting and polling',
+    async (key) => {
+      mockProcessEnv({ VERTEX_REGION: 'us-central1', GOOGLE_LOCATION: 'us-east1' });
+      const apiHost = key === 'VERTEX_REGION' ? 'configured.example.test' : undefined;
+      const env = { VERTEX_API_HOST: 'scoped.example.test', [key]: 'europe-west4' };
+      const result = await generate(
+        { ...vertex, apiHost },
+        { apiHost: 'ignored.example.test' },
+        env,
+      );
+      expect(result.error).toBeUndefined();
+      const endpoint = `https://${apiHost ?? env.VERTEX_API_HOST}/v1/projects/project/locations/europe-west4/publishers/google/models/${model}`;
+      expect(http.mock.calls.map(([{ url }]) => url)).toEqual([
+        endpoint + ':predictLongRunning',
+        endpoint + ':fetchPredictOperation',
+      ]);
+    },
+  );
+
   const credentials = () => JSON.stringify(serviceAccount('owner'));
   const invalidCredentials = JSON.stringify({ client_email: 'missing-key@fixture.invalid' });
 
@@ -360,6 +380,31 @@ describe.each([
     config.vertexai
       ? { bytesBase64Encoded: data, mimeType: 'video/mp4' }
       : { inlineData: { mimeType: 'video/mp4', data } };
+
+  it.each([
+    ['video/mp4', 'c291cmNl'],
+    ['video/mp4;name=clip.mp4', 'YQ=='],
+    ['video/mp4', 'YWI='],
+    ['video/mp4', 'YQ'],
+  ])('extracts MP4 bytes for %s with %s', async (metadata, data) => {
+    const sourceVideo = `data:${metadata};base64,${data}`;
+    expect((await generate({ ...config, sourceVideo })).error).toBeUndefined();
+    expect(await body()).toMatchObject({ instances: [{ video: encodedVideo(data) }] });
+  });
+
+  it.each([
+    'data:image/png;base64,c291cmNl',
+    'data:video/webm;base64,c291cmNl',
+    'data:video/mp4,c291cmNl',
+    ...['A', 'AAAAA', 'YQ=', 'YWI==', 'YWJj=', ' ', 'invalid%data'].map(
+      (data) => `data:video/mp4;base64,${data}`,
+    ),
+  ])('rejects malformed video data %s before submission', async (sourceVideo) => {
+    expect((await generate({ ...config, sourceVideo })).error).toBe(
+      'Video data URLs must contain base64 MP4 data.',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
 
   it.each([
     {
@@ -651,7 +696,6 @@ describe('model capabilities', () => {
     [vertex, 'gs://bucket/source.webm', 'MP4 source video'],
     [vertex, 'gs://bucket/source.MOV?generation=1', 'MP4 source video'],
     [vertex, 'file://source.mov', 'MP4 source video'],
-    [vertex, 'data:video/webm;base64,dmlkZW8=', 'base64 video data'],
     [vertex, 'https://example.com/video.mp4', 'base64 video data'],
     [vertex, 'relative/source.mp4', 'base64 video data'],
     [vertex, 'previous-operation-id', 'base64 video data'],

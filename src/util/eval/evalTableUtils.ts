@@ -16,7 +16,7 @@ import type {
  * This differs from EvaluateTable in that it uses Prompt[] instead of CompletedPrompt[].
  */
 export type TablePageResult = {
-  head: { prompts: Prompt[]; vars: string[] };
+  head: { prompts: Prompt[]; vars: string[]; basePromptCount?: number };
   body: EvaluateTableRow[];
 };
 
@@ -629,6 +629,7 @@ export function mergeComparisonTables(
         ),
       ],
       vars: mainTable.head.vars,
+      basePromptCount: mainTable.head.prompts.length,
     },
     body: mainTable.body.map((row) => {
       const testIdx = row.testIdx;

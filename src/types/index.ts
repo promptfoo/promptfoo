@@ -462,6 +462,8 @@ export interface EvaluateTableRow {
 
 export interface EvaluateTable {
   head: {
+    /** Number of leading columns owned by the selected run in a comparison. */
+    basePromptCount?: number;
     prompts: CompletedPrompt[];
     vars: string[];
   };

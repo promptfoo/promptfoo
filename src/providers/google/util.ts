@@ -1921,6 +1921,20 @@ function getMimeTypeFromMediaBytes(bytes: Buffer): string | undefined {
   return undefined;
 }
 
+export function parseMp4DataUrl(value: string): string | undefined {
+  const parsed = parseDataUrl(value);
+  if (parsed?.mimeType.toLowerCase() !== 'video/mp4') {
+    return undefined;
+  }
+  const data = parsed.base64Data;
+  // Missing padding is allowed, but a padded payload must fill a four-character block.
+  const remainder = data.length % 4;
+  if (remainder === 1 || (remainder !== 0 && data.endsWith('='))) {
+    return undefined;
+  }
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(data) ? data : undefined;
+}
+
 function getMimeTypeFromBase64(data: string): string | undefined {
   const parsed = parseDataUrl(data);
   const base64Data = parsed ? parsed.base64Data : data;

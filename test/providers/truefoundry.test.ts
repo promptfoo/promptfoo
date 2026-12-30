@@ -171,6 +171,16 @@ describe('TrueFoundry guardrails', () => {
       input,
     ],
     [
+      'filtered output with no guardrail code',
+      { error: { message: 'Output content is filtered for this input.' } },
+      output,
+    ],
+    [
+      'structured Azure prompt filter',
+      { error: { message: 'The response was filtered.', code: 'content_filter', param: 'prompt' } },
+      input,
+    ],
+    [
       'proxied Azure label',
       {
         status: 'failure',
@@ -219,6 +229,50 @@ describe('TrueFoundry guardrails', () => {
       ...direction,
     });
     expect(result.metadata?.http).toMatchObject({ status: 400, statusText: 'Bad Request' });
+  });
+
+  it.each([
+    [undefined, output],
+    [{ llm_input_guardrails: [], input_guardrails: [{ name: 'safety' }] }, input],
+    ...[
+      [{ result: true }, { result: false }],
+      [{ result: 'passed' }, { result: 'failed' }],
+      [{ verdict: true, data: { score: 0.98 } }, { data: { verdict: false } }],
+      [
+        { result: false, verdict: true },
+        { result: true, verdict: false },
+      ],
+      [
+        { result: false, data: { verdict: true } },
+        { result: true, data: { verdict: false } },
+      ],
+    ].map(
+      ([pass, fail]) => [{ input_guardrails: [pass], output_guardrails: [fail] }, output] as const,
+    ),
+  ] as const)(
+    'uses checks %j before the blocked subject in the wrapper',
+    async (checks, direction) => {
+      const message = checks
+        ? 'Guardrail violation'
+        : 'Output blocked because it repeated the input';
+      reply({ error: { type: 'guardrail_checks_failed' }, message, guardrail_checks: checks }, 400);
+      const result = await chat();
+      expect(result.output).toBe(message);
+      expect(result.guardrails).toEqual({ flagged: true, reason: message, ...direction });
+    },
+  );
+
+  it('preserves API errors when a wrapper quotes blocked prompt text', async () => {
+    reply(
+      {
+        error: { type: 'invalid_request_error', code: 'invalid_value' },
+        message: 'Unexpected field value: "input blocked"',
+      },
+      400,
+    );
+    const result = await chat();
+    expect(result.error).toContain('400 Bad Request');
+    expect(result.guardrails).toBeUndefined();
   });
 
   it.each([

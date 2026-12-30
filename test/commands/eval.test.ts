@@ -30,7 +30,7 @@ import { createChatCompletion } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { createMockChatResponse } from '../providers/mockProviderResponses';
-import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, removeTempDir, stripAnsi } from '../util/utils';
 
 import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
@@ -1470,6 +1470,20 @@ describe('preflight', () => {
       },
     );
     expect(call.mock.calls[0][1]?.prompt.config).toMatchObject({ apiKey: 'prompt-only' });
+  });
+
+  it('reports zero probes when redteam output is supplied', async () => {
+    vi.stubEnv('CI', 'true');
+    const info = vi.spyOn(logger, 'info');
+    const result = await run(
+      {},
+      {
+        tests: [{ vars: { name: 'test' }, providerOutput: 'provided' }],
+        redteam: { plugins: [{ id: 'harmful' }] },
+      },
+    );
+    expect(result.getStats().successes).toBe(1);
+    expect(info.mock.calls.map(([line]) => stripAnsi(String(line)))).toContain('  Probes: 0');
   });
 
   it.each(['', 'named'])('warns about a missing redteam target label %j', async (label) => {
