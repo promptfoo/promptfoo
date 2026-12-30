@@ -30,6 +30,24 @@ describe('BetterToken provider', () => {
     );
   });
 
+  it('keeps ambient OpenAI organizations out of direct image requests', () => {
+    vi.stubEnv('OPENAI_ORGANIZATION', 'ambient-org');
+    const image = new BetterTokenImageProvider('dall-e-3');
+    expect(new Headers(image.getOpenAiRequestHeaders()).has('openai-organization')).toBe(false);
+  });
+
+  it.each(['chat:gpt-4o-mini', 'image:dall-e-3'])(
+    'preserves a deliberately configured organization for %s',
+    (model) => {
+      const provider = createBetterTokenProvider(`bettertoken:${model}`, {
+        config: { organization: 'explicit-org' },
+      });
+      expect(new Headers(provider.getOpenAiRequestHeaders()).get('openai-organization')).toBe(
+        'explicit-org',
+      );
+    },
+  );
+
   it('preserves explicit empty BETTERTOKEN_API_KEY override in BetterTokenImageProvider', () => {
     vi.stubEnv('BETTERTOKEN_API_KEY', 'ambient-secret-key');
     const provider = new BetterTokenImageProvider('dall-e-3', {

@@ -8,22 +8,25 @@ import type { OpenAiGenericProvider } from './openai';
 
 const DEFAULT_BETTERTOKEN_BASE_URL = 'https://bettertoken.ai/v1';
 
-type BetterTokenImageOptions = ConstructorParameters<typeof OpenAiGenericProvider>[1];
+type BetterTokenOptions = ConstructorParameters<typeof OpenAiGenericProvider>[1];
 type BetterTokenProviderOptions = ConstructorParameters<typeof OpenAiCompletionProvider>[1];
 
-/**
- * BetterToken Image Provider - extends OpenAI Image Provider for BetterToken's image generation models
- */
+function withBetterTokenDefaults(options: BetterTokenOptions = {}) {
+  return {
+    ...options,
+    config: {
+      ...options.config,
+      apiBaseUrl: options.config?.apiBaseUrl || DEFAULT_BETTERTOKEN_BASE_URL,
+      apiKeyEnvar: options.config?.apiKeyEnvar || 'BETTERTOKEN_API_KEY',
+      // Do not forward an ambient OpenAI organization to the gateway.
+      organization: options.config?.organization ?? '',
+    },
+  };
+}
+
 export class BetterTokenImageProvider extends OpenAiImageProvider {
-  constructor(modelName: string, options: BetterTokenImageOptions = {}) {
-    super(modelName, {
-      ...options,
-      config: {
-        ...options.config,
-        apiKeyEnvar: options.config?.apiKeyEnvar || 'BETTERTOKEN_API_KEY',
-        apiBaseUrl: options.config?.apiBaseUrl || DEFAULT_BETTERTOKEN_BASE_URL,
-      },
-    });
+  constructor(modelName: string, options: BetterTokenOptions = {}) {
+    super(modelName, withBetterTokenDefaults(options));
   }
 
   getApiKey(): string | undefined {
@@ -50,23 +53,17 @@ export function createBetterTokenProvider(
   const type = splits[1];
   const modelName = splits.slice(2).join(':');
 
-  const openaiOptions = {
-    ...options,
-    config: {
-      ...(options.config || {}),
-      apiBaseUrl: options.config?.apiBaseUrl || DEFAULT_BETTERTOKEN_BASE_URL,
-      apiKeyEnvar: options.config?.apiKeyEnvar || 'BETTERTOKEN_API_KEY',
-    },
-  };
+  if (type === 'image') {
+    return new BetterTokenImageProvider(modelName, options);
+  }
 
+  const openaiOptions = withBetterTokenDefaults(options);
   if (type === 'chat') {
     return new OpenAiChatCompletionProvider(modelName, openaiOptions);
   } else if (type === 'completion') {
     return new OpenAiCompletionProvider(modelName, openaiOptions);
   } else if (type === 'embedding' || type === 'embeddings') {
     return new OpenAiEmbeddingProvider(modelName, openaiOptions);
-  } else if (type === 'image') {
-    return new BetterTokenImageProvider(modelName, openaiOptions);
   }
 
   // Default to chat provider when no type is specified

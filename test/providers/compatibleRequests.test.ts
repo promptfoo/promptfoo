@@ -137,7 +137,7 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(JSON.stringify(provider.config)).not.toContain('-secret');
     expect(await invoke(provider, operation.endpoint)).toMatchObject(operation.result);
     const { url, headers, body } = await requestFor('provider-secret');
-    if (family === 'aimlapi' || family === 'cometapi') {
+    if (family === 'aimlapi' || family === 'cometapi' || family === 'bettertoken') {
       expect(headers.has('openai-organization')).toBe(false);
     }
     expect(url).toBe(`${base}/${operation.endpoint}`);
