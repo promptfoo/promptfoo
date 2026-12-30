@@ -11,7 +11,7 @@ cd battle-training-mcp
 
 ## Security Guardrails
 
-- **Strict HTTPS SSRF validation (`validateMcpUrl`)**: enforces `https://`, blocks embedded credentials, fragments, backslashes, control characters, raw/ambiguous IP literals, and local/internal hostnames unless `allowInsecureLocal: true` is explicitly set for loopback testing.
+- The wrapper accepts only `https://api.battle.training/mcp` by default. For a local mock, set `allowInsecureLocal: true` and use a loopback URL. Keep the real API key out of local tests.
 - **Hardened HTTP transport**: sends Streamable HTTP JSON-RPC requests with `redirect: 'error'` and `AbortSignal.timeout(...)`, forwarding optional `BATTLE_TRAINING_API_KEY` exclusively via `Authorization: Bearer`.
 - **Fail-closed least-privilege tool allowlisting (`classifyArenaTools`)**:
   - Enables the 12 public read-only tools by default (keyless).
@@ -28,6 +28,8 @@ Run the standalone Node.js probe to inspect the live remote tool partition and v
 ```bash
 node battle-training-mcp.mjs --validate-starter armor
 ```
+
+Controller validation checks common handler forms without evaluating the uploaded program. A successful preflight cannot guarantee that the controller is safe or runs correctly. The offline suite verifies that the provider rejects wallet changes before making a request.
 
 ## Running Promptfoo Evaluations
 

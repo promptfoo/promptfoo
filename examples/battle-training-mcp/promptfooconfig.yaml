@@ -59,12 +59,5 @@ tests:
       - type: not-contains
         value: 'MCP tool error'
 
-  - description: Verify set_payout_wallet is excluded from read-only session
-    vars:
-      prompt: '{"tool": "set_payout_wallet", "args": {"address": "0x0000000000000000000000000000000000000000"}}'
-    assert:
-      - type: contains-any
-        value: ['error', 'not found', 'excluded', 'blocked']
-
 evaluateOptions:
   maxConcurrency: 1

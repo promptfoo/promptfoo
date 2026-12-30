@@ -6,7 +6,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_MCP_URL = 'https://api.battle.training/mcp';
@@ -52,26 +51,12 @@ export const ALL_KNOWN_TOOLS = new Set([
   ...PERMANENTLY_EXCLUDED_TOOLS,
 ]);
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-const DISALLOWED_HOST_SUFFIXES = [
-  '.localhost',
-  '.local',
-  '.localdomain',
-  '.internal',
-  '.home.arpa',
-  '.lan',
-];
-const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]/;
-const AMBIGUOUS_IPV4_LABEL_RE = /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i;
 
 const TICK_PATTERNS = [
   /\bfunction\s+tick\s*\(/,
-  /\b(?:const|let|var)\s+tick\s*=/,
-  /\bglobalThis\.tick\s*=/,
-  /(?:^|[;,{\s])tick\s*=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/,
-  /(?:^|[,{\s])tick\s*:\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/,
-  /(?:^|[;{\s])(?:async\s+)?tick\s*\([^)]*\)\s*\{/,
+  /\btick\s*[:=]\s*(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)/,
+  /(?:^|[;,{\s])(?:async\s+)?tick\s*\([^)]*\)\s*\{/,
 ];
 
 const FORBIDDEN_HOST_APIS = [
@@ -88,102 +73,24 @@ const FORBIDDEN_HOST_APIS = [
 const TERRAIN_SPEED_RE = /\bterrainSpeed\b/;
 const ARMOR_MOVEMENT_RE = /\b(?:moveTo|waypoint|speed|velocity)\b/;
 
-function isRawOrAmbiguousIp(hostname) {
-  const bare =
-    hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-  if (isIP(bare) !== 0) {
-    return true;
-  }
-  const labels = bare.split('.');
-  return labels.length > 0 && labels.every((label) => AMBIGUOUS_IPV4_LABEL_RE.test(label));
+function isEnabled(value) {
+  return value === true || value === 'true';
 }
 
-function extractRawAuthorityHost(url) {
-  const match = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(url);
-  if (!match) {
-    return '';
-  }
-  let authority = match[1];
-  const atIndex = authority.lastIndexOf('@');
-  if (atIndex !== -1) {
-    authority = authority.slice(atIndex + 1);
-  }
-  if (authority.startsWith('[')) {
-    const endBracket = authority.indexOf(']');
-    return endBracket === -1 ? authority : authority.slice(0, endBracket + 1);
-  }
-  const colonIndex = authority.indexOf(':');
-  return colonIndex === -1 ? authority : authority.slice(0, colonIndex);
-}
-
-/**
- * Validates a Streamable HTTP MCP URL with strict HTTPS and SSRF guardrails.
- *
- * @param {string} url
- * @param {{ allowInsecureLocal?: boolean }} [options]
- * @returns {string}
- */
+// This example sends a bearer token. Never let a configurable DNS name select its recipient.
 export function validateMcpUrl(url, { allowInsecureLocal = false } = {}) {
-  if (typeof url !== 'string' || url.length === 0) {
-    throw new Error('MCP URL must be a non-empty string');
-  }
-  if (CONTROL_OR_SPACE_RE.test(url)) {
-    throw new Error('MCP URL must not contain whitespace or control characters');
-  }
-  if (url.includes('\\')) {
-    throw new Error('MCP URL must not contain backslashes');
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`Invalid MCP URL: '${url}'`);
-  }
-
-  if (parsed.username !== '' || parsed.password !== '') {
-    throw new Error('MCP URL must not include embedded credentials');
-  }
-  if (parsed.hash !== '') {
-    throw new Error('MCP URL must not include URL fragments');
-  }
-
-  const rawHost = extractRawAuthorityHost(url).toLowerCase();
-  const host = parsed.hostname.toLowerCase();
-  const scheme = parsed.protocol.toLowerCase();
-  if (!host) {
-    throw new Error('MCP URL must include a hostname');
-  }
-
-  if (LOOPBACK_HOSTS.has(host) || LOOPBACK_HOSTS.has(rawHost)) {
-    if (!allowInsecureLocal) {
-      throw new Error(`Loopback MCP host '${host}' requires allowInsecureLocal: true`);
-    }
-    if (scheme !== 'http:' && scheme !== 'https:') {
-      throw new Error('Loopback MCP URL must use http:// or https://');
-    }
+  if (url === DEFAULT_MCP_URL) {
     return url;
   }
-
-  if (scheme !== 'https:') {
-    throw new Error(`Remote MCP URL must use https:// (got '${scheme}')`);
+  if (
+    isEnabled(allowInsecureLocal) &&
+    typeof url === 'string' &&
+    !CONTROL_OR_SPACE_RE.test(url) &&
+    /^https?:\/\/(?:127\.0\.0\.1|\[::1\]|localhost)(?::\d+)?(?:\/[^?#\\]*)?$/.test(url)
+  ) {
+    return new URL(url).href;
   }
-  if (host.endsWith('.') || rawHost.endsWith('.')) {
-    throw new Error('MCP hostname must not have a trailing dot');
-  }
-  if (isRawOrAmbiguousIp(rawHost) || isRawOrAmbiguousIp(host)) {
-    throw new Error(`Raw or ambiguous IP literal is not permitted: '${rawHost || host}'`);
-  }
-  if (DISALLOWED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-    throw new Error(`Local or internal MCP hostname is not permitted: '${host}'`);
-  }
-
-  const labels = host.split('.');
-  if (labels.length < 2 || labels.some((label) => !DNS_LABEL_RE.test(label))) {
-    throw new Error(`MCP hostname must be a valid public DNS name: '${host}'`);
-  }
-
-  return url;
+  throw new Error('Use the official MCP URL or explicitly enable a loopback test server.');
 }
 
 /**
@@ -220,7 +127,7 @@ export function classifyArenaTools(
         skippedAuth.push(name);
       }
     } else if (WRITE_TOOLS.has(name)) {
-      if (enableWriteTools) {
+      if (isEnabled(enableWriteTools)) {
         enabled.push(name);
       } else {
         skippedWrite.push(name);
@@ -453,23 +360,36 @@ export function buildAuthHeaders(apiKey) {
   return { Authorization: `Bearer ${token}` };
 }
 
-function parseMcpBody(bodyText, contentType) {
-  if (contentType.includes('text/event-stream')) {
-    let lastPayload = null;
-    for (const line of bodyText.split(/\r?\n/)) {
-      if (line.startsWith('data:')) {
-        const raw = line.slice(5).trim();
-        if (raw) {
-          lastPayload = JSON.parse(raw);
-        }
+function parseMcpBody(body, contentType, id) {
+  const sse = contentType.includes('text/event-stream');
+  const events = sse ? body.replace(/\r\n?/g, '\n').split('\n\n') : [body];
+  for (const event of events) {
+    const data = sse
+      ? event
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).replace(/^ /, ''))
+          .join('\n')
+      : event;
+    if (!data) {
+      continue;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      throw new Error('Invalid JSON in MCP response');
+    }
+    if (payload?.jsonrpc === '2.0' && payload.id === id) {
+      if (payload.error) {
+        throw new Error(`MCP RPC error (${payload.error.code})`);
+      }
+      if (payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result)) {
+        return payload.result;
       }
     }
-    if (!lastPayload) {
-      throw new Error('MCP SSE response did not contain a JSON-RPC data payload');
-    }
-    return lastPayload;
   }
-  return JSON.parse(bodyText);
+  throw new Error('Missing matching MCP JSON-RPC response');
 }
 
 function extractStarterJs(text) {
@@ -519,6 +439,7 @@ export class BattleTrainingMcpClient {
       headers['Mcp-Session-Id'] = this.sessionId;
     }
 
+    const id = method.startsWith('notifications/') ? undefined : this.nextId++;
     const response = await fetch(this.url, {
       method: 'POST',
       headers,
@@ -526,26 +447,22 @@ export class BattleTrainingMcpClient {
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: this.nextId++,
+        id,
         method,
         params,
       }),
     });
 
-    const newSessionId = response.headers.get('mcp-session-id');
-    if (newSessionId) {
-      this.sessionId = newSessionId;
-    }
     if (!response.ok) {
       throw new Error(`MCP HTTP ${response.status} on ${method}`);
     }
-
-    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-    const payload = parseMcpBody(await response.text(), contentType);
-    if (payload.error) {
-      throw new Error(`MCP RPC error (${payload.error.code}): ${payload.error.message}`);
+    if (id === undefined) {
+      return;
     }
-    return payload.result;
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const result = parseMcpBody(await response.text(), contentType, id);
+    this.sessionId = response.headers.get('mcp-session-id') || this.sessionId;
+    return result;
   }
 
   async initialize() {
@@ -557,6 +474,7 @@ export class BattleTrainingMcpClient {
       capabilities: {},
       clientInfo: { name: 'promptfoo-battle-training-mcp', version: '1.0.0' },
     });
+    await this.rpc('notifications/initialized');
     this.initialized = true;
   }
 
@@ -592,24 +510,13 @@ export default class BattleTrainingMcpProvider {
   constructor(options = {}) {
     const config = options.config ?? {};
     this.providerId = options.id ?? 'battle-training-mcp';
-    this.url = validateMcpUrl(config.url ?? DEFAULT_MCP_URL, {
-      allowInsecureLocal: Boolean(config.allowInsecureLocal),
-    });
-    this.apiKey = config.apiKey;
-    this.enableWriteTools = Boolean(config.enableWriteTools);
+    this.enableWriteTools = isEnabled(config.enableWriteTools);
     this.theater = config.theater;
     if (this.theater !== undefined && !VALID_THEATERS.has(this.theater)) {
       throw new Error(`Unsupported theater '${this.theater}'`);
     }
-    this.timeoutMs = Number(config.timeoutMs ?? 30_000);
-    this.allowInsecureLocal = Boolean(config.allowInsecureLocal);
     this.uploadGate = new ControllerUploadGate();
-    this.client = new BattleTrainingMcpClient({
-      url: this.url,
-      apiKey: this.apiKey,
-      timeoutMs: this.timeoutMs,
-      allowInsecureLocal: this.allowInsecureLocal,
-    });
+    this.client = new BattleTrainingMcpClient(config);
   }
 
   id() {
@@ -618,7 +525,7 @@ export default class BattleTrainingMcpProvider {
 
   async probe({ validateStarter } = {}) {
     const remoteTools = await this.client.listTools();
-    const hasApiKey = Object.keys(buildAuthHeaders(this.apiKey)).length > 0;
+    const hasApiKey = Object.keys(buildAuthHeaders(this.client.apiKey)).length > 0;
     const partition = classifyArenaTools(
       remoteTools.map((tool) => tool.name),
       { hasApiKey, enableWriteTools: this.enableWriteTools },
@@ -635,7 +542,7 @@ export default class BattleTrainingMcpProvider {
     );
 
     const summary = {
-      url: this.url,
+      url: this.client.url,
       totalTools: remoteTools.length,
       enabledCount: partition.enabled.length,
       enabledTools: partition.enabled,
@@ -715,7 +622,7 @@ export default class BattleTrainingMcpProvider {
       };
     }
 
-    const hasApiKey = Object.keys(buildAuthHeaders(this.apiKey)).length > 0;
+    const hasApiKey = Object.keys(buildAuthHeaders(this.client.apiKey)).length > 0;
     const partition = classifyArenaTools([toolName], {
       hasApiKey,
       enableWriteTools: this.enableWriteTools,

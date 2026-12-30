@@ -48,4 +48,7 @@ tests:
     assert:
       - type: is-json
       - type: javascript
-        value: 'const r = JSON.parse(output); r.enabledCount === 12 && r.payoutWalletBlocked === true && r.keyParamExposed === false && r.starterValidation.ok === true'
+        value: |
+          const r = JSON.parse(output);
+          return r.enabledCount === 12 && r.payoutWalletBlocked === true &&
+            r.keyParamExposed === false && r.starterValidation.ok === true;

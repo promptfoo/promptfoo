@@ -140,10 +140,13 @@ const ALL_ARENA_TOOLS = [
 const fetchMock = vi.fn<typeof fetch>();
 
 function sseJsonRpc(payload: unknown): Response {
-  return new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
-    status: 200,
-    headers: { 'content-type': 'text/event-stream' },
-  });
+  return new Response(
+    `event: message\ndata: ${JSON.stringify(payload).replace(',', ',\r\ndata: ')}\r\n\r\n`,
+    {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    },
+  );
 }
 
 describe('examples/battle-training-mcp', () => {
@@ -215,6 +218,57 @@ describe('examples/battle-training-mcp', () => {
     }
   });
 
+  it('does not treat arbitrary hostnames or string false as opt-ins', async () => {
+    for (const url of [
+      'https://127.0.0.1.nip.io/mcp',
+      'http://127.0.0.1/mcp',
+      'https://api.battle.training.evil.example/mcp',
+    ]) {
+      expect(
+        () => new BattleTrainingMcpProvider({ config: { url, allowInsecureLocal: 'false' } }),
+      ).toThrow();
+    }
+    const provider = new BattleTrainingMcpProvider({
+      config: { enableWriteTools: 'false', apiKey: 'fixture' },
+    });
+    expect((await provider.callApi('{"tool":"upload_version"}')).error).toContain('blocked by');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['const tick = 0;', 'globalThis.tick = null;', 'let tick = (3);'])(
+    'rejects a non-callable handler in %s',
+    (source) => {
+      expect(mod.validateControllerSource(source).ok).toBe(false);
+    },
+  );
+
+  it.each([
+    [new Response('private', { status: 503 }), 'MCP HTTP 503'],
+    [
+      Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'private' } }),
+      'MCP RPC error',
+    ],
+    [Response.json({ jsonrpc: '2.0', id: 77, result: {} }), 'Missing matching'],
+    [new Response('{private'), 'Invalid JSON'],
+    [
+      new Response('data: private\n\n', { headers: { 'content-type': 'text/event-stream' } }),
+      'Invalid JSON',
+    ],
+    [
+      new Response(': keepalive\n\n', { headers: { 'content-type': 'text/event-stream' } }),
+      'Missing matching',
+    ],
+  ] as const)(
+    'reports invalid MCP replies without echoing their body (%#)',
+    async (response, message) => {
+      fetchMock.mockResolvedValueOnce(response);
+      const reply = await new BattleTrainingMcpProvider().callApi('{"tool":"get_started"}');
+      expect(reply.error).toContain(message);
+      expect(reply.error).not.toContain('private');
+      expect(reply.output).toBeUndefined();
+    },
+  );
+
   it('partitions arena tools fail-closed and strips inline key from schemas', () => {
     const names = [...ALL_ARENA_TOOLS.map((t) => t.name), 'unexpected_admin_tool'];
 
@@ -276,6 +330,7 @@ describe('examples/battle-training-mcp', () => {
           result: { protocolVersion: '2025-03-26', serverInfo: { name: 'battle.training' } },
         }),
       )
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(
         sseJsonRpc({
           jsonrpc: '2.0',
@@ -311,7 +366,12 @@ describe('examples/battle-training-mcp', () => {
     expect(report.keyParamExposed).toBe(false);
     expect(report.starterValidation.ok).toBe(true);
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+      params: {},
+    });
     for (const [, init] of fetchMock.mock.calls) {
       expect(init?.redirect).toBe('error');
     }
@@ -346,6 +406,7 @@ describe('examples/battle-training-mcp', () => {
 
     fetchMock
       .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: {} }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
       .mockResolvedValueOnce(
         Response.json({
           jsonrpc: '2.0',
@@ -360,7 +421,7 @@ describe('examples/battle-training-mcp', () => {
     expect(allowedUpload.error).toBeUndefined();
     expect(allowedUpload.output).toBe('{"ok":true}');
 
-    const [, uploadInit] = fetchMock.mock.calls[1];
+    const [, uploadInit] = fetchMock.mock.calls[2];
     expect((uploadInit?.headers as Record<string, string>).Authorization).toBe(
       'Bearer test-bearer-token',
     );
