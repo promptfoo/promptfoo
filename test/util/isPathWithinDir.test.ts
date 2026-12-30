@@ -95,7 +95,35 @@ describe('isPathWithinDir', () => {
       'file',
     );
 
-    await expect(isPathWithinDir('dangling-symlink', workspace)).resolves.toBe(false);
+    const link = path.join(workspace, 'dangling-symlink');
+    for (const name of ['dangling-symlink', link + path.sep, [link, '', 'new.js'].join(path.sep)]) {
+      await expect(isPathWithinDir(name, workspace)).resolves.toBe(false);
+    }
+  });
+
+  it('checks parent segments after resolving symlinks', async () => {
+    await fs.mkdir(path.join(outsideDir, 'child'));
+    await fs.symlink(path.join(outsideDir, 'child'), path.join(workspace, 'linked'), 'dir');
+    await fs.writeFile(path.join(workspace, 'external.txt'), 'inside');
+
+    const relative = ['linked', '..', 'external.txt'].join(path.sep);
+    const absolute = workspace + path.sep + relative;
+    // Windows may normalize the parent segment before following the link.
+    const inside =
+      (await fs.realpath(absolute)) === (await fs.realpath(path.join(workspace, 'external.txt')));
+    await expect(isPathWithinDir(relative, workspace)).resolves.toBe(inside);
+    await expect(isPathWithinDir(absolute, workspace)).resolves.toBe(inside);
+    await expect(isPathWithinDir('missing/../../outside/new.js', workspace)).resolves.toBe(false);
+  });
+
+  it.runIf(process.platform === 'linux')('rejects lossy decoding of symlink targets', async () => {
+    const raw = Buffer.concat([Buffer.from(path.join(workspace, 'dir')), Buffer.of(0xff)]);
+    await fs.mkdir(raw);
+    await fs.symlink(raw, path.join(workspace, 'alias'));
+    await fs.symlink(outsideDir, path.join(workspace, 'dir\ufffd'));
+
+    await expect(isPathWithinDir('alias/new.js', workspace)).resolves.toBe(false);
+    await expect(isPathWithinDir('valid\ufffd.js', workspace)).resolves.toBe(true);
   });
 
   it('should allow entries whose names start with two dots', async () => {

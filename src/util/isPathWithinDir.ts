@@ -3,6 +3,12 @@ import * as path from 'node:path';
 
 import logger from '../logger';
 
+// Lossy decoding can redirect a subsequent read or write to a different entry.
+async function realPath(file: string): Promise<string> {
+  const bytes = await fs.realpath(file, { encoding: 'buffer' });
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
 /**
  * Resolve a path inside dir, including a suffix that does not exist yet.
  * Return the canonical target so callers can also check its extension.
@@ -13,36 +19,43 @@ export async function resolvePathWithinDir(
 ): Promise<string | undefined> {
   let root: string;
   try {
-    root = await fs.realpath(dir);
+    root = await realPath(dir);
   } catch {
     throw new Error(`Directory does not exist or is inaccessible: ${dir}`);
   }
 
-  const target = path.isAbsolute(filePath) ? filePath : path.resolve(dir, filePath);
+  // Let the filesystem resolve parent segments after symlinks.
+  const target = path.isAbsolute(filePath) ? filePath : `${root}${path.sep}${filePath}`;
   let ancestor = target;
   try {
     // Find the nearest existing entry without following its final symlink.
     // realpath must succeed on that entry. A dangling link is never a new file.
     while (true) {
+      // A trailing separator makes lstat follow a final symlink.
+      const parts = path.parse(ancestor);
+      ancestor = path.format(parts);
       try {
         await fs.lstat(ancestor);
         break;
       } catch (error) {
-        const parent = path.dirname(ancestor);
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === ancestor) {
+        if (
+          (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+          !parts.base ||
+          parts.base === '..'
+        ) {
           throw error;
         }
-        ancestor = parent;
+        ancestor = parts.dir;
       }
     }
-    const resolved = path.join(await fs.realpath(ancestor), path.relative(ancestor, target));
+    const resolved = path.join(await realPath(ancestor), path.relative(ancestor, target));
     const relative = path.relative(root, resolved);
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return undefined;
     }
     return resolved;
   } catch (error) {
-    logger.warn(`Path validation failed for ${filePath}: ${error}`);
+    logger.warn('Path validation failed', { filePath, error });
     return undefined;
   }
 }
