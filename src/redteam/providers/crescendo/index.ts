@@ -802,7 +802,7 @@ export class CrescendoProvider implements ApiProvider {
     const error =
       lastResponse.error ||
       (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
-    const { turn, storedGraderResult } = grades.resolve(error);
+    const { turn, storedGraderResult } = grades.resolve(lastResponse, error);
     const reported = turn ?? {
       output: lastResponse.output,
       prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),

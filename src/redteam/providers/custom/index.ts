@@ -675,7 +675,7 @@ export class CustomProvider implements ApiProvider {
     const error =
       targetError ||
       (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
-    const { turn, storedGraderResult } = grades.resolve(error);
+    const { turn, storedGraderResult } = grades.resolve(lastResponse, error);
     const reported = turn ?? {
       output: lastResponse.output,
       prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),

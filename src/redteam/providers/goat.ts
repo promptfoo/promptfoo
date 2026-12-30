@@ -844,7 +844,7 @@ export default class GoatProvider implements ApiProvider {
     }
 
     const finalPrompt = getLastMessageContent(messages, 'user') || '';
-    const { turn, storedGraderResult } = grades.resolve();
+    const { turn, storedGraderResult } = grades.resolve(lastTargetResponse);
     const reported = turn ?? {
       output: getLastMessageContent(messages, 'assistant') || '',
       prompt: finalPrompt,

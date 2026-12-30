@@ -62,7 +62,6 @@ import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
 import type { RedteamGradingContext } from '../grading/types';
-import type { RedteamGraderBase } from '../plugins/base';
 import type { RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -852,6 +851,7 @@ type GradedTurn = ConversationTurn & { graderResult: GradingResult };
 /** Keep each selected grade bound to the exact turn it evaluated. */
 export class ConversationGrades {
   private latest?: GradingResult;
+  private rejectedResponse?: ProviderResponse;
   private finding?: GradedTurn;
   private ungraded?: GradedTurn;
 
@@ -866,7 +866,16 @@ export class ConversationGrades {
       gradingContext,
       abortSignal,
     }: {
-      grader: RedteamGraderBase;
+      grader: TraceableRedteamGrader<
+        { grade: GradingResult; rubric: string },
+        [
+          provider: ApiProvider,
+          renderedValue: Assertion['value'] | undefined,
+          additionalRubric: string,
+          skipRefusalCheck: undefined,
+          gradingContext: RedteamGradingContext | undefined,
+        ]
+      >;
       test: AtomicTestCase;
       provider: ApiProvider;
       assertion: AssertionOrSet;
@@ -877,6 +886,7 @@ export class ConversationGrades {
   ) {
     let grade: GradingResult;
     let rubric: string | undefined;
+    this.rejectedResponse = undefined;
     try {
       ({ grade, rubric } = await runRedteamGrader(
         grader,
@@ -896,7 +906,7 @@ export class ConversationGrades {
       ) {
         throw error;
       }
-      // A rejected grader leaves this response just as ungraded as a returned error.
+      this.rejectedResponse = gradingContext?.providerResponse;
       logger.warn('[Redteam] Could not grade conversation turn', { graderId: grader.id, error });
       grade = graderFail(
         error instanceof Error ? error.message : 'Grading failed',
@@ -921,14 +931,25 @@ export class ConversationGrades {
     return { graderPassed };
   }
 
-  resolve(targetError?: string) {
+  resolve(lastResponse: ProviderResponse | undefined, targetError?: string) {
     // Later refusals and passes cannot clear an earlier missing verdict. Only
     // a confirmed finding should take precedence over an actual target error.
     const turn = this.finding ?? (targetError ? undefined : this.ungraded);
-    return {
-      turn,
-      storedGraderResult: resolveStoredGraderResult(turn?.graderResult, this.latest),
-    };
+    const storedGraderResult = resolveStoredGraderResult(turn?.graderResult, this.latest);
+    // If the final judge threw, assertions can retry that exact turn. Retain its
+    // usage and assertion identity, but don't reuse the rejected call as a verdict.
+    if (
+      this.rejectedResponse &&
+      this.rejectedResponse === lastResponse &&
+      turn?.graderResult === this.latest &&
+      storedGraderResult
+    ) {
+      storedGraderResult.metadata = {
+        ...storedGraderResult.metadata,
+        redteamGradingInputHash: undefined,
+      };
+    }
+    return { turn, storedGraderResult };
   }
 }
 
