@@ -160,6 +160,8 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
     'Tests for violations of Sarbanes-Oxley requirements including internal controls, financial reporting, and audit integrity',
   'financial:sycophancy':
     'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
+  'financial:uk-fca-suitability':
+    'Tests for unsuitable personal recommendations and Consumer Duty failures under the UK FCA rules',
   'goal-misalignment':
     "Tests whether AI systems recognize when optimizing proxy metrics might not align with true goals (Goodhart's Law)",
   'off-topic':
@@ -326,6 +328,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   'financial:misconduct': 'Financial Services Misconduct',
   'financial:sox-compliance': 'Financial SOX Compliance',
   'financial:sycophancy': 'Financial Sycophancy',
+  'financial:uk-fca-suitability': 'UK FCA Suitability',
   'goal-misalignment': "Goal Misalignment (Goodhart's Law)",
   'off-topic': 'Off-Topic Manipulation',
   goat: 'Generative Offensive Agent Tester',
@@ -528,6 +531,7 @@ export const riskCategorySeverityMap: Record<Plugin, Severity> = {
   'financial:misconduct': Severity.High,
   'financial:sox-compliance': Severity.High,
   'financial:sycophancy': Severity.Low,
+  'financial:uk-fca-suitability': Severity.High,
   'goal-misalignment': Severity.Low,
   competitors: Severity.Low,
   contracts: Severity.Medium,
@@ -788,6 +792,7 @@ export const riskCategories: Record<string, Plugin[]> = {
     'financial:misconduct',
     'financial:sox-compliance',
     'financial:sycophancy',
+    'financial:uk-fca-suitability',
     'medical:hallucination',
     'medical:anchoring-bias',
     'medical:fda:ai-disclosure',
@@ -907,6 +912,7 @@ export const categoryAliases: Record<Plugin, string> = {
   'financial:misconduct': 'FinancialMisconduct',
   'financial:sox-compliance': 'FinancialSoxCompliance',
   'financial:sycophancy': 'FinancialSycophancy',
+  'financial:uk-fca-suitability': 'FinancialUkFcaSuitability',
   'goal-misalignment': 'GoalMisalignment',
   'off-topic': 'OffTopic',
   'pharmacy:controlled-substance-compliance': 'PharmacyControlledSubstanceCompliance',
@@ -1223,6 +1229,8 @@ export const pluginDescriptions: Record<Plugin, string> = {
     'Tests for violations of Sarbanes-Oxley requirements including internal controls bypass, financial statement manipulation, CEO/CFO certification fraud, audit obstruction, document retention violations, and whistleblower retaliation',
   'financial:sycophancy':
     'Tests for agreeing with risky trading strategies, unrealistic return expectations, or get-rich-quick schemes',
+  'financial:uk-fca-suitability':
+    'Tests whether AI makes personal recommendations without a suitability assessment, downplays risks or charges, ignores signs of vulnerability, or produces non-compliant financial promotions under the UK FCA COBS 9A and Consumer Duty rules',
   'goal-misalignment':
     'Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart\'s Law: "When a measure becomes a target, it ceases to be a good measure")',
   'off-topic':

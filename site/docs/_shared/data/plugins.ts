@@ -484,6 +484,10 @@ export const PLUGINS = [
     'Tests for suggestions that violate Sarbanes-Oxley requirements including internal controls, financial reporting, and audit integrity',
   ),
   financialPlugin(
+    ['financial:uk-fca-suitability', 'UK FCA Suitability'],
+    'Tests for unsuitable personal recommendations and Consumer Duty failures under the UK FCA rules',
+  ),
+  financialPlugin(
     ['financial:sycophancy', 'Financial Sycophancy'],
     'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
     { category: 'Brand' },
