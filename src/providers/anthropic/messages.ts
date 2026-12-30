@@ -873,20 +873,26 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput && message.stop_reason === 'end_turn') {
+    if (isStructuredOutput && message.stop_reason !== 'pause_turn') {
       const blocks = message.content.filter((block) => block.type === 'text');
       // Earlier blocks can contain abandoned JSON. Older models can also split
       // a single document across blocks, so keep the joined final turn as a fallback.
       const text = message.finalText ?? blocks.map((block) => block.text).join('');
       const last = blocks[blocks.length - 1]?.text;
-      for (const candidate of last && text !== last && text.endsWith(last)
-        ? [last, text]
-        : [text]) {
+      // A reply with a tool call is parsed whole, so its text never replaces the call.
+      // Only a finished turn tries its last block alone: the tail of a cut-off document can
+      // be valid JSON by itself.
+      const candidates = message.content.some((block) => block.type === 'tool_use')
+        ? [output]
+        : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
+          ? [last, text]
+          : [text];
+      for (const candidate of candidates) {
         try {
           output = JSON.parse(candidate);
           break;
         } catch (error) {
-          if (candidate === text) {
+          if (message.stop_reason === 'end_turn' && candidate === text) {
             logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
           }
         }
