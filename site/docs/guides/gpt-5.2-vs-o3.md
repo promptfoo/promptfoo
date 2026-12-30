@@ -1,22 +1,17 @@
 ---
-title: 'GPT-5.2 vs o3: Benchmark on Your Own Data'
-sidebar_label: 'GPT-5.2 vs o3'
-description: 'Benchmark OpenAI o3 reasoning model against GPT-5.2 for cost, latency, and accuracy to optimize model selection decisions'
+title: 'GPT-5.2 vs GPT-6.2 Sol: Benchmark on Your Own Data'
+sidebar_label: 'GPT-5.2 vs GPT-6.2 Sol'
+description: 'Compare GPT-5.2 and GPT-6.2 Sol on your own reasoning tasks with Promptfoo. Set cost and latency thresholds and check model accuracy using automated assertions.'
 slug: gpt-vs-reasoning-model
 ---
 
-# GPT-5.2 vs o3: Benchmark on Your Own Data
+# GPT-5.2 vs GPT-6.2 Sol: Benchmark on Your Own Data {#gpt-52-vs-o3-benchmark-on-your-own-data}
 
-OpenAI's o3 is a reasoning model designed to spend more time thinking before responding, excelling at complex math and logic tasks.
-
-The models make different cost, latency, and quality tradeoffs. Benchmark representative tasks
-from your workload before selecting one.
-
-This guide describes how to compare `o3` against `gpt-5.2` using promptfoo, with a focus on performance, cost, and latency.
+OpenAI [retired o3](https://developers.openai.com/api/docs/deprecations) on December 11, 2026. This guide compares its replacement, `gpt-6.2-sol`, with `gpt-5.2` on reasoning tasks. Use your own prompts to measure accuracy, cost, and latency.
 
 The end result will be a side-by-side comparison that looks similar to this:
 
-![o3 vs gpt-5.2 comparison](/img/docs/o1-vs-gpt.jpg)
+![Side-by-side comparison of model responses](/img/docs/o1-vs-gpt.jpg)
 
 ## Prerequisites
 
@@ -30,8 +25,8 @@ Before we begin, you'll need:
 Create a new directory for your comparison project:
 
 ```sh
-mkdir openai-o3-comparison
-cd openai-o3-comparison
+mkdir openai-model-comparison
+cd openai-model-comparison
 ```
 
 ## Step 2: Configure the Comparison
@@ -49,16 +44,16 @@ Create a `promptfooconfig.yaml` file to define your comparison.
    The `{{riddle}}` placeholder will be replaced with specific riddles in each test case.
 
 1. **Providers**:
-   Specify the models you want to compare. In this case, we're comparing gpt-5.2 and o3:
+   Select GPT-5.2 and GPT-6.2 Sol for the comparison.
 
    ```yaml
    providers:
      - openai:gpt-5.2
-     - openai:o3
+     - openai:gpt-6.2-sol
    ```
 
 1. **Default Test Assertions**:
-   Set up default assertions that will apply to all test cases. Given the cost and speed of o3, we're setting thresholds for cost and latency:
+   Set cost and latency limits for both models across all test cases.
 
    ```yaml
    defaultTest:
@@ -98,12 +93,12 @@ Create a `promptfooconfig.yaml` file to define your comparison.
 Now, let's put it all together in the final configuration:
 
 ```yaml title="promptfooconfig.yaml"
-description: 'GPT-5.2 vs o3 comparison'
+description: 'GPT-5.2 vs GPT-6.2 Sol comparison'
 prompts:
   - 'Solve this riddle: {{riddle}}'
 providers:
   - openai:gpt-5.2
-  - openai:o3
+  - openai:gpt-6.2-sol
 defaultTest:
   assert:
     # Inference should always cost less than this (USD)
@@ -135,7 +130,7 @@ tests:
         value: "output must state that the surgeon is the boy's father"
 ```
 
-This configuration compares gpt-5.2 and o3 on riddles with cost and latency assertions. Replace the riddles with tasks from your application.
+This configuration compares GPT-5.2 and GPT-6.2 Sol on riddles with cost and latency assertions. Replace the riddles with tasks from your application.
 
 ## Step 3: Run the Comparison
 
@@ -153,12 +148,8 @@ To view the results in a web interface, run:
 npx promptfoo@latest view
 ```
 
-![o3 vs gpt-5.2 comparison](/img/docs/o1-vs-gpt.jpg)
+![Side-by-side comparison of model responses](/img/docs/o1-vs-gpt.jpg)
 
 ## What's next?
 
-By running this comparison, you'll gain insights into how o3 performs against gpt-5.2 on tasks requiring logical reasoning and problem-solving. You'll also see the trade-offs in terms of cost and latency.
-
-Reasoning models like o3 excel at complex multi-step problems, but for simpler tasks the extra thinking time and cost may not be worth it. GPT-5.2 is often the better choice when speed and cost matter more than deep reasoning.
-
-Ultimately, the best model is going to depend a lot on your application. There's no substitute for testing these models on your own data, rather than relying on general-purpose benchmarks.
+Compare the models on the cases where their answers differ. Check whether the model that solved more riddles also met your cost and latency limits. Repeat the comparison with examples from your application before picking a model.

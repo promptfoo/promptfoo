@@ -23,14 +23,6 @@ providers:
       tools:
         - googleSearch: {}
 
-  # Google Search grounding on a stable Gemini 2.5 model
-  - id: google:gemini-2.5-flash-lite
-    config:
-      temperature: 0.2
-      maxOutputTokens: 1024
-      tools:
-        - googleSearch: {}
-
 tests:
   # Test current events
   - vars:

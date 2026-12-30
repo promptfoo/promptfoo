@@ -89,7 +89,7 @@ The vision models (`moonshot-v1-*-vision-preview`) and the multimodal Kimi model
 ```yaml
 providers:
   - id: moonshot:kimi-k3
-  - id: openai:gpt-4o-mini
+  - id: openai:gpt-6-luna
 
 prompts:
   - 'Summarize the following in one sentence: {{text}}'

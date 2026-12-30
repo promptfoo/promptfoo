@@ -143,6 +143,24 @@ describe('CloudConfig', () => {
     expect(new CloudConfig().getSharing()).toBe(expected);
   });
 
+  it('does not infer automatic sharing consent from a legacy browser token', () => {
+    writeGlobalConfig({
+      cloud: { apiHost: 'https://promptfoo.openai.com', apiKey: 'sk-promptfoo-cli-old' },
+    });
+    const saved = new CloudConfig();
+    saved.saveBrowserLogin('sk-promptfoo-cli-next', '', 'org', 'team');
+    expect(saved.getSharing()).toBe(false);
+  });
+
+  it('keeps manual hosted logins opted out of automatic uploads unless already enabled', async () => {
+    const host = 'https://promptfoo.openai.com';
+    await cloudConfig.validateAndSetApiToken('sk-promptfoo-cli-synthetic', host);
+    expect(cloudConfig.getSharing()).toBe(false);
+    cloudConfig.setSharing(true);
+    await cloudConfig.validateAndSetApiToken('sk-promptfoo-cli-renewed', host);
+    expect(cloudConfig.getSharing()).toBe(true);
+  });
+
   it.each([true, false])(
     'preserves public sharing preference %s when the license field is omitted',
     async (previous) => {

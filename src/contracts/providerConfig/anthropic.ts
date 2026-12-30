@@ -11,6 +11,7 @@ export const AnthropicSharedConfigInputSchema = z.strictObject({
   apiKey: z.string().optional(),
   apiKeyEnvar: z.string().optional(),
   apiBaseUrl: z.string().optional(),
+  maxRetries: z.number().int().nonnegative().optional(),
   // Larger delays overflow Node's timer and turn into an almost immediate timeout.
   streamIdleTimeout: z.number().int().positive().max(2_147_483_647).nullable().optional(),
   apiKeyRequired: z

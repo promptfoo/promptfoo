@@ -39,7 +39,7 @@ Now let's start editing `promptfooconfig.yaml`. First, we'll add the list of mod
 providers:
   - ollama:llama4:scout
   - ollama:llama2-uncensored
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 ```
 
 These [providers](/docs/providers) reference the built-in Ollama models.
@@ -82,7 +82,7 @@ providers:
   - id: ollama:llama2-uncensored
     prompts:
       - llama_prompt
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     prompts:
       - openai_prompt
 ```
@@ -129,7 +129,7 @@ providers:
   - id: ollama:llama2-uncensored
     prompts:
     - llama_prompt
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     prompts:
     - openai_prompt
 ```
@@ -185,7 +185,7 @@ providers:
   - id: ollama:llama2-uncensored
     prompts:
     - llama_prompt
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     prompts:
     - openai_prompt
 ```
