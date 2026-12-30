@@ -163,6 +163,7 @@ it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
       pass: false,
       score: 0,
       reason: expect.stringContaining('Invalid similarity score'),
+      metadata: { graderError: true },
     });
   },
 );
@@ -222,11 +223,13 @@ it('keeps returned embedding errors distinct from thrown transport errors', asyn
     .mockResolvedValueOnce({ error: 'missing vector', tokenUsage });
   const grader = { ...createMockProvider(), callEmbeddingApi };
   const check = () => matchesSimilarity('ref', 'out', 0.5, true, { provider: grader });
+  // A grader that could not answer is no verdict on the output.
   expect(await check()).toMatchObject({
     pass: false,
     score: 0,
     reason: 'missing vector',
     tokensUsed: { total: 10 },
+    metadata: { graderError: true },
   });
   const error = new Error('provider failed');
   callEmbeddingApi.mockRejectedValue(error);
@@ -261,6 +264,12 @@ it('includes the active target in remote cosine requests and grades other metric
     { ...body, targetId: 'original' },
     { ...body, targetId: 'chosen' },
   ]);
+  fetch.mockResolvedValueOnce(Response.json({ message: 'Not authorized' }, { status: 401 }));
+  expect(await grade('cosine')).toMatchObject({
+    pass: false,
+    reason: expect.stringContaining('Could not perform remote grading'),
+    metadata: { graderError: true },
+  });
 });
 
 it('forwards the original prompt, variables, provider and abort signal to both embedding calls', async () => {
@@ -320,6 +329,7 @@ it('rejects empty embeddings instead of passing a zero Euclidean distance', asyn
     score: 0,
     reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
     tokensUsed: { total: 4, prompt: 4 },
+    metadata: { graderError: true },
   });
 });
 
