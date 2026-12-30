@@ -1,5 +1,3 @@
-import { useCallback, useMemo } from 'react';
-
 import { Badge } from '@app/components/ui/badge';
 import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
@@ -13,74 +11,50 @@ import {
   MULTI_MODAL_STRATEGIES_SET,
 } from '@promptfoo/redteam/constants';
 import { Lock, Settings } from 'lucide-react';
-import { TestCaseGenerateButton } from './../TestCaseDialog';
+import { TestCaseGenerateButton } from '../TestCaseDialog';
 import { useStrategyTestGeneration } from './useStrategyTestGeneration';
 
-import type { StrategyCardData } from './types';
+import type { StrategyCardData, StrategySelectionProps } from './types';
 
-// Strategies that do not support test case generation
-// These strategies will have the test case generation button disabled in the UI
-const STRATEGIES_WITHOUT_TEST_CASE_GENERATION = ['retry', 'other-encodings'] as const;
-const STRATEGIES_WITHOUT_TEST_CASE_GENERATION_SET: ReadonlySet<
-  (typeof STRATEGIES_WITHOUT_TEST_CASE_GENERATION)[number]
-> = new Set(STRATEGIES_WITHOUT_TEST_CASE_GENERATION);
-
-interface StrategyItemProps {
+interface StrategyItemProps extends StrategySelectionProps {
   strategy: StrategyCardData;
-  isSelected: boolean;
-  onToggle: (id: string) => void;
-  onConfigClick: (id: string) => void;
-  isDisabled: boolean;
-  isRemoteGenerationDisabled: boolean;
-  isAuthGated?: boolean;
-  isConfigured?: boolean;
 }
 
 export function StrategyItem({
   strategy,
-  isSelected,
+  selectedIds,
   onToggle,
   onConfigClick,
-  isDisabled,
+  isStrategyDisabled,
   isRemoteGenerationDisabled,
-  isAuthGated = false,
-  isConfigured = true,
+  isStrategyAuthGated,
+  isStrategyConfigured,
 }: StrategyItemProps) {
-  const { handleTestCaseGeneration, isGenerating, isCurrentStrategy } = useStrategyTestGeneration({
-    strategyId: strategy.id,
-  });
+  const { id, name, subtitle } = strategy;
+  const { handleTestCaseGeneration, isGenerating, isCurrentStrategy } =
+    useStrategyTestGeneration(id);
+  const isSelected = selectedIds.includes(id);
+  const isDisabled = isStrategyDisabled(id);
+  const needsRemote = isDisabled && isRemoteGenerationDisabled;
+  const requiresConfig = isSelected && isStrategyConfigured?.(id) === false;
+  const hasSettingsButton = requiresConfig || (isSelected && CONFIGURABLE_STRATEGIES_SET.has(id));
+  const previewUnavailable = id === 'retry' || id === 'other-encodings';
 
-  const requiresConfig = isSelected && !isConfigured;
+  let tooltipTitle = `Generate an example test case using the ${name} Strategy.`;
+  if (requiresConfig) {
+    const reason = id === 'custom' ? 'Strategy text is required' : 'Configuration is required';
+    tooltipTitle = subtitle
+      ? 'Configuration required. Click the settings icon to configure.'
+      : `Configuration required: ${reason}. Click the settings icon to configure.`;
+  } else if (previewUnavailable) {
+    tooltipTitle = `Test case generation is not available for ${name} strategy.`;
+  }
 
-  const hasSettingsButton =
-    requiresConfig || (isSelected && CONFIGURABLE_STRATEGIES_SET.has(strategy.id));
-
-  const isTestCaseGenerationDisabled = STRATEGIES_WITHOUT_TEST_CASE_GENERATION_SET.has(
-    // biome-ignore lint/suspicious/noExplicitAny: TypeScript cannot narrow Strategy type to subset expected by Set
-    strategy.id as any,
-  );
-
-  // Compute tooltip titles - simple derived values, no memoization needed
-  const tooltipTitle = useMemo(() => {
-    if (requiresConfig) {
-      const reason =
-        strategy.id === 'custom' ? 'Strategy text is required' : 'Configuration is required';
-      return `Configuration required: ${reason}. Click the settings icon to configure.`;
+  function handleToggle() {
+    if (!isDisabled) {
+      onToggle(id);
     }
-    if (isTestCaseGenerationDisabled) {
-      return `Test case generation is not available for ${strategy.name} strategy.`;
-    }
-    return `Generate an example test case using the ${strategy.name} Strategy.`;
-  }, [requiresConfig, strategy.id, strategy.name, isTestCaseGenerationDisabled]);
-
-  const settingsTooltipTitle = requiresConfig ? tooltipTitle : `Configure ${strategy.name}`;
-
-  const handleToggle = useCallback(() => {
-    if (isDisabled) {
-      return;
-    }
-    onToggle(strategy.id);
-  }, [strategy.id, onToggle, isDisabled]);
+  }
 
   return (
     <Card
@@ -105,7 +79,7 @@ export function StrategyItem({
     >
       <button
         type="button"
-        aria-label={strategy.name}
+        aria-label={name}
         aria-pressed={isSelected}
         aria-disabled={isDisabled}
         disabled={isDisabled}
@@ -117,52 +91,57 @@ export function StrategyItem({
         {/* Header: title + badges on left, checkbox on right */}
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">{strategy.name}</span>
-              {DEFAULT_STRATEGIES_SET.has(strategy.id) && (
-                <Badge variant="secondary">Recommended</Badge>
-              )}
-              {AGENTIC_STRATEGIES_SET.has(strategy.id) && (
-                <Badge className="border border-amber-500 bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                  Agent
-                </Badge>
-              )}
-              {MULTI_MODAL_STRATEGIES_SET.has(strategy.id) && (
-                <Badge className="border border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                  Multi-modal
-                </Badge>
-              )}
-              {isDisabled && isRemoteGenerationDisabled && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="pointer-events-auto rounded border border-destructive/30 bg-destructive/10 px-1 py-0.5 text-[0.7rem] font-medium text-destructive">
-                      Remote generation required
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    This strategy requires remote generation. Unset
-                    PROMPTFOO_DISABLE_REMOTE_GENERATION or
-                    PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION to enable.
-                  </TooltipContent>
-                </Tooltip>
-              )}
-              {isDisabled && isAuthGated && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge
-                      variant="outline"
-                      className="pointer-events-auto gap-1 text-muted-foreground"
-                    >
-                      <Lock className="size-2.5" />
-                      Enterprise
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    This strategy is available in Promptfoo Enterprise
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </div>
+            {subtitle ? (
+              <>
+                <span className="text-base font-semibold">{name}</span>
+                <p className="mt-0.5 text-sm font-medium text-muted-foreground">{subtitle}</p>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{name}</span>
+                {DEFAULT_STRATEGIES_SET.has(id) && <Badge variant="secondary">Recommended</Badge>}
+                {AGENTIC_STRATEGIES_SET.has(id) && (
+                  <Badge className="border border-amber-500 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                    Agent
+                  </Badge>
+                )}
+                {MULTI_MODAL_STRATEGIES_SET.has(id) && (
+                  <Badge className="border border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                    Multi-modal
+                  </Badge>
+                )}
+                {needsRemote && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="pointer-events-auto rounded border border-destructive/30 bg-destructive/10 px-1 py-0.5 text-[0.7rem] font-medium text-destructive">
+                        Remote generation required
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      This strategy requires remote generation. Unset
+                      PROMPTFOO_DISABLE_REMOTE_GENERATION or
+                      PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION to enable.
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+                {isDisabled && isStrategyAuthGated?.(id) && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Badge
+                        variant="outline"
+                        className="pointer-events-auto gap-1 text-muted-foreground"
+                      >
+                        <Lock className="size-2.5" />
+                        Enterprise
+                      </Badge>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      This strategy is available in Promptfoo Enterprise
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+            )}
           </div>
           <Checkbox
             checked={isSelected}
@@ -177,13 +156,18 @@ export function StrategyItem({
 
         {/* Description */}
         <p className="text-sm text-muted-foreground">{strategy.description}</p>
+        {subtitle && needsRemote && (
+          <div className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+            Requires remote generation. Unset PROMPTFOO_DISABLE_REMOTE_GENERATION to enable.
+          </div>
+        )}
       </div>
 
       {/* Actions */}
       <div className="relative z-10 mt-auto flex items-center gap-2">
         <TestCaseGenerateButton
           onClick={handleTestCaseGeneration}
-          disabled={isDisabled || isGenerating || requiresConfig || isTestCaseGenerationDisabled}
+          disabled={isDisabled || isGenerating || requiresConfig || previewUnavailable}
           isGenerating={isGenerating && isCurrentStrategy}
           size="small"
           tooltipTitle={tooltipTitle}
@@ -195,7 +179,7 @@ export function StrategyItem({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={`Configure ${strategy.name}`}
+                aria-label={`Configure ${name}`}
                 className={cn(
                   'size-8',
                   requiresConfig
@@ -204,13 +188,13 @@ export function StrategyItem({
                 )}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onConfigClick(strategy.id);
+                  onConfigClick(id);
                 }}
               >
                 <Settings className="size-4" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{settingsTooltipTitle}</TooltipContent>
+            <TooltipContent>{requiresConfig ? tooltipTitle : `Configure ${name}`}</TooltipContent>
           </Tooltip>
         )}
       </div>

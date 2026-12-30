@@ -5,7 +5,7 @@ import path from 'path';
 import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
+import { sanitizeUrl } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import {
   buildStorageRefUrl,
@@ -23,6 +23,7 @@ import {
   hasSensitiveOpenAiCachePath,
   hasSensitiveOpenAiCacheString,
   isOpenAiFirstPartyApiUrl,
+  isSensitiveCacheHeader,
 } from './util';
 
 import type { MediaStorageRef } from '../../storage/types';
@@ -168,17 +169,6 @@ function hasAuthenticatedInputReference(reference: OpenAiVideoOptions['input_ref
   } catch {
     return true;
   }
-}
-
-function isSensitiveCacheHeader(key: string): boolean {
-  return (
-    isSecretField(key) ||
-    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key)
-  );
-}
-
-function hasSensitiveCacheValue(value: string): boolean {
-  return hasSensitiveOpenAiCacheString(value);
 }
 
 // =============================================================================
@@ -559,14 +549,16 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
             !isSensitiveCacheHeader(key) &&
             typeof value === 'string' &&
             value.trim().length > 0 &&
-            !hasSensitiveCacheValue(value),
+            !hasSensitiveOpenAiCacheString(value),
         )
         .map(([key, value]) => [key.toLowerCase(), value])
         .sort(([left], [right]) => left.localeCompare(right)),
     );
     const hasSensitiveHeaderValue = Object.entries(requestHeaders).some(
       ([key, value]) =>
-        !isSensitiveCacheHeader(key) && typeof value === 'string' && hasSensitiveCacheValue(value),
+        !isSensitiveCacheHeader(key) &&
+        typeof value === 'string' &&
+        hasSensitiveOpenAiCacheString(value),
     );
     const cacheScope = {
       ...safeCacheHeaders,
@@ -586,7 +578,7 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
       );
     const canCacheVideo =
       shouldUseVideoCache(context) &&
-      !hasSensitiveCacheValue(prompt) &&
+      !hasSensitiveOpenAiCacheString(prompt) &&
       !hasSensitiveHeaderValue &&
       !hasSensitiveUrlPath &&
       !hasAuthenticatedInputReference(config.input_reference) &&
