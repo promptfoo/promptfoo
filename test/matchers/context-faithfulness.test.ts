@@ -55,8 +55,10 @@ describe('matchesContextFaithfulness', () => {
   it.each([
     [header + 'Yes.', 1 / 3],
     [header + 'No — unsupported\nYes. No.', 1 / 3],
+    [header + 'No. No\nYes', 1 / 3],
     [header + '1. No, they said yes, but the claim is unsupported.', 0],
     [header + '1. No, they said\nyes, but the claim is unsupported.', 0],
+    [header + 'No — the receipt reads\n`yes` (in lowercase).', 0],
     ['Statement 1\nverdict: yes', 1 / 3],
     ['verdict: no\nverdict: no\nverdict: no\nverdict: no', 0],
   ] as const)(
@@ -102,8 +104,12 @@ describe('matchesContextFaithfulness', () => {
     [{ output: header + 'Yes — supported\n  - Maybe' }, 'Could not parse'],
     [{ output: header + 'Yes. 0.' }, 'Could not parse'],
     [{ output: header + '1. Yes. 1. Yes.' }, 'Could not parse'],
+    [{ output: header + '(1) `Yes`.\n(1) `Yes`.' }, 'Could not parse'],
+    [{ output: header + '`Yesterday`. `Yes`.' }, 'Could not parse'],
+    [{ output: header + '(1) Yes — supported\n(2) Unknown.' }, 'Could not parse'],
     [{ output: header + 'Yes\nYes\nYes\nYes' }, 'Could not parse'],
     [{ output: header + 'Yes. Unable to determine.' }, 'Could not parse'],
+    [{ output: header + 'Yes. No\nUnknown.' }, 'Could not parse'],
   ] as const)(
     'tags a failed verdict %j and retains both calls’ usage',
     async (response, reason) => {
@@ -126,6 +132,14 @@ describe('matchesContextFaithfulness', () => {
   it.each([
     header + 'No, yesterday the user said yes. Yes.',
     header + '1. Yes.\n2. No.',
+    header + '(1) Yes.\n(2) No.',
+    header + '(1) No. (2) Yes.',
+    header + '`Yes`. `No`.',
+    header + '(1) `No`\n(2) `Yes`',
+    header + 'Yes, during\n(2024) no one returned. No.',
+    header + 'Yes — the receipt reads\n`yes`.',
+    header + 'Yes — the receipt reads\n`yes` (in lowercase).',
+    header + '1. Yes, in\n(2024) refunds were allowed. 2. No.',
     header + 'Yes\nNo',
     header + 'No\nYes (supported)',
     header + 'No (wrong)\nYes — supported',

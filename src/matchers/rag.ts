@@ -499,22 +499,29 @@ export async function matchesContextFaithfulness(
       .replace(/(\*{1,3}|_{1,3})(verdict:|(?:yes|no)\.?)\1/g, '$2')
       // Keep the ordinal with its verdict, without splitting decimal values.
       .replace(/(^|\n|\.[ \t])([ \t]*\d+)\.(?!\d)/g, '$1$2)');
-    const numbered = /^\s*\d+\)/.test(answer);
-    const parsedVerdicts = answer
+    const entries = /^\s*\(\d+\)/.test(answer)
+      ? answer.replace(/(^|\n|\.[ \t])([ \t]*)\((\d+)\)/g, '$1$2$3)')
+      : answer;
+    const numbered = /^\s*\d+\)/.test(entries);
+    const parsedVerdicts = entries
       // Separate a dash or colon explanation from a following bare vote.
       .replace(
         /^[ \t]*(?:yes|no)[ \t]*[:–—-].*(?=\r?\n[ \t]*(?:yes|no)(?:\.(?!\d)|[ \t]*$))/gm,
         '$&.',
       )
-      // End bare votes without splitting wrapped prose that quotes “yes” or “no”.
+      // Find item boundaries before unwrapping quoted words in explanations.
+      .replace(
+        /\n(?=[ \t]*(?:\d+\)|[-*+][ \t](?![ \t]*\d)|verdict:|(?:yes|no)[ \t]*(?:[:(–—]|-[ \t])))/g,
+        '.\n',
+      )
+      .replace(/(`{1,3})(verdict:|(?:yes|no)\.?)\1/g, '$2')
+      // Start a fresh line at each sentence so mixed lists can end in a bare vote.
+      .replace(/\.(?!\d)/g, '.\n')
       .replace(
         /^[ \t]*((?:(?:\d+\)|[-*+])[ \t]*)?(?:verdict:[ \t]*)?(?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm,
         '$1.',
       )
-      // Keep wrapped arithmetic such as “+ 2” inside the explanation.
-      .split(
-        /\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*+][ \t](?![ \t]*\d)|verdict:|(?:yes|no)[ \t]*(?:[:(–—]|-[ \t])))/,
-      )
+      .split(/\.(?!\d)/)
       .filter((part) => part.trim())
       .map((part, index) => {
         const match = /^(?:(\d+)\)|[-*+])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b(?!-\S)/.exec(
