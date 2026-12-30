@@ -938,11 +938,8 @@ describe('watch mode', () => {
     const config = file('config.yaml', base);
     await run({ watch: true, config: [config] });
     const target = vi.spyOn(EchoProvider.prototype, 'callApi');
-    vi.spyOn(accounts, 'promptForEmailUnverified').mockResolvedValue({
-      emailNeedsValidation: true,
-    });
     const email = vi
-      .spyOn(accounts, 'checkEmailStatusAndMaybeExit')
+      .spyOn(accounts, 'ensureEmailForRemoteGeneration')
       .mockRejectedValueOnce(
         new accounts.EmailValidationError('email_verification_required', 'Verify your email'),
       );

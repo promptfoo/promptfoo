@@ -3,16 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as envars from '../../src/envars';
 import {
   checkEmailStatus,
-  checkEmailStatusAndMaybeExit,
   clearUserEmail,
   EmailValidationError,
+  ensureEmailForRemoteGeneration,
   getAuthMethod,
   getAuthor,
   getUserAuthInfo,
   getUserEmail,
   getUserEmailValidated,
   isLoggedIntoCloud,
-  promptForEmailUnverified,
   setUserEmail,
 } from '../../src/globalConfig/accounts';
 import { cloudConfig } from '../../src/globalConfig/cloud';
@@ -46,10 +45,13 @@ const requests = () => send.mock.calls.map(([{ method, url }]) => [method, url])
 const consent = ['POST', 'https://api.promptfoo.dev/consent'];
 
 it('keeps email and credentials from the same snapshot when the profile changes between reads', () => {
-  vi.spyOn(settings, 'readGlobalConfig')
+  const read = vi
+    .spyOn(settings, 'readGlobalConfig')
     .mockReturnValueOnce({ account: { email } })
     .mockReturnValue({ cloud: { apiKey: 'another-account' } });
   expect(getUserAuthInfo()).toEqual({ email, authMethod: 'email', isLoggedIntoCloud: false });
+  read.mockReturnValueOnce({ account: { email } });
+  expect(getAuthor('override')).toBe('override');
 });
 
 it('tracks a local email and cloud keys independently when choosing the author', () => {
@@ -95,34 +97,50 @@ it.each([null, email])(
       setUserEmail(saved);
     }
     expect(isLoggedIntoCloud()).toBe(false);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
     expect(await checkEmailStatus({ validate: true })).toEqual({
       email: 'ci-placeholder@promptfoo.dev',
       status: 'ok',
       hasEmail: true,
     });
-    expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
+    await expect(ensureEmailForRemoteGeneration()).resolves.toBeUndefined();
     expect(input).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(getUserEmail()).toBe(saved);
   },
 );
 
+it('saves a prompted address as unverified even if interrupted after the first write', async () => {
+  writeGlobalConfig({ id: 'old', account: { emailValidated: true } });
+  vi.mocked(input).mockResolvedValueOnce(email);
+  const save = settings.writeGlobalConfigPartial;
+  vi.spyOn(settings, 'writeGlobalConfigPartial').mockImplementationOnce((profile) => {
+    save(profile);
+    throw new Error('interrupted');
+  });
+  await expect(ensureEmailForRemoteGeneration()).rejects.toThrow('interrupted');
+  const pending = { email, emailNeedsValidation: true, emailValidated: false };
+  expect(readGlobalConfig().account).toEqual(pending);
+  expect(send).not.toHaveBeenCalled();
+});
+
 it.each(['disposable_email', 'risky_email'])(
   'replaces a %s address before starting the scan',
   async (status) => {
     const rejected = 'first@example.com';
-    vi.mocked(input).mockResolvedValueOnce(rejected).mockResolvedValueOnce(email);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: true });
-    const validate = vi.mocked(input).mock.calls[0][0].validate!;
-    expect(await validate('missing-domain@')).toEqual(expect.any(String));
-    expect(await validate(email)).toBe(true);
-    expect(readGlobalConfig().account).toEqual({
-      email: rejected,
-      emailValidated: false,
-      emailNeedsValidation: true,
+    const saved = status === 'risky_email';
+    if (saved) {
+      writeGlobalConfig({
+        account: { email: rejected, emailValidated: false, emailNeedsValidation: true },
+      });
+    } else {
+      vi.mocked(input).mockResolvedValueOnce(rejected);
+    }
+    vi.mocked(input).mockResolvedValueOnce(email);
+    let pending;
+    send.mockImplementationOnce(async () => {
+      pending = readGlobalConfig().account;
+      return Response.json({ status });
     });
-    reply(status);
     send.mockResolvedValueOnce(new Response(null, { status: 204 }));
     reply('ok');
     send.mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -131,6 +149,15 @@ it.each(['disposable_email', 'risky_email'])(
     const scan = await doEval({ write: false }, config, undefined, {});
     expect(scan.getStats().successes).toBe(1);
     expect(scan.author).toBe(email);
+    const validate = vi.mocked(input).mock.calls[0][0].validate!;
+    expect(await validate('missing-domain@')).toEqual(expect.any(String));
+    expect(await validate(email)).toBe(true);
+    expect(pending).toEqual({
+      email: rejected,
+      emailValidated: false,
+      emailNeedsValidation: true,
+    });
+
     expect(requests()).toEqual([
       ['GET', host + '/api/users/status?email=first%40example.com&validate=true'],
       consent,
@@ -146,8 +173,10 @@ it.each(['disposable_email', 'risky_email'])(
       metadata: { source: 'promptForEmailValidated' },
     });
     expect(readGlobalConfig().account?.emailValidated).toBe(true);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
-    expect(input).toHaveBeenCalledTimes(2);
+    reply('ok');
+    await ensureEmailForRemoteGeneration();
+    expect(requests().slice(4)).toEqual([['GET', host + query]]);
+    expect(input).toHaveBeenCalledTimes(saved ? 1 : 2);
   },
 );
 
@@ -166,7 +195,7 @@ it.each(['ExitPromptError', 'AbortPromptError'])(
   async (name) => {
     vi.mocked(input).mockRejectedValue({ name });
     await expectRecoverable(
-      promptForEmailUnverified(),
+      ensureEmailForRemoteGeneration(),
       'prompt_cancelled',
       'Email prompt cancelled',
     );
@@ -180,12 +209,12 @@ it('warns on the fallback host and rejects an exhausted account on its authentic
   cloudConfig.setApiHost('https://stored.example/prefix/');
   const warning = vi.spyOn(logger, 'warn');
   send.mockResolvedValueOnce(Response.json({ status: 'show_usage_warning', error: 'almost full' }));
-  expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
+  await expect(ensureEmailForRemoteGeneration()).resolves.toBeUndefined();
   expect(warning).toHaveBeenCalledWith(expect.stringContaining('almost full'));
   cloudConfig.setApiKey('key');
   reply('exceeded_limit');
   await expectRecoverable(
-    checkEmailStatusAndMaybeExit(),
+    ensureEmailForRemoteGeneration(),
     'exceeded_limit',
     'contact inquiries@promptfoo.dev',
   );
@@ -201,7 +230,7 @@ it('stops the CLI and marks the previous address for revalidation', async () => 
   writeGlobalConfig({ account: { email, emailValidated: true } });
   reply('email_verification_required', 'check your inbox');
   await expectRecoverable(
-    checkEmailStatusAndMaybeExit(),
+    ensureEmailForRemoteGeneration(),
     'email_verification_required',
     'check your inbox',
   );
@@ -224,4 +253,23 @@ it('allows a scan to proceed after a failed request without marking the account 
   });
   expect(getUserEmailValidated()).toBe(false);
   expect(requests()).toEqual([['GET', host + query + '&validate=true']]);
+});
+
+it('does not verify an address replaced while a status request is in flight', async () => {
+  writeGlobalConfig({ account: { email, emailValidated: true } });
+  send.mockImplementationOnce(async () => {
+    setUserEmail('replacement@example.com');
+    return Response.json({ status: 'ok' });
+  });
+  await checkEmailStatus({ validate: true });
+  expect(getUserEmail()).toBe('replacement@example.com');
+  expect(getUserEmailValidated()).toBe(false);
+});
+
+it('does not save verification or consent for an error response without a status', async () => {
+  setUserEmail(email);
+  send.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+  await checkEmailStatus({ validate: true });
+  expect(getUserEmailValidated()).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
 });

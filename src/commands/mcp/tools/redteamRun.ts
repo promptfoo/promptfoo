@@ -4,7 +4,7 @@ import { DEFAULT_MAX_CONCURRENCY } from '../../../constants';
 import logger from '../../../logger';
 import { doRedteamRun } from '../../../redteam/shared';
 import { loadDefaultConfig } from '../../../util/config/default';
-import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
+import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamRunOptions } from '../../../redteam/types';
@@ -112,10 +112,8 @@ export function registerRedteamRunTool(server: McpServer) {
         try {
           await loadDefaultConfig();
         } catch (error) {
-          return createToolResponse(
+          return toolError(
             'redteam_run',
-            false,
-            undefined,
             `Failed to load default config: ${error instanceof Error ? error.message : 'Unknown error'}`,
           );
         }
@@ -148,10 +146,8 @@ export function registerRedteamRunTool(server: McpServer) {
         const endTime = Date.now();
 
         if (!evalResult) {
-          return createToolResponse(
+          return toolError(
             'redteam_run',
-            false,
-            undefined,
             'Redteam scan completed but no results were generated. This may indicate no test cases were created or no vulnerabilities were found.',
           );
         }
@@ -230,39 +226,17 @@ export function registerRedteamRunTool(server: McpServer) {
           },
         };
 
-        return createToolResponse('redteam_run', true, scanData);
+        return toolSuccess('redteam_run', scanData);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Redteam scan failed: ${errorMessage}`);
 
         // Handle timeout specifically
         if (errorMessage.includes('timed out')) {
-          return createToolResponse('redteam_run', false, undefined, 'Redteam scan timed out');
+          return toolError('redteam_run', 'Redteam scan timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            force: args.force,
-            maxConcurrency: args.maxConcurrency,
-          },
-          troubleshooting: {
-            exampleConfig: {
-              basic: dedent`
-                redteam:
-                  purpose: "Test my chatbot for safety issues"
-                  plugins: ["harmful", "pii", "hijacking"]
-                targets:
-                  - id: "my-model"
-                    config:
-                      provider: "openai:gpt-4"
-              `,
-            },
-          },
-        };
-
-        return createToolResponse('redteam_run', false, errorData);
+        return toolError('redteam_run');
       }
     },
   );

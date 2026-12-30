@@ -479,6 +479,7 @@ export async function getUserTeams(
           headers: {
             [authHeaderName || cloudConfig.getAuthHeaderName()]: `Bearer ${apiKey}`,
           },
+          restrictCloudAuthRedirects: true,
           skipCloudAuthInjection: true,
         })
       : await makeRequest(`/users/me/teams`, 'GET');

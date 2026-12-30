@@ -131,6 +131,12 @@ describe('auth login', () => {
     { host: origin, savedHeader: 'X-Saved', flags: explicit, expected: 'X-Key' },
     { host: publicHost, savedHeader: 'Authorization', flags: remote, expected: 'X-Key' },
     { host: origin, savedHeader: 'X-Saved', flags: [], expected: 'X-Saved' },
+    {
+      host: publicHost,
+      savedHeader: 'X-Saved',
+      flags: ['--host', publicHost],
+      expected: 'X-Saved',
+    },
     { host: origin, savedHeader: undefined, flags: [], expected: 'X-Env' },
   ])(
     'rotates to $host with candidate header $expected after validating the user and team',
@@ -184,6 +190,22 @@ describe('auth login', () => {
       }
     },
   );
+
+  it('does not inherit teams or auto-sharing when another user logs in to the same host', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    setUserEmail('previous@example.com');
+    cloudConfig.setSharing(true);
+    cloudConfig.setCurrentTeamId(recent.id, 'org-1');
+    cloudConfig.setCurrentTeamId(other.id, 'org-2');
+    teams = [recent, oldest];
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({ ...identity, hasActiveLicense: undefined }),
+    );
+    await login();
+    expectSelected(oldest);
+    expect(new CloudConfig().getCurrentTeamId('org-2')).toBeUndefined();
+    expect(new CloudConfig().getSharing()).toBe(false);
+  });
 
   it('requires lookup for an explicit team and warns on unavailable optional selection', async () => {
     cloudConfig.setApiKey('previous');

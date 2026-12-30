@@ -1,24 +1,41 @@
 import logger from '../logger';
+import { type LoginResponse, UserSchemas } from '../types/api/user';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
+
+import type { GlobalConfig } from '../configTypes';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
+const DEFAULT_APP_URL = 'https://www.promptfoo.app';
 const CLOUD_HOSTNAMES = new Set([
   new URL(CLOUD_API_HOST).hostname,
-  new URL('https://www.promptfoo.app').hostname,
+  new URL(DEFAULT_APP_URL).hostname,
   new URL('https://promptfoo.app').hostname,
 ]);
 
 // Free customers created before this date are grandfathered into auto-share.
 export const SHARING_CUTOFF_DATE = new Date('2026-03-09T00:00:00Z');
 
-function isPromptfooCloudHost(url: string): boolean {
-  try {
-    const hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
-    return CLOUD_HOSTNAMES.has(hostname);
-  } catch {
-    return false;
+function normalizeApiHost(host: string): string {
+  return host.replace(/\/+$/, '');
+}
+
+export function loginUrl(value: string): URL {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('Invalid Cloud login response or host URL');
   }
+  return url;
+}
+function isPromptfooCloudHost(value: string): boolean {
+  return CLOUD_HOSTNAMES.has(loginUrl(value).hostname.toLowerCase().replace(/\.$/, ''));
 }
 
 let hasWarnedAboutLegacyApiHost = false;
@@ -35,61 +52,12 @@ function warnOnceAboutLegacyApiHost(): void {
   );
 }
 
-interface CloudUser {
-  id: string;
-  name: string;
-  email: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-interface CloudOrganization {
-  id: string;
-  name: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-interface CloudTeam {
-  id: string;
-  name: string;
-  slug: string;
-  organizationId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface CloudApp {
-  url: string;
-}
-
-interface CloudTokenValidation {
-  user: CloudUser;
-  organization: CloudOrganization;
-  app: CloudApp;
+type CloudTokenValidation = Omit<LoginResponse, 'success'> & {
+  user: { createdAt?: string };
   hasActiveLicense?: boolean;
-}
+};
 
-interface CloudConfigState {
-  appUrl: string;
-  apiHost?: string;
-  apiKey?: string;
-  authHeaderName?: string;
-  sharing?: boolean;
-  currentOrganizationId?: string;
-  currentTeamId?: string;
-  teams?: {
-    [organizationId: string]: {
-      currentTeamId?: string;
-      cache?: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        lastFetched: string;
-      }>;
-    };
-  };
-}
+type CloudConfigState = NonNullable<GlobalConfig['cloud']> & { appUrl: string };
 
 export class CloudConfig {
   private configState: CloudConfigState | null = null;
@@ -105,29 +73,16 @@ export class CloudConfig {
     return this.configState;
   }
 
-  private set config(config: CloudConfigState) {
-    this.configState = config;
-  }
-
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
-    return {
-      appUrl: savedConfig.appUrl || 'https://www.promptfoo.app',
-      apiHost: savedConfig.apiHost,
-      apiKey: savedConfig.apiKey,
-      authHeaderName: savedConfig.authHeaderName,
-      sharing: savedConfig.sharing,
-      currentOrganizationId: savedConfig.currentOrganizationId,
-      currentTeamId: savedConfig.currentTeamId,
-      teams: savedConfig.teams,
-    };
+    return { ...savedConfig, appUrl: savedConfig.appUrl || DEFAULT_APP_URL };
   }
 
   /**
    * Returns the API key from config file or PROMPTFOO_API_KEY environment variable.
    * Config file takes precedence over environment variable.
    */
-  private resolveApiKey(): string | undefined {
+  getApiKey(): string | undefined {
     return this.config.apiKey || process.env.PROMPTFOO_API_KEY;
   }
 
@@ -140,7 +95,7 @@ export class CloudConfig {
    * `${getApiHost()}/api/v1/...`) never produce a double slash. On-prem hosts
    * entered via `promptfoo auth login --host https://host/` commonly include one.
    */
-  private resolveApiHost(): string {
+  getApiHost(): string {
     // The generic API_HOST env var is intentionally NOT consulted: the cloud
     // origin decides where monkeyPatchFetch sends the saved bearer token, and
     // env files routinely define API_HOST for the app under test. Self-hosted
@@ -155,57 +110,40 @@ export class CloudConfig {
       !this.config.apiHost &&
       !process.env.PROMPTFOO_CLOUD_API_URL &&
       process.env.API_HOST &&
-      this.resolveApiKey()
+      this.getApiKey()
     ) {
       warnOnceAboutLegacyApiHost();
     }
-    return host.replace(/\/+$/, '');
+    return normalizeApiHost(host);
   }
 
   /**
    * Returns the header name used to carry the Cloud API credential, from config file,
    * PROMPTFOO_CLOUD_AUTH_HEADER environment variable, or the default `Authorization`.
-   * Config file takes precedence over environment variable, matching resolveApiHost().
+   * Config file takes precedence over environment variable, matching getApiHost().
    *
    * process.env is read directly (not getEnvString) for the same reason as
    * PROMPTFOO_CLOUD_API_URL: an eval config's `env` block must never be able to
    * influence Cloud auth routing.
    */
-  private resolveAuthHeaderName(): string {
+  getAuthHeaderName(): string {
     return this.config.authHeaderName || process.env.PROMPTFOO_CLOUD_AUTH_HEADER || 'Authorization';
   }
 
   isEnabled(): boolean {
-    return !!this.resolveApiKey();
+    return !!this.getApiKey();
   }
 
   setApiHost(apiHost: string): void {
-    // Persist without a trailing slash so the stored host stays clean regardless of
-    // caller (defense in depth alongside the strip in resolveApiHost()).
-    this.config.apiHost = apiHost.replace(/\/+$/, '');
-    this.saveConfig();
+    this.saveConfig({ ...this.config, apiHost: normalizeApiHost(apiHost) });
   }
 
   setApiKey(apiKey: string): void {
-    this.config.apiKey = apiKey;
-    this.saveConfig();
-  }
-
-  getApiKey(): string | undefined {
-    return this.resolveApiKey();
-  }
-
-  getApiHost(): string {
-    return this.resolveApiHost();
+    this.saveConfig({ ...this.config, apiKey });
   }
 
   setAuthHeaderName(authHeaderName: string): void {
-    this.config.authHeaderName = authHeaderName;
-    this.saveConfig();
-  }
-
-  getAuthHeaderName(): string {
-    return this.resolveAuthHeaderName();
+    this.saveConfig({ ...this.config, authHeaderName });
   }
 
   /**
@@ -223,8 +161,7 @@ export class CloudConfig {
   }
 
   setAppUrl(appUrl: string): void {
-    this.config.appUrl = appUrl;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, appUrl });
   }
 
   getAppUrl(): string {
@@ -241,37 +178,49 @@ export class CloudConfig {
    * changes between re-authentications.
    */
   setSharing(sharing: boolean): void {
-    this.config.sharing = sharing;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, sharing });
   }
 
   delete(): void {
-    writeGlobalConfigPartial({ cloud: {} });
-    this.reload();
+    this.saveConfig({});
   }
 
-  private saveConfig(): void {
-    writeGlobalConfigPartial({ cloud: this.config });
-    this.reload();
+  logout(): void {
+    writeGlobalConfigPartial({ cloud: undefined, account: undefined });
+    this.configState = null;
   }
 
-  private reload(): void {
-    this.config = this.readConfig();
+  private saveConfig(cloud: GlobalConfig['cloud']): void {
+    writeGlobalConfigPartial({ cloud });
+    this.configState = this.readConfig();
   }
 
   saveValidatedApiToken(
     token: string,
     apiHost: string,
-    user: CloudUser,
-    app: CloudApp,
-    hasActiveLicense?: boolean,
-    authHeaderName?: string,
+    authHeaderName: string,
+    { user, organization, app, hasActiveLicense }: CloudTokenValidation,
+    selection?: { organizationId: string; teamId?: string },
   ): void {
-    this.setApiKey(token);
-    this.setApiHost(apiHost);
-    this.setAppUrl(app.url);
-    if (authHeaderName) {
-      this.setAuthHeaderName(authHeaderName);
+    const { account } = readGlobalConfig();
+    const host = normalizeApiHost(apiHost);
+    const sameHost = host === this.getApiHost();
+    const sameAccount = sameHost && account?.email === user.email;
+    const initialLogin = sameHost && !account?.email && !this.config.apiKey;
+    const cloud: CloudConfigState = {
+      // Undefined sharing enables legacy auto-share. Keep it only for the same profile.
+      ...(sameAccount || initialLogin ? this.config : { sharing: false }),
+      apiKey: token,
+      apiHost: host,
+      authHeaderName,
+      appUrl: app.url,
+      currentOrganizationId: selection?.organizationId ?? organization.id,
+    };
+    if (selection?.teamId) {
+      cloud.teams = {
+        ...cloud.teams,
+        [selection.organizationId]: { currentTeamId: selection.teamId },
+      };
     }
     // On-prem installations are always enterprise deployments. Applying the
     // public-cloud hasActiveLicense gate to on-prem hosts incorrectly disables
@@ -280,12 +229,19 @@ export class CloudConfig {
     // URL keeps hosted Cloud behind an API proxy on the public-cloud license gate.
     const isPublicCloud = isPromptfooCloudHost(apiHost) || isPromptfooCloudHost(app.url);
     if (!isPublicCloud) {
-      this.setSharing(true);
+      cloud.sharing = true;
     } else if (typeof hasActiveLicense === 'boolean') {
-      const createdAt = user?.createdAt ? new Date(user.createdAt) : null;
-      const isGrandfathered = createdAt != null && createdAt < SHARING_CUTOFF_DATE;
-      this.setSharing(hasActiveLicense || isGrandfathered);
+      cloud.sharing =
+        hasActiveLicense ||
+        (typeof user.createdAt === 'string' &&
+          Date.parse(user.createdAt) < SHARING_CUTOFF_DATE.getTime());
     }
+    // Publish the credentials and their identity in one write.
+    writeGlobalConfigPartial({
+      cloud,
+      account: sameAccount ? account : { email: user.email },
+    });
+    this.configState = cloud;
   }
 
   async validateApiToken(
@@ -293,40 +249,39 @@ export class CloudConfig {
     apiHost: string,
     authHeaderName?: string,
   ): Promise<CloudTokenValidation> {
-    try {
-      const { fetchWithProxy } = await import('../util/fetch/index');
-      const response = await fetchWithProxy(`${apiHost}/api/v1/users/me`, {
-        headers: {
-          [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
-        },
-        skipCloudAuthInjection: true,
-      });
+    loginUrl(apiHost);
+    const { fetchWithProxy } = await import('../util/fetch/index');
+    const response = await fetchWithProxy(`${normalizeApiHost(apiHost)}/api/v1/users/me`, {
+      headers: {
+        [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
+      },
+      // A cross-origin redirect can drop Authorization and return an unrelated identity.
+      restrictCloudAuthRedirects: true,
+      skipCloudAuthInjection: true,
+    });
 
-      if (!response.ok) {
-        const errorMessage = await response.text();
-        logger.error(
-          `[Cloud] Failed to validate API token: ${errorMessage}. HTTP Status: ${response.status} - ${response.statusText}.`,
-        );
-        throw new Error('Failed to validate API token: ' + response.statusText);
-      }
-
-      const { user, organization, app, hasActiveLicense } = await response.json();
-
-      return {
-        user,
-        organization,
-        app,
-        ...(typeof hasActiveLicense === 'boolean' ? { hasActiveLicense } : {}),
-      };
-    } catch (err) {
-      const error = err as Error & { cause?: string };
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logger.error(`[Cloud] Failed to validate API token with host ${apiHost}: ${errorMessage}`);
-      if (error.cause) {
-        logger.error(`Cause: ${error.cause}`);
-      }
-      throw error;
+    if (!response.ok) {
+      throw new Error('Failed to validate API token: ' + response.statusText);
     }
+
+    const data = await response.json();
+    const identity = UserSchemas.Login.Response.safeParse({ success: true, ...data });
+    if (
+      !identity.success ||
+      !identity.data.organization.id.trim() ||
+      !identity.data.user.id.trim()
+    ) {
+      throw new Error('Invalid Cloud login response');
+    }
+    const { user, organization, app } = identity.data;
+    loginUrl(app.url);
+    return {
+      user: { ...user, createdAt: data.user.createdAt },
+      organization,
+      app,
+      hasActiveLicense:
+        typeof data.hasActiveLicense === 'boolean' ? data.hasActiveLicense : undefined,
+    };
   }
 
   async validateAndSetApiToken(
@@ -334,19 +289,9 @@ export class CloudConfig {
     apiHost: string,
   ): Promise<CloudTokenValidation & { hasActiveLicense: boolean }> {
     const authHeaderName = this.getAuthHeaderName();
-    const { user, organization, app, hasActiveLicense } = await this.validateApiToken(
-      token,
-      apiHost,
-      authHeaderName,
-    );
-    this.saveValidatedApiToken(token, apiHost, user, app, hasActiveLicense, authHeaderName);
-
-    return {
-      user,
-      organization,
-      app,
-      hasActiveLicense: typeof hasActiveLicense === 'boolean' ? hasActiveLicense : false,
-    };
+    const login = await this.validateApiToken(token, apiHost, authHeaderName);
+    this.saveValidatedApiToken(token, apiHost, authHeaderName, login);
+    return { ...login, hasActiveLicense: login.hasActiveLicense ?? false };
   }
 
   getCurrentOrganizationId(): string | undefined {
@@ -354,8 +299,7 @@ export class CloudConfig {
   }
 
   setCurrentOrganization(organizationId: string): void {
-    this.config.currentOrganizationId = organizationId;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, currentOrganizationId: organizationId });
   }
 
   getCurrentTeamId(organizationId?: string): string | undefined {
@@ -366,57 +310,13 @@ export class CloudConfig {
   }
 
   setCurrentTeamId(teamId: string, organizationId?: string): void {
-    if (organizationId) {
-      if (!this.config.teams) {
-        this.config.teams = {};
-      }
-      if (!this.config.teams[organizationId]) {
-        this.config.teams[organizationId] = {};
-      }
-      this.config.teams[organizationId].currentTeamId = teamId;
-    } else {
-      this.config.currentTeamId = teamId;
-    }
-    this.saveConfig();
-  }
-
-  clearCurrentTeamId(organizationId?: string): void {
-    if (organizationId) {
-      if (this.config.teams?.[organizationId]) {
-        delete this.config.teams[organizationId].currentTeamId;
-      }
-    } else {
-      delete this.config.currentTeamId;
-    }
-    this.saveConfig();
-  }
-
-  cacheTeams(teams: CloudTeam[], organizationId?: string): void {
-    if (organizationId) {
-      if (!this.config.teams) {
-        this.config.teams = {};
-      }
-      if (!this.config.teams[organizationId]) {
-        this.config.teams[organizationId] = {};
-      }
-
-      this.config.teams[organizationId].cache = teams.map((t) => ({
-        id: t.id,
-        name: t.name,
-        slug: t.slug,
-        lastFetched: new Date().toISOString(),
-      }));
-    }
-    this.saveConfig();
-  }
-
-  getCachedTeams(
-    organizationId?: string,
-  ): Array<{ id: string; name: string; slug: string }> | undefined {
-    if (organizationId) {
-      return this.config.teams?.[organizationId]?.cache;
-    }
-    return undefined;
+    const selection = { currentTeamId: teamId };
+    this.saveConfig({
+      ...this.config,
+      ...(organizationId
+        ? { teams: { ...this.config.teams, [organizationId]: selection } }
+        : selection),
+    });
   }
 }
 

@@ -1,4 +1,4 @@
-import fsSync, { createReadStream } from 'fs';
+import { createReadStream } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
 import readline from 'readline';
@@ -71,77 +71,6 @@ export async function getLogFiles(type: 'debug' | 'error' | 'all' = 'all'): Prom
     logger.error(`Error reading log directory: ${error}`);
     return [];
   }
-}
-
-/**
- * Synchronous version of getLogFiles for use in contexts where async is not possible
- * @deprecated Use the async getLogFiles when possible
- */
-export function getLogFilesSync(type: 'debug' | 'error' | 'all' = 'all'): LogFileInfo[] {
-  const logDir = getLogDirectory();
-
-  if (!fsSync.existsSync(logDir)) {
-    return [];
-  }
-
-  try {
-    return fsSync
-      .readdirSync(logDir)
-      .filter((file) => {
-        if (!file.startsWith('promptfoo-') || !file.endsWith('.log')) {
-          return false;
-        }
-        if (type === 'all') {
-          return true;
-        }
-        return file.includes(`-${type}-`);
-      })
-      .map((file): LogFileInfo => {
-        const filePath = path.join(logDir, file);
-        const stats = fsSync.statSync(filePath);
-        const logType: 'debug' | 'error' = file.includes('-error-') ? 'error' : 'debug';
-        return {
-          name: file,
-          path: filePath,
-          mtime: stats.mtime,
-          type: logType,
-          size: stats.size,
-        };
-      })
-      .sort((a, b) => b.mtime.getTime() - a.mtime.getTime());
-  } catch (error) {
-    logger.error(`Error reading log directory: ${error}`);
-    return [];
-  }
-}
-
-/**
- * Finds a log file by identifier (full path, filename, or partial match)
- * @param identifier - File path, name, or partial name to search for
- * @param type - Log type to filter by
- */
-export function findLogFile(
-  identifier: string,
-  type: 'debug' | 'error' | 'all' = 'all',
-): string | null {
-  // Check if it's a full path that exists
-  if (path.isAbsolute(identifier) && fsSync.existsSync(identifier)) {
-    return identifier;
-  }
-
-  const logDir = getLogDirectory();
-
-  // Check if it's a filename in the logs directory
-  const fullPath = path.join(logDir, identifier);
-  if (fsSync.existsSync(fullPath)) {
-    return fullPath;
-  }
-
-  // Try fuzzy matching (prefix/contains) - use sync version here since this is called from resolveLogPath
-  const files = getLogFilesSync(type);
-  const match = files.find((f) => f.name.includes(identifier) || f.name.startsWith(identifier));
-
-  return match?.path || null;
 }
 
 /**

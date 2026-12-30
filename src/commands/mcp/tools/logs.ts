@@ -10,7 +10,7 @@ import {
   readLastLines,
 } from '../../../util/logs';
 import { paginate } from '../lib/performance';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -70,7 +70,7 @@ export function registerListLogsTool(server: McpServer) {
         const logFiles = await getLogFiles(type);
 
         if (logFiles.length === 0) {
-          return createToolResponse('list_logs', true, {
+          return toolSuccess('list_logs', {
             logs: [],
             pagination: { page: 1, pageSize, totalItems: 0, totalPages: 0 },
             summary: {
@@ -101,7 +101,7 @@ export function registerListLogsTool(server: McpServer) {
         const errorCount = logFiles.filter((l: LogFileInfo) => l.type === 'error').length;
         const totalSize = logFiles.reduce((sum: number, l: LogFileInfo) => sum + l.size, 0);
 
-        return createToolResponse('list_logs', true, {
+        return toolSuccess('list_logs', {
           logs: paginatedResult.data,
           pagination: paginatedResult.pagination,
           summary: {
@@ -115,12 +115,7 @@ export function registerListLogsTool(server: McpServer) {
         });
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        return createToolResponse(
-          'list_logs',
-          false,
-          undefined,
-          `Failed to list log files: ${errorMessage}`,
-        );
+        return toolError('list_logs', `Failed to list log files: ${errorMessage}`);
       }
     },
   );
@@ -175,10 +170,8 @@ export function registerReadLogsTool(server: McpServer) {
           // Get the most recent file of the specified type
           const logFiles = await getLogFiles(type === 'all' ? 'debug' : type);
           if (logFiles.length === 0) {
-            return createToolResponse(
+            return toolError(
               'read_logs',
-              false,
-              undefined,
               `No ${type} log files found. Run an evaluation to generate logs.`,
             );
           }
@@ -198,10 +191,8 @@ export function registerReadLogsTool(server: McpServer) {
           }
 
           if (!targetFile) {
-            return createToolResponse(
+            return toolError(
               'read_logs',
-              false,
-              undefined,
               `Log file not found: "${file}". Use list_logs to see available files.`,
             );
           }
@@ -210,12 +201,7 @@ export function registerReadLogsTool(server: McpServer) {
         // Check file exists and get stats
         const stats = await fs.stat(targetFile.path);
         if (!stats.isFile()) {
-          return createToolResponse(
-            'read_logs',
-            false,
-            undefined,
-            `Path is not a file: ${targetFile.path}`,
-          );
+          return toolError('read_logs', `Path is not a file: ${targetFile.path}`);
         }
 
         // Read the file content
@@ -250,15 +236,10 @@ export function registerReadLogsTool(server: McpServer) {
           },
         };
 
-        return createToolResponse('read_logs', true, response);
+        return toolSuccess('read_logs', response);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        return createToolResponse(
-          'read_logs',
-          false,
-          undefined,
-          `Failed to read log file: ${errorMessage}`,
-        );
+        return toolError('read_logs', `Failed to read log file: ${errorMessage}`);
       }
     },
   );

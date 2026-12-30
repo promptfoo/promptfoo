@@ -398,3 +398,10 @@ describe('Cloud credentials in monkeyPatchFetch', () => {
     expect(input.headers.has(teamHeader)).toBe(false);
   });
 });
+
+it('validates login tokens only on the chosen origin, including standard Authorization', async () => {
+  const me = origin + '/api/v1/users/me';
+  redirect(me, foreign);
+  vi.spyOn(await import('../src/util/fetch/index'), 'fetchWithProxy').mockImplementation(request);
+  await expectBlocked(cloudConfig.validateApiToken('candidate', origin, 'Authorization'), me);
+});

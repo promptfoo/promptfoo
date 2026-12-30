@@ -10,12 +10,11 @@ import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
 import { processExecutableFile } from './processors/executable';
 import { processJsFile } from './processors/javascript';
-import { processJsonFile } from './processors/json';
 import { processJsonlFile } from './processors/jsonl';
 import { processPythonFile } from './processors/python';
 import { processString } from './processors/string';
+import { processStructuredFile } from './processors/structured';
 import { processTemplateFile, processTxtFile } from './processors/text';
-import { processYamlFile } from './processors/yaml';
 import { maybeFilePath, normalizeInput } from './utils';
 
 import type { EvaluateTestSuite, Prompt, PromptFunction, TestSuite } from '../types/index';
@@ -34,11 +33,11 @@ async function processPromptFile(
   if (extension === '.csv') {
     return processCsvPrompts(filePath, prompt);
   }
-  if (extension === '.j2') {
+  if (extension === '.j2' || extension === '.md') {
     return processTemplateFile(filePath, prompt, labelPath);
   }
-  if (extension === '.json') {
-    return processJsonFile(filePath, prompt, labelPath);
+  if (extension === '.json' || extension === '.yaml' || extension === '.yml') {
+    return processStructuredFile(filePath, prompt, extension, labelPath);
   }
   if (extension === '.jsonl') {
     return processJsonlFile(filePath, prompt, labelPath);
@@ -46,17 +45,11 @@ async function processPromptFile(
   if (extension && isJavascriptFile(extension)) {
     return processJsFile(filePath, prompt, functionName, labelPath);
   }
-  if (extension === '.md') {
-    return processTemplateFile(filePath, prompt, labelPath);
-  }
   if (extension === '.py') {
     return processPythonFile(filePath, prompt, functionName, labelPath);
   }
   if (extension === '.txt') {
     return processTxtFile(filePath, prompt, labelPath);
-  }
-  if (extension && ['.yml', '.yaml'].includes(extension)) {
-    return processYamlFile(filePath, prompt, labelPath);
   }
   // Handle common executable extensions
   if (

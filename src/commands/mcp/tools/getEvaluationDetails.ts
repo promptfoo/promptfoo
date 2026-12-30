@@ -2,7 +2,7 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import { readResult } from '../../../util/database';
 import { redactAzureBlobSasTokens } from '../../../util/sanitizer';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { EvaluationDetailsSummary } from '../lib/types';
@@ -38,10 +38,8 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
         const result = await readResult(id);
 
         if (!result) {
-          return createToolResponse(
+          return toolError(
             'get_evaluation_details',
-            false,
-            undefined,
             `Evaluation with ID '${id}' not found. Use list_evaluations to find valid IDs.`,
           );
         }
@@ -83,25 +81,21 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
             });
           }
         }
-        return createToolResponse('get_evaluation_details', true, {
+        return toolSuccess('get_evaluation_details', {
           evaluation: evalData,
           summary,
         });
       } catch (error: unknown) {
         if (error instanceof Error && error.message.includes('database')) {
-          return createToolResponse(
+          return toolError(
             'get_evaluation_details',
-            false,
-            { originalError: error.message },
             'Failed to access evaluation database. Ensure promptfoo is properly initialized.',
           );
         }
 
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        return createToolResponse(
+        return toolError(
           'get_evaluation_details',
-          false,
-          undefined,
           `Failed to retrieve evaluation details: ${errorMessage}`,
         );
       }

@@ -6,8 +6,7 @@ import { parse } from 'csv-parse/sync';
 import { dump, load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
-import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import { registerGenerateCommands } from '../../src/commands/generate';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -56,8 +55,7 @@ function run(command: 'assertions' | 'dataset', ...args: string[]) {
     model.callApi.mockResolvedValueOnce({ output });
   }
   const program = new Command();
-  generateDatasetCommand(program, {}, undefined);
-  generateAssertionsCommand(program, {}, undefined);
+  registerGenerateCommands(program, {}, undefined);
   return cliState.withConfig(undefined, () =>
     cliState.withBasePath(undefined, () =>
       program.parseAsync([command, ...flags[command], ...args], { from: 'user' }),
@@ -103,7 +101,52 @@ it('appends generated tests to the config with --write', async () => {
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
 });
 
+it('keeps an external test file when writing the dataset to both destinations', async () => {
+  const source = 'file://tests.yaml';
+  writeFileSync(path.join(directory, 'tests.yaml'), dump([existingTest]));
+  writeFileSync(configPath, dump({ ...config, tests: source }));
+  await run('dataset', '-c', configPath, '-o', outputPath, '--write');
+  expect(readYaml(outputPath)).toEqual({ tests });
+  expect(readYaml(configPath)).toEqual({ ...config, tests: [source, ...tests] });
+});
+
+it('keeps JSON configs valid with --write', async () => {
+  const file = path.join(directory, 'config.json');
+  writeFileSync(file, JSON.stringify(config));
+  await run('dataset', '-c', file, '--write');
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+    ...config,
+    tests: [existingTest, ...tests],
+  });
+});
+
+it('preserves an external defaultTest when appending assertions', async () => {
+  const external = { ...config, defaultTest: 'file://defaults.yaml' };
+  writeFileSync(configPath, dump(external));
+  await expect(run('assertions', '-c', configPath, '--write')).rejects.toThrow(
+    'external defaultTest',
+  );
+  expect(readYaml(configPath)).toEqual(external);
+  expect(model.callApi).not.toHaveBeenCalled();
+});
+
+it('rejects CSV output for assertions before writing the config', async () => {
+  const file = path.join(directory, 'assertions.csv');
+  await expect(run('assertions', '-c', configPath, '-o', file, '--write')).rejects.toThrow(
+    `Unsupported output file type: ${file}`,
+  );
+  expect(readYaml(configPath)).toEqual(config);
+});
+
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
+  it('refuses to overwrite the input with generated output', async () => {
+    await expect(run(command, '-c', configPath, '-o', configPath)).rejects.toThrow(
+      'separate --output',
+    );
+    expect(readYaml(configPath)).toEqual(config);
+    expect(model.callApi).not.toHaveBeenCalled();
+  });
+
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');
   });
