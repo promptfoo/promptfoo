@@ -9631,21 +9631,36 @@ describe('calculateGraderCalibration', () => {
       }));
       const result = await aggregate(groups, async (_scores, context) => {
         const received = context!.componentResults!;
-        const wrappers: GradingResult[] = [];
+        const copies: GradingResult[] = [];
         for (let index = 0; index < count; index++) {
           const copy = received[2 * index + 1];
           copy.componentResults = [received[2 * ((index + 1) % count)]];
-          wrappers.push({
-            pass: true,
-            score: 1,
-            reason: 'wrapper ok',
-            componentResults: [copy],
-          });
+          copies.push(copy);
         }
-        return { pass: true, score: 1, reason: 'custom scoring', componentResults: wrappers };
+        // One wrapper holding every copy still forms the same
+        // single strongly connected component of count
+        // candidates, without a wrapper object and a separate
+        // list recording per copy pushing the fixture itself
+        // past the suite timeout on slower runners. Each copy
+        // holds the next group, whose child supports only the
+        // next copy, so every candidate depends on the next
+        // and none settles first: the recorded nested roles
+        // below settle all of them genuine through the cyclic
+        // component append, at a count past the argument
+        // spread limit that append used to hit.
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: copies },
+          ],
+        };
       });
       expect(result.pass).toBe(true);
       expect(result.score).toBe(1);
+      expect(result.componentResults?.[0].componentResults).toHaveLength(count);
+      expect(result.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [] });
     });
 
     it('5094209023 keeps a fresh emitted copy a copy under a new wrapper', async () => {
@@ -9903,6 +9918,168 @@ describe('calculateGraderCalibration', () => {
           expect(summary!.accuracy).toBeCloseTo(2 / 3);
         }
       }
+    });
+
+    it('5103268398 shares origin slot consumption between root and nested copies', async () => {
+      // One group object stands at two input slots beside an
+      // incorrect classifier, so flattening emits two copies of
+      // its correct child. The scorer retains one group
+      // occurrence, wraps the second copy, and retains the first
+      // copy at the root. The retained group child settles only
+      // one of those copies: the other copy is the dropped group
+      // occurrence, so three observations at 2 / 3 score, before
+      // and after a JSON round trip, as keeping both copies at
+      // the root or in wrappers already reads. The same sharing
+      // applies when the first copy is settled inside a wrapper
+      // holding the retained group instead of at the root.
+      const wrap = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: children,
+      });
+      for (const mode of ['root', 'nested', 'list-local', 'list-local-root'] as const) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const result = await aggregate(
+          [group, group, classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const firstCopy = received[1];
+            const secondCopy = received[3];
+            const bad = received[4];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults:
+                mode === 'root'
+                  ? [received[0], wrap([secondCopy]), firstCopy, bad]
+                  : mode === 'nested'
+                    ? [received[0], wrap([secondCopy]), wrap([firstCopy]), bad]
+                    : mode === 'list-local'
+                      ? [wrap([received[0], firstCopy]), wrap([secondCopy]), bad]
+                      : [wrap([received[0], firstCopy]), secondCopy, bad],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+      }
+    });
+
+    it('5103268398 records nested slots under a shared wrapper twice', async () => {
+      // One wrapper holding a retained group and its emitted
+      // copy stands at two slots, beside the third emitted copy
+      // at the root and an incorrect classifier. Each wrapper
+      // occurrence settles its copy against its group child, so
+      // the root copy is the third genuine occurrence: four
+      // observations at 3 / 4, before and after a JSON round
+      // trip, as two distinct wrappers already read. Recording
+      // the shared wrapper's skipped slot only once spends one
+      // group occurrence twice and loses the root copy.
+      const wrap = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: children,
+      });
+      for (const shared of [true, false]) {
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [classifier('cat')],
+        };
+        const result = await aggregate(
+          [group, group, group, classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const first = wrap([received[0], received[1]]);
+            const second = shared ? first : wrap([received[2], received[3]]);
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [first, second, received[5], received[6]],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
+    it('5103268411 caches recorded copy slots while following origins', async () => {
+      // An inner aggregate records one skipped copy slot per
+      // group. An outer scorer retains that aggregate and wraps
+      // the newly emitted copy of every recorded slot, so
+      // following each copy back to its group reads the inner
+      // recorded slot list. Reading that list from scratch per
+      // copy is quadratic in the group count: quadrupling the
+      // count multiplies that work sixteenfold, while caching
+      // the validated slot set per owner keeps growth near the
+      // fourfold width increase. The ratio bound sits between
+      // those growth rates rather than on a fixed budget.
+      const run = async (count: number): Promise<number> => {
+        const groups: GradingResult[] = Array.from({ length: count }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [harmless()],
+        }));
+        const inner = await aggregate(groups, async (_scores, context) => {
+          const received = context!.componentResults!;
+          const retained: GradingResult[] = [];
+          for (let index = 0; index < count; index++) {
+            retained.push(received[2 * index], received[2 * index + 1], received[2 * index + 1]);
+          }
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: retained,
+          };
+        });
+        const started = performance.now();
+        const outer = await aggregate([inner], async (_scores, context) => {
+          const received = context!.componentResults!;
+          const retained: GradingResult[] = [received[0]];
+          for (let index = 0; index < count; index++) {
+            retained.push({
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [received[1 + 3 * index + 1]],
+            });
+          }
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: retained,
+          };
+        });
+        expect(outer.pass).toBe(true);
+        return performance.now() - started;
+      };
+      await run(250);
+      const small = Math.min(await run(1000), await run(1000), await run(1000));
+      const large = Math.min(await run(4000), await run(4000), await run(4000));
+      // Quadratic growth quadruples to sixteenfold and linear
+      // growth to fourfold; the bound sits between them with
+      // room for runner noise on either side.
+      expect(large / Math.max(small, 1)).toBeLessThan(8);
     });
   });
 });

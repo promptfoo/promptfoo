@@ -3305,6 +3305,13 @@ function retainedCopyEntryIndexes(
   excludedEntries: Set<GradingResult> = new Set(),
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   emittedCopyOrigins?: EmittedCopyOrigins,
+  // Origin slots copies outside this list already settled
+  // skipped consumed, shared across resolvers so one retained
+  // group occurrence settles one copy in a child column: a
+  // copy settled inside a wrapper holding the group and the
+  // next copy at the root otherwise both spend that occurrence
+  // and lose the dropped group occurrence.
+  externalOriginSlots: ExternalOriginSlot[] = [],
 ): number[] {
   const canonicalOf = (entry: GradingResult): GradingResult =>
     canonicalWithSaved(entry, resolveIdentity, savedCopyOriginals);
@@ -3337,6 +3344,47 @@ function retainedCopyEntryIndexes(
     }
   }
   const candidateSet = new Set(candidateIndexes);
+  if (
+    components.length === 1 &&
+    candidateIndexes.length === 1 &&
+    !isLegacyCanonical(components[0], resolveIdentity, savedCopyOriginals)
+  ) {
+    // A lone copy in its list has no supporting occurrence
+    // outside itself in that list, so the list-local reading
+    // leaves it canonical for cross-list resolution to settle.
+    // Walking its subtree here only to reach that verdict made
+    // every wrapper holding one copy pay a full occurrence
+    // mapping of the subtree beneath it.
+    return [];
+  }
+  const externalConsumedByIdentity = new Map<
+    GradingResult,
+    Map<string, { total: number; byOrigin: Map<GradingResult, number> }>
+  >();
+  for (const slot of externalOriginSlots) {
+    let byAssertion = externalConsumedByIdentity.get(slot.canonical);
+    if (!byAssertion) {
+      byAssertion = new Map();
+      externalConsumedByIdentity.set(slot.canonical, byAssertion);
+    }
+    let consumed = byAssertion.get(slot.assertionKey);
+    if (!consumed) {
+      consumed = { total: 0, byOrigin: new Map() };
+      byAssertion.set(slot.assertionKey, consumed);
+    }
+    consumed.total++;
+    consumed.byOrigin.set(slot.originParent, (consumed.byOrigin.get(slot.originParent) ?? 0) + 1);
+  }
+  const externalConsumedFor = (
+    identity: { canonical: GradingResult; assertionKey: string },
+    originParent?: GradingResult,
+  ): number => {
+    const consumed = externalConsumedByIdentity.get(identity.canonical)?.get(identity.assertionKey);
+    if (!consumed) {
+      return 0;
+    }
+    return originParent === undefined ? consumed.total : (consumed.byOrigin.get(originParent) ?? 0);
+  };
   // An occurrence is a canonical entry scored under one effective
   // assertion. A child shared by groups carrying different expected
   // classes occurs once per class, and a flattened copy of it is
@@ -3897,7 +3945,8 @@ function retainedCopyEntryIndexes(
     if (group.length < 2) {
       continue;
     }
-    const slots = genuineSupportSlots(identity, group.length);
+    const externalConsumed = externalConsumedFor(identity);
+    const slots = genuineSupportSlots(identity, group.length + externalConsumed);
     const { ancestors } = genuineAncestorsFor(identity);
     const byOrigin = new Map<GradingResult, CandidateOrigin[]>();
     const unknownOrigin: CandidateOrigin[] = [];
@@ -3917,7 +3966,11 @@ function retainedCopyEntryIndexes(
     for (const [originParent, candidates] of byOrigin) {
       const originSlots = Math.min(
         candidates.length,
-        Math.max(slots.byOrigin.get(originParent) ?? 0, ancestors.has(originParent) ? 1 : 0),
+        Math.max(
+          0,
+          Math.max(slots.byOrigin.get(originParent) ?? 0, ancestors.has(originParent) ? 1 : 0) -
+            externalConsumedFor(identity, originParent),
+        ),
       );
       candidates.sort(
         (a, b) =>
@@ -3933,8 +3986,10 @@ function retainedCopyEntryIndexes(
     const unknownSlots = Math.min(
       unknownOrigin.length,
       Math.max(
-        slots.total - allocated,
-        allocated === 0 && cachedOccurrenceRoots(identity).hasGenuineRoot ? 1 : 0,
+        slots.total - allocated - externalConsumed,
+        allocated === 0 && externalConsumed === 0 && cachedOccurrenceRoots(identity).hasGenuineRoot
+          ? 1
+          : 0,
       ),
     );
     unknownOrigin.sort((a, b) => a.index - b.index);
@@ -3998,12 +4053,28 @@ function retainedCopyEntryIndexes(
         : originParent !== undefined && emittedOriginCount(identity) > 1
           ? (() => {
               const support = genuineAncestorsFor(identity);
+              const externalConsumed = externalConsumedFor(identity, originParent);
+              const genuineSlots = Math.max(
+                genuineSupportSlots(identity, externalConsumed + 1).byOrigin.get(originParent) ?? 0,
+                support.ancestors.has(originParent) ? 1 : 0,
+              );
               return {
                 candidateRoots: support.candidateRoots,
-                hasGenuineRoot: support.ancestors.has(originParent),
+                hasGenuineRoot: genuineSlots > externalConsumed,
               };
             })()
-          : cachedOccurrenceRoots(identity);
+          : (() => {
+              const roots = cachedOccurrenceRoots(identity);
+              const externalConsumed = externalConsumedFor(identity);
+              if (!roots.hasGenuineRoot || externalConsumed === 0) {
+                return roots;
+              }
+              return {
+                candidateRoots: roots.candidateRoots,
+                hasGenuineRoot:
+                  genuineSupportSlots(identity, externalConsumed + 1).total > externalConsumed,
+              };
+            })();
     if (cached.hasGenuineRoot) {
       // An occurrence under a genuine entry settles this copy as
       // redundant whatever the other copies decide. Settle it before
@@ -4165,6 +4236,23 @@ interface NestedCopyCandidate {
   originParents?: Set<GradingResult>;
 }
 
+// An origin slot a copy outside the nested candidates already
+// settled as skipped, at the root or inside a list whose roles
+// the list-local lookup recorded. That copy consumed one genuine
+// occurrence of its originating group, so the nested allocation
+// below must not spend the same occurrence again on a candidate
+// in the same child column: retaining one group occurrence, the
+// first copy at the root, and the second copy in a wrapper would
+// otherwise suppress both copies and lose the dropped group
+// occurrence, where keeping both copies at the root or in
+// wrappers counts it.
+interface ExternalOriginSlot {
+  canonical: GradingResult;
+  assertionKey: string;
+  originParent: GradingResult;
+  originChildIndex: number;
+}
+
 // Supporting occurrences of each candidate: for every occurrence of
 // the candidate's evaluation outside the candidate's own subtree,
 // the candidates whose subtrees hold that occurrence. An occurrence
@@ -4212,6 +4300,7 @@ function candidateOccurrenceAncestors(
   // only that group's candidates instead of reading as the
   // standalone genuine entry. Identity when no scorer ran.
   resolveLineage: ResolveIdentity = identityResolve,
+  externalOriginSlots: ExternalOriginSlot[] = [],
 ): number[][][] {
   // One originating slot, or a whole originating group when
   // the slot is not yet known. Tokens are interned per group
@@ -4286,6 +4375,15 @@ function candidateOccurrenceAncestors(
     // time however wide the column is.
     usedRanks: Set<number>;
     highestUnusedRank: number;
+    // Genuine occurrences in this column already consumed by
+    // copies settled skipped outside the nested candidates,
+    // by the assertion those copies were scored under. Each
+    // genuine occurrence the walk enters first under that
+    // assertion pays one of those copies before it may
+    // allocate to a candidate; an occurrence under another
+    // assertion, or beneath a candidate ancestor whose own
+    // role is undecided, pays none.
+    externalConsumed: Map<string, number>;
   }
   const candidateColumnsByParentChild = new Map<
     GradingResult,
@@ -4328,6 +4426,7 @@ function candidateOccurrenceAncestors(
         highestRank: parentRank,
         usedRanks: new Set(),
         highestUnusedRank: parentRank,
+        externalConsumed: new Map(),
       };
       columnsByIndex.set(childIndex, column);
     }
@@ -4368,14 +4467,37 @@ function candidateOccurrenceAncestors(
   // other-slot tie and settles no further candidate. An
   // orphaned copy tie stays exact above: distinct
   // originating occurrences both surviving settle neither.
+  // A copy already settled skipped outside the candidates, at
+  // the root or in a list-local recording, consumed one of
+  // these genuine occurrences first: the descent pays that
+  // copy and keeps the other-slot tie, so the same retained
+  // group occurrence never settles both that copy and a
+  // nested candidate in the column.
   const originDescentToken = (
     parent: GradingResult,
     walkRank: number,
     childIndex: number,
     child: GradingResult,
+    assertionKey: string,
+    conditional: boolean,
   ): OriginToken => {
     const column = candidateColumnsByParentChild.get(parent)?.get(child)?.get(childIndex);
     if (!column || column.ranks.size === 0) {
+      return originToken(parent, -1, -1);
+    }
+    const externalPending = column.externalConsumed.get(assertionKey) ?? 0;
+    if (externalPending > 0) {
+      if (!conditional) {
+        column.externalConsumed.set(assertionKey, externalPending - 1);
+      }
+      return originToken(parent, -1, -1);
+    }
+    // An occurrence scored under an assertion no candidate in
+    // this column carries settles none of them, so it must not
+    // allocate a candidate rank a later occurrence under the
+    // candidate assertion needs.
+    const columnAssertions = candidateAssertionsByColumn.get(parent)?.get(child)?.get(childIndex);
+    if (columnAssertions && !columnAssertions.has(assertionKey)) {
       return originToken(parent, -1, -1);
     }
     let chosenRank: number;
@@ -4420,6 +4542,15 @@ function candidateOccurrenceAncestors(
   }
   const byCanonical = new Map<GradingResult, Map<string, CandidateGroup>>();
   const candidateIndexByPath = new Map<string, number>();
+  // Assertion keys of the candidates in each origin column, so
+  // an external slot only consumes a genuine occurrence from a
+  // column holding a candidate scored under the same assertion:
+  // a copy settled under another expected class never spends
+  // the occurrence that settles this class's candidate.
+  const candidateAssertionsByColumn = new Map<
+    GradingResult,
+    Map<GradingResult, Map<number, Set<string>>>
+  >();
   const originParents = new Set<GradingResult>();
   const originIds = new Map<OriginToken, number>();
   const originId = (origin: OriginToken): number => {
@@ -4429,6 +4560,24 @@ function candidateOccurrenceAncestors(
       originIds.set(origin, id);
     }
     return id;
+  };
+  const recordCandidateAssertion = (candidate: NestedCopyCandidate): void => {
+    let assertionsByChild = candidateAssertionsByColumn.get(candidate.originParent!);
+    if (!assertionsByChild) {
+      assertionsByChild = new Map();
+      candidateAssertionsByColumn.set(candidate.originParent!, assertionsByChild);
+    }
+    let assertionsByIndex = assertionsByChild.get(candidate.canonical);
+    if (!assertionsByIndex) {
+      assertionsByIndex = new Map();
+      assertionsByChild.set(candidate.canonical, assertionsByIndex);
+    }
+    let assertions = assertionsByIndex.get(candidate.originChildIndex!);
+    if (!assertions) {
+      assertions = new Set();
+      assertionsByIndex.set(candidate.originChildIndex!, assertions);
+    }
+    assertions.add(candidate.assertionKey);
   };
   candidates.forEach((candidate, index) => {
     let byAssertion = byCanonical.get(candidate.canonical);
@@ -4493,12 +4642,32 @@ function candidateOccurrenceAncestors(
           candidate.originChildIndex!,
           candidate.canonical,
         );
+        recordCandidateAssertion(candidate);
       }
     } else {
       group.plain.push(index);
     }
     candidateIndexByPath.set(candidate.entryPath, index);
   });
+  for (const slot of externalOriginSlots) {
+    const assertions = candidateAssertionsByColumn
+      .get(slot.originParent)
+      ?.get(slot.canonical)
+      ?.get(slot.originChildIndex);
+    if (!assertions?.has(slot.assertionKey)) {
+      continue;
+    }
+    const column = candidateColumnsByParentChild
+      .get(slot.originParent)
+      ?.get(slot.canonical)
+      ?.get(slot.originChildIndex);
+    if (column) {
+      column.externalConsumed.set(
+        slot.assertionKey,
+        (column.externalConsumed.get(slot.assertionKey) ?? 0) + 1,
+      );
+    }
+  }
   // Ancestor chain of a walk frame, linked so extending it is
   // constant time: an occurrence supports an origin-matched
   // candidate only when its chain holds the candidate's
@@ -4593,6 +4762,9 @@ function candidateOccurrenceAncestors(
   // chains keep their memoization.
   interface Expansion {
     origins: Set<OriginToken>;
+    // Candidate ancestors, carried only while the expansion is
+    // pending its first repeat (see ExpansionIndex.pending).
+    ancestors?: number[];
   }
   // Expansions under one origin bucket, filed in a trie over
   // their sorted candidate ancestors: a dominating expansion's
@@ -4616,6 +4788,13 @@ function candidateOccurrenceAncestors(
     emptyOrigins: ExpansionBucket;
     byOrigin: Map<OriginToken, ExpansionBucket>;
     byOriginPair: Map<OriginToken, Map<OriginToken, ExpansionBucket>>;
+    // The first expansion of an entry under this assertion,
+    // held unfiled until the entry repeats: filing it into
+    // every origin and pair bucket is wasted work for the
+    // many entries a wide tree expands exactly once, and a
+    // repeat flushes it before its domination lookup, so the
+    // filed index a repeat reads is unchanged.
+    pending?: Expansion;
   }
   const expandedUnder = new Map<GradingResult, Map<string, ExpansionIndex>>();
   // Originating groups with candidate columns to allocate,
@@ -5046,7 +5225,6 @@ function candidateOccurrenceAncestors(
     if (!Array.isArray(node.componentResults) || node.componentResults.length === 0) {
       continue;
     }
-    const ancestorSet = new Set(ancestors);
     const expansionKey = occurrenceAssertionKey(node, inheritedContext);
     let expansionsByAssertion = expandedUnder.get(resolvedNode);
     if (!expansionsByAssertion) {
@@ -5054,6 +5232,7 @@ function candidateOccurrenceAncestors(
       expandedUnder.set(resolvedNode, expansionsByAssertion);
     }
     let expansionIndex = expansionsByAssertion.get(expansionKey);
+    const firstExpansion = expansionIndex === undefined;
     if (!expansionIndex) {
       expansionIndex = {
         emptyOrigins: newExpansionBucket(),
@@ -5063,6 +5242,65 @@ function candidateOccurrenceAncestors(
       expansionsByAssertion.set(expansionKey, expansionIndex);
     }
     const origins = originParents.size > 0 ? chain.origins : undefined;
+    const fileExpansionInto = (
+      expansion: Expansion,
+      sortedAncestors: number[],
+      sortedOrigins: OriginToken[] | undefined,
+    ): void => {
+      const fileInto = (target: ExpansionBucket): void => {
+        target.size++;
+        let trieNode = target;
+        for (const ancestor of sortedAncestors) {
+          let child = trieNode.children.get(ancestor);
+          if (!child) {
+            child = newExpansionBucket();
+            trieNode.children.set(ancestor, child);
+          }
+          trieNode = child;
+        }
+        trieNode.expansions.push(expansion);
+      };
+      if (expansion.origins.size === 0) {
+        fileInto(expansionIndex.emptyOrigins);
+        return;
+      }
+      for (const origin of expansion.origins) {
+        let originBucket = expansionIndex.byOrigin.get(origin);
+        if (!originBucket) {
+          originBucket = newExpansionBucket();
+          expansionIndex.byOrigin.set(origin, originBucket);
+        }
+        fileInto(originBucket);
+      }
+      if (sortedOrigins && sortedOrigins.length <= 8) {
+        for (let first = 0; first < sortedOrigins.length; first++) {
+          for (let second = first + 1; second < sortedOrigins.length; second++) {
+            let bySecond = expansionIndex.byOriginPair.get(sortedOrigins[first]);
+            if (!bySecond) {
+              bySecond = new Map();
+              expansionIndex.byOriginPair.set(sortedOrigins[first], bySecond);
+            }
+            let pairBucket = bySecond.get(sortedOrigins[second]);
+            if (!pairBucket) {
+              pairBucket = newExpansionBucket();
+              bySecond.set(sortedOrigins[second], pairBucket);
+            }
+            fileInto(pairBucket);
+          }
+        }
+      }
+    };
+    if (!firstExpansion && expansionIndex.pending) {
+      const pending = expansionIndex.pending;
+      expansionIndex.pending = undefined;
+      fileExpansionInto(
+        pending,
+        pending.ancestors ?? [],
+        pending.origins.size > 1
+          ? [...pending.origins].sort((a, b) => originId(a) - originId(b))
+          : undefined,
+      );
+    }
     // Only expansions filed under the smallest bucket among
     // this chain's origins can dominate it, since a dominating
     // expansion holds every one of those origins; with no
@@ -5105,7 +5343,8 @@ function candidateOccurrenceAncestors(
         }
       }
     }
-    const sortedAncestors = [...ancestorSet].sort((a, b) => a - b);
+    const sortedAncestors =
+      ancestors.length <= 1 ? ancestors : [...ancestors].sort((a, b) => a - b);
     // A filed expansion dominates this chain when its candidate
     // ancestors are a subset of this chain's and its origins
     // dominate this chain's origins. The trie walk visits only
@@ -5141,47 +5380,11 @@ function candidateOccurrenceAncestors(
       continue;
     }
     const expansion: Expansion = { origins: chain.origins };
-    const fileExpansion = (target: ExpansionBucket): void => {
-      target.size++;
-      let trieNode = target;
-      for (const ancestor of sortedAncestors) {
-        let child = trieNode.children.get(ancestor);
-        if (!child) {
-          child = newExpansionBucket();
-          trieNode.children.set(ancestor, child);
-        }
-        trieNode = child;
-      }
-      trieNode.expansions.push(expansion);
-    };
-    if (chain.origins.size === 0) {
-      fileExpansion(expansionIndex.emptyOrigins);
+    if (firstExpansion) {
+      expansion.ancestors = sortedAncestors;
+      expansionIndex.pending = expansion;
     } else {
-      for (const origin of chain.origins) {
-        let originBucket = expansionIndex.byOrigin.get(origin);
-        if (!originBucket) {
-          originBucket = newExpansionBucket();
-          expansionIndex.byOrigin.set(origin, originBucket);
-        }
-        fileExpansion(originBucket);
-      }
-      if (sortedOrigins && sortedOrigins.length <= 8) {
-        for (let first = 0; first < sortedOrigins.length; first++) {
-          for (let second = first + 1; second < sortedOrigins.length; second++) {
-            let bySecond = expansionIndex.byOriginPair.get(sortedOrigins[first]);
-            if (!bySecond) {
-              bySecond = new Map();
-              expansionIndex.byOriginPair.set(sortedOrigins[first], bySecond);
-            }
-            let pairBucket = bySecond.get(sortedOrigins[second]);
-            if (!pairBucket) {
-              pairBucket = newExpansionBucket();
-              bySecond.set(sortedOrigins[second], pairBucket);
-            }
-            fileExpansion(pairBucket);
-          }
-        }
-      }
+      fileExpansionInto(expansion, sortedAncestors, sortedOrigins);
     }
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = nestedCopies.get(path);
@@ -5256,6 +5459,8 @@ function candidateOccurrenceAncestors(
                     originParentRank,
                     childSlot.matchingRank,
                     childSlot.canonical,
+                    occurrenceAssertionKey(child, context),
+                    ancestors.length > 0,
                   ),
                 }
               : {}),
@@ -5363,12 +5568,18 @@ function sinkCyclicCandidateIndexes(
     if (component.length <= 1) {
       continue;
     }
-    const members = new Set(component);
-    const dependsOutside = component.some((index) =>
-      (dependencies.get(index) ?? []).some(
-        (dependency) => undecidedSet.has(dependency) && !members.has(dependency),
-      ),
-    );
+    // A component holding every undecided candidate depends on
+    // nothing outside itself by construction; building its
+    // member set only to prove that is linear waste on the
+    // large cyclic component this appends.
+    const members = component.length === undecided.length ? undefined : new Set(component);
+    const dependsOutside =
+      members !== undefined &&
+      component.some((index) =>
+        (dependencies.get(index) ?? []).some(
+          (dependency) => undecidedSet.has(dependency) && !members.has(dependency),
+        ),
+      );
     if (!dependsOutside) {
       for (const index of component) {
         sink.push(index);
@@ -5395,13 +5606,13 @@ function candidateDecisionQueue(occurrences: number[][][]): {
   const skipped: (boolean | undefined)[] = occurrences.map(() => undefined);
   const liveOccurrences = occurrences.map((supporting) => supporting.length);
   const undecidedAncestors = occurrences.map((supporting) =>
-    supporting.map((ancestors) => new Set(ancestors).size),
+    supporting.map((ancestors) => ancestors.length),
   );
   const blockedOccurrences = occurrences.map((supporting) => supporting.map(() => false));
   const dependents: { candidate: number; occurrence: number }[][] = occurrences.map(() => []);
   occurrences.forEach((supporting, index) => {
     supporting.forEach((ancestors, occurrence) => {
-      for (const ancestor of new Set(ancestors)) {
+      for (const ancestor of ancestors) {
         dependents[ancestor].push({ candidate: index, occurrence });
       }
     });
@@ -5460,6 +5671,7 @@ function resolveNestedCopyCandidates(
   nestedCopyEntries: Record<string, number[]>,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   resolveLineage: ResolveIdentity = identityResolve,
+  externalOriginSlots: ExternalOriginSlot[] = [],
 ): void {
   if (candidates.length === 0) {
     return;
@@ -5476,6 +5688,7 @@ function resolveNestedCopyCandidates(
     resolveIdentity,
     savedCopyOriginals,
     resolveLineage,
+    externalOriginSlots,
   );
   // A candidate is skipped as a copy when a supporting occurrence
   // sits under no skipped candidate, and genuine when every
@@ -5670,6 +5883,16 @@ function reparentedGenuineIndexes(
 ): Set<number> {
   const indexes = new Set<number>();
   if (receivedGenuine.size === 0) {
+    return indexes;
+  }
+  if (
+    !components.some(
+      (component) =>
+        component &&
+        typeof component === 'object' &&
+        (receivedGenuine.has(component) || receivedGenuine.has(resolveIdentity(component))),
+    )
+  ) {
     return indexes;
   }
   const received = receivedLists?.get(resolveIdentity(node));
@@ -5902,14 +6125,40 @@ function recordableSubtrees(
   const copyEntryIndexesFor = (node: GradingResult, components: GradingResult[]): number[] => {
     let indexes = copyIndexesCache.get(node);
     if (!indexes) {
-      indexes = retainedCopyEntryIndexes(
-        components,
-        (entry) => flattenedCopyOriginals.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals),
-        resolveIdentity,
-        new Set(),
-        savedCopyOriginals,
-        emittedCopyOrigins,
-      );
+      // A list holding only fresh emitted copies, with no
+      // recorded roles of its own, settles nothing list-locally:
+      // every supporting occurrence inside it sits under a copy
+      // candidate, so the cross-list candidate resolution below
+      // decides each copy against the whole retained tree, the
+      // same dependency reading with strictly more support.
+      // Mapping every occurrence in such a list here first, as
+      // when a scorer wraps a wide flattened list of copies,
+      // repeats that work for no additional verdict. Saved and
+      // legacy copies keep the list-local reading, whose
+      // recorded roles the candidate resolution does not carry.
+      const allFreshCopies =
+        components.length > 1 &&
+        nestedMapRecordedIndexes.get(node) === undefined &&
+        node.metadata?.componentResultsCopyEntries === undefined &&
+        components.every(
+          (component) =>
+            component &&
+            typeof component === 'object' &&
+            flattenedCopyOriginals.has(resolveIdentity(component)) &&
+            !isSavedCopyEntry(resolveIdentity(component), savedCopyOriginals) &&
+            !isLegacyCanonical(component, resolveIdentity, savedCopyOriginals),
+        );
+      indexes = allFreshCopies
+        ? []
+        : retainedCopyEntryIndexes(
+            components,
+            (entry) =>
+              flattenedCopyOriginals.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals),
+            resolveIdentity,
+            new Set(),
+            savedCopyOriginals,
+            emittedCopyOrigins,
+          );
       const preservedGenuine = preservedRecordedGenuineIndexes(
         node,
         components,
@@ -5968,7 +6217,8 @@ function recordableSubtrees(
         continue;
       }
       const context = assertionContext(node, inheritedContext);
-      const contextKey = `${excluded ? 'x' : 'g'}:${occurrenceAssertionKey(node, inheritedContext)}`;
+      const assertionKey = occurrenceAssertionKey(node, inheritedContext);
+      const contextKey = `${excluded ? 'x' : 'g'}:${assertionKey}`;
       let contexts = visitedContexts.get(node);
       if (contexts?.has(contextKey)) {
         continue;
@@ -5988,7 +6238,7 @@ function recordableSubtrees(
           keys = new Set();
           survivingOccurrences.set(canonical, keys);
         }
-        keys.add(occurrenceAssertionKey(node, inheritedContext));
+        keys.add(assertionKey);
       }
       if (Array.isArray(node.componentResults)) {
         for (let index = node.componentResults.length - 1; index >= 0; index--) {
@@ -6052,18 +6302,19 @@ function recordableSubtrees(
     if (!Array.isArray(components)) {
       continue;
     }
-    const freshCopy = components.some(
-      (component) =>
-        component &&
-        typeof component === 'object' &&
-        flattenedCopyOriginals.has(resolveIdentity(component)),
-    );
-    const savedCopy = components.some(
-      (component) =>
-        component &&
-        typeof component === 'object' &&
-        isSavedCopyEntry(resolveIdentity(component), savedCopyOriginals),
-    );
+    let freshCopy = false;
+    let savedCopy = false;
+    for (const component of components) {
+      if (!component || typeof component !== 'object') {
+        continue;
+      }
+      const resolvedComponent = resolveIdentity(component);
+      freshCopy ||= flattenedCopyOriginals.has(resolvedComponent);
+      savedCopy ||= isSavedCopyEntry(resolvedComponent, savedCopyOriginals);
+      if (freshCopy && savedCopy) {
+        break;
+      }
+    }
     // Recorded roles are authoritative for a list this aggregation
     // did not mutate: an embedded aggregate that arrived with its
     // own copy record, or a list an ancestor nested map addresses
@@ -6145,18 +6396,17 @@ function recordableSubtrees(
           (Array.isArray(savedCopyIndexList) && savedCopyIndexList.length > 0) ||
           nestedMapAddressed.has(node)) &&
         subtreeChanged.has(resolveIdentity(node)));
-    let indexes = components.map((_component, index) => index);
+    let copies: Set<number> | undefined;
     if (isRecordable) {
       recordable.add(node);
-      const copies = new Set(copyEntryIndexesFor(node, components));
-      indexes = indexes.filter((index) => !copies.has(index));
+      const copyIndexes = copyEntryIndexesFor(node, components);
+      copies = copyIndexes.length > 0 ? new Set(copyIndexes) : undefined;
     }
-    const descended = new Set(indexes);
     components.forEach((child, index) => {
       if (!child || typeof child !== 'object') {
         return;
       }
-      if (descended.has(index)) {
+      if (!copies?.has(index)) {
         let childParents = parents.get(child);
         if (!childParents) {
           childParents = new Set();
@@ -6185,6 +6435,153 @@ function recordableSubtrees(
     }
   }
   return { recordable, hasRecordable, copyEntryIndexesFor };
+}
+
+// Caches for origin slot resolution in one provenance pass:
+// matching slots per origin parent and original entry, built
+// once per parent list, and recorded copy slots per owner,
+// validated once. Rescanning a wide recorded list for every
+// candidate in it is quadratic.
+interface OriginSlotCaches {
+  matchingSlots: Map<GradingResult, Map<GradingResult, number[]>>;
+  recordedCopySlots: Map<GradingResult, Set<number> | undefined>;
+}
+
+// Recorded copy slots per owner, validated once for this
+// provenance pass: following every newly emitted copy of a
+// recorded slot back to its group otherwise refilters the
+// owner's whole recorded index array and rescans it for the
+// absolute slot, quadratic in the recorded list width when
+// an outer scorer wraps each such copy in its own wrapper.
+function recordedCopySlotsFor(
+  owner: GradingResult,
+  caches: OriginSlotCaches,
+): Set<number> | undefined {
+  if (owner.metadata?.componentResultsCopyEntries === undefined) {
+    return undefined;
+  }
+  let slots = caches.recordedCopySlots.get(owner);
+  if (slots === undefined && !caches.recordedCopySlots.has(owner)) {
+    const indexes = savedCopyIndexes(owner.metadata?.componentResultsCopyEntries);
+    slots = indexes ? new Set(indexes) : undefined;
+    caches.recordedCopySlots.set(owner, slots);
+  }
+  return slots;
+}
+
+// Matching slots per original entry in one parent list,
+// built once per parent for this provenance pass.
+function matchingSlotsFor(
+  owner: GradingResult,
+  resolveIdentity: ResolveIdentity,
+  caches: OriginSlotCaches,
+): Map<GradingResult, number[]> {
+  let slotsByOriginal = caches.matchingSlots.get(owner);
+  if (!slotsByOriginal) {
+    slotsByOriginal = new Map();
+    (owner.componentResults ?? []).forEach((entry, slot) => {
+      if (entry && typeof entry === 'object') {
+        const slots = slotsByOriginal!.get(resolveIdentity(entry));
+        if (slots) {
+          slots.push(slot);
+        } else {
+          slotsByOriginal!.set(resolveIdentity(entry), [slot]);
+        }
+      }
+    });
+    caches.matchingSlots.set(owner, slotsByOriginal);
+  }
+  return slotsByOriginal;
+}
+
+// The recorded skipped slot entry a copy was emitted beside,
+// when that slot carries its own origin to follow.
+function followedSlotEntry(
+  followedEntry: GradingResult,
+  copyOrigin: { childIndex: number },
+  originParent: GradingResult,
+  resolveIdentity: ResolveIdentity,
+  caches: OriginSlotCaches,
+): GradingResult | undefined {
+  const recordedSlots = recordedCopySlotsFor(originParent, caches);
+  if (!recordedSlots || recordedSlots.size === 0) {
+    return undefined;
+  }
+  // The recorded child index is a rank among matching
+  // entries in the parent list, so the absolute slot is that
+  // matching occurrence of the entry this copy stands for.
+  const original =
+    flattenedOriginal(followedEntry) ?? flattenedOriginal(resolveIdentity(followedEntry));
+  const matchingSlots = original
+    ? (matchingSlotsFor(originParent, resolveIdentity, caches).get(resolveIdentity(original)) ?? [])
+    : [];
+  const absoluteSlot = matchingSlots[copyOrigin.childIndex];
+  if (absoluteSlot === undefined || !recordedSlots.has(absoluteSlot)) {
+    return undefined;
+  }
+  const slotEntry = originParent.componentResults?.[absoluteSlot];
+  return slotEntry && typeof slotEntry === 'object' ? slotEntry : undefined;
+}
+
+// Origin slot a copy was emitted from, following a recorded
+// skipped slot's provenance to the group that emitted it.
+function originSlotInfoFor(
+  component: GradingResult,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult>,
+  emittedCopyOrigins: EmittedCopyOrigins | undefined,
+  caches: OriginSlotCaches,
+) {
+  const resolved = resolveIdentity(component);
+  const canonical = canonicalWithSaved(component, resolveIdentity, savedCopyOriginals);
+  let copyOrigin = flattenedCopyOriginParents.get(resolved);
+  let originParent = copyOrigin?.parent.deref();
+  // A copy emitted beside a slot that was itself recorded
+  // as a skipped copy follows that slot's provenance to its
+  // original under the group that emitted it: tying support
+  // to the skipped slot instead of the group leaves the
+  // wrapped copy counted beside the group occurrence it
+  // stands for. Each step moves to the origin recorded for
+  // the skipped slot entry, so a chain of recorded copies
+  // settles on the genuine originating group.
+  let followedOrigins: Set<object> | undefined;
+  let followedEntry: GradingResult = resolved;
+  while (copyOrigin && originParent && !followedOrigins?.has(copyOrigin)) {
+    (followedOrigins ??= new Set()).add(copyOrigin);
+    const slotEntry = followedSlotEntry(
+      followedEntry,
+      copyOrigin,
+      originParent,
+      resolveIdentity,
+      caches,
+    );
+    if (!slotEntry) {
+      break;
+    }
+    const slotOrigin =
+      flattenedCopyOriginParents.get(slotEntry) ??
+      flattenedCopyOriginParents.get(resolveIdentity(slotEntry));
+    if (!slotOrigin || slotOrigin === copyOrigin) {
+      break;
+    }
+    followedEntry = slotEntry;
+    copyOrigin = slotOrigin;
+    originParent = copyOrigin.parent.deref();
+  }
+  // The follow loop reads the parent itself for its recorded
+  // slots; the restriction below reads the same fallback
+  // identity as every other call site.
+  originParent = flattenedOriginParent(copyOrigin);
+  const emittedKey = occurrenceAssertionKey(component, undefined);
+  const originCount =
+    emittedCopyOrigins === undefined
+      ? 0
+      : (emittedOriginCounts(emittedCopyOrigins).get(canonical)?.get(emittedKey) ?? 0);
+  const originParents =
+    emittedCopyOrigins === undefined || originCount <= 1
+      ? undefined
+      : emittedOriginParents(emittedCopyOrigins).get(canonical)?.get(emittedKey);
+  return { canonical, copyOrigin, originParent, originParents, originCount, emittedKey };
 }
 
 function nestedCopyEntryIndexes(
@@ -6317,10 +6714,48 @@ function nestedCopyEntryIndexes(
     // merely hold the same entries were never received as a list,
     // so the copy in the second is a genuine repeat.
     const seenCopies = new Map<GradingResult, { list: GradingResult[]; index: number }>();
-    // Matching slots per origin parent and original entry, built
-    // once per parent list: rescanning a wide recorded list for
-    // every candidate in it is quadratic.
-    const matchingSlotsCache = new Map<GradingResult, Map<GradingResult, number[]>>();
+    const originSlotCaches: OriginSlotCaches = {
+      matchingSlots: new Map(),
+      recordedCopySlots: new Map(),
+    };
+    const originSlotInfo = (component: GradingResult) =>
+      originSlotInfoFor(
+        component,
+        resolveIdentity,
+        savedCopyOriginals,
+        emittedCopyOrigins,
+        originSlotCaches,
+      );
+    // Origin slots copies already settled skipped outside the
+    // nested candidates consumed, shared with the nested
+    // allocation so one retained group occurrence settles one
+    // copy in a child column across the root, list-local, and
+    // nested resolvers together.
+    const externalOriginSlots: ExternalOriginSlot[] = [];
+    const addExternalOriginSlot = (component: GradingResult, assertionKey: string): void => {
+      const { canonical, copyOrigin, originParent, originParents, originCount, emittedKey } =
+        originSlotInfo(component);
+      if (
+        originParent !== undefined &&
+        copyOrigin !== undefined &&
+        assertionKey === emittedKey &&
+        originParents?.has(originParent) &&
+        originCount > 1
+      ) {
+        externalOriginSlots.push({
+          canonical,
+          assertionKey,
+          originParent: resolveIdentity(originParent),
+          originChildIndex: copyOrigin.childIndex,
+        });
+      }
+    };
+    for (const index of rootCopyEntryIndexes ?? []) {
+      const component = scoringComponents[index];
+      if (component && typeof component === 'object') {
+        addExternalOriginSlot(component, occurrenceAssertionKey(component, undefined));
+      }
+    }
     const rootSeenCopies = new Set<GradingResult>();
     const rootRepeatIndexes = new Set<number>();
     scoringComponents.forEach((component, index) => {
@@ -6516,89 +6951,14 @@ function nestedCopyEntryIndexes(
               prunedIndexes.push(index);
             } else if (!recorded.has(index) && !repeat) {
               candidateIndexesInList.add(index);
-              const canonical = canonicalWithSaved(component, resolveIdentity, savedCopyOriginals);
-              let copyOrigin = flattenedCopyOriginParents.get(resolved);
-              let originParent = copyOrigin?.parent.deref();
-              // A copy emitted beside a slot that was itself
-              // recorded as a skipped copy follows that slot's
-              // provenance to its original under the group that
-              // emitted it: tying support to the skipped slot
-              // instead of the group leaves the wrapped copy
-              // counted beside the group occurrence it stands
-              // for. Each step moves to the origin recorded for
-              // the skipped slot entry, so a chain of recorded
-              // copies settles on the genuine originating group.
-              const followedOrigins = new Set<object>();
-              let followedEntry: GradingResult = resolved;
-              while (copyOrigin && originParent && !followedOrigins.has(copyOrigin)) {
-                followedOrigins.add(copyOrigin);
-                const recordedIndexes = savedCopyIndexes(
-                  originParent.metadata?.componentResultsCopyEntries,
-                );
-                if (!recordedIndexes || recordedIndexes.length === 0) {
-                  break;
-                }
-                // The recorded child index is a rank among
-                // matching entries in the parent list, so the
-                // absolute slot is that matching occurrence of
-                // the entry this copy stands for.
-                const original =
-                  flattenedOriginal(followedEntry) ??
-                  flattenedOriginal(resolveIdentity(followedEntry));
-                let slotsByOriginal = matchingSlotsCache.get(originParent);
-                if (!slotsByOriginal) {
-                  slotsByOriginal = new Map();
-                  (originParent.componentResults ?? []).forEach((entry, slot) => {
-                    if (entry && typeof entry === 'object') {
-                      const slots = slotsByOriginal!.get(resolveIdentity(entry));
-                      if (slots) {
-                        slots.push(slot);
-                      } else {
-                        slotsByOriginal!.set(resolveIdentity(entry), [slot]);
-                      }
-                    }
-                  });
-                  matchingSlotsCache.set(originParent, slotsByOriginal);
-                }
-                const matchingSlots = original
-                  ? (slotsByOriginal.get(resolveIdentity(original)) ?? [])
-                  : [];
-                const absoluteSlot = matchingSlots[copyOrigin.childIndex];
-                const slotEntry =
-                  absoluteSlot === undefined
-                    ? undefined
-                    : originParent.componentResults?.[absoluteSlot];
-                if (
-                  absoluteSlot === undefined ||
-                  !recordedIndexes?.includes(absoluteSlot) ||
-                  !slotEntry ||
-                  typeof slotEntry !== 'object'
-                ) {
-                  break;
-                }
-                const slotOrigin =
-                  flattenedCopyOriginParents.get(slotEntry) ??
-                  flattenedCopyOriginParents.get(resolveIdentity(slotEntry));
-                if (!slotOrigin || slotOrigin === copyOrigin) {
-                  break;
-                }
-                followedEntry = slotEntry;
-                copyOrigin = slotOrigin;
-                originParent = copyOrigin.parent.deref();
-              }
-              // The follow loop reads the parent itself for its
-              // recorded slots; the restriction below reads the
-              // same fallback identity as every other call site.
-              originParent = flattenedOriginParent(copyOrigin);
-              const emittedKey = occurrenceAssertionKey(component, undefined);
-              const originParents =
-                emittedCopyOrigins === undefined
-                  ? undefined
-                  : emittedOriginParents(emittedCopyOrigins).get(canonical)?.get(emittedKey);
-              const originCount =
-                emittedCopyOrigins === undefined
-                  ? 0
-                  : (emittedOriginCounts(emittedCopyOrigins).get(canonical)?.get(emittedKey) ?? 0);
+              const {
+                canonical,
+                copyOrigin,
+                originParent,
+                originParents,
+                originCount,
+                emittedKey,
+              } = originSlotInfo(component);
               const assertionKey = occurrenceAssertionKey(
                 component,
                 assertionContext(node, inheritedContext),
@@ -6638,6 +6998,15 @@ function nestedCopyEntryIndexes(
           ...copyEntryIndexes.filter((index) => !repeatIndexes.has(index)),
           ...prunedIndexes,
         ];
+        for (const index of nested[path]) {
+          const component = components[index];
+          if (component && typeof component === 'object') {
+            addExternalOriginSlot(
+              component,
+              occurrenceAssertionKey(component, assertionContext(node, inheritedContext)),
+            );
+          }
+        }
         const copies = new Set(nested[path]);
         canonicalIndexes = components.flatMap((_component, index) =>
           copies.has(index) ? [] : [index],
@@ -6646,6 +7015,13 @@ function nestedCopyEntryIndexes(
       const indexes = canonicalIndexes ?? components.map((_component, index) => index);
       for (let i = indexes.length - 1; i >= 0; i--) {
         const index = indexes[i];
+        // Exact negation of the pop-time prune below: a child
+        // that cannot record and is not forced expands nothing,
+        // so pushing its frame only to discard it is waste in
+        // wide lists.
+        if (!force && !repeatIndexes.has(index) && !hasRecordable.has(components[index])) {
+          continue;
+        }
         stack.push({
           node: components[index],
           path: `${path}.${index}`,
@@ -6665,6 +7041,7 @@ function nestedCopyEntryIndexes(
       nested,
       savedCopyOriginals,
       resolveLineage,
+      externalOriginSlots,
     );
     const resolvedTainted = candidates.filter(
       (candidate) =>
@@ -6860,6 +7237,77 @@ function resolveCopyRoles(
     const rootSkipped = new Set(copyEntryIndexes);
     const genuineEntries = new Set<GradingResult>();
     const excludedEntries = new Set<GradingResult>();
+    // Origin slots nested copies already settled skipped
+    // consumed, shared with the root revision below so one
+    // retained group occurrence settles one copy across the
+    // nested and root resolvers together.
+    const nestedConsumedOriginSlots: ExternalOriginSlot[] = [];
+    const originSlotCaches: OriginSlotCaches = {
+      matchingSlots: new Map(),
+      recordedCopySlots: new Map(),
+    };
+    // Record each nested skipped slot by its path, not by the
+    // occurrence walk below: that walk dedupes a shared subtree
+    // after its first genuine occurrence, so a wrapper placed
+    // twice would record its skipped copy once and the root
+    // revision would spend one genuine occurrence twice. A slot
+    // under a skipped ancestor consumed nothing, so those paths
+    // record no slot.
+    for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
+      const parts = path.split('.').map(Number);
+      if (rootSkipped.has(parts[0])) {
+        continue;
+      }
+      let owner: GradingResult | undefined;
+      let inheritedContext: InheritedAssertionContext | undefined;
+      let ancestorSkipped = false;
+      for (let depth = 0; depth < parts.length; depth++) {
+        if (depth > 0 && nestedSkippedPaths.has(parts.slice(0, depth + 1).join('.'))) {
+          ancestorSkipped = true;
+          break;
+        }
+        owner = depth === 0 ? scoringComponents[parts[0]] : owner?.componentResults?.[parts[depth]];
+        if (!owner || typeof owner !== 'object') {
+          break;
+        }
+        if (depth < parts.length - 1) {
+          inheritedContext = assertionContext(owner, inheritedContext);
+        }
+      }
+      if (ancestorSkipped || !owner || typeof owner !== 'object') {
+        continue;
+      }
+      const ownerContext = assertionContext(owner, inheritedContext);
+      for (const index of indexes) {
+        const node = owner.componentResults?.[index];
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        const assertionKey = occurrenceAssertionKey(node, ownerContext);
+        const { canonical, copyOrigin, originParent, originParents, originCount, emittedKey } =
+          originSlotInfoFor(
+            node,
+            resolveIdentity,
+            savedCopyOriginals,
+            emittedCopyOrigins,
+            originSlotCaches,
+          );
+        if (
+          originParent !== undefined &&
+          copyOrigin !== undefined &&
+          assertionKey === emittedKey &&
+          originParents?.has(originParent) &&
+          originCount > 1
+        ) {
+          nestedConsumedOriginSlots.push({
+            canonical,
+            assertionKey,
+            originParent: resolveIdentity(originParent),
+            originChildIndex: copyOrigin.childIndex,
+          });
+        }
+      }
+    }
     const visited = new Map<GradingResult, boolean>();
     const stack: { node: GradingResult; path: string; excluded: boolean }[] = [];
     for (let index = scoringComponents.length - 1; index >= 0; index--) {
@@ -6907,6 +7355,7 @@ function resolveCopyRoles(
         excludedEntries,
         savedCopyOriginals,
         emittedCopyOrigins,
+        nestedConsumedOriginSlots,
       ),
       nestedCopyEntries,
     );
@@ -7207,8 +7656,17 @@ function applyProvenanceValue(
       metadata[COMPONENT_RESULT_PROVENANCE_KEY] = desired.value;
     } else {
       delete metadata[COMPONENT_RESULT_PROVENANCE_KEY];
-      if (Object.keys(metadata).length === 0 && !original.hadMetadata) {
-        delete node.metadata;
+      if (!original.hadMetadata) {
+        let empty = true;
+        for (const key in metadata) {
+          if (Object.prototype.hasOwnProperty.call(metadata, key)) {
+            empty = false;
+            break;
+          }
+        }
+        if (empty) {
+          delete node.metadata;
+        }
       }
     }
     return;
@@ -7397,6 +7855,14 @@ function stampComponentProvenance(
   }
 
   function provenanceId(node: GradingResult): string | undefined {
+    // Fast path for the common single-stamp string value:
+    // building the id array on every identity resolution is
+    // allocation churn in wide trees.
+    const metadata = node.metadata as Record<string, unknown> | undefined;
+    const value = metadata?.[COMPONENT_RESULT_PROVENANCE_KEY];
+    if (typeof value === 'string') {
+      return issued.has(value) ? value : undefined;
+    }
     return provenanceValueIds(node).ids.find((id) => issued.has(id));
   }
 
@@ -7478,6 +7944,10 @@ function stampComponentProvenance(
   ) => {
     if (list.length === 0) {
       return undefined;
+    }
+    if (list.length === 1) {
+      const entry = list[0];
+      return entry && typeof entry === 'object' ? idOf(entry) : undefined;
     }
     const ids: string[] = [];
     for (const entry of list) {
