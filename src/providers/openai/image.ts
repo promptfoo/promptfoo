@@ -965,6 +965,15 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
     this.config = options.config || {};
   }
 
+  /** Let compatible gateways reconcile charges without exposing their HTTP headers. */
+  protected applyImageResponseHeaders(
+    result: ProviderResponse,
+    _headers: Record<string, string> | undefined,
+    _config: OpenAiImageOptions,
+  ): ProviderResponse {
+    return result;
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -1056,6 +1065,6 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
         logger.warn('[OpenAI Image] Failed to evict invalid response from cache', { error });
       });
     }
-    return result;
+    return result.error ? result : this.applyImageResponseHeaders(result, response.headers, config);
   }
 }

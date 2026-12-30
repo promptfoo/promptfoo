@@ -35,6 +35,29 @@ async function sent(path: string) {
   return request.json();
 }
 
+it.each(['chat', 'image'])('isolates %s credentials and respects the configured proxy', (type) => {
+  const provider = createGenMagicProvider(`genmagic:${type}:model`, {
+    providerOptions: {
+      config: { apiHost: 'proxy.example', apiKey: 'private-credential' },
+      env: { GENMAGIC_API_KEY: 'scoped-credential' },
+    },
+  });
+  expect(provider.getApiUrl()).toBe('https://proxy.example/v1');
+  expect(provider.getApiKey()).toBe('private-credential');
+  expect(JSON.stringify(provider)).not.toContain('credential');
+});
+
+it.each(['chat', 'image'])('keeps ambient OpenAI endpoints off the %s route', (type) => {
+  const provider = createGenMagicProvider(`genmagic:${type}:model`, {
+    providerOptions: {
+      config: { apiBaseUrl: '', apiKey: '' },
+      env: { GENMAGIC_API_KEY: 'scoped' },
+    },
+  });
+  expect(provider.getApiUrl()).toBe(base);
+  expect(provider.getApiKey()).toBe('');
+});
+
 it.each([
   ['', 'genmagic:chat:google/gemma-4-31b-it:free'],
   ['chat:', 'genmagic:chat:google/gemma-4-31b-it:free'],
@@ -70,12 +93,16 @@ it('loads genmagic:image:<model> with the GenMagic image endpoint', async () => 
   expect(provider.id()).toBe('genmagic:image:google/gemini-nano-banana-3');
   mockProcessEnv({ GENMAGIC_API_KEY: 'gm-test-key' });
   http.mockResolvedValueOnce(
-    Response.json({
-      data: [{ url: 'https://genmagic.co/media/example.png' }],
-    }),
+    Response.json(
+      { data: [{ url: 'https://genmagic.co/media/example.png' }] },
+      { headers: { 'X-Cost-Cents': '2.25', 'x-private': 'omit' } },
+    ),
   );
   const result = await provider.callApi('A minimalist ceramic mug on oak');
   expect(result.output).toContain('https://genmagic.co/media/example.png');
+  expect(result.cost).toBeCloseTo(0.0225);
+  expect(result.metadata?.genmagic).toEqual({ costCents: 2.25 });
+  expect(JSON.stringify(result)).not.toContain('x-private');
   expect(await sent('/images/generations')).toMatchObject({
     model: 'google/gemini-nano-banana-3',
   });
@@ -229,6 +256,7 @@ it('preserves reported header cost on cached replay and honors prompt-level cost
 it.each([
   ['genmagic:unknown:foo', 'Unknown GenMagic provider sub-type "unknown"'],
   ['genmagic:chat:', 'GenMagic model name is required'],
+  ['genmagic:image:   ', 'GenMagic model name is required'],
   ['genmagic:', 'GenMagic model name is required'],
 ])('rejects invalid provider path %s', (path, expectedError) => {
   expect(() => createGenMagicProvider(path)).toThrow(expectedError);

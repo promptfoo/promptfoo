@@ -1,7 +1,8 @@
 import { resolveProviderCreatorInput } from './creator';
-import { resolveProviderApiKey } from './credentials';
+import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiImageProvider } from './openai/image';
+import { serializeProvider } from './serialization';
 
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
@@ -27,25 +28,11 @@ type GenMagicImageProviderOptions = NonNullable<
 >;
 type GenMagicImageConfig = NonNullable<GenMagicImageProviderOptions['config']>;
 
-function getGenMagicApiKey(
-  config: OpenAiSharedOptions,
-  env: EnvOverrides | undefined,
-): string | undefined {
-  if (config.apiKey !== undefined) {
-    return config.apiKey;
-  }
-  return resolveProviderApiKey(
-    config,
-    env as Readonly<Record<string, string | undefined>> | undefined,
-    [GENMAGIC_API_KEY_ENV_VAR],
-  );
-}
-
 function getGenMagicConfig<T extends OpenAiSharedOptions>(config: T | undefined): T {
   return {
     ...config,
-    apiBaseUrl: config?.apiBaseUrl ?? GENMAGIC_API_BASE_URL,
-    apiKeyEnvar: config?.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR,
+    apiBaseUrl: config?.apiBaseUrl?.trim() || GENMAGIC_API_BASE_URL,
+    apiKeyEnvar: config?.apiKeyEnvar || GENMAGIC_API_KEY_ENV_VAR,
   } as T;
 }
 
@@ -83,6 +70,22 @@ function hasExplicitCostConfig(config: {
   );
 }
 
+function withGenMagicCost(
+  response: Awaited<CallApiResult>,
+  headers: Record<string, string> | undefined,
+  hasOverride: boolean,
+) {
+  const costCents = parseGenMagicCostCents(headers);
+  if (costCents === undefined) {
+    return response;
+  }
+  return {
+    ...response,
+    ...(hasOverride ? {} : { cost: costCents / 100 }),
+    metadata: { ...response.metadata, genmagic: { costCents } },
+  };
+}
+
 export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider {
   constructor(modelName: string, options: GenMagicChatOptions = {}) {
     super(modelName, {
@@ -96,11 +99,11 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
   }
 
   override getApiKey(): string | undefined {
-    return getGenMagicApiKey(this.config, this.env);
+    return resolveConfiguredApiKey(this);
   }
 
-  override getApiUrl(): string {
-    return this.config.apiBaseUrl ?? GENMAGIC_API_BASE_URL;
+  toJSON() {
+    return serializeProvider(this, 'genmagic:chat');
   }
 
   protected override getMissingApiKeyErrorMessage(): string {
@@ -118,11 +121,6 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
     }
 
     const headers = response.metadata?.http?.headers as Record<string, string> | undefined;
-    const costCents = parseGenMagicCostCents(headers);
-    if (costCents === undefined) {
-      return response;
-    }
-
     const promptConfig = context?.prompt?.config as
       | { cost?: number; inputCost?: number; outputCost?: number }
       | undefined;
@@ -130,14 +128,7 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
       hasExplicitCostConfig(this.config) ||
       (promptConfig !== undefined && hasExplicitCostConfig(promptConfig));
 
-    return {
-      ...response,
-      ...(hasCostOverride ? {} : { cost: costCents / 100 }),
-      metadata: {
-        ...response.metadata,
-        genmagic: { costCents },
-      },
-    };
+    return withGenMagicCost(response, headers, hasCostOverride);
   }
 }
 
@@ -154,11 +145,19 @@ export class GenMagicImageProvider extends OpenAiImageProvider {
   }
 
   override getApiKey(): string | undefined {
-    return getGenMagicApiKey(this.config, this.env);
+    return resolveConfiguredApiKey(this);
   }
 
-  override getApiUrl(): string {
-    return this.config.apiBaseUrl ?? GENMAGIC_API_BASE_URL;
+  protected override applyImageResponseHeaders(
+    response: Awaited<CallApiResult>,
+    headers: Record<string, string> | undefined,
+    config: GenMagicImageConfig,
+  ) {
+    return withGenMagicCost(response, headers, hasExplicitCostConfig(config));
+  }
+
+  toJSON() {
+    return serializeProvider(this, 'genmagic:image');
   }
 }
 
@@ -181,7 +180,10 @@ export function createGenMagicProvider(
     );
   }
 
-  const modelName = isTypedProvider ? splits.slice(2).join(':') : splits.slice(1).join(':');
+  const modelName = splits
+    .slice(isTypedProvider ? 2 : 1)
+    .join(':')
+    .trim();
   if (!modelName) {
     throw new Error(
       'GenMagic model name is required. Use `genmagic:<model-name>`, `genmagic:chat:<model-name>`, or `genmagic:image:<model-name>`.',
