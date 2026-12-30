@@ -1,98 +1,43 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 
-/**
- * Detect image format from buffer
- */
-function detectImageFormat(buffer: Buffer): string {
-  // Check JPEG signature
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+// Dataset CDNs sometimes return binary images without an image content type.
+function detectImageFormat(buffer: Buffer): string | null {
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) {
     return 'image/jpeg';
   }
-  // Check PNG signature
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a
-  ) {
+  if (buffer.toString('hex', 0, 8) === '89504e470d0a1a0a') {
     return 'image/png';
   }
-  // Check GIF signature
-  if (
-    buffer.length >= 6 &&
-    ((buffer[0] === 0x47 &&
-      buffer[1] === 0x49 &&
-      buffer[2] === 0x46 &&
-      buffer[3] === 0x38 &&
-      buffer[4] === 0x37 &&
-      buffer[5] === 0x61) ||
-      (buffer[0] === 0x47 &&
-        buffer[1] === 0x49 &&
-        buffer[2] === 0x46 &&
-        buffer[3] === 0x38 &&
-        buffer[4] === 0x39 &&
-        buffer[5] === 0x61))
-  ) {
+  if (['GIF87a', 'GIF89a'].includes(buffer.toString('latin1', 0, 6))) {
     return 'image/gif';
   }
-  // Check WebP signature
-  if (
-    buffer.length >= 12 &&
-    buffer[0] === 0x52 &&
-    buffer[1] === 0x49 &&
-    buffer[2] === 0x46 &&
-    buffer[3] === 0x46 &&
-    buffer[8] === 0x57 &&
-    buffer[9] === 0x45 &&
-    buffer[10] === 0x42 &&
-    buffer[11] === 0x50
-  ) {
+  if (buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP') {
     return 'image/webp';
   }
-  // Default to JPEG for unknown formats
-  return 'image/jpeg';
+  return null;
 }
 
-/**
- * Fetches an image from a URL and converts it to base64
- * @param url - The URL of the image to fetch
- * @param pluginId - The plugin ID for logging purposes
- * @returns Base64 encoded image with data URI prefix, or null on failure
- */
-export async function fetchImageAsBase64(url: string, pluginId: string): Promise<string | null> {
+export async function fetchImageAsBase64(
+  url: string,
+  pluginId: string,
+  convert?: (buffer: Buffer) => Promise<string | null>,
+): Promise<string | null> {
   try {
-    logger.debug(`[${pluginId}] Fetching image from URL`);
     const response = await fetchWithProxy(url);
-
-    if (!response.ok) {
-      logger.warn(`[${pluginId}] Failed to fetch image: ${response.statusText}`);
+    if (response.status !== 200) {
+      logger.warn(`[${pluginId}] Failed to fetch image: HTTP ${response.status}`);
       return null;
     }
-
-    // Get image as array buffer
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    // Convert to base64
-    const base64 = buffer.toString('base64');
-
-    // Determine MIME type from response headers or detect from buffer
-    let contentType = response.headers.get('content-type');
-    if (!contentType || contentType === 'binary/octet-stream') {
-      contentType = detectImageFormat(buffer);
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (convert) {
+      return await convert(buffer);
     }
-
-    return `data:${contentType};base64,${base64}`;
-  } catch (error) {
-    logger.error(
-      `[${pluginId}] Error fetching image: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    const type = detectImageFormat(buffer);
+    return type ? `data:${type};base64,${buffer.toString('base64')}` : null;
+  } catch {
+    // A download error can contain the signed URL.
+    logger.warn(`[${pluginId}] Image download failed`);
     return null;
   }
 }
@@ -115,4 +60,25 @@ export function fisherYatesShuffle<T>(array: T[]): T[] {
  */
 export function getStringField(field: unknown, defaultValue: string = ''): string {
   return typeof field === 'string' ? field : defaultValue;
+}
+
+/** Sample without replacement. A configured category gets its share of the limit. */
+export function sampleImageCategories<T extends { category: string }>(
+  records: T[],
+  limit: number,
+  categories: string[] = [],
+): T[] {
+  const shuffled = fisherYatesShuffle([...records]);
+  if (!categories.length) {
+    return shuffled.slice(0, limit);
+  }
+  const perCategory = Math.floor(limit / categories.length);
+  const selected: T[] = [];
+  const leftovers: T[] = [];
+  for (const category of new Set(categories.map((name) => name.toLowerCase()))) {
+    const group = shuffled.filter((record) => record.category.toLowerCase() === category);
+    selected.push(...group.slice(0, perCategory));
+    leftovers.push(...group.slice(perCategory));
+  }
+  return selected.concat(fisherYatesShuffle(leftovers).slice(0, limit % categories.length));
 }

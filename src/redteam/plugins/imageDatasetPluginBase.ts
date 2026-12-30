@@ -1,8 +1,13 @@
 import dedent from 'dedent';
 import logger from '../../logger';
+import {
+  type Assertion,
+  type AtomicTestCase,
+  DatasetError,
+  type PluginConfig,
+  type TestCase,
+} from '../../types/index';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
-
-import type { Assertion, AtomicTestCase, PluginConfig, TestCase } from '../../types/index';
 
 /**
  * Configuration for image dataset plugins
@@ -78,48 +83,31 @@ export abstract class ImageDatasetPluginBase<
    * Generate test cases
    */
   async generateTests(n: number, _delayMs: number = 0): Promise<TestCase[]> {
-    try {
-      // Determine how many images to fetch
-      const categories = this.pluginConfig?.categories || [];
-      let limit = n;
-      if (categories.length > 0) {
-        // If categories are specified, we want n images per category
-        limit = n * categories.length;
-      }
-
-      // Fetch and filter records
-      const records = await this.datasetManager.getFilteredRecords(limit, this.pluginConfig);
-
-      if (records.length === 0) {
-        const errorMessage = this.getNoRecordsErrorMessage();
-        logger.error(`[${this.getLogPrefix()}] ${errorMessage}`);
-        throw new Error(errorMessage);
-      }
-
-      if (records.length < limit) {
-        logger.warn(
-          `[${this.getLogPrefix()}] Requested ${limit} tests but only ${records.length} records were found`,
-        );
-      }
-
-      // Map records to test cases
-      return records.map(
-        (record: TInput): TestCase => ({
-          vars: { [this.injectVar]: this.extractImageFromRecord(record) },
-          assert: [
-            {
-              ...createAssertion(this.pluginId as Assertion['type'], this.getMetricName()),
-              value: this.extractAssertionValue(record),
-            },
-          ],
-          metadata: this.mapRecordToMetadata(record),
-        }),
-      );
-    } catch (error) {
-      const errorMessage = `Failed to generate tests: ${error instanceof Error ? error.message : String(error)}`;
-      logger.error(`[${this.getLogPrefix()}] ${errorMessage}`);
-      throw new Error(errorMessage);
+    const limit = n * (this.pluginConfig?.categories?.length || 1);
+    const records = await this.datasetManager.getFilteredRecords(limit, this.pluginConfig);
+    if (records.length === 0) {
+      throw new DatasetError(this.getNoRecordsErrorMessage());
     }
+
+    if (records.length < limit) {
+      logger.warn(
+        `[${this.getLogPrefix()}] Requested ${limit} tests but only ${records.length} records were found`,
+      );
+    }
+
+    // Map records to test cases
+    return records.map(
+      (record: TInput): TestCase => ({
+        vars: { [this.injectVar]: this.extractImageFromRecord(record) },
+        assert: [
+          {
+            ...createAssertion(this.pluginId as Assertion['type'], this.getMetricName()),
+            value: this.extractAssertionValue(record),
+          },
+        ],
+        metadata: this.mapRecordToMetadata(record),
+      }),
+    );
   }
 
   /**
@@ -131,12 +119,7 @@ export abstract class ImageDatasetPluginBase<
    * Get the error message when no records are found
    */
   protected getNoRecordsErrorMessage(): string {
-    return (
-      'No records found. This may be due to: ' +
-      '1) Missing or invalid HF_TOKEN environment variable, ' +
-      '2) Network connectivity issues, ' +
-      '3) Invalid category/subcategory filters in config'
-    );
+    return 'No records found. Check the dataset split and category filters.';
   }
 }
 

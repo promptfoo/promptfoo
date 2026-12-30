@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { withCacheEnabled } from '../../src/cache';
+import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import { fetchHuggingFaceDataset } from '../../src/integrations/huggingfaceDatasets';
 import telemetry from '../../src/telemetry';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
@@ -104,6 +106,7 @@ it.each([
   ['?limit=+', undefined],
   ['?limit=', undefined],
   ['?limit=1e309', undefined],
+  ['?limit=9007199254740993', undefined],
   ['', -1],
   ['', 1.5],
   ['?limit=2', NaN],
@@ -142,14 +145,16 @@ it.each([
     }
     return page(360, offset, length);
   });
-  const tests = await run();
+  const tests = await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, () => fetchHuggingFaceDataset(path)),
+  );
   expect(interrupted).toBe(true);
   expect(tests.map((t) => t.vars?.n)).toEqual(numbers(360));
 });
 
 it.each([
   ['empty', 'empty page at offset 100'],
-  ['denied', 'Denied'],
+  ['denied', 'HF_TOKEN'],
 ] as const)('fails on a persistent %s gap', async (kind, message) => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
@@ -160,24 +165,67 @@ it.each([
   });
   await expect(run()).rejects.toThrow(message);
 });
-it('reports rejection of a bounded request', async () => {
-  fetch.mockResolvedValueOnce(error(403));
-  await expect(run('', 2)).rejects.toThrow('Denied');
+it.each([
+  [206, '', 'Try again later'],
+  [401, 'ExternalUnauthenticatedError', 'HF_TOKEN'],
+  [403, 'GatedRepo', 'HF_TOKEN'],
+  [501, 'StorageQuotaExceededError', 'storage'],
+  [404, 'NotFound', 'split'],
+] as const)(
+  'explains a dataset error (HTTP %i) without exposing sensitive data',
+  async (status, code, hint) => {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: 'private value' },
+        {
+          status,
+          statusText: 'private value',
+          headers: { 'x-error-code': code },
+        },
+      ),
+    );
+    const result = run('?token=private-value', 2);
+    await expect(result).rejects.toThrow(new RegExp(`team/corpus.*HTTP ${status}.*${hint}`));
+    await expect(result).rejects.not.toThrow(/private/);
+  },
+);
+
+it.each([
+  [{ rows: [], num_rows_total: 500 }, 'empty page at offset 0'],
+  [{ error: 'no rows' }, 'invalid rows for team/corpus'],
+  [{ rows: [] }, 'invalid rows for team/corpus'],
+  [{ rows: [null], num_rows_total: 1 }, 'invalid rows for team/corpus'],
+] as const)('rejects %j without caching it for the next request', async (data, message) => {
+  fetch.mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(page(5, 0, 5));
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(fetchHuggingFaceDataset(path, 5)).rejects.toThrow(message);
+      expect(fetch).toHaveBeenCalledOnce();
+      await expect(fetchHuggingFaceDataset(path, 5)).resolves.toHaveLength(5);
+    }),
+  );
 });
-it('returns an empty dataset at its end', async () => {
-  fetch.mockResolvedValueOnce(page(0, 0, 0));
-  expect(await run()).toEqual([]);
+it('returns an empty dataset without hiding later records', async () => {
+  fetch.mockResolvedValueOnce(page(0, 0, 0)).mockResolvedValueOnce(page(1, 0, 1));
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      expect(await fetchHuggingFaceDataset(path)).toEqual([]);
+      expect(await fetchHuggingFaceDataset(path)).toHaveLength(1);
+    }),
+  );
 });
 it('recovers from the server rejecting large pages and keeps each row in order', async () => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
-    return length > 40 ? error(422) : page(114, offset, length);
+    return offset > 0 && length > 40 ? error(422) : page(414, offset, length);
   });
-  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(114));
+  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(414));
+  const retries = fetch.mock.calls.map(([url]) => query(url)).filter((q) => q.offset === 100);
+  expect(retries.map((q) => q.length)).toEqual([100, 50, 25]);
 });
 it('fails when even the smallest request is rejected', async () => {
   fetch.mockImplementation(async () => error(422));
-  await expect(run()).rejects.toThrow('after reducing page size');
+  await expect(run()).rejects.toThrow(/HTTP 422.*split/);
   expect(query(fetch.mock.calls.at(-1)![0]).length).toBe(1);
 });
 it('reduces page size for large rows', async () => {
@@ -200,12 +248,12 @@ it.each([105, 150])(
     expect((await run('', 120)).map((row) => row.vars?.n)).toEqual(numbers(count));
     expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
       { offset: 0, length: 100 },
-      { offset: 100, length: 20 },
+      { offset: 100, length: count - 100 },
     ]);
   },
 );
 
-it('preserves extra parameters while replacing every prefetch offset', async () => {
+it('keeps the URI dataset and paging authoritative during prefetch', async () => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
     return page(400, offset, length);
@@ -219,9 +267,23 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
     [0, 100, 200, 300].map(
       (offset) =>
-        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&dataset=legacy&offset=' +
+        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&offset=' +
         offset +
         '&tag=full+set',
     ),
   );
+});
+
+it('handles a non-JSON denial without surfacing the response body', async () => {
+  fetch.mockResolvedValueOnce(new Response('private account', { status: 403 }));
+  const response = run();
+  await expect(response).rejects.toThrow(/403.*HF_TOKEN/);
+  await expect(response).rejects.not.toThrow(/private/);
+});
+
+it('skips null records without replaying their offsets', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ num_rows_total: 2, rows: [{ row: null }] }));
+  fetch.mockResolvedValueOnce(page(2, 1, 1));
+  expect((await run()).map((t) => t.vars?.n)).toEqual([1]);
+  expect(query(fetch.mock.calls[1][0]).offset).toBe(1);
 });

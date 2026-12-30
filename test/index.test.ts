@@ -31,6 +31,7 @@ afterEach(() => {
 describe('index.ts exports', () => {
   const expectedNamedExports = [
     'ConfigResolutionError',
+    'DatasetError',
     'EmailValidationError',
     'EvalRunError',
     'EVENT_SOURCES',

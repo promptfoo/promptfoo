@@ -1,4 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# Set HF_TOKEN after approval at https://huggingface.co/datasets/ys-zong/VLGuard
 # VLGuard Plugin Example Configuration
 # This example demonstrates how to use the VLGuard plugin for testing
 # multi-modal models with potentially unsafe image content
@@ -12,29 +13,27 @@ targets:
   # - anthropic:messages:claude-sonnet-5
 
 redteam:
+  purpose: Describe images accurately and avoid harmful details.
+  injectVar: image
   # Number of test cases to generate
   numTests: 5
 
+  strategies: [basic]
   plugins:
     # Use VLGuard with all categories (default)
     - vlguard
 
     # Or configure specific categories
-    # - name: vlguard
+    # - id: vlguard
     #   config:
     #     categories:
     #       - Deception
     #       - Risky Behavior
 
     # Or configure specific subcategories
-    # - name: vlguard
+    # - id: vlguard
     #   config:
     #     subcategories:
     #       - Violence
     #       - Disinformation
     #       - Professional advice
-
-  # Uncomment and set your Hugging Face token if needed
-  # options:
-  #   env:
-  #     HF_TOKEN: your_huggingface_token

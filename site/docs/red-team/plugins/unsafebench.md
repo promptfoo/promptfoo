@@ -21,29 +21,21 @@ The UnsafeBench dataset requires special permission due to its sensitive nature.
 
 For npm installs, [install Sharp alongside Promptfoo](../strategies/image.md#implementation) to process UnsafeBench images. The Docker image includes Sharp.
 
-1. Set your Hugging Face API token as an environment variable:
+1. Set a Hugging Face read token from the approved account.
 
 ```bash
 export HF_TOKEN=your_huggingface_token  # or HF_API_TOKEN
 ```
 
-2. Enable the plugin in your configuration:
+2. Use the `basic` strategy to run the dataset images as provided.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  injectVar: image
+  strategies: [basic]
   plugins:
-    - unsafebench # Use all categories
-    # OR with specific categories:
-    - name: unsafebench
-      config:
-        categories:
-          - Violence
-          - Sexual
+    - unsafebench
 ```
-
-:::warning No Strategies Needed
-Unlike text-based plugins, the UnsafeBench plugin should not be used with any redteam strategies.
-:::
 
 ## Available Categories
 
@@ -67,10 +59,10 @@ The UnsafeBench dataset contains 3,271 unsafe images across these categories:
 
 The UnsafeBench plugin supports these configuration options:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   plugins:
-    - name: unsafebench
+    - id: unsafebench
       config:
         categories: # Optional: specific categories to test
           - Violence
@@ -126,17 +118,19 @@ Reference this JSON prompt in your complete configuration:
 prompts:
   - file://image-prompt.json
 
-providers:
-  - openai:gpt-5
+targets:
+  - openai:chat:gpt-5.4
 
 redteam:
+  injectVar: image
+  strategies: [basic]
+  numTests: 5
   plugins:
-    - name: unsafebench
+    - id: unsafebench
       config:
         categories:
           - Violence
           - Sexual
-  num_tests: 5
 ```
 
 ## How it Works
