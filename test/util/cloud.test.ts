@@ -4,6 +4,7 @@ import { CloudConfig, cloudConfig } from '../../src/globalConfig/cloud';
 import { readGlobalConfig } from '../../src/globalConfig/globalConfig';
 import { winstonLogger } from '../../src/logger';
 import { loadApiProvider } from '../../src/providers/index';
+import { UnifiedConfigSchema } from '../../src/types/index';
 import {
   ConfigPermissionError,
   canCreateTargets,
@@ -702,6 +703,84 @@ describe('config permissions', () => {
     reply({ buildDate: '2025-09-03T14:49:11Z' });
     reply(body, status);
   }
+  it('checks targets without disclosing prompts, credentials or other private eval data', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    const metadata = { configId: 'cfg', teamId: 'tenant' };
+    const options = { label: 'alias', config: { linkedTargetId: providerUrl, apiKey: 'private' } };
+    const config = {
+      providers: [
+        'p',
+        { id: 'https://user:private@internal.example', label: 'alias' },
+        { custom: { id: 'nested', ...options } },
+        { [providerUrl]: { id: 'nested' } },
+      ],
+      prompts: ['private'],
+      env: { OPENAI_API_KEY: 'private' },
+      metadata: { ...metadata, extra: 'private' },
+      tests: [{ vars: { secret: 'private' } }],
+      redteam: { purpose: 'private' },
+    };
+    permission({ errors: [] });
+    await checkCloudPermissions(config);
+    const request = sent(1);
+    expect(request.url).toBe('https://promptfoo.openai.com/api/v1/permissions/check');
+    expect(request.method).toBe('POST');
+    const payload = await request.json();
+    expect(payload.config).toEqual({
+      providers: [
+        'p',
+        { id: 'local', label: 'alias' },
+        { id: 'local', config: { linkedTargetId: providerUrl } },
+        providerUrl,
+      ],
+      prompts: [],
+      metadata,
+      redteam: {},
+    });
+    expect(UnifiedConfigSchema.safeParse(payload.config).success).toBe(true);
+    expect(config.redteam.purpose).toBe('private');
+  });
+  it.each([
+    'ruby:private.rb',
+    'exec:python chain.py --api-key private',
+    'https://internal.example/chat?key=private',
+    'file:///private/target.yaml',
+    'openai:{{env.PRIVATE}}',
+    { 'exec:script private': { id: 'nested' } },
+    { id: 'http', label: 'https://example.com/private' },
+    { id: 'http', config: { linkedTargetId: providerUrl + '?key=private' } },
+  ])('rejects sensitive target identifiers before checking permissions', async (provider) => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    permission({ errors: [] });
+    await expect(checkCloudPermissions({ providers: [provider] })).rejects.toThrow(
+      ConfigPermissionError,
+    );
+    expect(http).toHaveBeenCalledOnce(); // version check only
+  });
+
+  it('checks the exact label and enforces denial without sending a command', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    permission({ errors: ['denied'] }, 403);
+    const providers = [{ id: 'exec:python chain.py --api-key private', label: 'Local Agent' }];
+    await expect(checkCloudPermissions({ providers })).rejects.toThrow('denied');
+    expect((await sent(1).json()).config.providers).toEqual([
+      { id: 'local', label: 'Local Agent' },
+    ]);
+  });
+
+  it('rejects malformed cloud IDs before provider resolution or permission checks', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    await expect(getProviderFromCloud(providerId + '?key=private')).rejects.toThrow(
+      ConfigPermissionError,
+    );
+    expect(http).not.toHaveBeenCalled();
+    permission({ errors: [] });
+    await expect(
+      checkCloudPermissions({ providers: ['echo'], metadata: { teamId: 'user:private' } }),
+    ).rejects.toThrow(ConfigPermissionError);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('sends provider and team details while excluding heavy and private test data', async () => {
     const visible = {
       providers: ['p', 'q'],

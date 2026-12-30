@@ -569,6 +569,22 @@ describe('mutable Hugging Face aliases', () => {
   );
 });
 
+it.each([false, true])(
+  'keeps a model scan local after browser login (custom host=%s)',
+  async (custom) => {
+    scanner({ output: clean });
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://promptfoo.openai.com');
+    vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('sk-promptfoo-cli-synthetic');
+    vi.spyOn(cloudConfig, 'getSharing').mockReturnValue(false);
+    if (custom) {
+      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+    }
+    expect(await scan(filename, ...(custom ? ['--share'] : []))).toBe(0);
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
+
 it('uploads by default when cloud is enabled', async () => {
   scanner({ output: clean });
   vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);

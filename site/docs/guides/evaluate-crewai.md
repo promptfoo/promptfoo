@@ -34,7 +34,7 @@ Before starting, make sure you have:
 
 - Python 3.10–3.13
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support)
-- OpenAI API access for GPT-4.1, the model selected by this example
+- OpenAI API access for GPT-5.4 mini, the model selected by this example
 - An OpenAI API key
 
 ## Step 1: Initial Setup
@@ -182,7 +182,7 @@ from typing import Any, Dict
 
 from crewai import LLM, Agent, Crew, Task
 
-def get_recruitment_agent(model: str = "openai/gpt-4.1") -> Crew:
+def get_recruitment_agent(model: str = "openai/gpt-5.4-mini") -> Crew:
     """
     Creates a CrewAI recruitment agent setup.
     This agent’s goal: find the best Ruby on Rails + React candidates.
@@ -227,7 +227,7 @@ def get_recruitment_agent(model: str = "openai/gpt-4.1") -> Crew:
     crew = Crew(agents=[agent], tasks=[task])
     return crew
 
-async def run_recruitment_agent(prompt, model='openai/gpt-4.1'):
+async def run_recruitment_agent(prompt, model='openai/gpt-5.4-mini'):
     """
     Runs the recruitment agent with a given job requirements prompt.
     Returns a structured JSON-like dictionary with candidate info.
@@ -282,7 +282,7 @@ def call_api(prompt: str, options: Dict[str, Any], context: Dict[str, Any]) -> D
     try:
         # ✅ Run the async recruitment agent synchronously
         config = options.get("config", {})
-        model = config.get("model", "openai/gpt-4.1")
+        model = config.get("model", "openai/gpt-5.4-mini")
         result = asyncio.run(run_recruitment_agent(prompt, model=model))
 
         if "error" in result:
@@ -308,7 +308,7 @@ if __name__ == "__main__":
 ```
 
 CrewAI receives the model through `Agent(llm=LLM(...))`. Use its `provider/model`
-format, such as `openai/gpt-4.1`, for the custom provider’s `config.model` field.
+format, such as `openai/gpt-5.4-mini`, for the custom provider’s `config.model` field.
 CrewAI resolves credentials for the selected provider. If you change providers,
 install that provider’s required CrewAI dependencies and set its credentials,
 such as `ANTHROPIC_API_KEY` for Anthropic.
@@ -329,7 +329,7 @@ providers:
   - id: file://./agent.py # Local file provider (make sure path is correct!)
     label: CrewAI Recruitment Agent
     config:
-      model: openai/gpt-4.1
+      model: openai/gpt-5.4-mini
 
 # ✅ Define default tests to check the agent output shape and content
 defaultTest:

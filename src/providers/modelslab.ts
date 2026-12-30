@@ -17,6 +17,7 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { fetchWithProxy } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
+import { formatImageOutput } from './mediaOutput';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -179,12 +180,8 @@ export class ModelsLabImageProvider implements ApiProvider {
         }
         const imageUrl = data.output[0];
         const { url: resolvedUrl, blobRef } = await this.maybeDownloadToBlob(imageUrl, context);
-        const sanitizedPrompt = prompt
-          .replace(/\r?\n|\r/g, ' ')
-          .replace(/\[/g, '(')
-          .replace(/\]/g, ')');
         return {
-          output: `![${ellipsize(sanitizedPrompt, 50)}](${resolvedUrl})`,
+          output: formatImageOutput(prompt, resolvedUrl),
           cached,
           ...(blobRef && {
             metadata: { blobRef, blobHash: blobRef.hash },
