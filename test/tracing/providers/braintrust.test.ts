@@ -132,6 +132,7 @@ it('filters early and malformed spans from a data-shaped response before limitin
   network({
     data: [
       rows[0],
+      { ...rows[0], metrics: { start: '2024-01-01T00:00:00.0499999Z' } },
       rows[1],
       {},
       { ...rows[2], input: '{"book":3}' },
@@ -161,11 +162,15 @@ it.each([
   42,
   [],
   { ...rows[0], span_id: 12 },
+  { ...rows[0], span_id: 0 },
   { ...rows[0], span_id: '   ' },
   { ...rows[0], span_parents: 'root' },
   { ...rows[0], span_parents: [12] },
   { ...rows[0], metrics: { start: 1704067200, end: 'invalid' } },
   { ...rows[0], metrics: { start: 1704067200, end: 1704067199 } },
+  { ...rows[0], metrics: { start: 1704067200.0004, end: 1704067200.0001 } },
+  { ...rows[0], metrics: { start: 1704067200, end: 1e20 } },
+  { ...rows[0], created: '2024-01-01T00:00:00.0009Z', metrics: { end: 1704067200.0001 } },
 ])('preserves valid siblings of a malformed row: %j', async (malformed) => {
   network({ rows: [malformed, ...rows] });
 
@@ -173,6 +178,32 @@ it.each([
 
   expect(result?.spans.map((span) => span.spanId)).toEqual(['root', 'child', 'nested']);
   expect(result?.spans[1].parentSpanId).toBe('root');
+});
+
+it.each([
+  [1704067200.0004, 1704067200.0004],
+  [1704067200.0004, '2024-01-01T00:00:00.0009Z'],
+  [1704067200.000003, 1704067200000.003],
+  [1704067200.000003, '2024-01-01T00:00:00.000003Z'],
+  [1704067200.000003, '2024-01-01 00:00:00.000003Z'],
+])('keeps equal or later end times before rounding (%s to %s)', async (start, end) => {
+  network({ rows: [{ ...rows[0], metrics: { start, end } }] });
+
+  const result = await createTraceProvider(config).fetchTrace(traceId);
+
+  expect(result?.spans).toMatchObject([{ spanId: 'root', startTime: 1704067200000 }]);
+});
+
+it('keeps the error status and valid siblings without coercing structured errors', async () => {
+  network({ rows: [{ ...rows[0], error: { toString: null } }, rows[1]] });
+
+  const result = await createTraceProvider(config).fetchTrace(traceId);
+
+  expect(result?.spans).toMatchObject([
+    { spanId: 'root', statusCode: 2 },
+    { spanId: 'child', parentSpanId: 'root', statusMessage: 'unavailable' },
+  ]);
+  expect(result?.spans[0]).not.toHaveProperty('statusMessage');
 });
 
 it('returns no trace when every row is malformed', async () => {

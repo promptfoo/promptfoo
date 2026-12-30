@@ -40,18 +40,26 @@ const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/i;
 const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function timestampMs(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 10_000_000_000 ? Math.round(value * 1000) : Math.round(value);
+  let ms: number;
+  if (typeof value === 'number') {
+    ms = value < 10_000_000_000 ? value * 1000 : value;
+  } else if (typeof value === 'string') {
+    // Restore up to three digits lost by Date.parse without rounding past a millisecond cutoff.
+    const fraction = /\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(value)?.[1];
+    ms = Date.parse(value) + (fraction ? Number(`0.${fraction}`) : 0);
+  } else {
+    return undefined;
   }
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? undefined : parsed;
-  }
-  return undefined;
+  // Compare at microsecond precision so the same time in seconds, ms and ISO compares equal.
+  return Math.abs(ms) <= 8.64e15 ? Math.round(ms * 1000) / 1000 : undefined;
 }
 
-function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanData | null {
-  const spanId = row.span_id || row.id;
+function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const row = value as BraintrustSpan;
+  const spanId = row.span_id ?? row.id;
   const startTime = timestampMs(row.metrics?.start) ?? timestampMs(row.created);
   if (typeof spanId !== 'string' || !spanId.trim() || startTime === undefined) {
     return null;
@@ -95,11 +103,11 @@ function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanDa
     spanId,
     ...(parentSpanId && { parentSpanId }),
     name,
-    startTime,
-    ...(endTime !== undefined && { endTime }),
+    startTime: Math.round(startTime),
+    ...(endTime !== undefined && { endTime: Math.round(endTime) }),
     attributes,
     statusCode: row.error ? 2 : 1,
-    ...(row.error ? { statusMessage: String(row.error) } : {}),
+    ...(typeof row.error === 'string' && row.error && { statusMessage: row.error }),
   };
 }
 
@@ -209,11 +217,7 @@ export class BraintrustProvider implements TraceProvider {
       if (spans.length >= maxSpans) {
         break;
       }
-      if (!row || typeof row !== 'object' || Array.isArray(row)) {
-        logger.warn('[BraintrustProvider] Skipping malformed span');
-        continue;
-      }
-      const span = transformSpan(row as BraintrustSpan, options);
+      const span = transformSpan(row, options);
       if (!span) {
         logger.warn('[BraintrustProvider] Skipping malformed span');
         continue;
