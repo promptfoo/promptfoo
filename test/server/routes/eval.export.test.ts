@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { parse } from 'csv-parse/sync';
-import { beforeEach, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import EvalResult from '../../../src/models/evalResult';
@@ -370,7 +370,7 @@ it.each([
   },
 );
 
-it('leaves room for a missing first or last prompt and its metric columns in the file', async () => {
+it('leaves room for a missing first or last prompt and its metric columns in both exports', async () => {
   const record = await save(
     [
       { ...first, metrics: createPromptMetrics({ namedScoresCount: { one: 1, two: 1 } }) },
@@ -381,15 +381,70 @@ it('leaves room for a missing first or last prompt and its metric columns in the
       { testIdx: 1, promptIdx: 1, response: { output: 'right' }, namedScores: { three: 0.3 } },
     ],
   );
-  const [headers, left, right] = await file(record);
+  const [web, cli] = await bothExports(record);
+  expect(web).toEqual(cli);
+  const [headers, left, right] = cli;
   expect(headers).toEqual([
     ...columns('[echo] first', 'Metric: one', 'Metric: two'),
     ...columns('second', 'Metric: three'),
   ]);
+  const json = await table(record.id).query({ format: 'json' }).expect(200);
+  expect(json.body.body[0].outputs).toMatchObject([{ text: 'left' }, null]);
   expect(left[0]).toBe('left');
   expect(left.slice(8)).toEqual(Array(7).fill(''));
   expect(right.slice(0, 8)).toEqual(Array(8).fill(''));
   expect(right.slice(8)).toEqual(['right', 'PASS', '1.00', '{"three":0.3}', '0.30', '', '']);
+});
+
+it('keeps later comparisons in their own columns when a middle row is missing', async () => {
+  const main = await save([first, second], [{ response: { output: 'main' } }]);
+  const middle = await save([first], [{ testIdx: 1, response: { output: 'unmatched' } }]);
+  const last = await save([first], [{ response: { output: 'last' } }]);
+  const comparisonEvalIds = [middle.id, last.id];
+  const csv = await table(main.id).query({ comparisonEvalIds, format: 'csv' }).expect(200);
+  expect(rows(csv.text)[1]).toEqual([...passed('main'), ...Array(12).fill(''), ...passed('last')]);
+  const json = await table(main.id).query({ comparisonEvalIds, format: 'json' }).expect(200);
+  expect(json.body.body[0].outputs).toMatchObject([{ text: 'main' }, null, null, { text: 'last' }]);
+});
+
+it('preserves structured variables in both exports', async () => {
+  const input = { cities: ['Boston', 'Seattle'] };
+  const record = await save(
+    [first, second],
+    [
+      {
+        promptIdx: 1,
+        testCase: { vars: { input } },
+        metadata: { sessionIds: ['a', 'b'], strategyId: 'test' },
+      },
+    ],
+    ['input'],
+    { redteam: {} },
+  );
+  for (const [, row] of await bothExports(record)) {
+    expect(row.slice(0, 2)).toEqual([JSON.stringify(input), 'a\nb']);
+    expect(row).toContain('test');
+  }
+});
+
+it('writes the CSV header as soon as all columns are known', async () => {
+  const record = await save(
+    [first],
+    [{ testCase: { description: 'first row' } }, { testIdx: 150, response: { output: 'last' } }],
+    ['sessionId'],
+  );
+  const batches = record.fetchResultsBatched.bind(record);
+  let read = 0;
+  record.fetchResultsBatched = async function* () {
+    for await (const batch of batches()) {
+      read++;
+      yield batch;
+    }
+  };
+  const write = vi.fn();
+  await streamEvalCsv(record, { write });
+  expect(read).toBe(3);
+  expect(write).toHaveBeenLastCalledWith(expect.stringContaining('last'));
 });
 
 it('downloads the corresponding comparison row for a search that only matches the primary output', async () => {
@@ -485,5 +540,40 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
   );
   for (const [, ...rows] of await bothExports(record)) {
     expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
+  }
+});
+
+it('keeps late session IDs and error status without exporting private transport errors', async () => {
+  const record = await save(
+    [first, second],
+    [
+      { testCase: { description: 'first' } },
+      { testIdx: 250, success: false, response: {}, error: 'private credential' },
+      {
+        testIdx: 251,
+        success: false,
+        response: { output: 'partial output' },
+        error: 'private credential',
+      },
+      { testIdx: 250, promptIdx: 1, metadata: { sessionId: 'visit' } },
+    ],
+  );
+  const [web, cli] = await bothExports(record);
+  expect(web).toEqual(cli);
+  expect(cli[2].slice(0, 4)).toEqual(['', 'visit', '', 'ERROR']);
+  expect(cli[3].slice(2, 4)).toEqual(['partial output', 'ERROR']);
+  expect(cli.flat()).not.toContain('private credential');
+});
+
+it('skips empty metadata and keeps numeric session zero in both exports', async () => {
+  const record = await save(
+    [first, second],
+    [
+      { promptIdx: 0, metadata: { sessionIds: [''] } },
+      { promptIdx: 1, metadata: { sessionId: 0 } },
+    ],
+  );
+  for (const [header, row] of await bothExports(record)) {
+    expect(row[header.indexOf('sessionId')]).toBe('0');
   }
 });
