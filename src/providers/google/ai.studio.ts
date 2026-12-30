@@ -426,6 +426,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       };
     }
     let gradingReason: string | undefined;
+    let sawStop = false;
     let output: ReturnType<typeof formatCandidateContents> | undefined;
     let candidate: ReturnType<typeof getCandidate> | undefined;
     try {
@@ -437,6 +438,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         const candidateForChunk = getCandidate(datum);
         if (context?.binaryRubric) {
           gradingReason ??= nonFinalGradingReason(candidateForChunk);
+          sawStop ||= candidateForChunk.finishReason === 'STOP';
         }
         candidate = { ...candidate, ...candidateForChunk };
         if (
@@ -451,6 +453,10 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           formatCandidateContents(candidateForChunk, context?.binaryRubric),
         );
+      }
+
+      if (context?.binaryRubric && config.streaming === true && !sawStop) {
+        gradingReason ??= 'incomplete';
       }
 
       if (output === undefined || output === '' || candidate === undefined) {

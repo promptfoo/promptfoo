@@ -994,7 +994,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
             context?.binaryRubric
-              ? `vertex:binary:v2:${this.modelName}`
+              ? `vertex:binary:v3:${endpoint}:${this.modelName}`
               : `vertex:${this.modelName}`,
             connection
               ? {
@@ -1127,6 +1127,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
         const dataWithResponse = normalizedData as GeminiResponseData[];
         let gradingReason: string | undefined;
+        let sawStop = false;
         let output;
         for (const datum of dataWithResponse) {
           // Check for blockReason first (before getCandidate) since blocked responses have no candidates
@@ -1179,6 +1180,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           const candidate = getCandidate(datum);
           if (context?.binaryRubric) {
             gradingReason ??= nonFinalGradingReason(candidate);
+            sawStop ||= candidate.finishReason === 'STOP';
           }
           const safetyFinishReasons = [
             'SAFETY',
@@ -1235,6 +1237,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
               error: `No output found in response: ${JSON.stringify(data)}`,
             };
           }
+        }
+
+        if (context?.binaryRubric && config.streaming === true && !sawStop) {
+          gradingReason ??= 'incomplete';
         }
 
         if (output === undefined || output === '') {

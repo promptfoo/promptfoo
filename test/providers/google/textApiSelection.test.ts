@@ -270,6 +270,25 @@ describe('Gemini text API selection', () => {
       await check(await load('google:gemini-4-argon'));
     });
 
+    it('keeps incomplete Vertex streams separate from non-streamed binary answers', async () => {
+      enableCache();
+      const id = 'vertex:chat:gemini-pro';
+      const grading = { ...context({}), binaryRubric: true };
+      const chunk = { candidates: [{ content: { parts: [{ text: verdict }] } }] };
+      vi.mocked(fetchUtil.fetchWithProxy)
+        .mockResolvedValueOnce(Response.json([chunk]))
+        .mockResolvedValueOnce(Response.json(chunk));
+      const streamed = await load(id, { streaming: true });
+      const plain = await load(id);
+      await streamed.callApi('hello', grading);
+      const replay = await streamed.callApi('hello', grading);
+      expect(replay).toMatchObject({ cached: true, finishReason: 'incomplete' });
+      const direct = await plain.callApi('hello', grading);
+      expect(direct.output).toBe(verdict);
+      expect(direct.finishReason).toBeUndefined();
+      expect(fetchUtil.fetchWithProxy).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps the Vertex token limit on replay without changing ordinary calls', async () => {
       enableCache();
       const provider = await load('vertex:chat:gemini-pro');
@@ -358,6 +377,29 @@ describe('Gemini text API selection', () => {
             providerResponse: { output: 'robin' },
           }),
         ).resolves.toMatchObject({ pass: true, score: 1, reason: 'partial' });
+      });
+
+      it('rejects an unterminated verdict stream without changing ordinary output', async () => {
+        enableCache();
+        respond([
+          { candidates: [{ content: { parts: [{ text: verdict }] } }] },
+          { usageMetadata: data.usageMetadata },
+        ]);
+        const provider = await load(id, { streaming: true });
+        expect((await provider.callApi('hello')).output).toBe(verdict);
+        await check(provider);
+      });
+
+      it('accepts a separate STOP chunk followed by usage', async () => {
+        respond([
+          { candidates: [{ content: { parts: [{ text: verdict }] } }] },
+          { candidates: [{ finishReason: 'STOP' }] },
+          { usageMetadata: data.usageMetadata },
+        ]);
+        const provider = await load(id, { streaming: true });
+        const result = await provider.callApi('hello', { ...context({}), binaryRubric: true });
+        expect(result.output).toBe(verdict);
+        expect(result.finishReason).toBeUndefined();
       });
 
       it('rejects text followed by a token limit', async () => {
