@@ -57,6 +57,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('AI Studio chat requests', () => {
+  it('checks the final video grading body before sending a request', async () => {
+    const provider = chat({ systemInstruction: 'x'.repeat(20 * 1024 * 1024) });
+    const response = await provider.callApi('Small video fixture', {
+      prompt: { raw: 'Small video fixture', label: 'video-rubric' },
+      vars: {},
+    });
+    expect(response.error).toContain('20 MiB request budget');
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('posts the prompt with a rendered key in the headers and returns the priced answer', async () => {
     const data = {
       ...textChunk('answer'),
