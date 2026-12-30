@@ -98,12 +98,7 @@ export class BrowserProvider implements ApiProvider {
     this.transformResponse = createTransformResponse(
       this.config.transformResponse || this.config.responseParser,
     );
-    invariant(
-      Array.isArray(this.config.steps),
-      `Expected Headless provider to have a config containing {steps}, but got ${safeJsonStringify(
-        this.config,
-      )}`,
-    );
+    invariant(Array.isArray(this.config.steps), 'Browser provider requires a config.steps array.');
     this.defaultTimeout = this.config.timeoutMs || 30000; // Default 30 seconds timeout
     this.headless = this.config.headless ?? true;
   }
@@ -298,11 +293,23 @@ export class BrowserProvider implements ApiProvider {
       let browser;
 
       if (connectOptions.mode === 'websocket' && connectOptions.wsEndpoint) {
-        // Hosted browsers often put an API token in the endpoint's query string.
-        logger.debug('Connecting via WebSocket', { url: connectOptions.wsEndpoint });
-        browser = await chromium.connect({
-          wsEndpoint: connectOptions.wsEndpoint,
-        });
+        logger.debug('Connecting via WebSocket');
+        try {
+          browser = await chromium.connect({ wsEndpoint: connectOptions.wsEndpoint });
+        } catch (error) {
+          // Keep the handshake status for rate limiting. Playwright may echo secrets in the URL and body.
+          const message = error instanceof Error ? error.message : '';
+          const status = /^browserType\.connect: WebSocket error: wss?:\/\/\S+ ([45]\d{2}) /.exec(
+            message,
+          )?.[1];
+          if (status === '429' && message.includes('Quota exceeded:')) {
+            throw new Error('Quota exceeded: WebSocket connection failed (HTTP 429).');
+          }
+          const reason = status ? ` (HTTP ${status})` : '';
+          throw new Error(
+            `WebSocket connection failed${reason}. Check the endpoint and credentials.`,
+          );
+        }
       } else {
         // Default to CDP connection
         const port = connectOptions.debuggingPort || DEFAULT_DEBUGGING_PORT;

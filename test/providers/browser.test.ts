@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import logger, { sanitizeUrlAttribute } from '../../src/logger';
+import logger from '../../src/logger';
 import { BrowserProvider } from '../../src/providers/browser';
+import { isProviderResponseRateLimited } from '../../src/scheduler/types';
 
 const cleanupExportFixture = vi.hoisted(() => ({ active: false, value: undefined as unknown }));
 vi.mock('node:module', async (importOriginal) => {
@@ -156,23 +157,39 @@ it('types the terminal key in a connected WebSocket session and replaces a close
   expect(replacement.press).toHaveBeenCalledWith('#input', 'Enter');
 });
 
-it('keeps a WebSocket endpoint token out of the debug log', async () => {
-  const wsEndpoint = 'wss://browser.example/playwright?token=hosted-browser-secret';
-  const debug = vi.spyOn(logger, 'debug');
-  onTestFinished(() => debug.mockRestore());
-  const connectOptions = { mode: 'websocket', wsEndpoint };
-  const target = create([], { persistSession: true, connectOptions });
-  expect(await target.callApi('p')).toEqual({ output: '<main>reply</main>' });
-  expect(chromium.connect).toHaveBeenCalledExactlyOnceWith({ wsEndpoint });
-  // The endpoint goes in the log context under `url`, which the logger redacts.
-  expect(debug).toHaveBeenCalledWith('Connecting via WebSocket', { url: wsEndpoint });
-  expect(debug.mock.calls.map(([message]) => String(message)).join('\n')).not.toContain(
-    'hosted-browser-secret',
-  );
-  const redacted = sanitizeUrlAttribute('url', wsEndpoint);
-  expect(redacted).toMatch(/^wss:\/\/browser\.example\/playwright\?token=/);
-  expect(redacted).not.toContain('hosted-browser-secret');
+it('reports missing steps without exposing WebSocket credentials', () => {
+  const wsEndpoint = 'wss://browser.example/playwright?token=private-token';
+  const config = { connectOptions: { mode: 'websocket', wsEndpoint } };
+  const construct = () => new BrowserProvider('browser', { config });
+  expect(construct).toThrow('steps');
+  expect(construct).not.toThrow('private-token');
 });
+
+const handshakeError = 'browserType.connect: WebSocket error: wss://browser.example/';
+it.each([
+  [`${handshakeError} 429 Too Many Requests`, true],
+  [`${handshakeError} 429 Too Many Requests\nQuota exceeded: no credits`, false],
+  [`${handshakeError} 401 Unauthorized\nHTTP 429`, false],
+  ['browserType.connect: Invalid URL', false],
+] as const)(
+  'keeps credentials private and preserves rate limiting for %s',
+  async (message, limited) => {
+    using debug = vi.spyOn(logger, 'debug');
+    using error = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const token = 'private-token';
+    const wsEndpoint = `wss://browser.example/?token=${token}`;
+    const connectOptions = { mode: 'websocket', wsEndpoint };
+    const target = create([], { persistSession: true, connectOptions });
+    chromium.connect.mockRejectedValueOnce(new Error(`${message}\n${wsEndpoint}`));
+
+    const failure = await target.callApi('first');
+    expect(failure.error).toContain('WebSocket');
+    expect(isProviderResponseRateLimited(failure, undefined)).toBe(limited);
+    expect(await target.callApi('retry')).toEqual({ output: '<main>reply</main>' });
+    expect(chromium.connect.mock.calls).toEqual([[{ wsEndpoint }], [{ wsEndpoint }]]);
+    expect(JSON.stringify([debug.mock.calls, error.mock.calls, failure])).not.toContain(token);
+  },
+);
 
 it('passes parsed cookie pairs to the browser and returns its validation error', async () => {
   context.addCookies.mockRejectedValue(new Error('Failed to set cookie'));
