@@ -58,6 +58,7 @@ import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from './hooks/useRedTeamConfig'
 import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
 import { markSetupAsSeen, useSetupState } from './hooks/useSetupState';
 import { purposeToApplicationDefinition } from './utils/purposeParser';
+import { getDraftCredentialError } from './utils/wizardDraft';
 import { generateOrderedYaml } from './utils/yamlHelpers';
 import type { RedteamStrategy } from '@promptfoo/types';
 
@@ -159,7 +160,10 @@ export default function RedTeamSetupPage() {
   const { config, setFullConfig, resetConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
-  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
+  const targetConfigError =
+    targetDraftError ??
+    getDraftCredentialError(config) ??
+    getVertexResponsesModelIdError(config.target);
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);

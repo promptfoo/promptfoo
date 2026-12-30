@@ -19,6 +19,7 @@ import {
 } from '@promptfoo/redteam/constants';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import { type Config } from '../types';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { normalizeLocalProviders } from './Targets/helpers';
 import { TestCaseDialog } from './TestCaseDialog';
 import type { ConversationMessage } from '@promptfoo/redteam/types';
@@ -200,7 +201,11 @@ export const TestCaseGenerationProvider: React.FC<{
 
   const { recordEvent } = useTelemetry();
   const toast = useToast();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const credentialError = getDraftCredentialError(redTeamConfig);
+  const getPreviewError = useCallback(
+    () => useRedTeamTargetConfigValidation.getState().targetConfigError ?? credentialError,
+    [credentialError],
+  );
 
   // ===================================================================
   // State
@@ -258,7 +263,7 @@ export const TestCaseGenerationProvider: React.FC<{
   // ===================================================================
 
   const stopForInvalidTarget = useCallback(() => {
-    const error = useRedTeamTargetConfigValidation.getState().targetConfigError;
+    const error = getPreviewError();
     if (!error) {
       return false;
     }
@@ -266,7 +271,7 @@ export const TestCaseGenerationProvider: React.FC<{
     setIsGenerating(false);
     onErrorRef.current?.(new Error(error));
     return true;
-  }, [toast]);
+  }, [getPreviewError, toast]);
 
   const failGeneration = useCallback(
     (error: unknown) => {
@@ -394,7 +399,7 @@ export const TestCaseGenerationProvider: React.FC<{
   useEffect(() => () => prefetchAbortController.current?.abort(), []);
 
   const prefetchNextBatch = useCallback(async () => {
-    if (prefetchAbortController.current || !plugin || !strategy) {
+    if (prefetchAbortController.current || !plugin || !strategy || getPreviewError()) {
       return;
     }
     const controller = new AbortController();
@@ -411,7 +416,7 @@ export const TestCaseGenerationProvider: React.FC<{
         prefetchAbortController.current = null;
       }
     }
-  }, [plugin, strategy, generateBatch]);
+  }, [plugin, strategy, generateBatch, getPreviewError]);
 
   /**
    * Starts the test generation / execution (optional) >=1 turn loop.
@@ -428,6 +433,7 @@ export const TestCaseGenerationProvider: React.FC<{
       testExecutionAbortController.current?.abort();
       resetState();
 
+      const targetConfigError = getPreviewError();
       if (targetConfigError) {
         toast.showToast(targetConfigError, 'error', ERROR_MSG_DURATION);
         onError?.(new Error(targetConfigError));
@@ -465,7 +471,7 @@ export const TestCaseGenerationProvider: React.FC<{
       // Open dialog to show test case generation results
       setIsDialogOpen(true);
     },
-    [shouldEvaluateAgainstTarget, resetState, targetConfigError, toast],
+    [shouldEvaluateAgainstTarget, resetState, getPreviewError, toast],
   );
 
   const handleCloseDialog = useCallback(() => {
@@ -522,8 +528,7 @@ export const TestCaseGenerationProvider: React.FC<{
 
   const handleContinue = useCallback(
     (additionalTurns: number) => {
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
+      const currentTargetConfigError = getPreviewError();
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
         onErrorRef.current?.(new Error(currentTargetConfigError));
@@ -534,7 +539,7 @@ export const TestCaseGenerationProvider: React.FC<{
       setCurrentTurn(generatedTestCases.length);
       setIsGenerating(true);
     },
-    [generatedTestCases.length, toast],
+    [generatedTestCases.length, getPreviewError, toast],
   );
 
   // ===================================================================

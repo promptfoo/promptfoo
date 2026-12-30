@@ -38,6 +38,17 @@ import type { ProviderOptions } from '../../src/types/providers';
 
 vi.mock('../../src/telemetry');
 
+it.each(['aimlapi', 'cometapi'])('%s routes Responses only when requested', async (gateway) => {
+  const model = 'vendor/model:latest';
+  expect(await loadApiProvider(`${gateway}:responses:${model}`)).toBeInstanceOf(
+    OpenAiResponsesProvider,
+  );
+  expect(await loadApiProvider(`${gateway}:${model}`)).toBeInstanceOf(OpenAiChatCompletionProvider);
+  for (const suffix of ['', ':', 'chat:', 'chat::', 'responses:  ']) {
+    await expect(loadApiProvider(`${gateway}:${suffix}`)).rejects.toThrow('model ID');
+  }
+});
+
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
     ['chat', 'BedrockRuntimeChatProvider', 'openai.gpt-oss-120b-1:0'],
