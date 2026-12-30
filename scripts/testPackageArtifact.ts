@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
-import { API } from 'typescript/unstable/sync';
+import { API } from 'typescript/sync';
 import { writePackedConsumerSbom } from './packedConsumerSbom';
 
 type PackFile = { mode: number; path: string; size: number };
@@ -326,12 +326,12 @@ export function runInstalledBinVersion(
   return run(binPath, ['--version'], consumerDir, envOverrides);
 }
 
-function assertProviderTypeDocumentation(installedPackageDir: string): void {
+export function assertProviderTypeDocumentation(installedPackageDir: string): void {
   const api = new API();
   try {
     for (const declaration of ['contracts.d.ts', 'contracts.d.cts']) {
       const declarationPath = path.join(installedPackageDir, 'dist', 'src', declaration);
-      const snapshot = api.updateSnapshot({ openFiles: [declarationPath] });
+      const snapshot = api.createSnapshot({ openFiles: [declarationPath] });
       const project = snapshot.getDefaultProjectForFile(declarationPath);
       assert(project, `Missing declaration project: ${declaration}`);
       const checker = project.checker;
