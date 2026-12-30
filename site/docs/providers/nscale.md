@@ -5,7 +5,7 @@ description: 'Configure Nscale chat, completion, embedding, or image requests in
 
 # Nscale
 
-Use [Nscale's Serverless Inference API](https://docs.nscale.com/) for OpenAI-compatible chat, completion, embedding, and image requests.
+Use [Nscale's Serverless Inference API](https://docs.nscale.com/) for chat. Promptfoo also supports completion, embedding and image selectors if your deployment serves those endpoints.
 
 ## Setup
 
@@ -37,9 +37,7 @@ To use Nscale models in your promptfoo configuration, use the `nscale:` prefix f
 
 ```yaml
 providers:
-  - nscale:openai/gpt-oss-120b
-  - nscale:meta-llama/Llama-3.3-70B-Instruct
-  - nscale:Qwen/Qwen3-235B-A22B-Instruct-2507
+  - nscale:Qwen/Qwen3.8-27B
 ```
 
 Model IDs are the upstream Hugging Face repository IDs and are case-sensitive.
@@ -92,7 +90,9 @@ Use Nscale’s authenticated [`GET /v1/models` endpoint](https://docs.nscale.com
 
 ### Text Generation Models
 
-Use an available catalog `id` after `nscale:` or `nscale:chat:`. Check accepted sampling and output-limit parameters for that model.
+Use a returned `id` after the `nscale:` or `nscale:chat:` prefix.
+
+Nscale's [serverless catalog](https://docs.nscale.com/docs/ai-services/models) lists GLM 5.3 and Qwen 3.8 27B. The [chat guide](https://docs.nscale.com/docs/use-cases/chat) uses `Qwen/Qwen3.8-27B`. The public catalog currently lists only chat models. Check your account's model list before using the deployment-specific examples below.
 
 ### Embedding Models
 
@@ -108,7 +108,7 @@ Nscale supports standard OpenAI-compatible parameters:
 
 ```yaml
 providers:
-  - id: nscale:meta-llama/Llama-4-Scout-17B-16E-Instruct
+  - id: nscale:Qwen/Qwen3.8-27B
     config:
       temperature: 0.7
       max_tokens: 1024
@@ -145,11 +145,9 @@ Here's a complete example configuration:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: nscale:openai/gpt-oss-120b
-    label: nscale-gpt-oss
+  - id: nscale:Qwen/Qwen3.8-27B
     config:
-      temperature: 0.7
-      max_tokens: 512
+      max_tokens: 8192
 
 prompts:
   - 'Explain {{concept}} in simple terms'
@@ -169,7 +167,7 @@ An uncached run normally makes one Nscale target request and no hosted judge req
 Nscale prices text generation and embeddings per token, and images per megapixel. Check
 [Nscale's model endpoint API](https://docs.nscale.com/api-reference/models/list-endpoints) for current rates available to your organization.
 
-Promptfoo has no Nscale-specific token price table. For chat, completion, or embedding estimates, set `cost` or `inputCost`/`outputCost` in USD per token. Image estimates use fixed model rates multiplied by the number of images; they do not adjust for resolution or use those token-cost settings.
+Promptfoo has no Nscale-specific token price table. For chat, completion, or embedding estimates, set `cost` or `inputCost`/`outputCost` in USD per token. Image estimates use legacy fixed model rates multiplied by the number of images; they do not adjust for resolution or use those token-cost settings.
 
 ## Key Features
 

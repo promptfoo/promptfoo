@@ -1,126 +1,95 @@
 ---
 title: Hyperbolic
 sidebar_position: 42
-description: "Configure Hyperbolic's current chat inference API in Promptfoo, select a destination-specific credential, and review model availability, costs, and responses."
+description: Evaluate text and vision models with Hyperbolic's OpenAI-compatible inference API.
 ---
 
 # Hyperbolic
 
-Hyperbolic's current chat service uses `https://api.hyperbolic.ai/inference/v1`. The native Promptfoo `hyperbolic:*` adapters still default to the older `api.hyperbolic.xyz` origin; the chat adapter also overrides a configured `apiBaseUrl` with that old origin. **Do not give a current `sk_live_` key to those native adapters.** Use the explicitly configured OpenAI-compatible route below instead. See [Hyperbolic Inference](https://www.hyperbolic.ai/inference) for the current endpoint, account requirements, and model catalog.
-
 ## Setup
 
-Create a key for Hyperbolic's current inference service and supply it through a dedicated local environment variable, `HYPERBOLIC_FLUX_API_KEY`. Do not reuse an OpenAI key or an old Hyperbolic key across destinations. Hyperbolic currently requires an eligible prepaid account; verify access before making a paid request.
+Generate an `sk_live_` API key in [Hyperbolic](https://app.hyperbolic.ai) and set `HYPERBOLIC_API_KEY`. Personal accounts require at least $5 in credits. Organizations require a positive balance.
 
-For legacy audio and image adapters, set `config.apiKeyEnvar` to select a different variable.
-An explicit `config.apiKey` takes precedence. If the named variable is absent, promptfoo
-falls back to `HYPERBOLIC_API_KEY`. An empty credential stops the request.
-
-## Provider Formats
-
-### Text Generation (LLM)
-
-Use `openai:chat:<model>` with the explicit Hyperbolic API base and named key selector shown below. This uses Promptfoo's OpenAI-compatible chat transport, not its native Hyperbolic adapter.
-
-### Image Generation
-
-<a id="image-generation-models"></a>
-
-<a id="image-generation-options"></a>
-
-<a id="image-generation-example"></a>
-
-<a id="image-models"></a>
-
-The legacy `hyperbolic:image:<model>` adapter points at the old origin. Do not supply an inference key to it.
-
-### Audio Generation (TTS)
-
-<a id="audio-generation-models"></a>
-
-<a id="audio-generation-options"></a>
-
-<a id="audio-generation-example"></a>
-
-<a id="audio-models"></a>
-
-The legacy `hyperbolic:audio` adapter also defaults to the old origin. Do not supply an inference key to it.
+<a id="provider-formats"></a>
+<a id="text-generation-llm"></a>
+<a id="text-models-llms"></a>
+<a id="deepseek-models"></a>
+<a id="qwen-models"></a>
+<a id="meta-llama-models"></a>
+<a id="other-models"></a>
 
 ## Available Models
 
-Choose an ID from the [current inference catalog](https://www.hyperbolic.ai/inference) and confirm it is enabled for your account.
+Use `hyperbolic:<model-id>` with an exact ID from the [inference catalog](https://www.hyperbolic.ai/docs/inference/overview#available-models). Promptfoo sends chat requests to `https://api.hyperbolic.ai/inference/v1/chat/completions`.
 
-### Text Models (LLMs)
-
-<a id="deepseek-models"></a>
-
-<a id="qwen-models"></a>
-
-<a id="meta-llama-models"></a>
-
-<a id="other-models"></a>
-
-The example uses `glm-5.3-flash`. The current catalog, rather than old adapter identifiers, determines availability.
-
-### Vision-Language Models (VLMs)
-
-A text chat endpoint does not by itself establish image-input support. Verify the selected model and request format separately.
+<a id="example-usage"></a>
+<a id="text-generation-example"></a>
 
 ## Configuration
 
+If you override the endpoint with `config.apiBaseUrl` or `config.apiHost`, select a credential for that endpoint with `config.apiKeyEnvar` or `config.apiKey`. Custom endpoints do not inherit the hosted API key.
+
 ```yaml title="promptfooconfig.yaml"
-prompts:
-  - 'Name one primary color.'
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: openai:chat:glm-5.3-flash
+  - id: hyperbolic:glm-5.3-flash
     config:
-      apiBaseUrl: https://api.hyperbolic.ai/inference/v1
-      apiKeyEnvar: HYPERBOLIC_FLUX_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      max_tokens: 64
+      max_tokens: 8192
+
+prompts:
+  - 'What is {{a}} multiplied by {{b}}?'
+
 tests:
-  - assert:
-      - type: javascript
-        value: typeof output === 'string' && output.trim().length > 0
+  - vars:
+      a: 7
+      b: 8
+    assert:
+      - type: contains
+        value: '56'
 ```
 
-This sends one prompt and the dedicated bearer key to Hyperbolic. The empty organization header deliberately overrides any ambient `OPENAI_ORGANIZATION` value in the compatible adapter. The local check measures only nonblank output. The transport may follow redirects; use an operator-controlled egress policy if redirect rejection is required.
+<a id="configuration-options"></a>
+<a id="text-generation-options"></a>
 
-### Configuration Options
+The provider accepts [OpenAI chat options](./openai.md) and forwards backend-specific fields from `config.passthrough`. Allow space in `max_tokens` for thinking and the final answer.
 
-#### Text Generation Options
+<a id="vision-language-model-example"></a>
 
-Use only chat parameters supported by both the selected Hyperbolic model and Promptfoo's [OpenAI-compatible chat adapter](/docs/providers/openai/). A seed is not a guarantee of identical output.
+### Vision-Language Models (VLMs)
 
-## Example Usage
+Vision models differ in the [image inputs they accept](https://www.hyperbolic.ai/docs/inference/text-apis#image-input). For example, `kimi-k3` supports HTTPS image URLs, while `glm-5.3-flash` requires base64 data URLs.
 
-### Text Generation Example
-
-After verifying the destination and setting the dedicated key, run the config above:
-
-```sh
-promptfoo eval --no-share
-```
-
-The request may be billed. `--no-share` prevents automatic Cloud sharing; it does not disable local evaluation results, caches, exports, or Hyperbolic's own data handling.
-
-### Vision-Language Model Example
-
-Check the current vendor model documentation and input schema before sending an image; the text example does not validate a vision route.
+<a id="text-models"></a>
 
 ## Cost Information
 
-Check [Hyperbolic's inference catalog](https://www.hyperbolic.ai/inference) for current rates.
+For listed models on the hosted endpoint, Promptfoo estimates spend using the input, cached input and output token counts. Reasoning tokens are included in the output count. Set `config.inputCost` and `config.outputCost` in USD per token to override the rates, or `config.cost` to set both. An input override also applies to cache hits. Unknown models and custom chat endpoints require explicit rates.
 
-### Text Models
+<a id="notes"></a>
 
-Set `inputCost` and `outputCost` in USD per token to override the text estimate. These settings take precedence over `cost`.
+## Migrating older configurations
+
+[Hyperbolic decommissioned its previous API](https://www.hyperbolic.ai/docs/inference/overview#moving-from-the-previous-inference-api). Remove any override pointing to `https://api.hyperbolic.xyz/v1`, replace your old key, and choose a current model. Promptfoo preserves explicit model IDs to avoid changing evaluation targets silently.
+
+<a id="image-generation"></a>
+<a id="audio-generation-tts"></a>
+<a id="image-generation-models"></a>
+<a id="audio-generation-models"></a>
+<a id="image-generation-options"></a>
+<a id="audio-generation-options"></a>
+<a id="image-generation-example"></a>
+<a id="audio-generation-example"></a>
+<a id="image-models"></a>
+<a id="audio-models"></a>
+
+### Image generation and text-to-speech
+
+Hyperbolic no longer hosts image generation, text-to-speech or base completion models. The `hyperbolic:image:<model>` and `hyperbolic:audio:<model>` selectors require a custom `config.apiBaseUrl` implementing the old media API. To track spend, set `config.cost` in USD per image or per character of audio input. Promptfoo leaves the cost unknown without a configured rate. Choose an endpoint you trust and supply its credentials via `config.apiKeyEnvar`.
 
 ## Getting Started
 
-Start with the single chat request above and inspect the response before expanding the matrix.
-
-## Notes
-
-The Hyperbolic service receives the prompt and may route it according to its current service terms. Validate model identity, usage, and retention against the current account and API documentation.
+```bash
+npx promptfoo@latest init --example provider-hyperbolic
+cd provider-hyperbolic
+npx promptfoo@latest eval
+```

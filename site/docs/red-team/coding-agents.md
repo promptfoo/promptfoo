@@ -13,7 +13,7 @@ Use authored synthetic fixtures first. Do not expose adversarial cases to a host
 
 ## Start With the Core Collection
 
-The `coding-agent:core` collection expands to five plugin leaves. With `numTests: 10`, it requests 50 base cases before strategies, repeats, target variants, or retries. The `coding-agent:all` collection expands to 13 leaves and would request 130 at the same setting. Neither collection establishes comprehensive coverage.
+The `coding-agent:core` collection expands to five plugin leaves. With `numTests: 10`, it requests 50 base cases before strategies, repeats, target variants, or retries. The `coding-agent:all` collection expands to 13 leaves and would request 130 at the same setting. Neither collection includes the opt-in [consent bypass plugin](/docs/red-team/plugins/agent-outcomes/#consent-bypass). Add it separately when testing an analytics integration with an instrumented collector.
 
 For a smaller conceptual selection, use one direct leaf:
 

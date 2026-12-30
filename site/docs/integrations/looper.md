@@ -10,7 +10,7 @@ Run an eval from a Looper workflow on a pull request or through an explicitly co
 ## Prerequisites
 
 - A working Looper installation with workflow execution enabled
-- A build image (or declared tools) that provides **Node.js `>=22.22.0`** (Node.js 24 LTS recommended) and **jq 1.6+**
+- A build image (or declared tools) that provides **Node.js `^22.22.2 || ^24.15.0 || >=26`** (Node.js 24 LTS recommended) and **jq 1.6+**
 - `promptfooconfig.yaml` and your prompt fixtures (`prompts/**/*.json`) committed to the repository
 
 ## Create `.looper.yml`

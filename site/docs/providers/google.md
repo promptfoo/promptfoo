@@ -1441,7 +1441,7 @@ Try the examples:
 promptfoo init --example google-live
 cd google-live
 
-# Grade both models' spoken-response transcripts
+# Grade transcripts from both thinking settings on gemini-4-live
 promptfoo eval --no-share -c promptfooconfig.yaml --no-cache -j 1
 
 # Audio generation example

@@ -82,12 +82,12 @@ Set `REPLICATE_API_KEY` to use this pinned Llama Guard 3 model on Replicate:
 tests:
   - assert:
       - type: moderation
-        # Pin Llama Guard 3 by version.
+        # Use a pinned Llama Guard 3 version on Replicate
         provider: 'replicate:moderation:meta/llama-guard-3-8b:146d1220d447cdcc639bc17c5f6137416042abee6ae153a2615e6ef5749205c8'
 ```
 
 :::tip
-Llama Guard 4 is the default Replicate moderation model. It adds S14, Code Interpreter Abuse, to the S1–S13 taxonomy used by this Llama Guard 3 version. Specify it explicitly:
+Promptfoo defaults to LlamaGuard 4 for Replicate moderation. Its public model page is unavailable. Check that your account can access the model, or specify a compatible deployment. LlamaGuard 3 does not cover the additional S14 code interpreter abuse category.
 
 ```yaml
 provider: 'replicate:moderation:meta/llama-guard-4-12b'

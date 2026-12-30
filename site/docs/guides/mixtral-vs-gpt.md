@@ -7,6 +7,8 @@ description: Compare an Ollama-hosted Mixtral model with configured GPT models o
 
 Run the same reviewed cases against a local Mixtral deployment and two OpenAI models. The example uses built-in assertions, so it does not add a separate model judge or embedding service. Its small case set demonstrates the comparison setup; it cannot establish a general model ranking.
 
+This comparison uses historical hosted IDs. Before running it, substitute a Mixtral deployment and version available to your account. The Replicate model page is currently unavailable, and the alternatives below also depend on your provider’s catalog.
+
 ## Requirements
 
 - An installed Promptfoo CLI.
