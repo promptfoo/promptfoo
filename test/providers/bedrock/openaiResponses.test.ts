@@ -47,6 +47,9 @@ function reply(body: object = {}) {
   queueJson(send, { output, usage, ...body });
 }
 
+const mantle = (model: string, config: Record<string, unknown>) =>
+  createProvider(model, { config });
+
 beforeEach(() => {
   send.mockImplementation(async () => Response.json({ output, usage }));
   const env = {
@@ -61,9 +64,6 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
-
-const mantle = (model: string, config: Record<string, unknown>) =>
-  createProvider(model, { config });
 
 describe('Bedrock Responses routing', () => {
   it.each([
