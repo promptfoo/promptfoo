@@ -476,7 +476,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     let flaggedInput = false;
     let flaggedOutput = false;
     let isRefusal = false;
-    let isToolCallbackOutput = false;
+    let legacyFunctionCallName: string | undefined;
     let output = '';
     let logProbs: any;
     let finishReason: string;
@@ -548,20 +548,28 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           !interrupted &&
           (output == null || finishReason === FINISH_REASON_MAP.tool_calls)
         ) {
-          output = await this.functionCallbackHandler.processCalls(
-            allCalls.length === 1 ? allCalls[0] : allCalls,
-            config.functionToolCallbacks,
-            undefined,
-            {
-              onCallbackOutput: () => {
-                isToolCallbackOutput = true;
-              },
-            },
-          );
+          if (allCalls.length === 1 && typeof functionCall?.name === 'string') {
+            const result = await this.functionCallbackHandler.processCall(
+              functionCall,
+              config.functionToolCallbacks,
+            );
+            output = result.output;
+            if (result.returnedOriginalCall) {
+              legacyFunctionCallName = functionCall.name;
+            }
+          } else {
+            output = await this.functionCallbackHandler.processCalls(
+              allCalls.length === 1 ? allCalls[0] : allCalls,
+              config.functionToolCallbacks,
+            );
+          }
         } else if (output == null) {
           // A confirmed content-filter block is intentionally empty, not a
           // missing provider response. Preserve any returned tool calls.
           output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
+          if (toolCalls == null) {
+            legacyFunctionCallName = functionCall?.name;
+          }
         } else if (
           !isRefusal &&
           (config.response_format?.type === 'json_schema' ||
@@ -597,7 +605,10 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         latencyMs,
         logProbs,
         finishReason,
-        ...(isToolCallbackOutput ? { metadata: { isToolCallbackOutput } } : {}),
+        ...(finishReason === FINISH_REASON_MAP.tool_calls &&
+        typeof legacyFunctionCallName === 'string'
+          ? { metadata: { legacyFunctionCallName } }
+          : {}),
         ...(isRefusal ? { isRefusal: true } : {}),
         cost: calculateAzureCost(
           config.modelName ?? this.deploymentName,

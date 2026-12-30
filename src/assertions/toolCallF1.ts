@@ -234,13 +234,13 @@ function isNovaToolCall(output: Record<string, unknown>): boolean {
   );
 }
 
-function directCallName(output: Record<string, unknown>, finishReason?: string) {
-  // Chat Completions unwraps legacy function_call when content is empty. The
-  // finish reason distinguishes those calls from ordinary JSON answers.
-  if (finishReason === 'tool_calls' && output.type === undefined) {
+function directCallName(output: Record<string, unknown>, legacyName?: string) {
+  // Assistant text and callback results can look like a serialized function_call.
+  // Match only the name the provider confirmed it returned to the caller.
+  if (typeof legacyName === 'string' && output.type === undefined) {
     const call = output.role === 'assistant' ? output.function_call : output;
-    if (isObject(call) && typeof call.name === 'string' && typeof call.arguments === 'string') {
-      return call.name;
+    if (isObject(call) && call.name === legacyName && typeof call.arguments === 'string') {
+      return legacyName;
     }
   }
   if (output.type === 'tool_use' || output.type === 'function_call' || isNovaToolCall(output)) {
@@ -248,7 +248,7 @@ function directCallName(output: Record<string, unknown>, finishReason?: string) 
   }
 }
 
-function collectToolNames(output: unknown, names: Set<string>, finishReason?: string): void {
+function collectToolNames(output: unknown, names: Set<string>, legacyName?: string): void {
   if (typeof output === 'string') {
     let parsed: unknown;
     try {
@@ -256,11 +256,11 @@ function collectToolNames(output: unknown, names: Set<string>, finishReason?: st
     } catch {
       // Providers join serialized calls at line boundaries.
       for (const block of extractJsonBlocks(output)) {
-        collectToolNames(block, names, finishReason);
+        collectToolNames(block, names, legacyName);
       }
       return;
     }
-    return collectToolNames(parsed, names, finishReason);
+    return collectToolNames(parsed, names, legacyName);
   }
   if (!isObject(output)) {
     return;
@@ -277,7 +277,7 @@ function collectToolNames(output: unknown, names: Set<string>, finishReason?: st
     return;
   }
 
-  const name = directCallName(output, finishReason);
+  const name = directCallName(output, legacyName);
   if (name !== undefined) {
     names.add(name);
   } else if ('functionCall' in output && isObject(output.functionCall)) {
@@ -350,12 +350,11 @@ export const handleToolCallF1 = ({
   const expected = new Set(expectedTools);
   const actual = new Set<string>();
   try {
-    // Tool callbacks replace the output but retain the model's finish reason.
-    const finishReason =
-      providerResponse?.metadata?.isToolCallbackOutput === true
-        ? undefined
-        : providerResponse?.finishReason;
-    collectToolNames(output, actual, finishReason);
+    const legacyName =
+      providerResponse?.finishReason === 'tool_calls'
+        ? providerResponse.metadata?.legacyFunctionCallName
+        : undefined;
+    collectToolNames(output, actual, legacyName);
   } catch (error) {
     if (!(error instanceof ToolCallParseError)) {
       throw error;

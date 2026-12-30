@@ -1449,7 +1449,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         if (hasSuccessfulCallback && results.length > 0) {
           return {
             output: results.join('\n'),
-            ...responseFields({ isToolCallbackOutput: true }),
+            ...responseFields(),
           };
         }
       }
@@ -1482,6 +1482,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       return {
         output,
         ...responseFields({
+          ...(finishReason === FINISH_REASON_MAP.tool_calls &&
+            typeof message.function_call?.name === 'string' &&
+            typeof message.function_call.arguments === 'string' &&
+            (output === message || output === message.function_call) && {
+              legacyFunctionCallName: message.function_call.name,
+            }),
           ...(data.choices.length > 1 && { choices: data.choices }),
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),

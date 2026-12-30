@@ -213,115 +213,112 @@ describe('tool-call-f1', () => {
   describe('legacy OpenAI Chat Completions', () => {
     const http = mockHttp('OPENAI_');
 
-    it.each([null, 'Checking the weather'])(
-      'scores a function_call with content %j',
-      async (content) => {
-        const message = { role: 'assistant', content, function_call: weather.function };
-        http.mockResolvedValueOnce(
-          Response.json({ choices: [{ message, finish_reason: 'function_call' }] }),
-        );
-        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-          config: { apiKey: 'test-key' },
-        });
-        const providerResponse = await withCacheEnabled(false, () => provider.callApi('Weather?'));
-        expect(providerResponse).toMatchObject({
-          finishReason: 'tool_calls',
-          output: content ? message : weather.function,
-        });
-        const result = await runAssertion({
-          assertion: { type: 'tool-call-f1', value: ['get_weather'] },
-          test: {},
-          providerResponse,
-        });
-        expect(result).toMatchObject({ pass: true, score: 1 });
-      },
-    );
-
-    it.each([
-      ['OpenAI', ''],
-      ['OpenAI', 'Checking\n'],
-      ['Azure', ''],
-      ['Azure', 'Checking\n'],
-    ])('ignores %s call-shaped callback JSON after %j', async (service, prefix) => {
-      const message = { role: 'assistant', content: null, tool_calls: [flight] };
-      http.mockResolvedValueOnce(
-        Response.json({ choices: [{ message, finish_reason: 'tool_calls' }] }),
-      );
-      const callbackOutput = prefix + JSON.stringify(weather.function);
-      const config = {
-        apiKey: 'test-key',
-        functionToolCallbacks: { book_flight: async () => callbackOutput },
-      };
+    async function chat(
+      service: 'Azure' | 'OpenAI',
+      message: Record<string, unknown>,
+      functionToolCallbacks?: Record<string, () => Promise<string>>,
+    ) {
+      const finish_reason = message.function_call ? 'function_call' : 'tool_calls';
+      http.mockResolvedValueOnce(Response.json({ choices: [{ message, finish_reason }] }));
+      const config = { apiKey: 'test-key', functionToolCallbacks };
       const provider =
         service === 'Azure'
           ? new AzureChatCompletionProvider('writer', {
               config: { ...config, apiHost: 'models.example' },
             })
           : new OpenAiChatCompletionProvider('gpt-4o-mini', { config });
-      const providerResponse = await withCacheEnabled(false, () => provider.callApi('Book it'));
-      expect(providerResponse).toMatchObject({
-        output: callbackOutput,
-        finishReason: 'tool_calls',
-      });
+      const response = await withCacheEnabled(false, () => provider.callApi('Weather?'));
+      expect(response.finishReason).toBe('tool_calls');
+      return response;
+    }
+
+    async function expectWeather(providerResponse: ProviderResponse, score: 0 | 1) {
       const result = await runAssertions({
         test: {
           assert: [
             { type: 'tool-call-f1', value: 'get_weather' },
-            { type: 'tool-call-f1', value: 'book_flight' },
             { type: 'not-tool-call-f1', value: 'get_weather' },
           ],
         },
         providerResponse,
       });
       expect(result.componentResults).toMatchObject([
-        { pass: false, score: 0 },
-        { pass: false, score: 0 },
-        { pass: true, score: 0 },
+        { pass: score === 1, score },
+        { pass: score === 0, score },
       ]);
+    }
+
+    const legacy = { role: 'assistant', content: null, function_call: weather.function };
+    const serialized = JSON.stringify(weather.function);
+
+    it.each(['Azure', 'OpenAI'] as const)(
+      'scores the unwrapped %s function_call',
+      async (service) => {
+        const response = await chat(service, legacy);
+        expect(response.output).toEqual(weather.function);
+        await expectWeather(response, 1);
+        await expectWeather({ ...response, output: 'Checking\n' + serialized }, 1);
+      },
+    );
+
+    it('scores a legacy call inside an OpenAI assistant message', async () => {
+      const message = { ...legacy, content: 'Checking the weather' };
+      const response = await chat('OpenAI', message);
+      expect(response.output).toEqual(message);
+      await expectWeather(response, 1);
+    });
+
+    it('does not score Azure assistant content in place of a different function call', async () => {
+      const response = await chat('Azure', {
+        ...legacy,
+        content: serialized,
+        function_call: flight.function,
+      });
+      expect(response.output).toBe(serialized);
+      await expectWeather(response, 0);
+    });
+
+    it.each([
+      ['OpenAI', ''],
+      ['OpenAI', 'Checking\n'],
+      ['Azure', ''],
+      ['Azure', 'Checking\n'],
+    ] as const)('ignores %s callback JSON after %j', async (service, prefix) => {
+      const message = { role: 'assistant', content: null, tool_calls: [flight] };
+      const output = prefix + serialized;
+      const response = await chat(service, message, { book_flight: async () => output });
+      expect(response.output).toBe(output);
+      await expectWeather(response, 0);
     });
 
     it.each(['failed', 'unhandled', 'echoed'])(
-      'distinguishes an Azure legacy call from a callback result when %s',
+      'distinguishes the original Azure call from a callback result when %s',
       async (mode) => {
-        const message = { role: 'assistant', content: null, function_call: weather.function };
-        http.mockResolvedValueOnce(
-          Response.json({ choices: [{ message, finish_reason: 'function_call' }] }),
-        );
-        const serialized = JSON.stringify(weather.function);
         const callback = async () => {
           if (mode === 'failed') {
             throw new Error('Unavailable');
           }
           return serialized;
         };
-        const provider = new AzureChatCompletionProvider('writer', {
-          config: {
-            apiHost: 'models.example',
-            apiKey: 'test-key',
-            functionToolCallbacks: mode === 'unhandled' ? {} : { get_weather: callback },
-          },
-        });
-        const providerResponse = await withCacheEnabled(false, () => provider.callApi('Weather?'));
-        expect(providerResponse.output).toBe(serialized);
-        const result = await runAssertion({
-          assertion: { type: 'tool-call-f1', value: 'get_weather' },
-          test: {},
-          providerResponse,
-        });
-        expect(result.score).toBe(mode === 'echoed' ? 0 : 1);
+        const response = await chat(
+          'Azure',
+          legacy,
+          mode === 'unhandled' ? {} : { get_weather: callback },
+        );
+        expect(response.output).toBe(serialized);
+        await expectWeather(response, mode === 'echoed' ? 0 : 1);
       },
     );
 
-    it.each(['tool-call-f1', 'not-tool-call-f1'] as const)(
-      'keeps the finish reason for %s when a call follows text',
-      async (type) => {
-        const output = 'Checking\n' + JSON.stringify(weather.function);
-        const result = await runAssertion({
-          assertion: { type, value: ['get_weather'] },
-          test: {},
-          providerResponse: { output, finishReason: 'tool_calls' },
-        });
-        expect(result.pass).toBe(type === 'tool-call-f1');
+    it.each([
+      ['tool_calls', 'book_flight'],
+      ['tool_calls', undefined],
+      ['stop', 'get_weather'],
+    ] as const)(
+      'rejects mixed text with finish %s and original name %s',
+      async (finishReason, legacyFunctionCallName) => {
+        const output = 'Checking\n' + serialized;
+        await expectWeather({ output, finishReason, metadata: { legacyFunctionCallName } }, 0);
       },
     );
 

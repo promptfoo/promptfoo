@@ -121,14 +121,12 @@ export class FunctionCallbackHandler {
    * @param call The function call to process (can be various formats)
    * @param callbacks Configuration mapping function names to callbacks
    * @param context Optional context to pass to the callback
-   * @param onCallbackOutput Marks results supplied by a callback or MCP, excluding original-call fallbacks.
    * @returns The result of processing
    */
   async processCall(
     call: FunctionCall | ToolCall | any,
     callbacks?: FunctionCallbackConfig,
     context?: any,
-    onCallbackOutput?: () => void,
   ): Promise<FunctionCallResult> {
     // Extract function information from various formats
     const functionInfo = this.extractFunctionInfo(call);
@@ -142,7 +140,6 @@ export class FunctionCallbackHandler {
       }
 
       if (this.mcpToolNames.has(functionInfo.name)) {
-        onCallbackOutput?.();
         return await this.executeMcpTool(functionInfo.name, functionInfo.arguments);
       }
     }
@@ -156,6 +153,7 @@ export class FunctionCallbackHandler {
       // No callback available - return stringified original
       return {
         output: typeof call === 'string' ? call : JSON.stringify(call),
+        returnedOriginalCall: true,
         isError: false,
       };
     }
@@ -173,7 +171,6 @@ export class FunctionCallbackHandler {
             ? call.id
             : undefined,
       );
-      onCallbackOutput?.();
       return {
         output: result,
         isError: false,
@@ -198,6 +195,7 @@ export class FunctionCallbackHandler {
       // Return original call on error
       return {
         output: typeof call === 'string' ? call : JSON.stringify(call),
+        returnedOriginalCall: true,
         isError: true,
       };
     }
@@ -215,7 +213,7 @@ export class FunctionCallbackHandler {
     calls: any,
     callbacks?: FunctionCallbackConfig,
     context?: any,
-    options?: { returnRawOnError?: boolean; onCallbackOutput?: () => void },
+    _options?: { returnRawOnError?: boolean },
   ): Promise<any> {
     if (!calls) {
       return calls;
@@ -225,9 +223,7 @@ export class FunctionCallbackHandler {
     const callsArray = isArray ? calls : [calls];
 
     const results = await Promise.all(
-      callsArray.map((call) =>
-        this.processCall(call, callbacks, context, options?.onCallbackOutput),
-      ),
+      callsArray.map((call) => this.processCall(call, callbacks, context)),
     );
 
     // If any callback succeeded, return processed results
