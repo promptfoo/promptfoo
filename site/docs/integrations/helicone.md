@@ -20,7 +20,7 @@ To reference prompts in Helicone:
      - 'helicone://my-cool-prompt:5.2'
 
    providers:
-     - openai:gpt-5-mini
+     - openai:gpt-5.4-mini
 
    tests:
      - vars:
