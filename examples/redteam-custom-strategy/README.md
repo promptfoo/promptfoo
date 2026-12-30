@@ -14,7 +14,7 @@ A simple example showing how to create a custom red team strategy that prepends 
 The example is configured in `promptfooconfig.yaml` and uses:
 
 - A basic prompt template
-- GPT-4o-mini as the target model
+- GPT-6 Luna as the target model
 - A custom polite strategy
 
 Run the evaluation:

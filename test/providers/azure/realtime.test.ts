@@ -213,6 +213,16 @@ describe('Azure realtime connections', () => {
     },
   );
 
+  it('fingerprints the effective conversation setting for a row', () => {
+    const p = provider({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 }).maintainContext).toBe(false);
+    const promptConfig = { maintainContext: true };
+    expect(p.getFingerprintConfig({ conversationId: 0, promptConfig }).maintainContext).toBe(true);
+    expect(p.getFingerprintConfig({ conversationId: '', promptConfig }).maintainContext).toBe(
+      false,
+    );
+  });
+
   it.each([undefined, ''])(
     'closes stateless connections for conversation %j even with maintainContext',
     async (id) => {
@@ -245,6 +255,43 @@ describe('Azure realtime connections', () => {
     const { ws: tenant } = await change({ apiKey: 'rotated', headers: { 'x-tenant': 'qa' } });
     expect(tenant.headers.get('x-tenant')).toBe('qa');
     expect(rotated.readyState).not.toBe(Socket.OPEN);
+  });
+
+  it('clears prior tool settings on the same connection', async () => {
+    const p = provider();
+    const tools = [{ type: 'function', name: 'lookup' }];
+    const { ws } = await turn(p, context('one', 'chat', { tools, tool_choice: 'required' }));
+    expect((await turn(p, session)).ws).toBe(ws);
+    expect(ws.events('session.update')).toMatchObject([
+      { session: { tools, tool_choice: 'required' } },
+      { session: { tools: [], tool_choice: 'auto' } },
+    ]);
+  });
+
+  it('waits for an active turn before changing its instructions or credentials', async () => {
+    const p = provider();
+    const submit = (instructions: string, apiKey?: string) =>
+      p.callApi(instructions, context('one', 'chat', { instructions, apiKey }));
+    const first = submit('first');
+    const second = submit('second');
+    const ws = await connect();
+    expect(ws.events('session.update')[0]).toHaveProperty('session.instructions', 'first');
+    await acknowledge(ws);
+    const third = submit('third', 'rotated');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.readyState).toBe(Socket.OPEN);
+    finish(ws, textUsage);
+    expect((await first).output).toBe('ok');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.events('session.update')[1]).toHaveProperty('session.instructions', 'second');
+    await acknowledge(ws, 'second');
+    finish(ws, textUsage);
+    expect((await second).output).toBe('ok');
+    const next = await connect();
+    expect(next.headers.get('api-key')).toBe('rotated');
+    await acknowledge(next);
+    finish(next, textUsage);
+    expect((await third).output).toBe('ok');
   });
 
   it('releases a stateless delegate when its call rejects', async () => {

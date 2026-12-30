@@ -1,15 +1,20 @@
-import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars';
+import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { generateIdFromPrompt } from '../../models/prompt';
-import { OpenAiRealtimeProvider } from '../openai/realtime';
-import { providerRegistry } from '../providerRegistry';
+import { AgenticRunQueue } from '../agenticRunQueue';
+import {
+  OpenAiRealtimeProvider,
+  RealtimeSessions,
+  realtimeConversationKey,
+  sumRealtimeUsage,
+  usesRealtimeSession,
+} from '../openai/realtime';
+import { getOpenAICacheReadInputTokens } from '../openai/util';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost, throwConfigurationError } from './util';
 
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
-  ProviderOptions,
   ProviderResponse,
 } from '../../types/index';
 import type { OpenAiRealtimeOptions } from '../openai/realtime';
@@ -25,35 +30,26 @@ function getAzureRealtimeBaseUrl(baseUrl: string): string {
   return `${normalized}/openai/v1`;
 }
 
-function hasSameRealtimeConnection(
-  current: OpenAiRealtimeOptions,
-  next: OpenAiRealtimeOptions,
-): boolean {
-  if (
-    current.apiHost !== next.apiHost ||
-    current.apiBaseUrl !== next.apiBaseUrl ||
-    current.apiKey !== next.apiKey
-  ) {
-    return false;
-  }
-
-  const currentHeaders = current.headers ?? {};
-  const nextHeaders = next.headers ?? {};
-  const headerNames = new Set([...Object.keys(currentHeaders), ...Object.keys(nextHeaders)]);
-  return [...headerNames].every((name) => currentHeaders[name] === nextHeaders[name]);
-}
-
 export class AzureRealtimeProvider extends AzureGenericProvider {
-  private readonly realtimeProviders = new Map<string, OpenAiRealtimeProvider>();
-  private nextStatelessProviderId = 0;
-  private registeredForShutdown = false;
+  private readonly sessions = new RealtimeSessions();
+  private readonly turns = new AgenticRunQueue('Azure Realtime turn cancelled');
 
   protected override getFingerprintOperation() {
     return 'realtime';
   }
 
-  constructor(deploymentName: string, options: ProviderOptions = {}) {
-    super(deploymentName, options);
+  override getFingerprintConfig(context?: {
+    conversationId?: unknown;
+    promptConfig?: OpenAiRealtimeOptions;
+  }) {
+    return {
+      ...super.getFingerprintConfig(),
+      maintainContext: usesRealtimeSession(
+        context?.conversationId,
+        context?.promptConfig?.maintainContext ??
+          (this.config as OpenAiRealtimeOptions).maintainContext,
+      ),
+    };
   }
 
   override async callApi(
@@ -61,9 +57,23 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    const promptConfig = context?.prompt?.config as
-      | (OpenAiRealtimeOptions & { apiKeyEnvar?: string })
-      | undefined;
+    const key = realtimeConversationKey(
+      context,
+      (this.config as OpenAiRealtimeOptions).maintainContext,
+    );
+    // Preserve submission order even when one turn needs asynchronous auth initialization.
+    return this.turns.run(key, callApiOptions?.abortSignal, () =>
+      this.callTurn(key, prompt, context, callApiOptions),
+    );
+  }
+
+  private async callTurn(
+    key: string | undefined,
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const promptConfig = context?.prompt?.config as OpenAiRealtimeOptions | undefined;
     const effectiveConfig = {
       ...this.config,
       ...promptConfig,
@@ -72,7 +82,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       promptConfig?.apiKey ??
       (promptConfig?.apiKeyEnvar
         ? (getProviderEnvString(this.env, promptConfig.apiKeyEnvar) ??
-          getEnvString(promptConfig.apiKeyEnvar as EnvVarKey))
+          getEnvString(promptConfig.apiKeyEnvar))
         : undefined);
     const promptEndpoint =
       promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;
@@ -120,10 +130,6 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       : this.authHeaders;
     const realtimeBaseUrl = getAzureRealtimeBaseUrl(baseUrl);
     const realtimeUrl = new URL(realtimeBaseUrl);
-    const conversationId = context?.test?.metadata?.conversationId;
-    const hasConversationId =
-      conversationId !== '' &&
-      (typeof conversationId === 'string' || typeof conversationId === 'number');
     const realtimeConfig: OpenAiRealtimeOptions = {
       ...effectiveConfig,
       apiHost:
@@ -133,7 +139,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       apiBaseUrl: realtimeBaseUrl,
       apiKey: effectiveApiKey ?? bearerToken,
       azureApiKeyAuth: Boolean(effectiveApiKey),
-      maintainContext: hasConversationId && (effectiveConfig.maintainContext ?? true),
+      maintainContext: Boolean(key),
       headers: {
         // Custom headers can carry credentials under arbitrary names.
         ...(!promptEndpoint && inheritedAuthHeaders),
@@ -142,40 +148,23 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       },
     };
 
-    const promptId = context?.prompt ? generateIdFromPrompt(context.prompt) : 'default';
-    const realtimeProviderKey = hasConversationId
-      ? `persistent:${JSON.stringify([promptId, conversationId])}`
-      : `stateless:${++this.nextStatelessProviderId}`;
-    let realtimeProvider = this.realtimeProviders.get(realtimeProviderKey);
-
-    if (realtimeProvider && !hasSameRealtimeConnection(realtimeProvider.config, realtimeConfig)) {
-      realtimeProvider.cleanup();
-      this.realtimeProviders.delete(realtimeProviderKey);
-      realtimeProvider = undefined;
-    }
-
-    if (realtimeProvider) {
-      realtimeProvider.config = realtimeConfig;
-    } else {
-      realtimeProvider = new OpenAiRealtimeProvider(this.deploymentName, {
-        config: realtimeConfig,
-        env: this.env,
-      });
-      this.realtimeProviders.set(realtimeProviderKey, realtimeProvider);
-    }
-
-    if (!this.registeredForShutdown) {
-      providerRegistry.register(this);
-      this.registeredForShutdown = true;
-    }
-
-    const delegatedProvider = realtimeProvider;
-    const result = await delegatedProvider.callApi(prompt, context, callApiOptions).finally(() => {
-      if (!hasConversationId) {
-        delegatedProvider.cleanup();
-        this.realtimeProviders.delete(realtimeProviderKey);
+    const delegate = new OpenAiRealtimeProvider(
+      this.deploymentName,
+      { config: realtimeConfig, env: this.env },
+      key ? this.sessions : undefined,
+    );
+    const result = await delegate.callApi(prompt, context, callApiOptions).finally(() => {
+      if (!key) {
+        delegate.cleanup();
       }
     });
+    return this.applyAzurePricing(result, effectiveConfig);
+  }
+
+  private applyAzurePricing(
+    result: ProviderResponse,
+    config: OpenAiRealtimeOptions,
+  ): ProviderResponse {
     const reportedUsageEvents = result.metadata?.usageEvents;
     const usageEvents: any[] =
       Array.isArray(reportedUsageEvents) && reportedUsageEvents.length > 0
@@ -192,10 +181,10 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
         usage?.output_token_details;
       const usageCost = calculateAzureCost(
         this.deploymentName,
-        effectiveConfig,
+        config,
         usage?.prompt_tokens ?? usage?.input_tokens,
         usage?.completion_tokens ?? usage?.output_tokens,
-        inputDetails?.cached_tokens,
+        getOpenAICacheReadInputTokens(usage),
         inputDetails?.audio_tokens,
         outputDetails?.audio_tokens,
         inputDetails?.image_tokens,
@@ -213,58 +202,21 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
         ? costForUsageEvents
         : calculateAzureCost(
             this.deploymentName,
-            effectiveConfig,
+            config,
             result.tokenUsage?.prompt,
             result.tokenUsage?.completion,
             result.tokenUsage?.cached,
           );
     const tokenUsage =
-      usageEvents.length > 0
-        ? {
-            ...result.tokenUsage,
-            prompt: usageEvents.reduce(
-              (total, usage) => total + (usage?.prompt_tokens ?? usage?.input_tokens ?? 0),
-              0,
-            ),
-            completion: usageEvents.reduce(
-              (total, usage) => total + (usage?.completion_tokens ?? usage?.output_tokens ?? 0),
-              0,
-            ),
-            total: usageEvents.reduce(
-              (total, usage) =>
-                total +
-                (usage?.total_tokens ??
-                  (usage?.prompt_tokens ?? usage?.input_tokens ?? 0) +
-                    (usage?.completion_tokens ?? usage?.output_tokens ?? 0)),
-              0,
-            ),
-            cached: usageEvents.reduce((total, usage) => {
-              const inputDetails =
-                usage?.prompt_tokens_details ??
-                usage?.input_tokens_details ??
-                usage?.input_token_details;
-              return total + (inputDetails?.cached_tokens ?? 0);
-            }, 0),
-            numRequests: usageEvents.length,
-          }
-        : result.tokenUsage;
+      result.tokenUsage ?? (usageEvents.length ? sumRealtimeUsage(usageEvents) : undefined);
+    const missingUsage =
+      Array.isArray(reportedUsageEvents) && usageEvents.length < (tokenUsage?.numRequests ?? 0);
 
-    return {
-      ...result,
-      tokenUsage,
-      cost,
-    };
+    return { ...result, tokenUsage, cost: missingUsage ? undefined : cost };
   }
 
   cleanup(): void {
-    for (const realtimeProvider of this.realtimeProviders.values()) {
-      realtimeProvider.cleanup();
-    }
-    this.realtimeProviders.clear();
-    if (this.registeredForShutdown) {
-      providerRegistry.unregister(this);
-      this.registeredForShutdown = false;
-    }
+    this.sessions.cleanup();
   }
 
   async shutdown(): Promise<void> {
