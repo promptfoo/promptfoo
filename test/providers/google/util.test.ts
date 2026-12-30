@@ -63,6 +63,18 @@ describe('Gemini instructions and schemas', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal .rb: schema filename whose suffix looks like a Ruby selector',
+    async () => {
+      const file = configFile('report.rb:Summary.json', '{"type":"string","enum":["{{label}}"]}');
+      const body = await request('hi', vars, {
+        responseSchema: 'file://report.rb:Summary.json',
+        basePath: path.dirname(file),
+      });
+      expect(body.generationConfig.response_schema).toEqual(schema);
+    },
+  );
+
   it('renders the inline schema and instruction objects once, and supports reusing them', async () => {
     const config = {
       // Config files can supply a parsed schema object.

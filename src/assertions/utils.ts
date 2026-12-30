@@ -5,7 +5,7 @@ import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
-import { localFilePath } from '../util/functions/loadFunction';
+import { localFilePath, parseFileUrlFromBase } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
@@ -122,12 +122,13 @@ export async function loadFromJavaScriptFile(
 }
 
 export function resolveAssertionFileUrl(fileUrl: string) {
-  const reference = localFilePath(fileUrl);
-  // Skip the drive colon on Windows before looking for an export selector.
-  const separator = reference.indexOf(':', path.parse(reference).root.length);
-  const script = separator === -1 ? reference : reference.slice(0, separator);
-  const functionName = separator === -1 ? undefined : reference.slice(separator + 1);
-  return { filePath: path.resolve(cliState.basePath || '', script), functionName };
+  const basePath = cliState.basePath || '';
+  // A colon can belong to the script filename itself (file://checks:prod.js), so
+  // prefer a literal file before splitting off an export suffix.
+  const { filePath, functionName } = parseFileUrlFromBase(fileUrl, basePath, {
+    allowRubySelector: true,
+  });
+  return { filePath: path.resolve(basePath, filePath), functionName };
 }
 
 export function processFileReference(fileRef: string): object | string {
