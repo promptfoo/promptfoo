@@ -95,6 +95,7 @@ describe('config file references', () => {
 
   it('propagates a canceled file read without logging it as a failure', async () => {
     const controller = new AbortController();
+    files.write('config.yaml', '');
     const reason = new Error('Stopped');
     const error = new Error('Read aborted', { cause: reason });
     const log = vi.spyOn(logger, 'error');
@@ -106,6 +107,7 @@ describe('config file references', () => {
       loadFileReference('file://config.yaml', files.directory, controller.signal),
     ).rejects.toBe(error);
     expect(read).toHaveBeenCalledWith(path.join(files.directory, 'config.yaml'), {
+      flag: fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
       encoding: 'utf8',
       signal: controller.signal,
     });

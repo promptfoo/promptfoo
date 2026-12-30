@@ -27,22 +27,20 @@ export async function loadFileReference(
   // Resolve the absolute path
   const resolvedPath = path.resolve(basePath, filePath);
   const extension = path.extname(resolvedPath).toLowerCase();
-  const readOptions = abortSignal ? { encoding: 'utf8' as const, signal: abortSignal } : 'utf8';
+  const readOptions = abortSignal
+    ? {
+        encoding: 'utf8' as const,
+        signal: abortSignal,
+        flag: fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+      }
+    : 'utf8';
 
   logger.debug(
     `Loading file reference: ${fileRef}, resolvedPath: ${resolvedPath}, extension: ${extension}`,
   );
 
   try {
-    if (extension === '.json') {
-      logger.debug(`Loading JSON file: ${resolvedPath}`);
-      const content = await fs.promises.readFile(resolvedPath, readOptions);
-      return JSON.parse(content);
-    } else if (extension === '.yaml' || extension === '.yml') {
-      logger.debug(`Loading YAML file: ${resolvedPath}`);
-      const content = await fs.promises.readFile(resolvedPath, readOptions);
-      return loadYaml(content);
-    } else if (isJavascriptFile(resolvedPath)) {
+    if (isJavascriptFile(resolvedPath)) {
       logger.debug(`Loading JavaScript file: ${resolvedPath}`);
       const loading = importModule(resolvedPath, functionName).then((mod) => {
         abortSignal?.throwIfAborted();
@@ -55,14 +53,21 @@ export async function loadFileReference(
       );
       const fnName = functionName || 'get_config';
       return await runPython(resolvedPath, fnName, [], { abortSignal });
-    } else if (extension === '.txt' || extension === '.md' || extension === '') {
-      // For text files, just return the content as a string
-      logger.debug(`Loading text file: ${resolvedPath}`);
-      return await fs.promises.readFile(resolvedPath, readOptions);
-    } else {
-      logger.debug(`Unsupported file extension: ${extension}`);
+    }
+    if (!['.json', '.yaml', '.yml', '.txt', '.md', ''].includes(extension)) {
       throw new Error(`Unsupported file extension: ${extension}`);
     }
+    if (abortSignal) {
+      const stats = await waitForPromiseWithAbort(fs.promises.stat(resolvedPath), abortSignal);
+      if (!stats.isFile()) {
+        throw new Error('Config reference must be a regular file');
+      }
+    }
+    const content = await fs.promises.readFile(resolvedPath, readOptions);
+    if (extension === '.json') {
+      return JSON.parse(content);
+    }
+    return extension === '.yaml' || extension === '.yml' ? loadYaml(content) : content;
   } catch (error) {
     if (!isCallerAbortError(error, abortSignal, { requireReasonMatch: true })) {
       logger.error(`Error loading file reference ${fileRef}: ${error}`);

@@ -18,10 +18,12 @@ import {
   hasScriptResultError,
   validateScriptResult,
 } from './scriptResult';
+import { waitForPromiseWithAbort } from './shared';
 
 import type {
   ApiProvider,
   CallApiContextParams,
+  CallApiOptionsParams,
   ProviderClassificationResponse,
   ProviderEmbeddingResponse,
   ProviderOptions,
@@ -64,7 +66,8 @@ export class PythonProvider implements ApiProvider {
   // Loaded config values can contain file URLs as application data.
   private resolvedConfig?: PythonProviderConfig;
   private initializationPromise: Promise<void> | null = null;
-  private initializationController?: AbortController;
+  private startup?: AbortController;
+  private shutdownPromise?: Promise<void>;
   public label: string | undefined;
   private pool: PythonWorkerPool | null = null;
 
@@ -87,83 +90,53 @@ export class PythonProvider implements ApiProvider {
     return `python:${this.scriptPath}:${this.functionName || 'default'}`;
   }
 
-  /**
-   * Resolve configuration file references and start the worker pool.
-   */
-  public async initialize(): Promise<void> {
-    // If already initialized, return immediately
-    if (this.isInitialized) {
-      return;
+  async initialize(signal?: AbortSignal): Promise<void> {
+    // Failed teardown keeps ownership. Never replace a pool until it is stopped.
+    while (this.shutdownPromise || this.startup?.signal.aborted) {
+      await (this.shutdownPromise ?? this.shutdown());
     }
-
-    // If initialization is in progress, return the existing promise
-    if (this.initializationPromise != null) {
+    signal?.throwIfAborted();
+    if (this.initializationPromise) {
       return this.initializationPromise;
     }
 
-    const controller = new AbortController();
-    this.initializationController = controller;
-    const { signal } = controller;
-    // Publish the promise and register before config reads or worker startup can begin.
-    const initialization = Promise.resolve()
-      .then(async () => {
-        signal.throwIfAborted();
-        if (this.config !== this.resolvedConfig) {
-          const config = await processConfigFileReferences(
-            this.config,
-            this.options?.config.basePath || '',
-            signal,
-          );
-          signal.throwIfAborted();
-          this.config = config;
-          this.resolvedConfig = config;
-        }
-
-        // Initialize worker pool
-        const workerCount = this.getWorkerCount();
-        const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
-
-        const pool = new PythonWorkerPool(
-          absPath,
-          this.functionName || 'call_api',
-          workerCount,
-          getConfiguredPythonPath(
-            this.config.pythonExecutable,
-            this.options?.env?.PROMPTFOO_PYTHON,
-          ),
-          this.config.timeout,
-        );
-        this.pool = pool;
-
-        await pool.initialize();
-        signal.throwIfAborted();
-
-        logger.debug(`Initialized Python provider ${this.id()} with ${workerCount} workers`);
-        this.isInitialized = true;
-        this.initializationController = undefined;
-        this.initializationPromise = null;
-      })
-      .catch(async (error) => {
-        if (!signal.aborted) {
-          const pool = this.pool;
-          this.pool = null;
-          this.initializationController = undefined;
-          this.initializationPromise = null;
-          providerRegistry.unregister(this);
-          try {
-            await pool?.shutdown();
-          } catch (shutdownError) {
-            logger.warn('Failed to shut down a Python provider after initialization failed', {
-              error: shutdownError,
-            });
-          }
-        }
-        throw error;
-      });
-    // Registration can synchronously trigger shutdown for a process that is already stopping.
+    const startup = new AbortController();
+    this.startup = startup;
+    const initialization = Promise.resolve().then(() => this.startPool(startup.signal));
     this.initializationPromise = initialization;
     providerRegistry.register(this);
-    return initialization;
+    try {
+      await initialization;
+    } catch (error) {
+      if (this.startup === startup && !startup.signal.aborted) {
+        await this.shutdown().catch((cause) =>
+          logger.warn('Failed to release Python provider after startup failure', { cause }),
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async startPool(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const basePath = this.options?.config.basePath || '';
+    if (this.config !== this.resolvedConfig) {
+      const config = await processConfigFileReferences(this.config, basePath, signal);
+      signal.throwIfAborted();
+      // Resolved files can themselves contain literal file:// strings.
+      this.config = config;
+      this.resolvedConfig = config;
+    }
+    this.pool = new PythonWorkerPool(
+      path.resolve(basePath, this.scriptPath),
+      this.functionName || 'call_api',
+      this.getWorkerCount(),
+      getConfiguredPythonPath(this.config.pythonExecutable, this.options?.env?.PROMPTFOO_PYTHON),
+      this.config.timeout,
+    );
+    await this.pool.initialize();
+    signal.throwIfAborted();
+    this.isInitialized = true;
   }
 
   /**
@@ -232,98 +205,75 @@ export class PythonProvider implements ApiProvider {
     prompt: string,
     context: CallApiContextParams | undefined,
     apiType: ScriptApiType,
+    signal?: AbortSignal,
   ): Promise<any> {
-    if (!this.isInitialized || !this.pool) {
-      await this.initialize();
+    signal?.throwIfAborted();
+    if (!this.isInitialized) {
+      // A caller can stop waiting without cancelling a shared provider's startup.
+      await waitForPromiseWithAbort(this.initialize(signal), signal);
     }
-
-    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
-    logger.debug(`Computing file hash for script ${absPath}`);
-    const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
+    signal?.throwIfAborted();
+    const pool = this.pool;
 
     const {
-      value: scriptContext,
+      value: sanitizedContext,
       vars,
       usesCustomSerialization,
     } = sanitizeScriptContext('PythonProvider', context);
-    // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = usesCustomSerialization
-      ? undefined
-      : `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-          this.options,
-        )}:${JSON.stringify(vars)}`;
-
-    const cache = await getCache();
-    let cachedResult;
-    const cacheEnabled = isCacheEnabled();
-    logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
-
-    if (cacheKey !== undefined && cacheEnabled) {
-      cachedResult = await cache.get(cacheKey);
-      logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
-    }
-
-    if (cachedResult) {
-      logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      const parsedResult = JSON.parse(cachedResult as string);
-
-      logger.debug(
-        `PythonProvider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-      );
-
-      return applyCachedCallApiMetadata(apiType, parsedResult, 'Python');
-    } else {
-      // Create a new options object with processed file references included in the config
-      // This ensures any file:// references are replaced with their actual content
-      const optionsWithProcessedConfig = {
-        ...this.options,
-        config: {
-          ...this.options?.config,
-          ...this.config, // Merge in the processed config containing resolved file references
-        },
-      };
-
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, scriptContext);
-
-      logger.debug(`Executing python script ${absPath} via worker pool`);
-
-      const functionName = this.functionName || apiType;
-      // Use worker pool instead of runPython
-      const result = await this.pool!.execute(functionName, args);
-
-      validateScriptResult(apiType, functionName, result, 'Python');
-
-      // Store result in cache if enabled and no errors
-      const hasError = hasScriptResultError(result);
-
-      if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
-        logger.debug('PythonProvider caching result');
-        await cache.set(cacheKey, JSON.stringify(result));
+    const cache = !usesCustomSerialization && isCacheEnabled() ? await getCache() : undefined;
+    let cacheKey: string | undefined;
+    if (cache) {
+      const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
+      const fileHash = sha256(await fs.readFile(absPath, { encoding: 'utf8', signal }));
+      cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(this.options)}:${JSON.stringify(vars)}`;
+      const cached = await cache.get<string>(cacheKey);
+      signal?.throwIfAborted();
+      if (cached) {
+        return applyCachedCallApiMetadata(apiType, JSON.parse(cached), 'Python');
       }
-
-      // Set cached=false on fresh results and ensure numRequests is set
-      return applyFreshCallApiMetadata(apiType, result);
     }
+
+    // Create a new options object with processed file references included in the config
+    // This ensures any file:// references are replaced with their actual content
+    const optionsWithProcessedConfig = {
+      ...this.options,
+      config: {
+        ...this.options?.config,
+        ...this.config, // Merge in the processed config containing resolved file references
+      },
+    };
+
+    const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
+
+    const functionName = this.functionName || apiType;
+    // Use worker pool instead of runPython
+    signal?.throwIfAborted();
+    if (!pool || this.pool !== pool || !this.isInitialized) {
+      throw new Error('Python provider interrupted by cleanup');
+    }
+    const result = await pool.execute(functionName, args);
+
+    validateScriptResult(apiType, functionName, result, 'Python');
+
+    if (cache && cacheKey && isCacheEnabled() && !hasScriptResultError(result)) {
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return applyFreshCallApiMetadata(apiType, result);
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
-    return this.executePythonScript(prompt, context, 'call_api');
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return this.executePythonScript(prompt, context, 'call_api', options?.abortSignal);
   }
 
   async callEmbeddingApi(prompt: string): Promise<ProviderEmbeddingResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
     return this.executePythonScript(prompt, undefined, 'call_embedding_api');
   }
 
   async callClassificationApi(prompt: string): Promise<ProviderClassificationResponse> {
-    if (!this.isInitialized) {
-      await this.initialize();
-    }
     return this.executePythonScript(prompt, undefined, 'call_classification_api');
   }
 
@@ -332,15 +282,29 @@ export class PythonProvider implements ApiProvider {
   }
 
   async shutdown(): Promise<void> {
-    const controller = this.initializationController;
-    this.initializationController = undefined;
-    const initialization = this.initializationPromise;
-    this.initializationPromise = null;
-    this.isInitialized = false;
-    const pool = this.pool;
+    const initializing = this.initializationPromise;
+    if (!this.shutdownPromise) {
+      this.isInitialized = false;
+      this.startup?.abort(new Error('Python provider initialization interrupted by cleanup'));
+      this.shutdownPromise = this.releasePool().finally(() => {
+        this.shutdownPromise = undefined;
+      });
+    }
+    // A replacement may start once the pool is gone. The old initializer checks
+    // its own abort signal before publishing any state.
+    await Promise.all([this.shutdownPromise, initializing?.catch(() => {})]);
+  }
+
+  private async releasePool(): Promise<void> {
+    try {
+      await this.pool?.shutdown();
+    } catch (error) {
+      providerRegistry.retainForProcessShutdown(this);
+      throw error;
+    }
     this.pool = null;
+    this.initializationPromise = null;
+    this.startup = undefined;
     providerRegistry.unregister(this);
-    controller?.abort(new Error('Python provider initialization interrupted by cleanup'));
-    await Promise.all([pool?.shutdown(), initialization?.catch(() => {})]);
   }
 }
