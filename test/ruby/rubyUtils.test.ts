@@ -6,7 +6,7 @@ import type { ExecFileOptions } from 'child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
-import { runRuby, tryPath, validateRubyPath } from '../../src/ruby/rubyUtils';
+import { getSysExecutable, runRuby, tryPath, validateRubyPath } from '../../src/ruby/rubyUtils';
 import { runRubyCode } from '../../src/ruby/wrapper';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -186,6 +186,25 @@ describe('Ruby validation within an environment invocation', () => {
     });
     expect(execute).toHaveBeenCalledTimes(2);
   });
+});
+
+it('validates WindowsApps installations and keeps the exact path reported by RbConfig.ruby', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    const installed = 'C:\\WindowsApps\\ruby.exe';
+    const reported = 'C:\\Ruby32\\bin\\ruby';
+    execute
+      .mockResolvedValueOnce({ stdout: installed })
+      .mockResolvedValueOnce({ stdout: 'ruby 3.3.0' })
+      .mockResolvedValueOnce({ stdout: '' })
+      .mockResolvedValueOnce({ stdout: reported });
+    expect(await getSysExecutable()).toBe(installed);
+    expect(await getSysExecutable()).toBe(reported);
+    expect(execute).toHaveBeenCalledWith('ruby', ['-e', 'puts RbConfig.ruby'], expect.anything());
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });
 
 it.each(['ruby 3.3.0\n', 'jruby 9.4.0.0\n'])(

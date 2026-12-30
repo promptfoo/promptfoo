@@ -228,10 +228,15 @@ describe('project onboarding', () => {
   });
 
   const GEMINI_MODELS = [
-    ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon'],
-    ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
-    ['gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'],
-  ].flat();
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-helium',
+    'gemini-4-hydrogen',
+    'gemini-4-argon',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+  ];
 
   it.each([
     {
@@ -436,12 +441,14 @@ describe('red team onboarding', () => {
     expect(input).not.toHaveBeenCalled();
   });
 
-  it.each(
-    [
-      ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen'],
-      ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
-    ].flat(),
-  )('offers %s on both Google services and writes a global Vertex target', async (model) => {
+  it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-helium',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+  ])('offers %s on both Google services and writes a global Vertex target', async (model) => {
     const id = 'vertex:' + model;
     chooseModel(id, 'google:' + model);
     await wizard();
