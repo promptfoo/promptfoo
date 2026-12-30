@@ -53,11 +53,13 @@ A wide variety of LLM APIs are supported, including local models. See [providers
 Create test cases to validate the generated SQL queries. Each test case includes:
 
 - **vars**: Variables used in the prompt template.
-- **assert**: Assertions to used to validate the output.
+- **assert**: Assertions used to validate the output.
 
 #### Basic SQL Validation
 
-This test checks produces a query for `bananas` (remember our prompt above) and confirms that the generated output is valid SQL.
+SQL assertions require the optional `node-sql-parser` package. Install it with Promptfoo using `npm install promptfoo node-sql-parser@^5.4.0`. Use the same package manager and installation scope for both packages.
+
+This test asks for a query about `bananas` and checks that the output is valid SQL.
 
 ```yaml
 - vars:
@@ -193,10 +195,10 @@ tests:
 
 ## Running Tests
 
-Run your tests:
+Run your tests using the local installation above:
 
-```
-npx promptfoo@latest eval
+```bash
+npx promptfoo eval
 ```
 
 This will generate a summary of outputs in your terminal.
@@ -205,8 +207,8 @@ This will generate a summary of outputs in your terminal.
 
 Use the web viewer:
 
-```
-npx promptfoo@latest view
+```bash
+npx promptfoo view
 ```
 
 This will open your test results and allow you to refine your prompts and compare model performance.

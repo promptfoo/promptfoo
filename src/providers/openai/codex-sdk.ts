@@ -607,8 +607,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const DEFAULT_CODEX_SDK_ID = 'openai:codex-sdk';
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.179.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.180.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -673,6 +672,8 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
     );
   }
 }
+
+export const DEFAULT_CODEX_SDK_ID = 'openai:codex-sdk';
 
 export class OpenAICodexSDKProvider implements ApiProvider {
   hasWebSearchCapability(): boolean {
