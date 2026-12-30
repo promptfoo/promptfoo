@@ -14,6 +14,14 @@ export function isBedrockErgoProfile(modelName: string): boolean {
   return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
 }
 
+export function getBedrockGlmProfile(modelName: string) {
+  const match =
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.zai\.glm-(5\.[34])$/.exec(
+      modelName,
+    );
+  return match && { region: match[1], scope: match[2], version: match[3] };
+}
+
 export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
   return (
     isBedrockErgoProfile(modelName) ||
@@ -35,13 +43,16 @@ export function getBedrockModelRouteError(
   const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
   const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
   const isFoundationModelArn = foundationModel !== modelName;
-  if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
+  const runtimeOnly = /^(?:[^:/]+\.)?(amazon\.ergo-1\.0|zai\.glm-5\.4)$/.exec(profileModel)?.[1];
+  if (runtimeOnly) {
+    const ergo = runtimeOnly === 'amazon.ergo-1.0';
+    const name = ergo ? 'Ergo 1.0' : 'GLM 5.4';
     if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
       const api = mode === 'chat' ? 'chat' : 'responses';
-      return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+      return `${name} requires Bedrock Runtime. Use bedrock:runtime:${api}:us.${runtimeOnly} or bedrock:runtime:${api}:global.${runtimeOnly}.`;
     }
-    if (!isBedrockErgoProfile(modelName)) {
-      return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+    if (!isBedrockErgoProfile(modelName) && !getBedrockGlmProfile(modelName)) {
+      return `${name} requires a ${ergo ? 'cross-region' : 'system'} inference profile. Use us.${runtimeOnly} or global.${runtimeOnly}.`;
     }
   }
   const bareGemma = profileModel.replace(/^[^.]+\.(?=google\.)/, '');
@@ -63,10 +74,7 @@ export function getBedrockModelRouteError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  if (
-    /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
-  ) {
+  if (/^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) && !getBedrockGlmProfile(modelName)) {
     return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
   }
   if (
