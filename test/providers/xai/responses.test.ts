@@ -79,12 +79,16 @@ describe('xAI Responses requests', () => {
   });
 
   it('inserts the endpoint before a gateway query without rewriting its value', async () => {
+    using debug = vi.spyOn(logger, 'debug');
     const responses = provider('grok-4.7', {
-      apiBaseUrl: 'https://proxy.example/v1//?route=alpha/',
+      apiBaseUrl: 'https://proxy.example/v1//?route=alpha/&api_key=gateway-secret',
     });
     const result = await responses.callApi('hello');
     expect(result.output).toBe('answer');
-    expect(request().url).toBe('https://proxy.example/v1/responses?route=alpha/');
+    expect(request().url).toBe(
+      'https://proxy.example/v1/responses?route=alpha/&api_key=gateway-secret',
+    );
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('gateway-secret');
   });
 
   it('loads a prompt-selected tool file and returns the callback result', async () => {

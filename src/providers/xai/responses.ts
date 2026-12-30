@@ -411,7 +411,7 @@ export class XAIResponsesProvider implements ApiProvider {
     const { body, config } = request;
 
     const url = appendOpenAiApiPath(this.getApiUrl(), 'responses');
-    logger.debug(`[xAI Responses] Calling ${url}`, {
+    logger.debug('[xAI Responses] Creating response', {
       model: this.modelName,
       hasTools: !!body.tools?.length,
       toolTypes: body.tools?.map((t: any) => t.type),
