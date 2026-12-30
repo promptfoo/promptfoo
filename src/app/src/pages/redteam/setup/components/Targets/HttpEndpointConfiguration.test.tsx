@@ -115,6 +115,27 @@ it('uses the configured token multiplier when enabling estimation, and its defau
   );
 });
 
+it('sends optional refresh settings to Test Target and removes them when disabled', async () => {
+  const auth = { type: 'bearer', token: 'initial' };
+  const { user, replace } = renderTarget('http', { id: 'http', config: { url, auth } });
+  await user.click(tab('Authorization'));
+  const enabled = toggle('Refresh token during scans');
+  await user.click(enabled);
+  const refresh = {
+    refreshToken: '{{env.REFRESH_TOKEN}}',
+    tokenUrl: 'https://issuer.test/token',
+    clientId: 'public',
+  };
+  const token = screen.getByLabelText(/^Refresh token\s*\*/);
+  expect(token).toHaveAttribute('type', 'password');
+  await replace(token, refresh.refreshToken);
+  await replace(screen.getByLabelText('Token endpoint'), refresh.tokenUrl);
+  await replace(screen.getByLabelText('Client ID'), refresh.clientId);
+  expect((await testTarget(user)).auth).toEqual({ ...auth, refresh });
+  await user.click(enabled);
+  expect(saved().auth).toEqual(auth);
+});
+
 it('replaces signature credentials as the key format and auth type change', async () => {
   const common = { enabled: true, certificate: 'existing-cert' };
   const { user, select, replace } = renderTarget('http', {

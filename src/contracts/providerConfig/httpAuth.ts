@@ -9,6 +9,26 @@ const OAuthFields = {
   clientSecret: z.string().describe('OAuth client secret; supports templates'),
 };
 
+const BearerRefreshSchema = z.strictObject({
+  tokenUrl: z
+    .string()
+    .refine((value) => {
+      if (!URL.canParse(value) || /[{}#]/.test(value)) {
+        return false;
+      }
+      const url = new URL(value);
+      return (
+        !url.username &&
+        !url.password &&
+        (url.protocol === 'https:' ||
+          (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+      );
+    }, 'Use a fixed HTTPS token endpoint (HTTP allowed on loopback)')
+    .describe('Fixed HTTPS token endpoint (HTTP allowed on loopback)'),
+  clientId: z.string().trim().min(1).describe('Public OAuth client ID'),
+  refreshToken: z.string().min(1).describe('OAuth refresh token; supports templates'),
+});
+
 const HttpAuthVariants = [
   z.strictObject({ ...OAuthFields, grantType: z.literal('client_credentials') }),
   z.strictObject({
@@ -20,7 +40,7 @@ const HttpAuthVariants = [
     password: z.string().describe('Resource-owner password; supports templates'),
   }),
   BasicAuthSchema.strict(),
-  BearerAuthSchema.strict(),
+  BearerAuthSchema.extend({ refresh: BearerRefreshSchema.optional() }).strict(),
   z.strictObject({
     type: z.literal('api_key'),
     value: z.string().describe('API key; supports templates'),

@@ -45,6 +45,7 @@ import {
 } from '../util/sanitizer';
 import { getNunjucksEngine } from '../util/templates';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { HttpBearerSession } from './httpBearer';
 import {
   HttpMultipartConfigSchema,
   type RenderedHttpMultipartBody,
@@ -1674,6 +1675,7 @@ export class HttpProvider implements ApiProvider {
   private validateStatus: Promise<(status: number) => boolean>;
   private signatureCache = new LRUCache<string, RequestSignature>({ max: MAX_AUTH_CACHE_ENTRIES });
   private authTokenCache = new Map<string, CachedAuthToken>();
+  private bearerSessions = new Map<string, HttpBearerSession>();
   private tokenRefreshLocks = new Map<string, AuthTokenRefreshLock>();
   private httpsAgent?: Dispatcher;
   private httpsAgentPromise?: Promise<Dispatcher>;
@@ -2319,7 +2321,7 @@ export class HttpProvider implements ApiProvider {
     }
 
     // Add Bearer token if configured
-    if (this.config.auth?.type === 'bearer') {
+    if (this.config.auth?.type === 'bearer' && !this.config.auth.refresh) {
       const renderedToken = getNunjucksEngine().renderString(this.config.auth.token, vars);
       allHeaders.authorization = `Bearer ${renderedToken}`;
     }
@@ -2340,6 +2342,54 @@ export class HttpProvider implements ApiProvider {
     }
 
     return allHeaders;
+  }
+
+  private async fetchTarget(
+    url: string,
+    options: RequestInit & { headers: Record<string, string> },
+    vars: Record<string, unknown>,
+    bustCache?: boolean,
+  ) {
+    const send = (request: RequestInit, bust = bustCache) =>
+      fetchWithCache(url, request, getRequestTimeoutMs(), 'text', bust, this.config.maxRetries);
+    const auth = this.config.auth;
+    if (auth?.type !== 'bearer' || !auth.refresh) {
+      return send(options);
+    }
+
+    const { clientId, tokenUrl } = auth.refresh;
+    options.signal?.throwIfAborted();
+    const engine = getNunjucksEngine();
+    const initialToken = engine.renderString(auth.token, vars);
+    const refreshToken = engine.renderString(auth.refresh.refreshToken, vars);
+    if (!refreshToken.trim()) {
+      throw new Error('Bearer refresh token resolved to an empty value');
+    }
+    const config = { clientId, tokenUrl, refreshToken };
+    const key = digestAuthCacheInput({ ...config, initialToken });
+    let session = this.bearerSessions.get(key);
+    if (!session) {
+      // Eviction could replay a single-use refresh token after rotation.
+      if (this.bearerSessions.size >= MAX_AUTH_CACHE_ENTRIES) {
+        throw new Error('Too many bearer refresh credentials for one HTTP provider');
+      }
+      session = new HttpBearerSession(initialToken, config);
+      this.bearerSessions.set(key, session);
+    }
+
+    const token = await session.accessToken();
+    const authorized = (accessToken: string) => ({
+      ...options,
+      headers: { ...options.headers, authorization: `Bearer ${accessToken}` },
+    });
+    const response = await send(authorized(token.token));
+    if (response.status !== 401) {
+      return response;
+    }
+
+    options.signal?.throwIfAborted();
+    const replacement = await session.accessToken(token);
+    return send(authorized(replacement.token), true);
   }
 
   async callApi(
@@ -2582,31 +2632,19 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
 
-    let data,
-      cached = false,
+    const {
+      data,
+      cached,
       status,
       statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        multipartBody ? true : (context?.bustCache ?? context?.debug),
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
+      headers: responseHeaders,
+      latencyMs,
+    } = await this.fetchTarget(
+      url,
+      fetchOptions,
+      vars,
+      multipartBody ? true : (context?.bustCache ?? context?.debug),
+    );
 
     if (!(await this.validateStatus)(status)) {
       throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
@@ -2737,7 +2775,7 @@ export class HttpProvider implements ApiProvider {
     }
 
     // Add Bearer token if configured
-    if (this.config.auth?.type === 'bearer') {
+    if (this.config.auth?.type === 'bearer' && !this.config.auth.refresh) {
       const renderedToken = getNunjucksEngine().renderString(this.config.auth.token, vars);
       parsedRequest.headers.authorization = `Bearer ${renderedToken}`;
     }
@@ -2824,31 +2862,14 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
 
-    let data,
-      cached = false,
+    const {
+      data,
+      cached,
       status,
       statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        context?.bustCache ?? context?.debug,
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
+      headers: responseHeaders,
+      latencyMs,
+    } = await this.fetchTarget(url, fetchOptions, vars, context?.bustCache ?? context?.debug);
 
     logger.debug('[HTTP Provider]: Response received', {
       length: typeof data === 'string' ? data.length : undefined,
