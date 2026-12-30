@@ -988,6 +988,14 @@ interface Candidate {
   webSearchQueries?: string[];
 }
 
+// A later STOP chunk must not erase a tool call or a truncated answer.
+export function nonFinalGradingReason(candidate: Candidate): string | undefined {
+  if (candidate.content?.parts?.some((part) => part.functionCall)) {
+    return 'tool_calls';
+  }
+  return candidate.finishReason === 'STOP' ? undefined : candidate.finishReason;
+}
+
 interface GeminiUsageMetadata {
   promptTokenCount: number;
   candidatesTokenCount?: number;

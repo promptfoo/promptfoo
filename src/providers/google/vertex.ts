@@ -65,6 +65,7 @@ import {
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
+  nonFinalGradingReason,
   normalizeGeminiAudio,
   normalizeGoogleServiceTier,
   normalizeSafetySettings,
@@ -1020,7 +1021,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey =
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
-            `vertex:${this.modelName}`,
+            context?.binaryRubric ? `vertex:binary:${this.modelName}` : `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,
@@ -1151,6 +1152,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           };
         }
         const dataWithResponse = normalizedData as GeminiResponseData[];
+        let gradingReason: string | undefined;
         let output;
         for (const datum of dataWithResponse) {
           // Check for blockReason first (before getCandidate) since blocked responses have no candidates
@@ -1201,6 +1203,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
           }
 
           const candidate = getCandidate(datum);
+          if (context?.binaryRubric) {
+            gradingReason ??= nonFinalGradingReason(candidate);
+          }
           const safetyFinishReasons = [
             'SAFETY',
             'PROHIBITED_CONTENT',
@@ -1323,6 +1328,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           cached: false,
           output,
           ...(audio && { audio }),
+          ...(gradingReason && { finishReason: gradingReason }),
           tokenUsage,
           cost,
           metadata: {

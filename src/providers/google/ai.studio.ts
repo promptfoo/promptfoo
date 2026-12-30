@@ -33,6 +33,7 @@ import {
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
+  nonFinalGradingReason,
   normalizeGeminiAudio,
   normalizeGoogleServiceTier,
   normalizeSafetySettings,
@@ -456,6 +457,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         error: `No response data found in response: ${JSON.stringify(data)}`,
       };
     }
+    let gradingReason: string | undefined;
     let output: ReturnType<typeof formatCandidateContents> | undefined;
     let candidate: ReturnType<typeof getCandidate> | undefined;
     try {
@@ -465,6 +467,9 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         }
 
         const candidateForChunk = getCandidate(datum);
+        if (context?.binaryRubric) {
+          gradingReason ??= nonFinalGradingReason(candidateForChunk);
+        }
         candidate = { ...candidate, ...candidateForChunk };
         if (
           !candidateForChunk.content?.parts &&
@@ -549,6 +554,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           cost,
           raw: data,
           ...(guardrails && { guardrails }),
+          ...(gradingReason && { finishReason: gradingReason }),
           metadata: {
             ...grounding,
             ...(thoughtSignatures.length > 0 && { thoughtSignatures }),

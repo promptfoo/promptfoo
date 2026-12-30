@@ -888,6 +888,7 @@ function parseBinaryRubricVerdict(
     response.guardrails?.flagged ||
     (finish && !['stop', 'completed', 'end_turn', 'stop_sequence'].includes(finish)) ||
     (status && status !== 'completed') ||
+    response.metadata?.status === 'incomplete' ||
     (Array.isArray(items) && items.some((item) => item?.type === 'function_call'))
   ) {
     return undefined;

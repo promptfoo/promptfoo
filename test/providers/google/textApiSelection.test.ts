@@ -242,6 +242,102 @@ describe('Gemini text API selection', () => {
     },
   );
 
+  describe('binary Gemini grading', () => {
+    const verdict = '{"pass":false,"reason":"partial"}';
+
+    async function check(provider: Awaited<ReturnType<typeof load>>) {
+      const { runAssertion } = await import('../../../src/assertions/index');
+      for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider } },
+          providerResponse: { output: 'robin' },
+        });
+        expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+      }
+    }
+
+    it('rejects incomplete Interactions output', async () => {
+      vi.mocked(cache.fetchWithCache).mockResolvedValue(
+        createMockFetchResponse({
+          ...interaction,
+          status: 'incomplete',
+          steps: [{ type: 'model_output', content: [{ type: 'text', text: verdict }] }],
+        }),
+      );
+      await check(await load('google:gemini-4-argon'));
+    });
+
+    it('keeps the Vertex token limit on replay without changing ordinary calls', async () => {
+      enableCache();
+      const provider = await load('vertex:chat:gemini-pro');
+      vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async () =>
+        Response.json({
+          ...data,
+          candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: verdict }] } }],
+        }),
+      );
+      expect((await provider.callApi('hello')).finishReason).toBeUndefined();
+      const grading = { ...context({}), binaryRubric: true };
+      await expect(provider.callApi('hello', grading)).resolves.toMatchObject({
+        output: verdict,
+        finishReason: 'MAX_TOKENS',
+      });
+      await expect(provider.callApi('hello', grading)).resolves.toMatchObject({
+        cached: true,
+        finishReason: 'MAX_TOKENS',
+      });
+    });
+
+    describe.each(['google:chat:gemini-pro', 'vertex:chat:gemini-pro'])('%s', (id) => {
+      function respond(body: object) {
+        vi.mocked(cache.fetchWithCache).mockResolvedValue(createMockFetchResponse(body));
+        vi.mocked(fetchUtil.fetchWithProxy).mockImplementation(async () => Response.json(body));
+      }
+
+      it('accepts a completed negative verdict for inverse grading', async () => {
+        respond({
+          ...data,
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: verdict }] } }],
+        });
+        const provider = await load(id);
+        const { runAssertion } = await import('../../../src/assertions/index');
+        await expect(
+          runAssertion({
+            assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider } },
+            providerResponse: { output: 'robin' },
+          }),
+        ).resolves.toMatchObject({ pass: true, score: 1, reason: 'partial' });
+      });
+
+      it('rejects text followed by a token limit', async () => {
+        respond([
+          { candidates: [{ content: { parts: [{ text: verdict }] } }] },
+          { candidates: [{ finishReason: 'MAX_TOKENS' }], usageMetadata: data.usageMetadata },
+        ]);
+        await check(await load(id, { streaming: true }));
+      });
+
+      it('rejects a callback result even with STOP', async () => {
+        const lookup = vi.fn().mockResolvedValue(verdict);
+        respond({
+          ...data,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [{ functionCall: { name: 'lookup', args: {} } }],
+              },
+            },
+          ],
+        });
+        await check(await load(id, { functionToolCallbacks: { lookup } }));
+        expect(lookup).toHaveBeenCalled();
+      });
+    });
+  });
+
   it('preserves Vertex safety feedback for guardrails assertions in an assertion set', async () => {
     const provider = await load('vertex:gemini-4-argon');
     vi.mocked(fetchUtil.fetchWithProxy).mockResolvedValue(
