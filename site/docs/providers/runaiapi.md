@@ -1,6 +1,7 @@
 ---
 title: RunAIAPI
 sidebar_label: RunAIAPI
+sidebar_position: 60
 description: Configure RunAIAPI chat and coding models in Promptfoo using the OpenAI-compatible provider, covering base URL, API key scoping, and multi-model evaluation.
 ---
 
@@ -36,7 +37,6 @@ providers:
       apiKeyEnvar: RUNAIAPI_API_KEY
       headers:
         OpenAI-Organization: ''
-      temperature: 0
       max_completion_tokens: 512
 ```
 
