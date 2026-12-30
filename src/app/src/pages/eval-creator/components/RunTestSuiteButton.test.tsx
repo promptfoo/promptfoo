@@ -404,3 +404,23 @@ it('allows ambient keys only for explicit boolean opt-ins in live local configs'
   expect(JSON.parse(localStorage.getItem('promptfoo')!).state.config.providers).toEqual(expected);
   expect(providers[2].config.useDefaultApiKey).toBeNull();
 });
+it.each(['test', 'scenario config', 'scenario test'] as const)(
+  'blocks invalid tool sets in a %s before submitting an eval',
+  (placement) => {
+    const invalidTest = { assert: [{ type: 'trajectory:tool-set' as const, value: '[' }] };
+    useStore.getState().updateConfig({
+      prompts: ['prompt 1'],
+      providers: ['echo'],
+      tests: [placement === 'test' ? invalidTest : {}],
+      scenarios: [
+        {
+          config: placement === 'scenario config' ? [invalidTest] : [],
+          tests: placement === 'scenario test' ? [invalidTest] : [],
+        },
+      ],
+    });
+    render(<RunTestSuiteButton />);
+    expect(screen.getByRole('button', { name: 'Run Eval' })).toBeDisabled();
+    expect(screen.getByText(/array of tool names/)).toBeVisible();
+  },
+);

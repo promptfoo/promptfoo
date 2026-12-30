@@ -694,3 +694,6 @@ describe('remote tests', () => {
     await expect(result).rejects.not.toThrow('SECRETSIG');
   });
 });
+it('accepts an empty precomputed output as the only field', async () => {
+  await expect(readTest({ providerOutput: '' })).resolves.toEqual({ providerOutput: '' });
+});

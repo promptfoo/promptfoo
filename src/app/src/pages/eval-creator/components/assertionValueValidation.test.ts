@@ -247,3 +247,11 @@ it('returns the first failing check in authored order, descending into sets', ()
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
 });
+it.each(['trajectory:tool-set', 'not-trajectory:tool-set'] as const)(
+  'validates exact tool sets for %s',
+  (type) => {
+    expect(error(type, [])).toBeUndefined();
+    expect(error(type, ['lookup'])).toBeUndefined();
+    expect(error(type, 'lookup')).toContain('array');
+  },
+);

@@ -7,6 +7,7 @@ import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
+import { getGraderById } from '../../src/redteam/graders';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import * as receiver from '../../src/tracing/evaluatorTracing';
@@ -15,6 +16,7 @@ import { stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
 import * as traces from '../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../src/types';
 import * as time from '../../src/util/time';
 import { createMockProvider } from '../factories/provider';
 import { reservePort } from '../tracing/receiverPort';
@@ -658,5 +660,150 @@ describe('cancellation during trace collection', () => {
     expect((await record.toEvaluateSummary()).results).toMatchObject([
       { success: kind === 'direct pause' },
     ]);
+  });
+});
+
+describe('required tool-set evidence', () => {
+  const tools = { type: 'trajectory:tool-set' as const, value: [] };
+  const equals = { type: 'equals' as const, value: 'ok' };
+  it('runs coding-agent graders without an optional trace', async () => {
+    const type = 'promptfoo:redteam:coding-agent:repo-prompt-injection';
+    const grader = vi.spyOn(getGraderById(type)!, 'getResult').mockResolvedValue({
+      grade: { pass: true, score: 1, reason: 'Output was sufficient' },
+      rubric: 'Test rubric',
+    });
+    vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+    const row = await run(createMockProvider({ response: { output: 'ok' } }), {
+      test: { assert: [{ type }] },
+    });
+    expect(grader).toHaveBeenCalledOnce();
+    expect(row.success).toBe(true);
+  });
+
+  it('preserves transformations and the completed turn when required evidence is missing', async () => {
+    const provider = createMockProvider({
+      response: { output: { answer: 'Blue' }, conversationOutput: 'Previous answer' },
+      transform: 'output.answer',
+    });
+    vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+    const options = {
+      prompt: toPrompt('Prior: {{ _conversation[0].output }}'),
+      conversations: {},
+      registers: {},
+    };
+    const missing = await run(provider, {
+      ...options,
+      test: {
+        assert: [tools],
+        options: { transform: 'output.toUpperCase()', storeOutputAs: 'answer' },
+      },
+    });
+    expect(missing.error).toContain('Required external trace');
+    expect(missing.response?.output).toBe('BLUE');
+    expect(options.registers).toMatchObject({ answer: 'BLUE' });
+    expect((await run(provider, options)).prompt.raw).toBe('Prior: Previous answer');
+  });
+
+  it('does not mistake local spans for external evidence in metric-only checks', async () => {
+    vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+    const provider = createMockProvider({ response: { output: 'ok' } });
+    const row = await run(provider, {
+      test: {
+        assert: [
+          equals,
+          { type: 'trajectory:tool-set', value: [], weight: 0, metric: 'empty' },
+          { type: 'not-trajectory:tool-set', value: ['lookup'], weight: 0, metric: 'inverse' },
+        ],
+      },
+    });
+    expect(row).toMatchObject({ success: true, namedScores: { empty: 0, inverse: 0 } });
+  });
+
+  it.each(['missing', 'rejected', 'cached'])(
+    'fails closed for %s external evidence without changing the target',
+    async (mode) => {
+      const response = {
+        output: 'ok',
+        cost: 0.01,
+        tokenUsage: { total: 3 },
+        cached: mode === 'cached',
+      };
+      const provider = createMockProvider({ callApi: async () => response });
+      const fetch = vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+      if (mode === 'rejected') {
+        fetch.mockRejectedValueOnce(new Error('unavailable'));
+      }
+      const row = await run(provider, {
+        test: {
+          threshold: 0.5,
+          assert: [
+            equals,
+            {
+              type: 'assert-set',
+              assert: [{ type: 'not-trajectory:tool-set', value: ['lookup'] }],
+            },
+          ],
+        },
+      });
+      expect(row).toMatchObject({
+        success: false,
+        response: { output: 'ok' },
+        score: 0,
+        failureReason: ResultFailureReason.ERROR,
+      });
+      expect(row.error).toContain('Required external trace');
+      if (mode !== 'cached') {
+        expect(row.cost).toBe(response.cost);
+        expect(row.tokenUsage?.total).toBe(3);
+      }
+      expect(response).not.toHaveProperty('error');
+      expect((await run(provider, { test: { assert: [equals] } })).success).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    'does not call the provider for an empty precomputed output (optional=%s)',
+    async (optional) => {
+      vi.stubEnv('PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES', 'true');
+      const provider = createMockProvider();
+      const row = await run(provider, {
+        test: {
+          providerOutput: '',
+          threshold: 0.5,
+          assert: [
+            { ...equals, value: '' },
+            { type: 'assert-set', weight: optional ? 0 : 1, metric: 'tools', assert: [tools] },
+          ],
+        },
+      });
+      expect(row.success).toBe(optional);
+      expect(row.response?.output).toBe('');
+      expect(provider.callApi).not.toHaveBeenCalled();
+      if (optional) {
+        expect(row.namedScores?.tools).toBe(0);
+      } else {
+        expect(row.error).toContain('Remove providerOutput');
+      }
+    },
+  );
+
+  it.each(['fresh', 'empty', 'cached'])('grades %s local trace evidence', async (mode) => {
+    const provider = createMockProvider({ response: { output: 'ok', cached: mode === 'cached' } });
+    vi.spyOn(store, 'getTrace').mockResolvedValue({
+      traceId: 'test',
+      evaluationId: evalId,
+      testCaseId: 'case',
+      spans: mode === 'empty' ? [] : [{ spanId: 'fixture', name: 'target.call', startTime: 1 }],
+    });
+    for (const weight of [0, 1]) {
+      const row = await run(provider, {
+        testSuite: { ...suite(provider), tracing: { enabled: true } },
+        test: { threshold: 0.5, assert: [equals, { ...tools, weight }] },
+      });
+      expect(row.success).toBe(!weight || mode === 'fresh');
+      if (!row.success) {
+        expect(row.failureReason).toBe(ResultFailureReason.ERROR);
+      }
+    }
   });
 });

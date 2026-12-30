@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { Textarea } from '@app/components/ui/textarea';
+import { isToolSet, toolSetError } from './assertionValueValidation';
 import type { Assertion, AssertionType } from '@promptfoo/types';
 
 interface AssertsFormProps {
@@ -65,6 +66,8 @@ const assertTypes: AssertionType[] = [
   'trajectory:goal-success',
   'trajectory:tool-args-match',
   'trajectory:tool-used',
+  'trajectory:tool-set',
+  'not-trajectory:tool-set',
   'trajectory:tool-sequence',
   'trajectory:step-count',
 
@@ -122,28 +125,47 @@ const LLM_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:goal-success',
 ]);
 
+function parseArrayValue(value: Assertion['value']): Assertion['value'] {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // Keep incomplete JSON visible so validation can explain the error.
+    }
+  }
+  return value;
+}
+
+function getValueText(assertion: Assertion): string {
+  const { type, value } = assertion;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return isToolSet(type) || Array.isArray(value) ? (JSON.stringify(value, null, 2) ?? '') : '';
+}
+
 const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
-  const [asserts, setAsserts] = useState<Assertion[]>(initialValues || []);
-
-  const handleAdd = () => {
-    const newAsserts = [...asserts, { type: 'equals' as AssertionType, value: '' }];
-    setAsserts(newAsserts);
-    onAdd(newAsserts);
+  type Row = { assert: Assertion; draft?: string };
+  const [rows, setRows] = useState<Row[]>(() =>
+    (initialValues ?? []).map((assert) => ({ assert })),
+  );
+  const update = (next: Row[]) => {
+    setRows(next);
+    onAdd(next.map((row) => row.assert));
   };
-
-  const handleRemoveAssert = (indexToRemove: number) => {
-    const newAsserts = asserts.filter((_, index) => index !== indexToRemove);
-    setAsserts(newAsserts);
-    onAdd(newAsserts);
-  };
+  const replace = (index: number, row: Row) =>
+    update(rows.map((old, i) => (i === index ? row : old)));
 
   return (
     <div className="space-y-4">
       <h3 className="text-lg font-semibold">Assertions</h3>
 
-      {asserts.length > 0 && (
+      {rows.length > 0 && (
         <div className="space-y-3">
-          {asserts.map((assert, index) => (
+          {rows.map(({ assert, draft }, index) => (
             <Card key={index} className="p-4">
               <div className="space-y-3">
                 {/* Header: Type selector and delete button */}
@@ -161,7 +183,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                   <Button
                     variant="ghost"
                     size="icon"
-                    onClick={() => handleRemoveAssert(index)}
+                    onClick={() => update(rows.filter((_, i) => i !== index))}
                     className="shrink-0"
                     aria-label="Remove assertion"
                   >
@@ -172,13 +194,15 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                 {/* Type selector */}
                 <Select
                   value={assert.type}
-                  onValueChange={(newValue) => {
-                    const newAsserts = asserts.map((a, i) =>
-                      i === index ? { ...a, type: newValue as AssertionType } : a,
-                    );
-                    setAsserts(newAsserts);
-                    onAdd(newAsserts);
-                  }}
+                  onValueChange={(type) =>
+                    replace(index, {
+                      assert: {
+                        ...assert,
+                        type: type as AssertionType,
+                        value: isToolSet(type) ? parseArrayValue(assert.value) : assert.value,
+                      },
+                    })
+                  }
                 >
                   <SelectTrigger id={`assert-type-${index}`}>
                     <SelectValue placeholder="Select type" />
@@ -200,30 +224,34 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                   </Label>
                   <Textarea
                     id={`assert-value-${index}`}
-                    placeholder="Enter expected value or criteria..."
-                    value={
-                      typeof assert.value === 'string'
-                        ? assert.value
-                        : typeof assert.value === 'number' || typeof assert.value === 'boolean'
-                          ? String(assert.value)
-                          : ''
+                    aria-invalid={Boolean(toolSetError(assert))}
+                    placeholder={
+                      isToolSet(assert.type)
+                        ? '["search", "summarize"]'
+                        : 'Enter expected value or criteria...'
                     }
+                    value={draft ?? getValueText(assert)}
                     onChange={(e) => {
-                      const newValue = e.target.value;
-                      const newAsserts = asserts.map((a, i) =>
-                        i === index ? { ...a, value: newValue } : a,
-                      );
-                      setAsserts(newAsserts);
-                      onAdd(newAsserts);
+                      const text = e.target.value;
+                      const editsArray =
+                        isToolSet(assert.type) ||
+                        Array.isArray(assert.value) ||
+                        draft !== undefined;
+                      replace(index, {
+                        draft: editsArray ? text : undefined,
+                        assert: { ...assert, value: editsArray ? parseArrayValue(text) : text },
+                      });
                     }}
                     className="min-h-20 resize-y"
                   />
-                  {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
-                    <p className="text-xs text-muted-foreground">
-                      Separate values with commas, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
-                    </p>
-                  )}
+                  {draft === undefined &&
+                    !Array.isArray(assert.value) &&
+                    ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
+                      <p className="text-xs text-muted-foreground">
+                        Separate values with commas, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
+                      </p>
+                    )}
                   {(assert.type === 'regex' || assert.type === 'not-regex') && (
                     <p className="text-xs text-muted-foreground">
                       Enter a regular expression pattern, e.g.{' '}
@@ -237,7 +265,10 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
         </div>
       )}
 
-      <Button variant="outline" onClick={handleAdd}>
+      <Button
+        variant="outline"
+        onClick={() => update([...rows, { assert: { type: 'equals', value: '' } }])}
+      >
         Add Assertion
       </Button>
     </div>
