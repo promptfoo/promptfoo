@@ -65,13 +65,48 @@ async function stallStream() {
   return { pending, caller, signal: await reading.promise };
 }
 
+it.each(['tool only', 'refusal', 'incomplete', 'ambiguous'])(
+  'rejects %s binary responses even with verdict-shaped content',
+  async (kind) => {
+    const verdict = '{"pass":false,"reason":"final answer"}';
+    const message = createResponseMessage(verdict);
+    const output = [
+      { type: 'mcp_call', name: 'lookup', output: verdict },
+      { ...message, phase: 'commentary' },
+    ];
+    reply({
+      status: kind === 'incomplete' ? 'incomplete' : 'completed',
+      ...(kind === 'incomplete' && { incomplete_details: { reason: 'max_output_tokens' } }),
+      output: [
+        ...output,
+        ...(kind === 'tool only' ? [] : [message]),
+        ...(kind === 'refusal'
+          ? [{ ...message, content: [{ type: 'refusal', refusal: 'Declined' }] }]
+          : []),
+        ...(kind === 'ambiguous' ? [message] : []),
+      ],
+    });
+    const judge = new OpenAiResponsesProvider('gpt-5.5', { config: { apiKey: 'test-key' } });
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+      test: { options: { provider: judge } },
+      providerResponse: { output: 'robin' },
+    });
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+  },
+);
+
 it.each(['', 'Verdict: '])(
-  'grades only the final answer with prefix %j despite a reasoning summary',
+  'grades only the final answer with prefix %j despite reasoning and hosted tools',
   (prefix) =>
     withCompletedCache(async () => {
       const verdict = prefix + '{"pass":false,"reason":"final answer"}';
       const output = [
         { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Computed answer' }] },
+        { ...createResponseMessage('Checking'), phase: 'commentary' },
+        { type: 'web_search_call', action: { type: 'search', query: 'birds' } },
+        { type: 'mcp_call', name: 'lookup', output: 'robin' },
+        { type: 'code_interpreter_call', code: 'check()' },
         createResponseMessage(verdict),
       ];
       reply({
@@ -97,13 +132,16 @@ it.each(['', 'Verdict: '])(
       }
       await expect(call.mock.results[1].value).resolves.toMatchObject({
         cached: true,
+        raw: { output },
         output: verdict,
       });
 
       expect(http).toHaveBeenCalledOnce();
       const ordinary = await judge.callApi(call.mock.calls[0][0]);
       expect(ordinary).toMatchObject({
-        output: 'Reasoning: Computed answer\n' + verdict,
+        output:
+          'Reasoning: Computed answer\nChecking\nWeb Search: "birds"\nMCP Tool Result (lookup): robin\nCode Interpreter: check()\n' +
+          verdict,
         raw: { output },
       });
     }),

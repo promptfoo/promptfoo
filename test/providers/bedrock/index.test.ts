@@ -552,6 +552,57 @@ describe('Bedrock InvokeModel', () => {
     },
   );
 
+  describe.each([
+    ['us.deepseek.r1-v1:0', 'think'],
+    ['openai.gpt-oss-20b-1:0', 'reasoning'],
+    ['qwen.qwen3-32b-v1:0', 'think'],
+    ['google.gemma-3-4b-it', 'think'],
+  ])('%s binary grading', (model, tag) => {
+    it.each(['stop', 'length'])(
+      'extracts the final answer and respects %s',
+      async (finish_reason) => {
+        const { runAssertion } = await import('../../../src/assertions/index');
+        const verdict = '{"pass":false,"reason":"final answer"}';
+        const content = `<${tag}>Considering...</${tag}>\n${verdict}`;
+        const choice = model.includes('deepseek') ? { text: content } : { message: { content } };
+        useCache();
+        send.mockImplementation(async () =>
+          reply({
+            choices: [{ ...choice, finish_reason }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        );
+        const judge = provider({}, model);
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'robin' },
+          });
+          if (finish_reason === 'length') {
+            expect(result).toMatchObject({
+              pass: false,
+              score: 0,
+              metadata: { graderError: true },
+            });
+          } else {
+            expect(result).toMatchObject({
+              pass: type === 'not-llm-rubric',
+              reason: 'final answer',
+            });
+          }
+        }
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        expect((await judge.callApi(call.mock.calls[0][0])).output).toContain('Considering...');
+      },
+    );
+  });
+
   describe.each(['Claude', 'Nova 2'])('%s binary grading', (family) => {
     it.each([
       ['end_turn', ''],

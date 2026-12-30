@@ -2598,10 +2598,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
               model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE' ? 'stop' : reason,
             )),
         output: model.output(
-          context?.binaryRubric &&
-            (model === BEDROCK_MODEL.CLAUDE_MESSAGES || model === BEDROCK_MODEL.AMAZON_NOVA_2)
-            ? { ...mergedConfig, showThinking: false }
-            : mergedConfig,
+          context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
           output,
         ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),

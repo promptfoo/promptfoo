@@ -22,6 +22,7 @@ export interface ProcessorContext extends ResponseProcessingOptions {
 
 export interface ResponseProcessingOptions {
   multiAgent?: boolean;
+  binaryRubric?: boolean;
   suppressReasoningOutput?: boolean;
   suppressWebSearchOutput?: boolean;
   emptyLengthError?: string;

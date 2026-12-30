@@ -52,13 +52,16 @@ beforeEach(() => {
 describe('xAI Responses requests', () => {
   it('grades only the final answer without changing ordinary reasoning summaries', async () => {
     const summary = { type: 'reasoning', summary: [{ text: 'Computed answer' }] };
-    post.mockResolvedValueOnce(Response.json({ output: [summary, message('4')], usage }));
+    const tool = { type: 'mcp_call', name: 'lookup', output: 'four' };
+    post.mockResolvedValueOnce(Response.json({ output: [summary, tool, message('4')], usage }));
     const judge = provider('grok-4.7');
     const ctx = { vars: {}, prompt: { raw: 'test', label: 'test' } };
     const grading = { ...ctx, binaryRubric: true };
     expect((await judge.callApi('test', grading)).output).toBe('4');
-    post.mockResolvedValueOnce(Response.json({ output: [summary, message('4')], usage }));
-    expect((await judge.callApi('test', ctx)).output).toBe('Reasoning: Computed answer\n4');
+    post.mockResolvedValueOnce(Response.json({ output: [summary, tool, message('4')], usage }));
+    expect((await judge.callApi('test', ctx)).output).toBe(
+      'Reasoning: Computed answer\nMCP Tool Result (lookup): four\n4',
+    );
   });
 
   it('sends the scoped key to the scoped URL before ambient and regional defaults', async () => {

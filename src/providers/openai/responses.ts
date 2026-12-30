@@ -1994,10 +1994,9 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
 
     // Use shared processor for consistent behavior with Azure
     const result = await this.processor.processResponseOutput(data, config, cached, {
+      binaryRubric: context?.binaryRubric,
       suppressReasoningOutput: Boolean(
-        context?.binaryRubric ||
-          body.stream ||
-          (this.preserveChatDefaults && !body.reasoning?.summary),
+        body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),
       multiAgent,
       ...this.getResponseProcessingOptions(String(body.model), data),

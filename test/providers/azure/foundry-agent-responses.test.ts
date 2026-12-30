@@ -19,14 +19,17 @@ describe('Foundry Responses conversation and accounting', () => {
   const { respond, respondWith, lookup } = mockFoundry();
   it('grades only the final answer without changing ordinary reasoning summaries', async () => {
     const summary = { type: 'reasoning', summary: [{ text: 'Computed answer' }] };
-    const result = reply('first', [summary, text('4')]);
+    const tool = { type: 'mcp_call', name: 'lookup', output: 'four' };
+    const result = reply('first', [summary, tool, text('4')]);
     respondWith(result, result);
     const judge = createProvider({});
     const ctx = { vars: {}, prompt: { raw: 'test', label: 'test' } };
     const grading = { ...ctx, binaryRubric: true };
     expect((await judge.callApi('test', grading)).output).toBe('4');
     expect(await judge.callApi('test', grading)).toMatchObject({ cached: true, output: '4' });
-    expect((await judge.callApi('test', ctx)).output).toBe('Reasoning: Computed answer\n4');
+    expect((await judge.callApi('test', ctx)).output).toBe(
+      'Reasoning: Computed answer\nMCP Tool Result (lookup): four\n4',
+    );
   });
 
   aroundEach(withCompletedCache);

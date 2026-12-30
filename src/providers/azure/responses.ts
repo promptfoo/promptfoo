@@ -430,7 +430,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       cached,
       {
         multiAgent: body.multi_agent?.enabled === true,
-        suppressReasoningOutput: this.isDefaultTextProvider || Boolean(context?.binaryRubric),
+        binaryRubric: context?.binaryRubric,
+        suppressReasoningOutput: this.isDefaultTextProvider,
       },
     );
     if (latencyMs !== undefined) {

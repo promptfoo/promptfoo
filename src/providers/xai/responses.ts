@@ -475,7 +475,8 @@ export class XAIResponsesProvider implements ApiProvider {
 
     // Use shared processor for consistent response handling
     const result = await this.processor.processResponseOutput(data, config, cached, {
-      suppressReasoningOutput: Boolean(context?.binaryRubric || body.stream),
+      binaryRubric: context?.binaryRubric,
+      suppressReasoningOutput: Boolean(body.stream),
     });
     if (cached) {
       result.cost = 0;

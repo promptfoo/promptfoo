@@ -254,6 +254,16 @@ export class ResponsesProcessor {
       }
 
       const processed = await this.processOutputItem(item, context);
+      // Keep callbacks and refusals, but never grade tool output or intermediate commentary.
+      if (
+        context.binaryRubric &&
+        !processed.isRefusal &&
+        (item.type !== 'message' ||
+          (item.role && item.role !== 'assistant') ||
+          item.phase === 'commentary')
+      ) {
+        continue;
+      }
       // A turn can pause for tools before the root produces a final answer.
       if (context.multiAgent && !isRootFinalAnswer(item)) {
         if (item.type === 'function_call' && processed.content) {
@@ -460,7 +470,7 @@ export class ResponsesProcessor {
               contentItem,
               context.config.functionToolCallbacks,
             );
-        if (!context.multiAgent) {
+        if (!context.multiAgent && !context.binaryRubric) {
           content = toolOutput;
         }
       } else if (contentItem.type === 'refusal') {

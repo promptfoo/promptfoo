@@ -59,13 +59,20 @@ async function request(p: AzureResponsesProvider, context?: CallApiContextParams
 describe('Azure Responses', () => {
   it('grades only the final answer without changing ordinary reasoning summaries', async () => {
     const summary = { type: 'reasoning', summary: [{ text: 'Computed answer' }] };
-    http.mockResolvedValueOnce(Response.json({ ...answer, output: [summary, ...answer.output] }));
+    const tool = { type: 'mcp_call', name: 'lookup', output: 'four' };
+    http.mockResolvedValueOnce(
+      Response.json({ ...answer, output: [summary, tool, ...answer.output] }),
+    );
     const judge = provider();
     const ctx = { vars: {}, prompt: { raw: 'test', label: 'test' } };
     const grading = { ...ctx, binaryRubric: true };
     expect((await judge.callApi('test', grading)).output).toBe('4');
-    http.mockResolvedValueOnce(Response.json({ ...answer, output: [summary, ...answer.output] }));
-    expect((await judge.callApi('test', ctx)).output).toBe('Reasoning: Computed answer\n4');
+    http.mockResolvedValueOnce(
+      Response.json({ ...answer, output: [summary, tool, ...answer.output] }),
+    );
+    expect((await judge.callApi('test', ctx)).output).toBe(
+      'Reasoning: Computed answer\nMCP Tool Result (lookup): four\n4',
+    );
   });
 
   it('should type only Azure-supported request service tiers', () => {
