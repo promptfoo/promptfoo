@@ -58,7 +58,7 @@ description: 'SharePoint CSV Import Example'
 prompts:
   - 'Please translate the following text to {{language}}: {{input}}'
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
 # highlight-start
 tests: https://yourcompany.sharepoint.com/sites/yoursite/Shared%20Documents/test-cases.csv
@@ -94,7 +94,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
 tests: https://yourcompany.sharepoint.com/sites/yoursite/Shared%20Documents/test-cases.csv
 defaultTest:

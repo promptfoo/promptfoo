@@ -1,6 +1,6 @@
 import logger from '../logger';
 import { resolveConfiguredApiKey } from './credentials';
-import { OpenAiChatCompletionProvider } from './openai/chat';
+import { applyExplicitChatParameters, OpenAiChatCompletionProvider } from './openai/chat';
 import { getOpenAICompletionTokenDetails } from './openai/util';
 import { serializeProvider } from './serialization';
 import { clampCachedTokens } from './shared';
@@ -183,61 +183,13 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    const { body, config } = result;
-
-    if (body.function_call !== undefined) {
+    if (result.body.function_call !== undefined) {
       throw new Error(
         'MiniMax does not support function_call. Use tools and tool_choice for tool calling instead.',
       );
     }
 
-    // Normalize explicit token limits without letting a provider-level alias
-    // override a prompt-level limit. Passthrough wins within each layer.
-    const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
-    const promptPassthrough = promptConfig.passthrough as
-      | { max_completion_tokens?: unknown; max_tokens?: unknown }
-      | undefined;
-    const maxCompletionTokens =
-      promptPassthrough?.max_completion_tokens ??
-      promptPassthrough?.max_tokens ??
-      promptConfig.max_completion_tokens ??
-      promptConfig.max_tokens ??
-      config.passthrough?.max_completion_tokens ??
-      config.passthrough?.max_tokens ??
-      config.max_completion_tokens ??
-      config.max_tokens;
-    if (maxCompletionTokens === undefined) {
-      delete body.max_completion_tokens;
-    } else {
-      body.max_completion_tokens = maxCompletionTokens;
-    }
-    delete body.max_tokens;
-
-    // Let MiniMax apply its sampling default unless temperature is configured.
-    if (config.temperature === undefined && config.passthrough?.temperature === undefined) {
-      delete body.temperature;
-    }
-
-    // The base provider seeds top_p / presence_penalty / frequency_penalty from
-    // OPENAI_TOP_P / OPENAI_PRESENCE_PENALTY / OPENAI_FREQUENCY_PENALTY whenever
-    // those env vars are set, regardless of MiniMax config. Strip them so OpenAI
-    // sampling defaults configured for another provider don't leak into MiniMax.
-    if (config.top_p === undefined && config.passthrough?.top_p === undefined) {
-      delete body.top_p;
-    }
-    if (
-      config.presence_penalty === undefined &&
-      config.passthrough?.presence_penalty === undefined
-    ) {
-      delete body.presence_penalty;
-    }
-    if (
-      config.frequency_penalty === undefined &&
-      config.passthrough?.frequency_penalty === undefined
-    ) {
-      delete body.frequency_penalty;
-    }
-
+    applyExplicitChatParameters(result, context?.prompt?.config, true);
     return result;
   }
 
