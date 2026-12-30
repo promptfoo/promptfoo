@@ -5,10 +5,18 @@ import { normalizeScriptResult, type ScriptAssertionResult } from './scriptResul
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-function buildScriptBody(value: string, defaultIndent: string): string {
+function buildScriptBody(value: string, language: 'Python' | 'Ruby'): string {
+  const defaultIndent = language === 'Python' ? '    ' : '  ';
   // YAML block scalars often append a newline to a single expression.
   const body = value.trimEnd();
-  if (!body.includes('\n') && !/^\s*(?:return|if|for|while|with)\b/.test(body)) {
+  // Ruby implicitly returns the last expression. In Python keep one-line statement
+  // bodies intact, including assignments or imports followed by an explicit return.
+  if (
+    language === 'Python' &&
+    !body.includes('\n') &&
+    !/^\s*(?:return|if|for|while|with|from|import|raise|assert)\b/.test(body) &&
+    !/;[ \t]*return\b/.test(body)
+  ) {
     return `${defaultIndent}return ${body}`;
   }
   const indent = body.match(/^[ \t]+(?=\S)/m)?.[0] ?? defaultIndent;
@@ -36,7 +44,7 @@ export async function handleScript({
               `import json
 
 def main(output, context):
-${buildScriptBody(renderedValue, '    ')}
+${buildScriptBody(renderedValue, language)}
 `,
               'main',
               args,
@@ -45,7 +53,7 @@ ${buildScriptBody(renderedValue, '    ')}
               `require 'json'
 
 def main(output, context)
-${buildScriptBody(renderedValue, '  ')}
+${buildScriptBody(renderedValue, language)}
 end
 `,
               'main',
