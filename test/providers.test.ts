@@ -18,6 +18,7 @@ import {
   loadApiProviders,
   resolveProviderConfigs,
 } from '../src/providers/index';
+import { OpenAICodexPluginProvider } from '../src/providers/openai/codex-plugin';
 import { OpenAICodexSDKProvider } from '../src/providers/openai/codex-sdk';
 import { providerRegistry } from '../src/providers/providerRegistry';
 import * as cloud from '../src/util/cloud';
@@ -741,6 +742,22 @@ describe('Codex configuration', () => {
       expect(provider).toHaveProperty('config.model', 'vendor/gpt-transcribe');
     },
   );
+
+  it('loads the Codex plugin provider with the model from the provider path', async () => {
+    const provider = await loadApiProvider('openai:codex-plugin:gpt-5.5', {
+      env: { OPENAI_API_KEY: 'suite-key' },
+      options: {
+        config: { plugin: { path: '/tmp/plugin' } },
+        env: { CODEX_API_KEY: 'plugin-key' },
+      },
+    });
+
+    expect(provider).toBeInstanceOf(OpenAICodexPluginProvider);
+    expect(provider).toHaveProperty('env.CODEX_API_KEY', 'plugin-key');
+    expect(provider).not.toHaveProperty('env.OPENAI_API_KEY', 'suite-key');
+    expect(provider.id()).toBe('openai:codex-plugin:gpt-5.5');
+    expect(provider).toHaveProperty('config.model', 'gpt-5.5');
+  });
 
   it.each([
     ['codex:gpt-5.6-sol', 'gpt-5.6-sol'],
