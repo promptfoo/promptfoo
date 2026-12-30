@@ -31,6 +31,12 @@ You can specify either a shorthand `kie:<model>` identifier (auto-routed by mode
 | `kie:xai:<model>` or `kie:grok-*`        | OpenAI Responses (`POST /responses`)               | `https://api.kie.ai/xai/v1`    | `kie:grok-4-3`          |
 | `kie:chat:<model>`                       | OpenAI Chat Completions (`POST /chat/completions`) | `https://api.kie.ai/v1`        | `kie:chat:my-model`     |
 
+## Caching and billing
+
+The `kie:` provider has no separate account identifier for caching. To keep replies private to each account, promptfoo sends each Chat Completions and Responses request to Kie AI, even with caching enabled. Kie AI may bill you for repeated requests.
+
+With caching enabled, Messages can reuse replies in memory within a single provider instance. Two instances never share replies, even if they have the same label. Running the evaluation again can incur new charges.
+
 ## Basic Configuration
 
 ```yaml title="promptfooconfig.yaml"
