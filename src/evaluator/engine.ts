@@ -1524,9 +1524,17 @@ function createRunEvalTest(
   evalId: string,
 ): AtomicTestCase {
   const globalGraderExamples = testSuite.redteam?.graderExamples;
-  const testOptions = globalGraderExamples
-    ? { ...testCase.options, redteamGraderExamples: globalGraderExamples }
-    : testCase.options;
+  // Invalid suites can still be evaluated after a config warning.
+  const language = testSuite.redteam?.graderLanguage;
+  const globalGraderLanguage = typeof language === 'string' ? language.trim() : undefined;
+  const testOptions =
+    globalGraderExamples || globalGraderLanguage
+      ? {
+          ...testCase.options,
+          ...(globalGraderExamples ? { redteamGraderExamples: globalGraderExamples } : {}),
+          ...(globalGraderLanguage ? { redteamGraderLanguage: globalGraderLanguage } : {}),
+        }
+      : testCase.options;
   const baseTest = {
     ...testCase,
     vars,
