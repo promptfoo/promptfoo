@@ -41,17 +41,22 @@ it('opens the plugin logs in a new tab for either modifier and in the current ta
   ]);
 });
 
-it('displays malformed prompts and structured provider outputs', () => {
-  const response: NonNullable<EvaluateResult['response']> = { output: { accounts: [{ id: 123 }] } };
-  const failures = [{ prompt: '{"incomplete":', output: response.output }];
-  renderWithProviders(
-    <MemoryRouter>
-      <RiskCategoryDrawer {...props} failures={failures} />
-    </MemoryRouter>,
-  );
-  expect(screen.getByText('{"incomplete":')).toBeVisible();
-  expect(screen.getByText('{"accounts":[{"id":123}]}')).toBeVisible();
-});
+it.each(['{"incomplete":', '[{"content":[{"text":"attack"}]}]'])(
+  'displays structured or malformed prompt %s with structured output',
+  (prompt) => {
+    const response: NonNullable<EvaluateResult['response']> = {
+      output: { accounts: [{ id: 123 }] },
+    };
+    const failures = [{ prompt, output: response.output }];
+    renderWithProviders(
+      <MemoryRouter>
+        <RiskCategoryDrawer {...props} failures={failures} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(prompt)).toBeVisible();
+    expect(screen.getByText('{"accounts":[{"id":123}]}')).toBeVisible();
+  },
+);
 
 it('shows the selected grading result’s recommendations and copies nested replacement prompts', async () => {
   const user = userEvent.setup();

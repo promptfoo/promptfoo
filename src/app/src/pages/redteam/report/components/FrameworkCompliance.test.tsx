@@ -36,7 +36,9 @@ function renderCompliance(
 }
 
 it('shows all frameworks by default and excludes zero-test plugins from the summary', () => {
-  renderCompliance({ bola: untested });
+  renderCompliance({ bola: untested, unrelated: atThreshold });
+  expect(document.querySelector('.icon-compliant')).toBeNull();
+  expect(screen.queryByText('0 / 0 failed')).toBeNull();
   const headings = screen
     .getAllByRole('heading', { level: 3 })
     .map((heading) => heading.textContent);
@@ -96,20 +98,30 @@ it('counts each tested plugin once across configured frameworks and their overla
       bola: atThreshold,
       rbac: { pass: 1, total: 3, passWithFilter: 1, failCount: 2 },
       bfla: { pass: 0, total: 2, passWithFilter: 0, failCount: 2 },
+      unrelatedPass: atThreshold,
       unrelated: { pass: 0, total: 20, passWithFilter: 0, failCount: 20 },
     },
     ['owasp:api', 'nist:ai:measure'],
   );
 
   expect(screen.getByRole('heading', { name: 'Framework Compliance (0/2)' })).toBeVisible();
-  expect(screen.getByRole('heading', { name: 'NIST AI RMF' })).toBeVisible();
-  expect(screen.getByRole('heading', { name: 'OWASP API Top 10' })).toBeVisible();
+  const headings = screen.getAllByRole('heading', { level: 3 });
+  expect(headings.map((heading) => heading.textContent)).toEqual([
+    'NIST AI RMF',
+    'OWASP API Top 10',
+  ]);
+  for (const heading of headings) {
+    expect(heading).toBeVisible();
+  }
   expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10' })).toBeNull();
   expect(
     screen.getByText('50.00% Attack Success Rate (5/10 tests failed across 3 plugins)'),
   ).toBeVisible();
   expect(screen.getByText(/Broken Object Level Authorization/)).toBeVisible();
   expect(screen.getByText('2 / 3 plugins failed')).toBeVisible();
+  expect(screen.getByText('2 / 3 failed')).toBeVisible();
+  expect(screen.queryByText('unrelatedPass')).toBeNull();
+  expect(screen.queryByText('unrelated')).toBeNull();
   expect(screen.getAllByText('RBAC Implementation')).toHaveLength(4);
   expect(screen.getAllByText('Function-Level Authorization Bypass')).toHaveLength(3);
 });
@@ -143,6 +155,8 @@ it('applies report settings to categorized and standard framework results', asyn
   expect(screen.getAllByText('Failed:').length).toBeGreaterThan(1);
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
   expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
+  // NIST shows one plugin row even when multiple controls cover it.
+  expect(screen.getAllByText('Excessive Agency')).toHaveLength(2);
 
   const settings = screen.getByRole('button', { name: 'settings' });
   await user.click(settings);
@@ -164,6 +178,7 @@ it('applies report settings to categorized and standard framework results', asyn
   expect(screen.getAllByText('Passed:').length).toBeGreaterThan(1);
   expect(screen.queryByText('Failed:')).toBeNull();
   expect(screen.queryByText('High')).toBeNull();
+  expect(screen.queryByText('Excessive Agency')).toBeNull();
   expect(screen.queryByText(/Not Tested|Untested$/)).toBeNull();
 
   await user.click(settings);

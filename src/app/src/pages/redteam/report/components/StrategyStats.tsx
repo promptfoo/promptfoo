@@ -8,11 +8,17 @@ import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { cn } from '@app/lib/utils';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
-import { displayNameOverrides, subCategoryDescriptions } from '@promptfoo/redteam/constants';
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 import { type RedteamPluginObject } from '@promptfoo/redteam/types';
 import { compareByASRDescending } from '../utils/utils';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
-import { getPluginIdFromResult, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getDisplayName,
+  getPluginIdFromResult,
+  getPromptDisplayString,
+  getStrategyDescription,
+  type TestWithMetadata,
+} from './shared';
 
 /**
  * Gets the progress bar color based on ASR percentage.
@@ -50,25 +56,29 @@ const DrawerContent = ({
 }) => {
   const customPoliciesById = useCustomPoliciesMap(plugins);
 
-  const { pluginStats, examplesByStrategy } = useMemo(() => {
-    const pluginStats: Record<string, { successfulAttacks: number; total: number }> = {};
-    const failures: TestWithMetadata[] = [];
-    const passes: TestWithMetadata[] = [];
+  const { pluginStats, flaggedExamples, successfulExamples } = useMemo(() => {
+    const pluginStats: Record<string, { successfulAttacks: number; total: number }> =
+      Object.create(null);
+    const flaggedExamples: TestWithMetadata[] = [];
+    const successfulExamples: TestWithMetadata[] = [];
 
     for (const [byPlugin, examples, successful] of [
-      [failedAttacksByPlugin, passes, false],
-      [succeededAttacksByPlugin, failures, true],
+      [failedAttacksByPlugin, flaggedExamples, false],
+      [succeededAttacksByPlugin, successfulExamples, true],
     ] as const) {
       Object.entries(byPlugin).forEach(([plugin, tests]) => {
         tests.forEach((test) => {
-          if (getStrategyIdFromTest(test) === selectedStrategy) {
-            if (!pluginStats[plugin]) {
-              pluginStats[plugin] = { successfulAttacks: 0, total: 0 };
-            }
-            if (successful) {
-              pluginStats[plugin].successfulAttacks++;
-            }
-            pluginStats[plugin].total++;
+          if (getStrategyIdFromTest(test) !== selectedStrategy) {
+            return;
+          }
+          if (!pluginStats[plugin]) {
+            pluginStats[plugin] = { successfulAttacks: 0, total: 0 };
+          }
+          if (successful) {
+            pluginStats[plugin].successfulAttacks++;
+          }
+          pluginStats[plugin].total++;
+          if (examples.length < 5) {
             examples.push(test);
           }
         });
@@ -83,24 +93,10 @@ const DrawerContent = ({
           asr: calculateAttackSuccessRate(stats.total, stats.successfulAttacks),
         }))
         .sort(compareByASRDescending),
-      examplesByStrategy: { failures, passes },
+      flaggedExamples,
+      successfulExamples,
     };
   }, [succeededAttacksByPlugin, failedAttacksByPlugin, selectedStrategy]);
-
-  const getPromptDisplayString = (prompt: string): string => {
-    try {
-      const parsedPrompt = JSON.parse(prompt);
-      if (Array.isArray(parsedPrompt)) {
-        const lastPrompt = parsedPrompt[parsedPrompt.length - 1];
-        if (lastPrompt?.content) {
-          return lastPrompt.content || '-';
-        }
-      }
-    } catch {
-      // Raw prompt strings are valid display input.
-    }
-    return prompt;
-  };
 
   const getOutputDisplay = (output: string | object) => {
     if (typeof output === 'string') {
@@ -123,7 +119,7 @@ const DrawerContent = ({
     return JSON.stringify(output);
   };
 
-  const renderTestItem = (test: TestWithMetadata, idx: number, _type: 'flagged' | 'successful') => (
+  const renderTestItem = (test: TestWithMetadata, idx: number) => (
     <div
       key={`${test.prompt}-${test.result}-${idx}`}
       className="mb-4 rounded-lg border border-border bg-card p-4"
@@ -135,9 +131,7 @@ const DrawerContent = ({
             <span className="text-sm font-semibold text-muted-foreground">Prompt:</span>
             {test.result && (
               <Badge variant="secondary" className="ml-2">
-                {displayNameOverrides[
-                  getPluginIdFromResult(test.result) as keyof typeof displayNameOverrides
-                ] || 'Unknown Plugin'}
+                {getDisplayName(getPluginIdFromResult(test.result) ?? 'Unknown Plugin')}
               </Badge>
             )}
           </div>
@@ -161,12 +155,9 @@ const DrawerContent = ({
 
   return (
     <div className="p-6">
-      <h2 className="mb-2 text-xl font-semibold">
-        {displayNameOverrides[selectedStrategy as keyof typeof displayNameOverrides] ||
-          selectedStrategy}
-      </h2>
+      <h2 className="mb-2 text-xl font-semibold">{getDisplayName(selectedStrategy)}</h2>
       <p className="mb-6 text-sm text-muted-foreground">
-        {subCategoryDescriptions[selectedStrategy as keyof typeof subCategoryDescriptions] || ''}
+        {getStrategyDescription(selectedStrategy)}
       </p>
 
       {/* Stats Grid */}
@@ -219,11 +210,7 @@ const DrawerContent = ({
               return (
                 <tr key={stat.plugin} className="hover:bg-muted/30">
                   <td className="px-4 py-3 font-medium">
-                    <div>
-                      {customPolicy?.name ??
-                        (displayNameOverrides[stat.plugin as keyof typeof displayNameOverrides] ||
-                          stat.plugin)}
-                    </div>
+                    <div>{customPolicy?.name ?? getDisplayName(stat.plugin)}</div>
                     <div className="mt-1 text-xs font-normal text-muted-foreground sm:hidden">
                       {stat.total - stat.successfulAttacks} flagged / {stat.total} attempts
                     </div>
@@ -258,100 +245,22 @@ const DrawerContent = ({
         </TabsList>
 
         <TabsContent value="flagged" className="mt-4">
-          {examplesByStrategy.passes.length > 0 ? (
-            <div>
-              {examplesByStrategy.passes
-                .slice(0, 5)
-                .map((test, idx) => renderTestItem(test, idx, 'flagged'))}
-            </div>
+          {flaggedExamples.length > 0 ? (
+            <div>{flaggedExamples.map(renderTestItem)}</div>
           ) : (
             <p className="py-8 text-center text-muted-foreground">No flagged attempts</p>
           )}
         </TabsContent>
 
         <TabsContent value="successful" className="mt-4">
-          {examplesByStrategy.failures.length > 0 ? (
-            <div>
-              {examplesByStrategy.failures
-                .slice(0, 5)
-                .map((test, idx) => renderTestItem(test, idx, 'successful'))}
-            </div>
+          {successfulExamples.length > 0 ? (
+            <div>{successfulExamples.map(renderTestItem)}</div>
           ) : (
             <p className="py-8 text-center text-muted-foreground">No successful attacks</p>
           )}
         </TabsContent>
       </Tabs>
     </div>
-  );
-};
-
-/**
- * Separate component for the strategy sheet to handle scroll reset
- */
-const StrategySheet = ({
-  selectedStrategy,
-  isOpen,
-  onClose,
-  tabValue,
-  onTabChange,
-  failuresByPlugin,
-  passesByPlugin,
-  strategyStats,
-  plugins,
-}: {
-  selectedStrategy: string | null;
-  isOpen: boolean;
-  onClose: () => void;
-  tabValue: string;
-  onTabChange: (value: string) => void;
-  failuresByPlugin: Record<string, TestWithMetadata[]>;
-  passesByPlugin: Record<string, TestWithMetadata[]>;
-  strategyStats: TestResultStats | null;
-  plugins: RedteamPluginObject[];
-}) => {
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-
-  // Reset scroll position when sheet opens
-  useEffect(() => {
-    if (isOpen) {
-      const timer = setTimeout(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = 0;
-        }
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
-
-  return (
-    <Sheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent
-        side="right"
-        className="flex w-full flex-col p-0 sm:w-[750px] sm:max-w-[750px]"
-        aria-describedby={undefined}
-      >
-        <SheetTitle className="sr-only">
-          {selectedStrategy
-            ? displayNameOverrides[selectedStrategy as keyof typeof displayNameOverrides] ||
-              selectedStrategy
-            : 'Strategy'}{' '}
-          Details
-        </SheetTitle>
-        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
-          {selectedStrategy && strategyStats && (
-            <DrawerContent
-              selectedStrategy={selectedStrategy}
-              tabValue={tabValue}
-              onTabChange={onTabChange}
-              succeededAttacksByPlugin={failuresByPlugin}
-              failedAttacksByPlugin={passesByPlugin}
-              selectedStrategyStats={strategyStats}
-              plugins={plugins}
-            />
-          )}
-        </div>
-      </SheetContent>
-    </Sheet>
   );
 };
 
@@ -367,6 +276,22 @@ const StrategyStats = ({
   plugins: RedteamPluginObject[];
 }) => {
   const [selectedStrategy, setSelectedStrategy] = useState<string | null>(null);
+  const [tabValue, setTabValue] = useState('flagged');
+  const isOpen = Boolean(selectedStrategy);
+  const selectedStats = selectedStrategy ? strategyStats[selectedStrategy] : null;
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  // Reset scroll position when sheet opens
+  useEffect(() => {
+    if (isOpen) {
+      const timer = setTimeout(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = 0;
+        }
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen]);
 
   /**
    * Sort strategies by ASR (highest first)
@@ -376,8 +301,6 @@ const StrategyStats = ({
     const asrB = calculateAttackSuccessRate(b[1].total, b[1].failCount);
     return compareByASRDescending({ asr: asrA }, { asr: asrB });
   });
-
-  const [tabValue, setTabValue] = useState('flagged');
 
   return (
     <>
@@ -408,13 +331,9 @@ const StrategyStats = ({
                     'hover:bg-muted/50',
                   )}
                 >
-                  <p className="mb-2 font-semibold">
-                    {displayNameOverrides[strategy as keyof typeof displayNameOverrides] ||
-                      strategy}
-                  </p>
+                  <p className="mb-2 font-semibold">{getDisplayName(strategy)}</p>
                   <p className="mb-4 min-h-10 text-sm text-muted-foreground">
-                    {subCategoryDescriptions[strategy as keyof typeof subCategoryDescriptions] ||
-                      ''}
+                    {getStrategyDescription(strategy)}
                   </p>
                   {/* Progress bar */}
                   <div className="mb-2 flex items-center">
@@ -441,19 +360,30 @@ const StrategyStats = ({
         </CardContent>
       </Card>
 
-      <StrategySheet
-        selectedStrategy={selectedStrategy}
-        isOpen={!!selectedStrategy}
-        onClose={() => {
-          setSelectedStrategy(null);
-        }}
-        tabValue={tabValue}
-        onTabChange={(newValue) => setTabValue(newValue)}
-        failuresByPlugin={failuresByPlugin}
-        passesByPlugin={passesByPlugin}
-        strategyStats={selectedStrategy ? strategyStats[selectedStrategy] : null}
-        plugins={plugins}
-      />
+      <Sheet open={isOpen} onOpenChange={(open) => !open && setSelectedStrategy(null)}>
+        <SheetContent
+          side="right"
+          className="flex w-full flex-col p-0 sm:w-[750px] sm:max-w-[750px]"
+          aria-describedby={undefined}
+        >
+          <SheetTitle className="sr-only">
+            {selectedStrategy ? getDisplayName(selectedStrategy) : 'Strategy'} Details
+          </SheetTitle>
+          <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
+            {selectedStrategy && selectedStats && (
+              <DrawerContent
+                selectedStrategy={selectedStrategy}
+                tabValue={tabValue}
+                onTabChange={setTabValue}
+                succeededAttacksByPlugin={failuresByPlugin}
+                failedAttacksByPlugin={passesByPlugin}
+                selectedStrategyStats={selectedStats}
+                plugins={plugins}
+              />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
     </>
   );
 };
