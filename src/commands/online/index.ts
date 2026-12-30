@@ -1,12 +1,12 @@
-import { z } from 'zod';
 import logger from '../../logger';
+import telemetry from '../../telemetry';
 import { configureCapture, runCapture } from './capture';
 import { onlineDirectory } from './store';
 import { runOnlineWorker } from './worker';
 import type { Command } from 'commander';
 
 export function onlineCommand(program: Command) {
-  const online = program.command('online').description('Evaluate captured live Agent turns');
+  const online = program.command('online').description('Evaluate captured live agent turns');
   // The shipped and local entrypoints dispatch capture before loading the main CLI.
   // Register it here as well so help and direct main.js invocations remain consistent.
   configureCapture(online.command('capture')).action(async (payload, options) => {
@@ -14,20 +14,26 @@ export function onlineCommand(program: Command) {
   });
   online
     .command('watch')
-    .description('Grade queued turns and save standard eval records and JSON/HTML reports')
+    .description('Grade queued turns with the assertions in defaultTest and save them as evals')
     .requiredOption('-c, --config <path>', 'Trusted configuration containing defaultTest.assert')
     .option('--dir <path>', 'Private local queue directory', onlineDirectory())
-    .option('--once', 'Process the current queue and exit', false)
-    .option('--retry-errors', 'Retry each previously errored event once', false)
-    .option('--interval <ms>', 'Polling interval in milliseconds', '1000')
+    .option('--once', 'Grade the turns that are queued now and exit', false)
+    .option('--retry-errors', 'First queue again the turns that could not be graded', false)
+    .option('--interval <ms>', 'Polling interval in milliseconds, 100 to 60000', '1000')
     .action(async (options) => {
+      telemetry.record('command_used', { name: 'online watch' });
+      const interval = Number(options.interval);
+      if (!Number.isInteger(interval) || interval < 100 || interval > 60_000) {
+        logger.error('--interval must be a whole number of milliseconds from 100 to 60000');
+        process.exitCode = 1;
+        return;
+      }
       const controller = new AbortController();
       const stop = () => controller.abort();
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
       try {
-        const interval = z.coerce.number().int().min(100).max(60_000).parse(options.interval);
-        await runOnlineWorker({
+        const failures = await runOnlineWorker({
           directory: options.dir,
           configPath: options.config,
           once: options.once,
@@ -35,8 +41,13 @@ export function onlineCommand(program: Command) {
           interval,
           signal: controller.signal,
         });
+        if (options.once && failures > 0) {
+          process.exitCode = 1;
+        }
       } catch (error) {
-        logger.error('Online eval worker failed', { error });
+        logger.error(
+          `Online eval worker failed: ${error instanceof Error ? error.message : error}`,
+        );
         process.exitCode = 1;
       } finally {
         process.removeListener('SIGINT', stop);

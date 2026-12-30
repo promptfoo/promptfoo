@@ -30,10 +30,10 @@ describe('atomic online record replacement', () => {
         expect(await readJson(file)).toEqual({ value: 'old' });
         throw Object.assign(new Error('temporarily locked'), { code });
       });
-      await writeJson(file, { value: 'new' }, true);
+      await writeJson(file, { value: 'new' });
       expect(await readJson(file)).toEqual({ value: 'new' });
-      expect(fs.rename).toHaveBeenCalledTimes(2);
-      expect(timers.setTimeout).toHaveBeenCalledWith(20);
+      expect(fs.rename).toHaveBeenCalledTimes(3);
+      expect(timers.setTimeout).toHaveBeenCalledExactlyOnceWith(20);
       expect(await fs.readdir(directory)).toEqual(['state.json']);
     },
   );
@@ -44,8 +44,9 @@ describe('atomic online record replacement', () => {
   ] as const)('bounds retries for %s and retains the previous record', async (code, attempts) => {
     const file = path.join(directory, 'state.json');
     await writeJson(file, { value: 'old' });
+    vi.mocked(fs.rename).mockClear();
     vi.mocked(fs.rename).mockRejectedValue(Object.assign(new Error('cannot replace'), { code }));
-    await expect(writeJson(file, { value: 'new' }, true)).rejects.toMatchObject({ code });
+    await expect(writeJson(file, { value: 'new' })).rejects.toMatchObject({ code });
     expect(fs.rename).toHaveBeenCalledTimes(attempts);
     expect(timers.setTimeout).toHaveBeenCalledTimes(attempts - 1);
     expect(await readJson(file)).toEqual({ value: 'old' });

@@ -4,6 +4,7 @@ import { runCapture } from '../../../src/commands/online/capture';
 import { onlineCommand } from '../../../src/commands/online/index';
 import { runOnlineWorker } from '../../../src/commands/online/worker';
 import logger from '../../../src/logger';
+import telemetry from '../../../src/telemetry';
 
 vi.mock('../../../src/commands/online/capture', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/commands/online/capture')>()),
@@ -11,11 +12,14 @@ vi.mock('../../../src/commands/online/capture', async (importOriginal) => ({
 }));
 vi.mock('../../../src/commands/online/worker', () => ({ runOnlineWorker: vi.fn() }));
 vi.mock('../../../src/logger');
+vi.mock('../../../src/telemetry');
 
 let originalExitCode: typeof process.exitCode;
 beforeEach(() => {
   vi.resetAllMocks();
   originalExitCode = process.exitCode;
+  process.exitCode = undefined;
+  vi.mocked(runOnlineWorker).mockResolvedValue(0);
 });
 afterEach(() => {
   process.exitCode = originalExitCode;
@@ -46,6 +50,7 @@ describe('online commands', () => {
       expect(stop).toBeDefined();
       stop!('SIGINT');
       expect(signal?.aborted).toBe(true);
+      return 0;
     });
     await run([
       'watch',
@@ -67,29 +72,46 @@ describe('online commands', () => {
         interval: 250,
       }),
     );
+    expect(telemetry.record).toHaveBeenCalledWith('command_used', { name: 'online watch' });
+    expect(process.exitCode).toBeUndefined();
     expect(process.listeners('SIGINT')).toEqual(before);
     expect(process.listeners('SIGTERM')).toEqual(termBefore);
   });
 
-  it.each(['invalid interval', 'worker failure'])(
-    'reports %s and cleans up signal handlers',
-    async (failure) => {
-      const before = process.listeners('SIGINT');
-      if (failure === 'worker failure') {
-        vi.mocked(runOnlineWorker).mockRejectedValue(new Error('locked'));
-      }
-      await run([
-        'watch',
-        '-c',
-        'grading.yaml',
-        ...(failure === 'invalid interval' ? ['--interval', '0'] : []),
-      ]);
+  it.each(['5', '0', '60001', '1.5', 'soon', ''])(
+    'explains an unusable --interval %j in one sentence',
+    async (interval) => {
+      await run(['watch', '-c', 'grading.yaml', '--interval', interval]);
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+        '--interval must be a whole number of milliseconds from 100 to 60000',
+      );
       expect(process.exitCode).toBe(1);
-      expect(logger.error).toHaveBeenCalledWith('Online eval worker failed', expect.any(Object));
-      expect(process.listeners('SIGINT')).toEqual(before);
-      if (failure === 'invalid interval') {
-        expect(runOnlineWorker).not.toHaveBeenCalled();
-      }
+      expect(runOnlineWorker).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports a worker failure in one sentence and cleans up signal handlers', async () => {
+    const before = process.listeners('SIGINT');
+    vi.mocked(runOnlineWorker).mockRejectedValue(new Error('grading.yaml has no assertions'));
+    await run(['watch', '-c', 'grading.yaml']);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      'Online eval worker failed: grading.yaml has no assertions',
+    );
+    expect(process.exitCode).toBe(1);
+    expect(process.listeners('SIGINT')).toEqual(before);
+  });
+
+  it.each([
+    [['--once'], 2, 1],
+    [['--once'], 0, undefined],
+    [[], 2, undefined],
+  ] as const)(
+    'with %j and %i ungraded turns the exit code is %s',
+    async (flags, failures, code) => {
+      vi.mocked(runOnlineWorker).mockResolvedValue(failures);
+      await run(['watch', '-c', 'grading.yaml', ...flags]);
+      expect(process.exitCode).toBe(code);
+      expect(logger.error).not.toHaveBeenCalled();
     },
   );
 });

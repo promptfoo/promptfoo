@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 import { z } from 'zod';
+import { getConfigDirectoryPath } from '../../util/config/manage';
 
 export const MAX_EVENT_BYTES = 1024 * 1024;
 const text = z.string().max(250_000);
@@ -22,40 +22,42 @@ export const TurnSchema = z.object({
 });
 export type CapturedTurn = z.infer<typeof TurnSchema>;
 
+/** An error whose message is fixed text, so it is safe to print and to log. */
+export class OnlineError extends Error {}
+
 export function onlineDirectory(): string {
-  return path.join(
-    process.env.PROMPTFOO_CONFIG_DIR || path.join(homedir(), '.promptfoo'),
-    'online',
-  );
+  return path.join(getConfigDirectoryPath(), 'online');
 }
 
 export function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function turnKey(turn: CapturedTurn): string {
-  // The timestamp is deliberately excluded: retries of the same completed turn deduplicate.
-  return digest([turn.agent, turn.sessionId, turn.turnId, turn.input, turn.output]);
-}
-
 export async function prepareDirectory(directory: string): Promise<void> {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) {
-    throw new Error('Online data directory must be a real directory');
+  if (!stat.isDirectory()) {
+    throw new OnlineError('Online data directory must be a real directory');
   }
   if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
-    throw new Error('Online data directory must have mode 0700');
+    throw new OnlineError('Online data directory must have mode 0700');
+  }
+  if (process.getuid && stat.uid !== process.getuid()) {
+    throw new OnlineError('Online data directory must belong to the current user');
+  }
+}
+
+/** `JSON.parse` quotes its input in error messages, which must not reach a log. */
+export function parseJson(body: string, source: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new OnlineError(`${source} is not valid JSON`);
   }
 }
 
 export async function readJson(file: string): Promise<unknown> {
-  // Windows does not expose O_NOFOLLOW. Reject links before opening on every platform;
-  // O_NOFOLLOW additionally closes the substitution race where the OS supports it.
-  const entry = await fs.lstat(file);
-  if (!entry.isFile() || entry.isSymbolicLink()) {
-    throw new Error('Online record must be a regular file, not a link');
-  }
+  // O_NOFOLLOW refuses a link and O_NONBLOCK a pipe that would never deliver.
   const handle = await fs.open(
     file,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -63,50 +65,35 @@ export async function readJson(file: string): Promise<unknown> {
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > MAX_EVENT_BYTES) {
-      throw new Error('Online record must be a bounded regular file');
+      throw new OnlineError('Online record must be a regular file within the size limit');
     }
-    const buffer = Buffer.alloc(MAX_EVENT_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_EVENT_BYTES) {
-      throw new Error('Online record exceeds size limit');
-    }
-    return JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'));
+    return parseJson(await handle.readFile('utf8'), 'Online record');
   } finally {
     await handle.close();
   }
 }
 
-/** Publish only complete files. Readers never see a partially written event or receipt. */
-export async function writeJson(file: string, value: unknown, replace = false): Promise<void> {
+/** Publish only complete files. Readers never see a partially written record. */
+export async function writeJson(file: string, value: unknown): Promise<void> {
   const body = JSON.stringify(value);
   if (Buffer.byteLength(body) > MAX_EVENT_BYTES) {
-    throw new Error('Online record exceeds size limit');
+    throw new OnlineError('Online record exceeds size limit');
   }
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, body, { flag: 'wx', mode: 0o600 });
-    if (replace) {
-      // Windows can deny replacement while another hook is reading or renaming the
-      // destination. Retry briefly without unlinking the existing complete record.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          await fs.rename(temporary, file);
-          break;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
-            throw error;
-          }
-          await setTimeout(20 * (attempt + 1));
-        }
-      }
-    } else {
+    // Windows can deny replacement while another hook is reading or renaming the
+    // destination. Retry briefly without unlinking the existing complete record.
+    for (let attempt = 0; ; attempt++) {
       try {
-        await fs.link(temporary, file);
+        await fs.rename(temporary, file);
+        break;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
           throw error;
         }
+        await setTimeout(20 * (attempt + 1));
       }
     }
   } finally {
@@ -114,12 +101,13 @@ export async function writeJson(file: string, value: unknown, replace = false): 
   }
 }
 
+/** One record per turn: a later reply replaces an earlier one that has not been graded yet. */
 export async function enqueue(directory: string, turn: CapturedTurn): Promise<string> {
   const parsed = TurnSchema.parse(turn);
-  await prepareDirectory(directory);
   const events = path.join(directory, 'events');
+  await prepareDirectory(directory);
   await prepareDirectory(events);
-  const id = turnKey(parsed);
+  const id = digest([parsed.agent, parsed.sessionId, parsed.turnId]);
   await writeJson(path.join(events, `${id}.json`), parsed);
   return id;
 }

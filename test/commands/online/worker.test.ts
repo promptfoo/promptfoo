@@ -3,188 +3,272 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as timers from 'node:timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { captureEvent } from '../../../src/commands/online/capture';
-import { evaluateTurn, loadOnlineConfig } from '../../../src/commands/online/evaluate';
-import * as store from '../../../src/commands/online/store';
-import { readJson } from '../../../src/commands/online/store';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gradeTurns } from '../../../src/commands/online/evaluate';
+import { digest, enqueue } from '../../../src/commands/online/store';
 import { runOnlineWorker } from '../../../src/commands/online/worker';
-import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
+import logger from '../../../src/logger';
+import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
+import { ResultFailureReason } from '../../../src/types/index';
+import { setConfigDirectoryPath } from '../../../src/util/config/manage';
+import { clearEvalTables } from '../../util/evalDb';
 
-vi.mock('../../../src/commands/online/evaluate', () => ({
-  evaluateTurn: vi.fn(),
-  loadOnlineConfig: vi.fn(),
-}));
+import type { EvaluateResult } from '../../../src/types/index';
+
+// The evaluator, its matchers and the database are real. `gradeTurns` is only replaced
+// in the test that needs to interrupt a batch.
+vi.mock('../../../src/commands/online/evaluate', { spy: true });
 vi.mock('../../../src/logger');
 vi.mock('node:timers/promises', { spy: true });
+
+let root: string;
 let directory: string;
-const options = () => ({
+const folder = (name: string) => fs.readdir(path.join(directory, name));
+const logged = (level: 'info' | 'warn' | 'error') =>
+  vi.mocked(logger[level]).mock.calls.flat().join('\n');
+const options = (config = 'contains.json') => ({
   directory,
-  configPath: '/trusted/grading.yaml',
+  configPath: path.join(root, config),
   once: true,
   retryErrors: false,
   interval: 100,
 });
-async function queue(turnId = 't') {
-  return captureEvent(directory, 'generic', {
-    sessionId: 's',
-    turnId,
-    input: 'task',
-    output: 'reply',
-  });
+function queue(turnId: string, output = 'reply', second = 0) {
+  const capturedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+  const turn = { sessionId: 's', turnId, input: `task ${turnId}`, output, capturedAt };
+  return enqueue(directory, { ...turn, version: 1, agent: 'generic' });
+}
+// The worker reads only `defaultTest`; configuration validation asks for a provider.
+function writeConfig(name: string, defaultTest: object) {
+  const config = { providers: ['echo'], defaultTest };
+  return fs.writeFile(path.join(root, name), JSON.stringify(config));
+}
+async function rows(): Promise<EvaluateResult[]> {
+  const summary = await (await Eval.latest())!.toEvaluateSummary();
+  return summary.results;
 }
 
+beforeAll(() => runDbMigrations());
 beforeEach(async () => {
   vi.resetAllMocks();
-  directory = await fs.mkdtemp(path.join(tmpdir(), 'online-worker-'));
-  vi.mocked(loadOnlineConfig).mockResolvedValue({
-    grading: { assert: [{ type: 'contains', value: 'reply' }] },
-    description: 'test',
-    basePath: directory,
-    env: undefined,
-  });
-  vi.mocked(evaluateTurn).mockResolvedValue({
-    evalId: 'eval-test',
-    stats: { successes: 1, failures: 0, errors: 0, tokenUsage: createEmptyTokenUsage() },
+  await clearEvalTables();
+  root = await fs.mkdtemp(path.join(tmpdir(), 'online-worker-'));
+  directory = path.join(root, 'config', 'online');
+  setConfigDirectoryPath(path.join(root, 'config'));
+  await writeConfig('contains.json', { assert: [{ type: 'contains', value: 'reply' }] });
+  // A local judge that answers until the file `outage` appears next to it.
+  await fs.writeFile(
+    path.join(root, 'judge.mjs'),
+    `import { existsSync } from 'node:fs';
+export default class Judge {
+  id() {
+    return 'stub-judge';
+  }
+  async callApi() {
+    return existsSync(new URL('./outage', import.meta.url))
+      ? { error: 'simulated judge outage: connection refused' }
+      : { output: JSON.stringify({ pass: true, score: 1, reason: 'fine' }) };
+  }
+}
+`,
+  );
+  await writeConfig('rubric.json', {
+    options: { provider: 'file://judge.mjs' },
+    assert: [{ type: 'llm-rubric', value: 'Answers the request' }],
   });
 });
 afterEach(async () => {
+  setConfigDirectoryPath(undefined);
   vi.restoreAllMocks();
-  await fs.rm(directory, { recursive: true, force: true });
+  await fs.rm(root, { recursive: true, force: true });
 });
 
 describe('online worker', () => {
-  it('reads retained receipts once per run while continuing to grade new arrivals', async () => {
-    const id = await queue();
-    await runOnlineWorker(options());
-    const reads = vi.spyOn(store, 'readJson');
+  it('grades the queue as one eval in capture order and does not grade it again', async () => {
+    const ids = [await queue('c', 'reply', 3), await queue('a', 'other', 1), await queue('b')];
+    expect(await runOnlineWorker(options())).toBe(0);
+    expect(await Eval.getMany()).toHaveLength(1);
+    const evaluation = (await Eval.latest())!;
+    expect(evaluation.config).toMatchObject({ sharing: false, metadata: { online: true } });
+    expect((await rows()).map((row) => [row.vars.input, row.success, row.metadata])).toEqual([
+      ['task b', true, expect.objectContaining({ onlineEventId: ids[2], agent: 'generic' })],
+      ['task a', false, expect.objectContaining({ onlineEventId: ids[1], turnId: 'a' })],
+      ['task c', true, expect.objectContaining({ onlineEventId: ids[0], sessionId: 's' })],
+    ]);
+    expect(logged('info')).toContain(`Online eval ${evaluation.id}: 2 passed, 1 failed, 0 not`);
+    for (const name of ['events', 'processing', 'failed']) {
+      expect(await folder(name)).toEqual([]);
+    }
+    expect(await runOnlineWorker(options())).toBe(0);
+    expect(await Eval.getMany()).toHaveLength(1);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps turns for a retry when the judge is unavailable', async () => {
+    const ids = [await queue('a'), await queue('b', 'reply', 1)];
+    await fs.writeFile(path.join(root, 'outage'), '');
+    expect(await runOnlineWorker(options('rubric.json'))).toBe(2);
+    // The evaluator records a judge error as a failed assertion, so the stats cannot tell.
+    expect(await rows()).toEqual([
+      expect.objectContaining({ success: false, failureReason: ResultFailureReason.ASSERT }),
+      expect.objectContaining({ success: false, failureReason: ResultFailureReason.ASSERT }),
+    ]);
+    expect((await folder('failed')).sort()).toEqual(ids.map((id) => `${id}.json`).sort());
+    expect(await folder('events')).toEqual([]);
+    expect(await folder('processing')).toEqual([]);
+    expect(logged('error')).toContain(`2 turn(s) could not be graded and were moved to `);
+    expect(logged('error')).toContain(path.join(directory, 'failed'));
+    expect(logged('error')).toContain('--retry-errors');
+
+    await fs.rm(path.join(root, 'outage'));
+    expect(await runOnlineWorker(options('rubric.json'))).toBe(0);
+    expect(await folder('failed')).toHaveLength(2);
+    expect(await Eval.getMany()).toHaveLength(1);
+
+    expect(await runOnlineWorker({ ...options('rubric.json'), retryErrors: true })).toBe(0);
+    expect(await folder('failed')).toEqual([]);
+    expect(await Eval.getMany()).toHaveLength(2);
+    expect((await rows()).map((row) => row.success)).toEqual([true, true]);
+  });
+
+  it('drops a reply that could not be graded once a newer reply of the turn has been', async () => {
+    await queue('a', 'reply during the outage');
+    await fs.writeFile(path.join(root, 'outage'), '');
+    expect(await runOnlineWorker(options('rubric.json'))).toBe(1);
+    await fs.rm(path.join(root, 'outage'));
+    await queue('a', 'newer reply', 1);
+    expect(await runOnlineWorker(options('rubric.json'))).toBe(0);
+    expect(await folder('failed')).toEqual([]);
+    expect(await runOnlineWorker({ ...options('rubric.json'), retryErrors: true })).toBe(0);
+    expect(await Eval.getMany()).toHaveLength(2);
+    expect((await rows()).map((row) => row.response?.output)).toEqual(['newer reply']);
+  });
+
+  it('keeps the whole batch for a retry when grading cannot start', async () => {
+    await writeConfig('broken.json', {
+      options: { provider: 'file://missing-judge.mjs' },
+      assert: [{ type: 'llm-rubric', value: 'Answers the request' }],
+    });
+    const id = await queue('a');
+    expect(await runOnlineWorker(options('broken.json'))).toBe(1);
+    expect(await folder('failed')).toEqual([`${id}.json`]);
+    expect(logged('error')).toContain('Online grading failed: ');
+  });
+
+  it('sets an unreadable record aside by name and grades the rest', async () => {
+    const id = await queue('a');
+    const empty = digest('empty');
+    const invalid = digest('invalid');
+    await fs.writeFile(path.join(directory, 'events', `${empty}.json`), '');
+    await fs.writeFile(path.join(directory, 'events', `${invalid}.json`), '{"version":2}');
+    await fs.writeFile(path.join(directory, 'events', 'unpublished.tmp'), 'partial');
+    expect(await runOnlineWorker(options())).toBe(2);
+    expect((await rows()).map((row) => row.metadata?.onlineEventId)).toEqual([id]);
+    expect((await folder('failed')).sort()).toEqual([`${empty}.json`, `${invalid}.json`].sort());
+    expect(logged('error')).toContain(`Online turn ${empty} is not a valid record`);
+    expect(logged('error')).toContain(`Online turn ${invalid} is not a valid record`);
+    expect(await folder('events')).toEqual(['unpublished.tmp']);
+  });
+
+  it('queues an interrupted batch again unless a newer reply for the turn has arrived', async () => {
+    const interrupted = await queue('interrupted', 'reply');
+    const replaced = await queue('replaced', 'reply of the interrupted run');
+    await fs.mkdir(path.join(directory, 'processing'), { mode: 0o700 });
+    for (const id of [interrupted, replaced]) {
+      await fs.rename(
+        path.join(directory, 'events', `${id}.json`),
+        path.join(directory, 'processing', `${id}.json`),
+      );
+    }
+    await queue('replaced', 'newer reply', 1);
+    expect(await runOnlineWorker(options())).toBe(0);
+    expect((await rows()).map((row) => row.response?.output)).toEqual(['reply', 'newer reply']);
+    expect(await folder('processing')).toEqual([]);
+  });
+
+  it.each([true, false])(
+    'leaves an interrupted batch claimed, whether or not the evaluator rejects: %s',
+    async (rejects) => {
+      const id = await queue('a');
+      const controller = new AbortController();
+      vi.mocked(gradeTurns).mockImplementationOnce(async () => {
+        controller.abort();
+        if (rejects) {
+          throw new Error('Operation cancelled');
+        }
+        return { evalId: 'partial', passed: 1, failed: 0, ungraded: new Set<string>() };
+      });
+      expect(await runOnlineWorker({ ...options(), signal: controller.signal })).toBe(0);
+      expect(await folder('processing')).toEqual([`${id}.json`]);
+      expect(await folder('failed')).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(await runOnlineWorker(options())).toBe(0);
+      expect((await rows()).map((row) => row.metadata?.onlineEventId)).toEqual([id]);
+      expect(await folder('processing')).toEqual([]);
+    },
+  );
+
+  it('polls for new turns until it is stopped, one eval per poll with work', async () => {
+    await queue('first');
     const controller = new AbortController();
     let polls = 0;
-    vi.mocked(timers.setTimeout).mockImplementation(async () => {
+    vi.mocked(timers.setTimeout).mockImplementation(async (delay) => {
+      expect(delay).toBe(250);
       polls++;
       if (polls === 1) {
-        await queue('new-turn');
+        await queue('second');
       }
       if (polls === 3) {
         controller.abort();
       }
     });
-    await runOnlineWorker({ ...options(), once: false, signal: controller.signal });
+    const watching = { ...options(), once: false, interval: 250, signal: controller.signal };
+    expect(await runOnlineWorker(watching)).toBe(0);
     expect(polls).toBe(3);
-    expect(
-      reads.mock.calls.filter(([file]) => file === path.join(directory, 'results', `${id}.json`)),
-    ).toHaveLength(1);
-    expect(evaluateTurn).toHaveBeenCalledTimes(2);
-    expect(await fs.readdir(path.join(directory, 'results'))).toHaveLength(2);
+    expect(await Eval.getMany()).toHaveLength(2);
+    expect(await folder('events')).toEqual([]);
   });
-  it('persists the eval receipt and does not regrade after restart', async () => {
-    const id = await queue();
+
+  it('removes prompts and temporary files that were abandoned a week ago', async () => {
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    await queue('a');
+    for (const [name, mtime] of [
+      ['prompts/stale.json', old],
+      ['prompts/stale.json.tmp', old],
+      ['prompts/waiting.json', new Date()],
+      ['events/stale.json.tmp', old],
+      ['events/fresh.json.tmp', new Date()],
+    ] as const) {
+      await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true, mode: 0o700 });
+      await fs.writeFile(path.join(directory, name), '{}');
+      await fs.utimes(path.join(directory, name), mtime, mtime);
+    }
     await runOnlineWorker(options());
-    expect(await readJson(path.join(directory, 'results', `${id}.json`))).toMatchObject({
-      status: 'completed',
-      evalId: 'eval-test',
-      eventId: id,
-    });
+    expect(await folder('prompts')).toEqual(['waiting.json']);
+    expect(await folder('events')).toEqual(['fresh.json.tmp']);
+  });
+
+  it('warns when other users can read the directory that stores graded turns', async () => {
+    if (process.platform === 'win32') {
+      return; // Windows has no POSIX modes to check.
+    }
+    const configDirectory = path.join(root, 'config');
+    await runOnlineWorker(options()); // Creates the directory for the current user only.
+    expect(logger.warn).not.toHaveBeenCalled();
+    await fs.chmod(configDirectory, 0o755);
     await runOnlineWorker(options());
-    expect(evaluateTurn).toHaveBeenCalledTimes(1);
-    expect(await fs.readdir(directory)).not.toContain('worker.lock');
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(`chmod 700 ${configDirectory}`),
+    );
   });
 
-  it('records failures without leaking provider details and retries only on request', async () => {
-    const id = await queue();
-    vi.mocked(evaluateTurn).mockRejectedValueOnce(new Error('secret in judge failure'));
-    await expect(runOnlineWorker(options())).rejects.toThrow('Online grading failed');
-    const receipt = await readJson(path.join(directory, 'results', `${id}.json`));
-    expect(receipt).toMatchObject({ status: 'error' });
-    expect(JSON.stringify(receipt)).not.toContain('secret');
-    await runOnlineWorker(options());
-    expect(evaluateTurn).toHaveBeenCalledTimes(1);
-    await runOnlineWorker({ ...options(), retryErrors: true });
-    expect(evaluateTurn).toHaveBeenCalledTimes(2);
-    expect(await readJson(path.join(directory, 'results', `${id}.json`))).toMatchObject({
-      status: 'completed',
-    });
-  });
-
-  it('grades a failed assertion as a completed evaluation, not a retryable job', async () => {
-    const id = await queue();
-    vi.mocked(evaluateTurn).mockResolvedValueOnce({
-      evalId: 'eval-fail',
-      stats: { successes: 0, failures: 1, errors: 0, tokenUsage: createEmptyTokenUsage() },
-    });
-    await runOnlineWorker(options());
-    expect(await readJson(path.join(directory, 'results', `${id}.json`))).toMatchObject({
-      status: 'completed',
-      stats: { failures: 1 },
-    });
-    await runOnlineWorker({ ...options(), retryErrors: true });
-    expect(evaluateTurn).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects tampered events without evaluating injected instructions', async () => {
-    const id = await queue();
-    const file = path.join(directory, 'events', `${id}.json`);
-    const event = (await readJson(file)) as object;
-    await fs.writeFile(file, JSON.stringify({ ...event, output: 'changed' }));
-    await fs.writeFile(path.join(directory, 'events', 'unpublished.tmp'), 'partial');
-    await expect(runOnlineWorker(options())).rejects.toThrow('Online grading failed');
-    expect(evaluateTurn).not.toHaveBeenCalled();
-    expect(await readJson(path.join(directory, 'results', `${id}.json`))).toMatchObject({
-      status: 'error',
-    });
-  });
-
-  it('excludes a second worker and releases the lock when configuration fails', async () => {
-    await fs.writeFile(path.join(directory, 'worker.lock'), '{}');
-    await expect(runOnlineWorker(options())).rejects.toThrow('locked');
-    await fs.unlink(path.join(directory, 'worker.lock'));
-    vi.mocked(loadOnlineConfig).mockRejectedValueOnce(new Error('invalid config'));
-    await expect(runOnlineWorker(options())).rejects.toThrow('invalid config');
-    expect(await fs.readdir(directory)).not.toContain('worker.lock');
-  });
-
-  it('reports provider errors in one-shot mode after saving the receipt', async () => {
-    const id = await queue();
-    vi.mocked(evaluateTurn).mockResolvedValueOnce({
-      evalId: 'eval-error',
-      stats: { successes: 0, failures: 0, errors: 1, tokenUsage: createEmptyTokenUsage() },
-    });
-    await expect(runOnlineWorker(options())).rejects.toThrow('Online grading failed');
-    expect(await readJson(path.join(directory, 'results', `${id}.json`))).toMatchObject({
-      status: 'error',
-    });
-  });
-
-  it.each([true, false])(
-    'leaves cancelled work pending when the evaluator rejects: %s',
-    async (reject) => {
-      const id = await queue();
-      const controller = new AbortController();
-      vi.mocked(evaluateTurn).mockImplementationOnce(async () => {
-        controller.abort();
-        if (reject) {
-          throw new Error('aborted');
-        }
-        return {
-          evalId: 'partial',
-          stats: { successes: 0, failures: 0, errors: 0, tokenUsage: createEmptyTokenUsage() },
-        };
-      });
-      await runOnlineWorker({ ...options(), signal: controller.signal });
-      await expect(fs.stat(path.join(directory, 'results', `${id}.json`))).rejects.toThrow();
-      await runOnlineWorker(options());
-      expect(evaluateTurn).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it('watches new arrivals and exits on abort without leaving the lock', async () => {
-    const controller = new AbortController();
-    const running = runOnlineWorker({ ...options(), once: false, signal: controller.signal });
-    await vi.waitFor(() => expect(loadOnlineConfig).toHaveBeenCalled());
-    await queue();
-    await vi.waitFor(() => expect(evaluateTurn).toHaveBeenCalledTimes(1));
-    controller.abort();
-    await running;
-    expect(await fs.readdir(directory)).not.toContain('worker.lock');
+  it('does not touch the queue when the configuration has no assertions', async () => {
+    await fs.writeFile(path.join(root, 'empty.json'), JSON.stringify({ providers: ['echo'] }));
+    const id = await queue('a');
+    await expect(runOnlineWorker(options('empty.json'))).rejects.toThrow(
+      'must list at least one assertion under defaultTest.assert',
+    );
+    expect(await folder('events')).toEqual([`${id}.json`]);
   });
 });

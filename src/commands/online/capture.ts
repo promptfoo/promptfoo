@@ -1,6 +1,7 @@
 // Keep capture independent of the evaluator, logger, database, dotenv and project config.
 // Agent hooks must only persist data, never execute code from the agent's working directory.
 import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -11,7 +12,9 @@ import {
   digest,
   enqueue,
   MAX_EVENT_BYTES,
+  OnlineError,
   onlineDirectory,
+  parseJson,
   prepareDirectory,
   readJson,
   TurnSchema,
@@ -21,28 +24,30 @@ import {
 import type { Agent } from './store';
 
 const identifier = z.string().min(1).max(512);
+const reply = z.string().max(250_000).nullish();
 const HookSchema = z.object({
   hook_event_name: z.enum(['UserPromptSubmit', 'Stop']),
   session_id: identifier,
+  // The vendor's id for the turn: Codex sends turn_id, Claude Code sends prompt_id.
   turn_id: identifier.optional(),
+  prompt_id: identifier.optional(),
   prompt: z.unknown().optional(),
-  stop_hook_active: z.boolean().optional(),
-  last_assistant_message: z.string().max(250_000).nullable().optional(),
+  last_assistant_message: reply,
 });
 const PromptSchema = z.object({
   sessionId: identifier,
   turnId: identifier,
   input: z.string().min(1).max(250_000),
-  completedOutput: z.string().optional(),
 });
 const NotifySchema = z.object({
   type: z.literal('agent-turn-complete'),
   'thread-id': identifier,
   'turn-id': identifier,
-  'input-messages': z.array(z.string()).min(1),
-  'last-assistant-message': z.string().max(250_000),
+  'input-messages': z.array(z.string()).nullish(),
+  'last-assistant-message': reply,
 });
 
+/** Returns the queued event id, or undefined when the event holds no finished turn. */
 export async function captureEvent(
   directory: string,
   agent: Agent,
@@ -53,89 +58,66 @@ export async function captureEvent(
     const turn = TurnSchema.parse({ ...(payload as object), agent, version: 1, capturedAt });
     return enqueue(directory, turn);
   }
-  if (agent === 'codex' && NotifySchema.safeParse(payload).success) {
+  if (agent === 'codex' && (payload as { type?: unknown } | null)?.type === 'agent-turn-complete') {
     const event = NotifySchema.parse(payload);
-    return enqueue(directory, {
-      version: 1,
-      agent,
-      sessionId: event['thread-id'],
-      turnId: event['turn-id'],
-      input: event['input-messages'].join('\n\n'),
-      output: event['last-assistant-message'],
-      capturedAt,
-    });
+    const input = (event['input-messages'] ?? []).join('\n\n');
+    const output = event['last-assistant-message'];
+    if (!input || output == null) {
+      return undefined; // Codex omits the messages when a turn has none or they do not fit.
+    }
+    const ids = { sessionId: event['thread-id'], turnId: event['turn-id'] };
+    return enqueue(directory, { ...ids, input, output, version: 1, agent, capturedAt });
   }
   const event = HookSchema.parse(payload);
+  const vendorTurnId = event.turn_id ?? event.prompt_id;
   await prepareDirectory(directory);
   const prompts = path.join(directory, 'prompts');
   await prepareDirectory(prompts);
-  // Codex exposes a turn id. Claude Code relies on synchronous hooks in one session.
   // Hash identifiers so no input can become a path or escape the data directory.
-  const promptPath = path.join(
-    prompts,
-    `${digest([agent, event.session_id, event.turn_id ?? 'current'])}.json`,
-  );
+  const promptPath = path.join(prompts, `${digest([agent, event.session_id])}.json`);
   if (event.hook_event_name === 'UserPromptSubmit') {
-    // An invalid new prompt must not leave the previous turn available for pairing.
-    await fs.unlink(promptPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') {
-        throw error;
-      }
-    });
-    const input = PromptSchema.parse({
-      sessionId: event.session_id,
-      turnId: event.turn_id ?? randomUUID(),
-      input: event.prompt,
-    });
-    await writeJson(promptPath, input, true);
+    // A prompt that cannot be stored must not leave the previous one available for pairing.
+    await fs.rm(promptPath, { force: true });
+    const prompt = { turnId: vendorTurnId ?? randomUUID(), input: event.prompt };
+    await writeJson(promptPath, PromptSchema.parse({ ...prompt, sessionId: event.session_id }));
     return undefined;
   }
-  if (event.last_assistant_message == null) {
-    throw new Error('Stop hook did not include a final assistant message');
+  const output = event.last_assistant_message;
+  if (output == null) {
+    return undefined; // No text reply: Codex sends null and Claude Code omits the field.
   }
-  // Fail rather than grade an output against an invented or unrelated prompt.
-  const prompt = PromptSchema.parse(await readJson(promptPath));
-  if (prompt.sessionId !== event.session_id) {
-    throw new Error('Hook session does not match captured prompt');
-  }
-  if (
-    agent === 'claude-code' &&
-    prompt.completedOutput &&
-    prompt.completedOutput !== digest(event.last_assistant_message) &&
-    !event.stop_hook_active
-  ) {
-    throw new Error('No new user prompt was captured for this reply');
-  }
-  const id = await enqueue(directory, {
-    version: 1,
-    agent,
-    sessionId: prompt.sessionId,
-    turnId: prompt.turnId,
-    input: prompt.input,
-    output: event.last_assistant_message,
-    capturedAt,
+  const stored = await readJson(promptPath).catch((error: NodeJS.ErrnoException) => {
+    throw error.code === 'ENOENT'
+      ? new OnlineError('No prompt was captured for this reply')
+      : error;
   });
-  await writeJson(
-    promptPath,
-    { ...prompt, completedOutput: digest(event.last_assistant_message) },
-    true,
-  );
-  return id;
+  const prompt = PromptSchema.parse(stored);
+  // Fail rather than grade a reply against a prompt it does not answer.
+  if (
+    prompt.sessionId !== event.session_id ||
+    (vendorTurnId !== undefined && vendorTurnId !== prompt.turnId)
+  ) {
+    throw new OnlineError('Reply does not belong to the captured prompt');
+  }
+  return enqueue(directory, { ...prompt, output, version: 1, agent, capturedAt });
 }
 
 async function readInput(): Promise<string> {
   if (process.stdin.isTTY) {
-    throw new Error('Expected a JSON hook event on stdin');
+    throw new OnlineError('Expected a JSON hook event on stdin');
   }
   const chunks: Buffer[] = [];
   let size = 0;
-  const timer = setTimeout(() => process.stdin.destroy(new Error('Hook input timed out')), 5000);
+  const timer = setTimeout(
+    () => process.stdin.destroy(new OnlineError('Hook input timed out')),
+    5000,
+  );
   try {
     for await (const chunk of process.stdin) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += buffer.length;
       if (size > MAX_EVENT_BYTES) {
-        throw new Error('Hook input exceeds size limit');
+        throw new OnlineError('Hook input exceeds size limit');
       }
       chunks.push(buffer);
     }
@@ -148,7 +130,7 @@ async function readInput(): Promise<string> {
 export function configureCapture(command: Command): Command {
   return command
     .description(
-      'Capture an Agent hook event without running a model or loading project configuration',
+      'Capture an agent hook event without running a model or loading project configuration',
     )
     .requiredOption('--agent <name>', 'claude-code, codex, or generic')
     .option('-v, --verbose', 'Ignored for hook capture to preserve protocol output')
@@ -157,7 +139,7 @@ export function configureCapture(command: Command): Command {
     .argument('[payload]', 'Codex notify JSON argument; other hooks read stdin');
 }
 
-type CaptureOptions = { agent: string; dir: string; payload?: string };
+type CaptureOptions = { agent?: string; dir: string; payload?: string; unexpected?: boolean };
 
 function parseCaptureArgs(argv: string[]): CaptureOptions | undefined {
   const command = configureCapture(new Command('promptfoo online capture')).exitOverride();
@@ -168,29 +150,54 @@ function parseCaptureArgs(argv: string[]): CaptureOptions | undefined {
     command.outputHelp();
     return undefined;
   }
-  if (unknown.length || operands.length > 1) {
-    throw new Error('Unexpected capture argument');
+  const unexpected = unknown.length > 0 || operands.length > 1;
+  return { ...command.opts<CaptureOptions>(), payload: operands[0], unexpected };
+}
+
+/** Describe a failure without any text that came from the hook payload. */
+function failureReason(error: unknown): string {
+  if (error instanceof OnlineError) {
+    return error.message;
   }
-  return { ...command.opts<CaptureOptions>(), payload: operands[0] };
+  if (error instanceof z.ZodError) {
+    const fields = error.issues.map((issue) => `${issue.path.join('.')} (${issue.code})`);
+    return `Invalid hook data: ${fields.join(', ')}`;
+  }
+  const { code, name } = error as { code?: unknown; name?: unknown };
+  return typeof code === 'string' && /^[\w.]+$/.test(code) ? code : `${name ?? 'Error'}`;
+}
+
+/** Neither agent shows a hook's stderr, so failures are also recorded where the user can look. */
+async function recordFailure(directory: string, agent: string, reason: string): Promise<void> {
+  await prepareDirectory(directory);
+  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
+  const line = `${new Date().toISOString()} ${agent} ${reason}\n`;
+  await fs.appendFile(path.join(directory, 'capture-errors.log'), line, { flag, mode: 0o600 });
 }
 
 export async function runCapture(args: string[] | CaptureOptions): Promise<void> {
+  let directory = onlineDirectory();
+  let agent: Agent | 'unknown' = 'unknown';
   try {
     const options = Array.isArray(args) ? parseCaptureArgs(args) : args;
     if (!options) {
       return; // Help was displayed.
     }
-    const agent = AgentSchema.parse(options.agent);
+    directory = path.resolve(options.dir);
+    agent = AgentSchema.safeParse(options.agent).data ?? 'unknown';
+    if (options.unexpected || agent === 'unknown') {
+      throw new OnlineError('Unexpected capture arguments; check --agent and the hook command');
+    }
     const input = options.payload ?? (await readInput());
     if (Buffer.byteLength(input) > MAX_EVENT_BYTES) {
-      throw new Error('Hook input exceeds size limit');
+      throw new OnlineError('Hook input exceeds size limit');
     }
-    await captureEvent(path.resolve(options.dir), agent, JSON.parse(input));
-  } catch {
-    process.stderr.write(
-      'Promptfoo online capture failed; check hook fields and private queue permissions.\n',
-    );
-    // Fail open: an observability hook must never block or continue the Agent's turn.
+    await captureEvent(directory, agent, parseJson(input, 'Hook input'));
+  } catch (error) {
+    // Fail open: an observability hook must never block or continue the agent's turn.
+    const reason = failureReason(error);
+    process.stderr.write(`Promptfoo online capture failed: ${reason}\n`);
+    await recordFailure(directory, agent, reason).catch(() => {});
   }
   process.stdout.write('{}\n');
 }

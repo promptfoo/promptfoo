@@ -1,41 +1,65 @@
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
-import { z } from 'zod';
 import logger from '../../logger';
-import { evaluateTurn, loadOnlineConfig } from './evaluate';
-import { prepareDirectory, readJson, TurnSchema, turnKey, writeJson } from './store';
+import { getConfigDirectoryPath } from '../../util/config/manage';
+import { gradeTurns, loadOnlineConfig } from './evaluate';
+import { prepareDirectory, readJson, TurnSchema } from './store';
 
-const ReceiptSchema = z
-  .object({
-    eventId: z.string(),
-    status: z.enum(['completed', 'error']),
-    attemptId: z.string(),
-    evalId: z.string().optional(),
-  })
-  .refine((receipt) => receipt.status === 'error' || Boolean(receipt.evalId));
+import type { CapturedTurn } from './store';
 
-async function shouldGrade(
-  receiptPath: string,
-  retryErrors: boolean,
-  attemptId: string,
-): Promise<boolean> {
+const STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function records(folder: string): Promise<string[]> {
+  return (await fs.readdir(folder)).filter((file) => /^[a-f0-9]{64}\.json$/.test(file));
+}
+
+/** Returns false when the file is no longer there. */
+async function move(from: string, to: string): Promise<boolean> {
   try {
-    const receipt = ReceiptSchema.parse(await readJson(receiptPath));
-    if (`${receipt.eventId}.json` !== path.basename(receiptPath)) {
-      throw new Error('Receipt does not match event');
-    }
-    return receipt.status === 'error' && retryErrors && receipt.attemptId !== attemptId;
+    await fs.rename(from, to);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return true;
+      return false;
     }
-    throw new Error('Cannot read online eval receipt; refusing to grade it again');
+    throw error;
   }
 }
 
+/** Renaming is the claim: a file can only be moved once, so no lock is needed. */
+async function claim(events: string, processing: string): Promise<string[]> {
+  const claimed: string[] = [];
+  for (const file of await records(events)) {
+    if (await move(path.join(events, file), path.join(processing, file))) {
+      claimed.push(file.slice(0, -'.json'.length));
+    }
+  }
+  return claimed;
+}
+
+/** Queue turns again unless a newer reply for the same turn is already waiting. */
+async function requeue(from: string, events: string): Promise<void> {
+  for (const file of await records(from)) {
+    const newer = await fs.stat(path.join(events, file)).catch(() => undefined);
+    await (newer
+      ? fs.rm(path.join(from, file), { force: true })
+      : move(path.join(from, file), path.join(events, file)));
+  }
+}
+
+/** Prompts whose turn never finished and temporary files of interrupted writes. */
+async function removeStale(folder: string, pattern: RegExp): Promise<void> {
+  for (const file of (await fs.readdir(folder)).filter((name) => pattern.test(name))) {
+    const stat = await fs.stat(path.join(folder, file)).catch(() => undefined);
+    if (stat && Date.now() - stat.mtimeMs > STALE_MS) {
+      await fs.rm(path.join(folder, file), { force: true });
+    }
+  }
+}
+
+/** Returns how many turns could not be graded during this run. */
 export async function runOnlineWorker(options: {
   directory: string;
   configPath: string;
@@ -43,103 +67,96 @@ export async function runOnlineWorker(options: {
   retryErrors: boolean;
   interval: number;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<number> {
+  const config = await loadOnlineConfig(options.configPath);
   const directory = path.resolve(options.directory);
-  await prepareDirectory(directory);
-  const events = path.join(directory, 'events');
-  const results = path.join(directory, 'results');
-  const reports = path.join(directory, 'reports');
-  for (const folder of [events, results, reports]) {
+  const [events, processing, failed, prompts] = ['events', 'processing', 'failed', 'prompts'].map(
+    (name) => path.join(directory, name),
+  );
+  for (const folder of [directory, events, processing, failed, prompts]) {
     await prepareDirectory(folder);
   }
-  // One worker per queue avoids duplicate paid grading. A crash leaves the lock in place;
-  // recovery is explicit rather than risking two live workers based on PID heuristics.
-  const lockPath = path.join(directory, 'worker.lock');
-  const lock = await fs.open(lockPath, 'wx', 0o600).catch(() => {
-    throw new Error('Online queue is locked; stop the other worker before removing worker.lock');
-  });
-  try {
-    await lock.writeFile(JSON.stringify({ pid: process.pid }));
-    const config = await loadOnlineConfig(options.configPath);
-    const attemptId = randomUUID();
-    // Receipts are immutable for this worker run. Avoid reopening all retained history
-    // on every idle poll; a restart checks disk again and enables explicit error retries.
-    const processed = new Set<string>();
-    let gradingErrors = 0;
-    logger.info(`Watching online Agent events in ${directory}`);
-    do {
-      const files = (await fs.readdir(events)).filter((file) => /^[a-f0-9]{64}\.json$/.test(file));
-      for (const file of files.sort()) {
-        if (options.signal?.aborted) {
-          return;
-        }
-        if (processed.has(file)) {
-          continue;
-        }
-        const receiptPath = path.join(results, file);
-        if (!(await shouldGrade(receiptPath, options.retryErrors, attemptId))) {
-          processed.add(file);
-          continue;
-        }
-        const id = file.slice(0, -5);
-        try {
-          const turn = TurnSchema.parse(await readJson(path.join(events, file)));
-          if (turnKey(turn) !== id) {
-            throw new Error('Online event content does not match its filename');
-          }
-          const result = await evaluateTurn(turn, id, config, reports, options.signal);
-          if (options.signal?.aborted) {
-            return;
-          }
-          if (result.stats.errors > 0) {
-            gradingErrors++;
-          }
-          await writeJson(
-            receiptPath,
-            {
-              status: result.stats.errors > 0 ? 'error' : 'completed',
-              eventId: id,
-              attemptId,
-              ...result,
-            },
-            true,
-          );
-          logger.info(
-            `Online eval ${result.evalId}: ${result.stats.successes} passed, ${result.stats.failures} failed, ${result.stats.errors} errors`,
-          );
-        } catch {
-          if (options.signal?.aborted) {
-            return;
-          }
-          gradingErrors++;
-          // Do not log the event or arbitrary provider error messages containing conversation data.
-          await writeJson(
-            receiptPath,
-            { status: 'error', eventId: id, attemptId, error: 'Online grading failed' },
-            true,
-          );
-          logger.error(
-            `Online event ${id} could not be graded; fix the configuration and use --retry-errors`,
-          );
-        }
-        processed.add(file);
-      }
-      if (options.once && gradingErrors > 0) {
-        throw new Error(
-          `Online grading failed for ${gradingErrors} event(s); see the queue receipts`,
-        );
-      }
-      if (options.once || options.signal?.aborted) {
-        return;
-      }
-      await setTimeout(options.interval, undefined, { signal: options.signal }).catch((error) => {
-        if (!options.signal?.aborted) {
-          throw error;
-        }
-      });
-    } while (!options.signal?.aborted);
-  } finally {
-    await lock.close();
-    await fs.unlink(lockPath);
+  // Grading stores each turn like any eval: in the database, and a preview of each reply in
+  // the debug log. Both live in the config directory, which the queue checks do not cover.
+  const configDirectory = getConfigDirectoryPath();
+  const mode = (await fs.stat(configDirectory).catch(() => undefined))?.mode ?? 0;
+  if (process.platform !== 'win32' && (mode & 0o077) !== 0) {
+    logger.warn(
+      `${configDirectory} is accessible to other users, and graded agent turns are stored there. Run: chmod 700 ${configDirectory}`,
+    );
   }
+  await requeue(processing, events); // Left behind by an interrupted run.
+  if (options.retryErrors) {
+    await requeue(failed, events);
+  }
+  await removeStale(prompts, /./);
+  await removeStale(events, /\.tmp$/);
+
+  /** Grade the turns as one eval. Returns the ones that got no verdict. */
+  async function grade(turns: Map<string, CapturedTurn>): Promise<Iterable<string>> {
+    try {
+      const result = await gradeTurns(turns, config, options.signal);
+      logger.info(
+        `Online eval ${result.evalId}: ${result.passed} passed, ${result.failed} failed, ${result.ungraded.size} not graded`,
+      );
+      return result.ungraded;
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        logger.error(`Online grading failed: ${error instanceof Error ? error.message : error}`);
+      }
+      return turns.keys();
+    }
+  }
+
+  /** Grade everything queued. Returns how many turns could not be graded. */
+  async function gradeQueued(): Promise<number> {
+    const claimed = await claim(events, processing);
+    const turns = new Map<string, CapturedTurn>();
+    const ungraded = new Set<string>();
+    for (const id of claimed) {
+      const record = await readJson(path.join(processing, `${id}.json`)).catch(() => undefined);
+      const turn = TurnSchema.safeParse(record);
+      if (turn.success) {
+        turns.set(id, turn.data);
+      } else {
+        ungraded.add(id);
+        logger.error(`Online turn ${id} is not a valid record`);
+      }
+    }
+    if (turns.size > 0) {
+      for (const id of await grade(turns)) {
+        ungraded.add(id);
+      }
+    }
+    if (options.signal?.aborted) {
+      return 0; // The claimed turns stay in processing/ and are queued again at the next start.
+    }
+    for (const id of claimed) {
+      const file = `${id}.json`;
+      if (ungraded.has(id)) {
+        await move(path.join(processing, file), path.join(failed, file));
+      } else {
+        // This reply replaces an earlier one of the same turn that could not be graded.
+        await fs.rm(path.join(failed, file), { force: true });
+        await fs.rm(path.join(processing, file), { force: true });
+      }
+    }
+    if (ungraded.size > 0) {
+      logger.error(
+        `${ungraded.size} turn(s) could not be graded and were moved to ${failed}. Fix the cause, then run again with --retry-errors.`,
+      );
+    }
+    return ungraded.size;
+  }
+
+  logger.info(`Watching online agent turns in ${directory}`);
+  let failures = 0;
+  while (!options.signal?.aborted) {
+    failures += await gradeQueued();
+    if (options.once) {
+      break;
+    }
+    await setTimeout(options.interval, undefined, { signal: options.signal }).catch(() => {});
+  }
+  return failures;
 }

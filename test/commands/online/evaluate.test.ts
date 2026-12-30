@@ -1,13 +1,14 @@
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { evaluateTurn, loadOnlineConfig } from '../../../src/commands/online/evaluate';
+import { gradeTurns, loadOnlineConfig } from '../../../src/commands/online/evaluate';
 import { evaluateWithSource } from '../../../src/evaluate';
+import { ResultFailureReason } from '../../../src/types/index';
 import { readConfig } from '../../../src/util/config/load';
 import { maybeLoadFromExternalFile } from '../../../src/util/file';
 
 import type { CapturedTurn } from '../../../src/commands/online/store';
-import type { ApiProvider } from '../../../src/types/index';
+import type { ApiProvider, AtomicTestCase, EvaluateResult } from '../../../src/types/index';
 
 vi.mock('../../../src/evaluate', () => ({ evaluateWithSource: vi.fn() }));
 vi.mock('../../../src/util/config/load', () => ({ readConfig: vi.fn() }));
@@ -19,17 +20,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const turn: CapturedTurn = {
+const turn = (turnId: string, output: string, capturedAt: string): CapturedTurn => ({
   version: 1,
   agent: 'generic',
   sessionId: 's',
-  turnId: 't',
-  input: 'original request',
-  output: '',
-  capturedAt: '2026-01-01T00:00:00.000Z',
-};
+  turnId,
+  input: `request ${turnId}`,
+  output,
+  capturedAt,
+});
+const row = (onlineEventId: string, result: Partial<EvaluateResult> = {}) =>
+  ({
+    success: true,
+    failureReason: ResultFailureReason.NONE,
+    metadata: { onlineEventId },
+    ...result,
+  }) as EvaluateResult;
+function evaluated(results: EvaluateResult[]) {
+  vi.mocked(evaluateWithSource).mockResolvedValue({
+    id: 'eval-test',
+    toEvaluateSummary: async () => ({ results }),
+  } as Awaited<ReturnType<typeof evaluateWithSource>>);
+}
 
-describe('online grading', () => {
+describe('online grading configuration', () => {
   it('loads an external default test relative to the resolved base path', async () => {
     vi.mocked(readConfig).mockResolvedValue({
       prompts: [],
@@ -45,6 +59,7 @@ describe('online grading', () => {
     );
     expect(config.grading.assert).toEqual([{ type: 'contains', value: 'ok' }]);
   });
+
   it('preserves the resolved asset base path and defaults to the config directory', async () => {
     const defaultTest = { assert: [{ type: 'javascript' as const, value: 'file://grade.js' }] };
     vi.mocked(readConfig).mockResolvedValue({
@@ -60,14 +75,24 @@ describe('online grading', () => {
       path.dirname(path.resolve('/trusted/config/grading.yaml')),
     );
   });
-  it('requires explicit assertions', async () => {
-    vi.mocked(readConfig).mockResolvedValue({ prompts: [], defaultTest: { assert: [] } });
-    await expect(loadOnlineConfig('/trusted/grading.yaml')).rejects.toThrow(
-      'at least one assertion',
-    );
-  });
 
-  it('uses only grading fields from configuration and does not call a target Agent', async () => {
+  it.each([undefined, { assert: [] }, { vars: { rubric: 'x' } }, { assert: 'contains' }])(
+    'explains in one sentence that defaultTest %j has no assertions',
+    async (defaultTest) => {
+      vi.mocked(readConfig).mockResolvedValue({ prompts: [], defaultTest } as never);
+      await expect(loadOnlineConfig('grading.yaml')).rejects.toThrow(
+        /^grading\.yaml must list at least one assertion under defaultTest\.assert$/,
+      );
+    },
+  );
+});
+
+describe('online grading', () => {
+  const turns = new Map([
+    ['later', turn('b', '', '2026-01-01T00:00:02.000Z')],
+    ['earlier', turn('a', 'first reply', '2026-01-01T00:00:01.000Z')],
+  ]);
+  async function grade() {
     vi.mocked(readConfig).mockResolvedValue({
       providers: ['exec: must-not-run'],
       prompts: ['unrelated'],
@@ -78,34 +103,69 @@ describe('online grading', () => {
         options: { literalVars: ['rubric', 'input'] },
       },
     });
-    const config = await loadOnlineConfig('/trusted/grading.yaml');
-    const summary = { stats: { successes: 0, failures: 1, errors: 0 } };
-    vi.mocked(evaluateWithSource).mockResolvedValue({
-      id: 'eval-test',
-      toEvaluateSummary: async () => summary,
-    } as Awaited<ReturnType<typeof evaluateWithSource>>);
-    await evaluateTurn(turn, 'event-id', config, '/private/reports');
+    return gradeTurns(turns, await loadOnlineConfig('/trusted/grading.yaml'));
+  }
+
+  it('grades the batch as one private eval, oldest turn first, without calling an agent', async () => {
+    evaluated([row('earlier'), row('later')]);
+    await grade();
+    expect(evaluateWithSource).toHaveBeenCalledOnce();
     const [suite, options] = vi.mocked(evaluateWithSource).mock.calls[0];
-    expect(suite.sharing).toBe(false);
-    expect(suite.writeLatestResults).toBe(true);
-    expect(options).toMatchObject({ cache: false, maxConcurrency: 1 });
-    expect(suite.tests).toEqual([
-      expect.objectContaining({
-        vars: { input: 'original request', rubric: 'reference' },
-        options: { literalVars: ['rubric', 'input'] },
-        metadata: expect.objectContaining({
-          sessionId: 's',
-          turnId: 't',
-          onlineEventId: 'event-id',
+    expect(suite).toMatchObject({
+      sharing: false,
+      writeLatestResults: true,
+      metadata: { online: true },
+    });
+    expect(suite.outputPath).toBeUndefined();
+    expect(options).toMatchObject({ eventSource: 'online', cache: false, maxConcurrency: 1 });
+    const tests = suite.tests as AtomicTestCase[];
+    expect(tests).toEqual(
+      ['earlier', 'later'].map((id) =>
+        expect.objectContaining({
+          assert: [{ type: 'contains', value: 'ok' }],
+          vars: { input: `request ${turns.get(id)!.turnId}`, rubric: 'reference' },
+          options: { literalVars: ['rubric', 'input'] },
+          metadata: expect.objectContaining({ online: true, onlineEventId: id, sessionId: 's' }),
         }),
+      ),
+    );
+    const provider = (suite.providers as ApiProvider[])[0];
+    const reply = (test?: AtomicTestCase) =>
+      provider.callApi('anything', { vars: {}, prompt: { raw: '', label: '' }, test });
+    expect(await reply(tests[0])).toEqual({ output: 'first reply' });
+    expect(await reply(tests[1])).toEqual({ output: '' });
+    expect(await reply()).toEqual({ error: expect.any(String) });
+  });
+
+  it('separates turns that failed their checks from turns that got no verdict', async () => {
+    const graderError = { pass: false, score: 0, reason: 'x', metadata: { graderError: true } };
+    const failedCheck = { pass: false, score: 0, reason: 'x' };
+    evaluated([
+      row('earlier', { success: false, failureReason: ResultFailureReason.ASSERT }),
+      row('later', { success: false, gradingResult: failedCheck }),
+    ]);
+    expect(await grade()).toEqual({
+      evalId: 'eval-test',
+      passed: 0,
+      failed: 2,
+      ungraded: new Set(),
+    });
+
+    evaluated([
+      row('earlier', { success: false, failureReason: ResultFailureReason.ERROR }),
+      row('later'),
+      row('later', {
+        success: false,
+        gradingResult: { ...failedCheck, componentResults: [failedCheck, graderError] },
       }),
     ]);
-    const provider = (suite.providers as ApiProvider[])[0];
-    expect(provider.id()).toBe('online:generic');
-    expect(await provider.callApi('anything')).toEqual({ output: '' });
-    expect(suite.outputPath).toEqual([
-      path.join('/private/reports', 'event-id.json'),
-      path.join('/private/reports', 'event-id.html'),
-    ]);
+    expect(await grade()).toMatchObject({
+      passed: 0,
+      failed: 0,
+      ungraded: new Set(['earlier', 'later']),
+    });
+
+    evaluated([row('earlier')]);
+    expect(await grade()).toMatchObject({ passed: 1, failed: 0, ungraded: new Set(['later']) });
   });
 });

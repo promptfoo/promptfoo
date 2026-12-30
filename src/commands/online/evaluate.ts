@@ -1,11 +1,18 @@
 import path from 'node:path';
 
 import { evaluateWithSource } from '../../evaluate';
-import { TestCaseSchema } from '../../types/index';
+import { type GradingResult, ResultFailureReason, TestCaseSchema } from '../../types/index';
 import { readConfig } from '../../util/config/load';
 import { maybeLoadFromExternalFile } from '../../util/file';
 
 import type { CapturedTurn } from './store';
+
+const GradingSchema = TestCaseSchema.pick({
+  assert: true,
+  options: true,
+  threshold: true,
+  vars: true,
+});
 
 /** Only an explicitly selected, trusted grading configuration can supply executable assertions. */
 export async function loadOnlineConfig(configPath: string) {
@@ -17,67 +24,79 @@ export async function loadOnlineConfig(configPath: string) {
           `file://${path.resolve(basePath, config.defaultTest.slice('file://'.length))}`,
         )
       : config.defaultTest;
-  const grading = TestCaseSchema.pick({
-    assert: true,
-    options: true,
-    threshold: true,
-    vars: true,
-  }).parse(defaultTest);
-  if (!grading.assert?.length) {
-    throw new Error('Online evals require at least one assertion in defaultTest.assert');
+  const grading = GradingSchema.safeParse(defaultTest);
+  if (!grading.success || !grading.data.assert?.length) {
+    throw new Error(`${configPath} must list at least one assertion under defaultTest.assert`);
   }
   return {
-    grading,
+    grading: grading.data,
     env: config.env,
-    description: config.description ?? 'Online Agent quality',
+    description: config.description ?? 'Online agent turns',
     basePath,
   };
 }
 
-export async function evaluateTurn(
-  turn: CapturedTurn,
-  id: string,
+/** Matchers tag a judge that could not answer. That is not a verdict on the turn. */
+function graderFailed(result?: GradingResult | null): boolean {
+  return Boolean(result?.metadata?.graderError || result?.componentResults?.some(graderFailed));
+}
+
+/**
+ * Grade captured turns, keyed by event id, as one eval with one test per turn. `ungraded` holds
+ * the turns that got no verdict because the provider or the judge failed.
+ */
+export async function gradeTurns(
+  turns: Map<string, CapturedTurn>,
   config: Awaited<ReturnType<typeof loadOnlineConfig>>,
-  reportDirectory: string,
   signal?: AbortSignal,
 ) {
+  const literalVars = [...new Set([...(config.grading.options?.literalVars ?? []), 'input'])];
   const result = await evaluateWithSource(
     {
-      description: `${config.description} (${turn.agent})`,
+      description: config.description,
       basePath: config.basePath,
       env: config.env,
       prompts: ['{{input}}'],
-      // A captured-output provider also handles empty replies. It cannot re-run the Agent.
+      // Replays the captured reply of the row being graded, empty replies included.
+      // It cannot re-run the agent.
       providers: [
-        { id: () => `online:${turn.agent}`, callApi: async () => ({ output: turn.output }) },
-      ],
-      tests: [
         {
-          ...config.grading,
-          options: {
-            ...config.grading.options,
-            literalVars: [...new Set([...(config.grading.options?.literalVars ?? []), 'input'])],
-          },
-          vars: { ...config.grading.vars, input: turn.input },
-          metadata: {
-            online: true,
-            onlineEventId: id,
-            agent: turn.agent,
-            sessionId: turn.sessionId,
-            turnId: turn.turnId,
-            capturedAt: turn.capturedAt,
+          id: () => 'online:captured-reply',
+          callApi: async (_prompt, context) => {
+            const turn = turns.get(context?.test?.metadata?.onlineEventId);
+            return turn ? { output: turn.output } : { error: 'No captured reply for this row' };
           },
         },
       ],
+      tests: [...turns]
+        .sort(([, a], [, b]) => a.capturedAt.localeCompare(b.capturedAt))
+        .map(([onlineEventId, { agent, sessionId, turnId, capturedAt, input }]) => ({
+          ...config.grading,
+          options: { ...config.grading.options, literalVars },
+          vars: { ...config.grading.vars, input },
+          metadata: { online: true, onlineEventId, agent, sessionId, turnId, capturedAt },
+        })),
+      // Lets `promptfoo share` recognize an eval of private agent turns.
+      metadata: { online: true },
       sharing: false,
       writeLatestResults: true,
-      outputPath: [
-        path.join(reportDirectory, `${id}.json`),
-        path.join(reportDirectory, `${id}.html`),
-      ],
     },
-    { eventSource: 'cli', cache: false, maxConcurrency: 1, abortSignal: signal },
+    { eventSource: 'online', cache: false, maxConcurrency: 1, abortSignal: signal, silent: true },
   );
-  const summary = await result.toEvaluateSummary();
-  return { evalId: result.id, stats: summary.stats };
+  // A turn has one row unless the grading configuration repeats or expands it.
+  const verdicts = new Map<string, boolean | 'ungraded'>();
+  for (const row of (await result.toEvaluateSummary()).results) {
+    const id = row.metadata?.onlineEventId;
+    const ungraded =
+      row.failureReason === ResultFailureReason.ERROR || graderFailed(row.gradingResult);
+    const previous = verdicts.get(id) ?? true;
+    verdicts.set(id, ungraded || previous === 'ungraded' ? 'ungraded' : previous && row.success);
+  }
+  const ids = [...turns.keys()];
+  return {
+    evalId: result.id,
+    passed: ids.filter((id) => verdicts.get(id) === true).length,
+    failed: ids.filter((id) => verdicts.get(id) === false).length,
+    ungraded: new Set(ids.filter((id) => typeof verdicts.get(id) !== 'boolean')),
+  };
 }
