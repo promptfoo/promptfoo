@@ -147,6 +147,18 @@ describe('OpenAI tools calls', () => {
     expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
   });
 
+  it.each(['#', '#/'])('treats $id "%s" as anonymous after a parameterless tool', async ($id) => {
+    const ping = { type: 'function', function: { name: 'ping' } };
+    const pingCall = { type: 'function', function: { name: 'ping', arguments: '{}' } };
+    const parameters = { ...lookup.parameters, $id };
+    const provider = openai({
+      tools: [ping, { ...lookupTool, function: { ...lookup, parameters } }],
+    });
+
+    expect(await grade(tools, [pingCall, toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [pingCall, invalidToolCall], provider)).toMatchObject(schemaMismatch);
+  });
+
   it('validates repeated calls and later rows against the same named tool schema', async () => {
     const parameters = { ...lookup.parameters, $id: 'https://example.test/lookup' };
     const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });

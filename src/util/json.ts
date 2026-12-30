@@ -39,7 +39,8 @@ export function compileJsonSchema(
   // Rendering the same schema for another row or tool call produces a new object.
   // Ajv caches by object identity and rejects a second registration of its $id.
   const id = schema && typeof schema === 'object' && '$id' in schema ? schema.$id : undefined;
-  if (typeof id !== 'string' || !id) {
+  // Ajv normalizes both fragments to the shared empty key for anonymous schemas.
+  if (typeof id !== 'string' || !id || id === '#' || id === '#/') {
     return ajv.compile(schema);
   }
   const existing = ajv.getSchema(id);
