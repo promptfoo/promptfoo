@@ -3094,17 +3094,20 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
-      it('groups split assistant frames by response even when subagent frames interleave', async () => {
+      it('counts assistant frames that share a message ID as one turn', async () => {
         const spans = installTracerSpy();
+        // Frame order recorded from a live run: both responses are split, and
+        // tool results and the other agent's frames arrive between the pieces.
         const main = { messageId: 'msg_1' };
-        // The same response ID in another agent must get a separate turn.
-        const child = { ...main, parent_tool_use_id: 'task' };
+        const child = { messageId: 'msg_2', parent_tool_use_id: 'task' };
         await callWithMessages([
           assistant([{ type: 'text', text: 'Checking files' }], main),
           assistant([toolUse('task', 'Task', { prompt: 'Find tests' })], main),
           assistant([toolUse('glob', 'Glob', { pattern: '*.test.ts' })], child),
           assistant([toolUse('read', 'Read', { file_path: 'src.ts' })], main),
           user([toolResult('glob', 'tests.ts')], { parent_tool_use_id: 'task' }),
+          assistant([toolUse('grep', 'Grep', { pattern: 'describe' })], child),
+          user([toolResult('grep', 'tests.ts:1')], { parent_tool_use_id: 'task' }),
           user([toolResult('read', 'source'), toolResult('task', 'found')]),
           assistant([{ type: 'text', text: 'Done' }], { messageId: 'msg_3' }),
           success('Done'),
@@ -3121,7 +3124,7 @@ describe('ClaudeCodeSDKProvider', () => {
               attributes['gen_ai.turn.index'],
             ]),
           ),
-        ).toEqual({ task: 1, glob: 2, read: 1 });
+        ).toEqual({ task: 1, glob: 2, read: 1, grep: 2 });
       });
 
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {

@@ -276,7 +276,7 @@ Several first-party providers expose turn marker spans to trace assertions. Some
 
 | Provider                         | Turn span name pattern                     | What a counted span represents                                                                                                              |
 | -------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anthropic:claude-agent-sdk`     | `gen_ai.turn *`                            | One model response per agent, grouping SDK content blocks by message ID (includes subagent rounds)                                          |
+| `anthropic:claude-agent-sdk`     | `gen_ai.turn *`                            | One model response; the SDK's per-block `assistant` messages are grouped by message ID (includes subagent rounds — see the caveat below)    |
 | `azure:foundry-agent`            | `gen_ai.turn *`                            | One Responses API invocation in the function-call loop; an internal LLM round (cache hits emit no turn span — see the caveat below)         |
 | `openai:agents` (TypeScript)     | `response *` (preferred) or `generation *` | `openai-agents-js` emits `response <id>` per LLM round; `generation *` is also produced when the SDK includes a `generation`-typed span     |
 | `openai-agents` Python (example) | `turn *` (preferred) or `response *`       | `promptfoo_tracing.py` emits `turn N <agent>` per LLM round, plus `response <id>`                                                           |
@@ -309,7 +309,7 @@ Codex SDK and app-server turn markers are still useful for correlating item span
 
 :::note Caveats
 
-- **Subagents emit their own turns.** For `anthropic:claude-agent-sdk`, tool calls from one model response share a `gen_ai.turn.index` even when the SDK emits their content blocks separately. Subagent turns carry `gen_ai.turn.is_subagent: true` (plus `gen_ai.turn.parent_tool_use_id` and `gen_ai.turn.subagent_type`). Filter on those attributes to count only main-agent rounds.
+- **Subagents emit their own turns.** For `anthropic:claude-agent-sdk`, every model response — including subagent rounds — emits a `gen_ai.turn` span and tags its tool spans with that turn's index. Subagent turns carry `gen_ai.turn.is_subagent: true` (plus `gen_ai.turn.parent_tool_use_id` and `gen_ai.turn.subagent_type`); filter on those attributes when you need to reason about main-agent rounds only.
 - **Cache hits emit no turn span.** A cached response (e.g. `azure:foundry-agent` with caching enabled) still emits the parent `chat <model>` span, but performs no LLM round and therefore emits zero `gen_ai.turn` spans. Run with `--no-cache`, or scope `min`/`max` assertions to fresh responses, when counting turns.
 
 :::

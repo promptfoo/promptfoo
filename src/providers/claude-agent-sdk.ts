@@ -2119,8 +2119,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // Wall-clock start time per tool_use.id, captured when we first see the tool_use
           // message so we can synthesize child spans with realistic durations.
           const toolStartTimes = new Map<string, number>();
-          // The SDK can emit one assistant frame per content block. Frames from
-          // the same response share a turn even when subagent output interleaves.
+          // The SDK emits one assistant frame per content block. Frames that share a
+          // message ID are one model response, even when other frames arrive between them.
           let turnCount = 0;
           const responseTurns = new Map<string, number>();
           const toolTurnIndex = new Map<string, number>();
@@ -2181,18 +2181,11 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             return index;
           };
           const getOrEmitTurn = (msg: SDKAssistantMessage): number => {
-            if (!msg.message.id) {
-              return emitTurnSpan(msg);
+            const responseId = msg.message?.id;
+            const index = (responseId && responseTurns.get(responseId)) || emitTurnSpan(msg);
+            if (responseId) {
+              responseTurns.set(responseId, index);
             }
-
-            const key = JSON.stringify([msg.parent_tool_use_id, msg.message.id]);
-            const existing = responseTurns.get(key);
-            if (existing !== undefined) {
-              return existing;
-            }
-
-            const index = emitTurnSpan(msg);
-            responseTurns.set(key, index);
             return index;
           };
 
