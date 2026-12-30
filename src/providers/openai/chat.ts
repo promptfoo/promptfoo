@@ -640,7 +640,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...((isGPT5Model || isGPT6Model) && config.verbosity ? { verbosity: config.verbosity } : {}),
     };
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
-    assertOpenAiApiModel(body.model, this.getApiUrl());
+    assertOpenAiApiModel(body.model, this.getApiUrl(), { endpoint: 'chat' });
 
     Object.assign(body, getChatRequestAttributes(config));
 

@@ -694,6 +694,11 @@ describe('Chat billing', () => {
     ['global.openai.gpt-6.2-sol', 'bedrock-runtime.us-east-1.amazonaws.com', 0.013175],
     ['us.openai.gpt-6.2-sol', 'bedrock-runtime.us-east-1.amazonaws.com', 0.0144925],
     [
+      'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6.2-cyber',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      undefined,
+    ],
+    [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.2-sol',
       'bedrock-runtime.us-east-1.amazonaws.com',
       0.013175,

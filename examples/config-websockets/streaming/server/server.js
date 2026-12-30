@@ -80,72 +80,40 @@ wssStream.on('connection', (ws, request) => {
   // eslint-disable-next-line no-console
   console.log(`WS client connected to /ws-stream${clientAddress ? `: ${clientAddress}` : ''}`);
 
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'ready', message: 'Connected to /ws-stream' }));
+  function send(event) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(event));
+    }
   }
 
+  send({ type: 'ready', message: 'Connected to /ws-stream' });
   ws.on('message', async (raw) => {
     let payload;
     try {
       payload = JSON.parse(raw.toString());
     } catch {
-      ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON payload' }));
+      send({ type: 'error', message: 'Invalid JSON payload' });
       return;
     }
 
     const { input } = payload || {};
     if (typeof input !== 'string' || input.trim().length === 0) {
-      ws.send(
-        JSON.stringify({
-          type: 'error',
-          error: 'Missing "input" (non-empty string) in payload',
-        }),
-      );
+      send({ type: 'error', error: 'Missing "input" (non-empty string) in payload' });
       return;
     }
 
     try {
-      const stream = await openai.responses.stream(
-        {
-          model: CHATBOT_MODEL,
-          input,
-        },
-        { stream: true },
+      const stream = openai.responses.stream({ model: CHATBOT_MODEL, input });
+      stream.on('response.output_text.delta', ({ delta }) =>
+        send({ type: 'delta', message: delta }),
       );
-
-      stream.on('response.output_text.delta', (delta) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'delta', message: delta.delta }));
-        }
-      });
-
-      stream.on('response.output_text.done', ({ text }) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'message', message: text }));
-        }
-      });
-
-      stream.on('error', (err) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            JSON.stringify({
-              type: 'error',
-              message: err && err.message ? err.message : 'Unknown streaming error',
-            }),
-          );
-        }
-      });
-
+      stream.on('response.output_text.done', ({ text }) =>
+        send({ type: 'message', message: text }),
+      );
       await stream.done();
-      // Debug: mark stream completion
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'done' }));
-      }
+      send({ type: 'done' });
     } catch (err) {
-      const message = err && err.message ? err.message : 'OpenAI request failed';
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'error', message: message }));
-      }
+      send({ type: 'error', message: err?.message || 'OpenAI request failed' });
     }
   });
 
