@@ -278,3 +278,25 @@ it('reports a failed deletion and leaves the run readable', async () => {
     await db.run('DROP TRIGGER fail_delete');
   }
 });
+
+it('compares saved scores without printing the underlying replies', async () => {
+  const evaluation = await save('eval-pair', 'Rome', 1000, 'First', 'Second');
+  for (const [promptIdx, label] of ['First', 'Second'].entries()) {
+    const prompt = createCompletedPrompt(label);
+    await evaluation.addResult(
+      createEvaluateResult({ testIdx: 1, promptIdx, prompt, score: promptIdx }),
+    );
+  }
+  const { stdout } = await ok('show', 'eval', 'eval-pair', '--compare', '1,0');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (1 - 0): 0.5000');
+  expect(stdout).toContain('95% CI [0.0000, 1.0000]');
+  expect(stdout).not.toContain('Rome reply');
+});
+
+it('reports a malformed comparison instead of silently showing the default table', async () => {
+  await seed();
+  const result = await run('show', 'eval', '--compare', '0,');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('zero-based');
+});
