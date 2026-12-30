@@ -355,6 +355,27 @@ it('shares the complete row and reports each failed blob lookup or upload', asyn
 });
 
 describe('privacy of the shared snapshot and result rows', () => {
+  it('excludes replayed variables from the snapshot and rows without stripping other metadata', async () => {
+    const vars = { sessionId: 'private-session', _conversation: 'private-history' };
+    const combinations = { first: vars };
+    const metadata = {
+      note: 'keep',
+      __promptfoo: { remote: true, combinations, scenarioRows: { 0: { vars, combinations } } },
+    };
+    const testCase = { metadata };
+    evaluation.config = {
+      env: { PROMPTFOO_STRIP_TEST_VARS: 'true' },
+      tests: [testCase],
+      scenarios: [{ config: [testCase], tests: [testCase] }],
+    };
+    rows([{ id: 'row', testCase, metadata, response: { metadata: { testCase } } }]);
+
+    await share();
+    await expectUploadsToExclude(/private-|scenarioRows|combinations/);
+    expect((await body(1))[0].metadata).toEqual({ note: 'keep', __promptfoo: { remote: true } });
+    expect(metadata.__promptfoo.combinations.first).toBe(vars);
+  });
+
   it.each([false, true])(
     'strips response media before blob handling (cloud: %s)',
     async (cloud) => {

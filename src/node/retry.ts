@@ -23,7 +23,7 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { PromptMetrics, TestSuite } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -53,9 +53,18 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const providerFilterOptions = getPersistedProviderFilterOptions(
-    originalEval.runtimeOptions?.providerFilter,
-  );
+  const selection = originalEval.runtimeOptions?.testSelection;
+  const { tests, scenarios, defaultTest } = originalEval.config as Pick<
+    TestSuite,
+    'tests' | 'scenarios' | 'defaultTest'
+  >;
+  const providerFilterOptions = {
+    ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
+    // A replacement config contains the full suite. Preserve the selected indices
+    // without having to reopen the original (possibly changed) report.
+    testSelection:
+      cmdObj.config && selection ? { tests, scenarios, defaultTest, source: selection } : undefined,
+  };
   const providerFilter = providerFilterOptions.filterProviders;
 
   // Validate the stored pattern up front so a regex failure is attributed to the filter,
@@ -76,7 +85,9 @@ async function resolveRetryConfigs(
   const configs = cmdObj.config
     ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  if (!selection) {
+    await restoreTestPattern(configs.testSuite, filterPattern);
+  }
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -357,7 +368,10 @@ async function retryWithConfig(
     // Test indices include repetition and the saved range selection.
     repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
     filterRange:
-      originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
+      originalEval.runtimeOptions?.testSelection && !testSuite.scenarios?.length
+        ? undefined
+        : (originalEval.runtimeOptions?.filterRange ??
+          originalEval.config.evaluateOptions?.filterRange),
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 

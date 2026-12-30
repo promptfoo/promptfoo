@@ -1,145 +1,146 @@
 import deepEqual from 'fast-deep-equal';
-import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
+import { sha256 } from './createHash';
 import { providerToIdentifier } from './provider';
 
 import type { Vars } from '../types/index';
 
-/**
- * Explicit runtime variable names that don't follow the underscore convention.
- * These are added during evaluation but aren't part of the original test definition.
- *
- * - sessionId: Added by multi-turn strategy providers (GOAT, Crescendo)
- *
- * Note: Variables starting with underscore (e.g., _conversation) are automatically
- * treated as runtime variables and filtered out.
- */
-const EXPLICIT_RUNTIME_VAR_KEYS = ['sessionId'] as const;
-
-/**
- * Checks if a variable key is a runtime-only variable that should be filtered
- * when comparing test cases.
- *
- * Runtime variables are identified by:
- * 1. Starting with underscore (_) - convention for internal/runtime vars
- * 2. Being in the explicit runtime var list (for legacy vars like sessionId)
- */
+// Multi-turn strategies can inject a session and underscore-prefixed state.
 export function isRuntimeVar(key: string): boolean {
-  return key.startsWith('_') || EXPLICIT_RUNTIME_VAR_KEYS.includes(key as any);
+  return key === 'sessionId' || key.startsWith('_');
 }
 
-/**
- * Filters out runtime-only variables that are added during evaluation
- * but aren't part of the original test definition.
- *
- * This is used when comparing test cases to determine if a result
- * corresponds to a particular test, regardless of runtime state.
- *
- * Runtime variables are identified by:
- * - Starting with underscore (e.g., _conversation, _metadata)
- * - Being in the explicit list (e.g., sessionId for backward compatibility)
- */
+/** Ignore runtime state when comparing authored inputs. */
 export function filterRuntimeVars(vars: Vars | undefined): Vars | undefined {
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
     return vars;
   }
-  const filtered: Vars = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (!isRuntimeVar(key)) {
-      filtered[key] = value;
-    }
-  }
-  return filtered;
+  return Object.fromEntries(Object.entries(vars).filter(([key]) => !isRuntimeVar(key)));
 }
 
-/**
- * Extracts only runtime variables from a vars object.
- * This is the inverse of filterRuntimeVars.
- *
- * Used to restore runtime state when re-running filtered tests.
- */
 export function extractRuntimeVars(vars: Vars | undefined): Vars | undefined {
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
     return undefined;
   }
-  const extracted: Vars = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (isRuntimeVar(key)) {
-      extracted[key] = value;
-    }
-  }
-  return Object.keys(extracted).length > 0 ? extracted : undefined;
+  const runtime = Object.entries(vars).filter(([key]) => isRuntimeVar(key));
+  return runtime.length ? Object.fromEntries(runtime) : undefined;
 }
 
 export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
   return deepEqual(vars1, vars2);
 }
 
-/**
- * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables and includes strategyId to distinguish tests
- * with the same prompt but different strategies.
- *
- * @param testCase - The test case to generate a key for
- * @returns A JSON string that uniquely identifies the test case
- */
-export function getTestCaseDeduplicationKey(testCase: TestCase): string {
-  const filteredVars = filterRuntimeVars(testCase.vars);
-  const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({ vars: filteredVars, strategyId });
+/** Only expanded dimensions identify a tuple. Scalar transform outputs can change each run. */
+export function expansionId(inputs: Vars | undefined, expanded: Vars | undefined) {
+  const tuple = Object.keys(inputs ?? {})
+    .sort()
+    .flatMap((key) => {
+      const value = inputs?.[key];
+      const expands =
+        (Array.isArray(value) && typeof value[0] === 'string') ||
+        (typeof value === 'string' && value.startsWith('file://'));
+      return expands && typeof expanded?.[key] === 'string' ? [[key, expanded[key]]] : [];
+    });
+  return tuple.length ? sha256(JSON.stringify(tuple)).slice(0, 24) : undefined;
 }
 
-/**
- * Deduplicates an array of test cases based on their vars and strategyId.
- * Tests with the same vars but different strategies are considered different.
- * Runtime variables (like _conversation, sessionId) are filtered out before comparison.
- *
- * @param tests - Array of test cases to deduplicate
- * @returns Deduplicated array of test cases
- */
-export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
-  const seen = new Set<string>();
-  return tests.filter((test) => {
-    const key = getTestCaseDeduplicationKey(test);
-    if (seen.has(key)) {
-      return false;
+// Preserve the identity of an expanded tuple even if a transform reorders
+// values or beforeEach rewrites variables. Repeated identical tuples stay distinct.
+export function identifyExpansions(test: TestCase, inputs: (Vars | undefined)[]) {
+  const internal = test.metadata?.__promptfoo;
+  if (inputs.length <= 1 && internal?.sourceTestIndex === undefined && !internal?.combinations) {
+    return [];
+  }
+  const counts = new Map<string, number>();
+  return inputs.map((vars) => {
+    const key = expansionId(test.vars, vars);
+    if (!key) {
+      // Distinguish a scalar output (including a collapsed array) from old
+      // exports without expansion metadata.
+      return '';
     }
-    seen.add(key);
-    return true;
+    const count = counts.get(key) ?? 0;
+    counts.set(key, count + 1);
+    return count ? `${key}:${count}` : key;
   });
 }
 
-export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
-  const testProviderId = testCase.provider ? providerToIdentifier(testCase.provider) : undefined;
+/** Configured inputs identify a test. Sessions and selected expansions belong to a run. */
+export function getTestCaseDeduplicationKey(test: TestCase): string {
+  const metadata = {
+    ...test.metadata,
+    __promptfoo: {
+      ...test.metadata?.__promptfoo,
+      combinations: undefined,
+      scenarioRows: undefined,
+    },
+  };
+  // YAML mappings have no order. Arrays still define the order of expansions.
+  return JSON.stringify(
+    [providerToIdentifier(test.provider), test.description, filterRuntimeVars(test.vars), metadata],
+    (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+  );
+}
+
+export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
+  const seen = new Map<string, TestCase>();
+  for (const test of tests) {
+    const key = getTestCaseDeduplicationKey(test);
+    const prior = seen.get(key);
+    if (!prior) {
+      seen.set(key, test);
+      continue;
+    }
+    // Assertion failures and errors may select distinct expansions of the
+    // same authored input. Keep their union without running its transform twice.
+    const current = test.metadata?.__promptfoo?.combinations;
+    const saved = prior.metadata?.__promptfoo;
+    if (saved?.combinations && current) {
+      saved.combinations = { ...current, ...saved.combinations };
+    }
+  }
+  return [...seen.values()];
+}
+
+export function matchesProviderAndScenario(result: EvaluateResult, testCase: TestCase): boolean {
+  // Older reports may only have the conversation ID, or no testCase at all.
+  const index = result.testCase?.metadata?.__promptfoo?.scenarioIndex;
+  if (index !== undefined && index !== testCase.metadata?.__promptfoo?.scenarioIndex) {
+    return false;
+  }
+  if (
+    result.testCase &&
+    result.testCase.metadata?.conversationId !== testCase.metadata?.conversationId
+  ) {
+    return false;
+  }
+
+  const testProviderId = providerToIdentifier(testCase.provider);
   const resultProviderId = providerToIdentifier(result.provider);
 
-  // Provider matching rules:
-  // 1. If test doesn't specify a provider, any result matches
-  // 2. If test has provider but result doesn't, still match (result provider info may be missing,
-  //    e.g., agentic providers store target provider, or cloud results may not include provider)
-  // 3. If both have providers, they must match
-  const providersMatch =
-    !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+  // Older exports and agentic providers can omit the provider ID.
+  return !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+}
 
+export function resultIsForTestCase(
+  result: EvaluateResult,
+  testCase: TestCase,
+  inputs = [testCase.vars],
+): boolean {
+  if (!matchesProviderAndScenario(result, testCase)) {
+    return false;
+  }
   // Filter out runtime variables like _conversation and sessionId when matching.
   // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
   const resultVars = filterRuntimeVars(result.vars);
-  const testVars = filterRuntimeVars(testCase.vars);
-  const doVarsMatch = varsMatch(testVars, resultVars);
-  const isMatch = doVarsMatch && providersMatch;
-
-  // Log matching details at debug level for troubleshooting filter issues
-  if (!isMatch) {
-    const varKeys = testVars ? Object.keys(testVars).join(', ') : 'none';
-    logger.debug(
-      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}`,
-      {
-        testProvider: testProviderId || 'none',
-        resultProvider: resultProviderId || 'none',
-        testVarKeys: varKeys,
-      },
-    );
-  }
-
-  return isMatch;
+  // Modern reports materialize an empty vars map even when the test declares none.
+  const empty = resultVars ? {} : undefined;
+  return inputs.some((vars) => varsMatch(filterRuntimeVars(vars) ?? empty, resultVars));
 }

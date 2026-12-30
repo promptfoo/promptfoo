@@ -22,6 +22,24 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('treats saved replay variables like test vars even without a top-level vars field', () => {
+    const vars = { _conversation: 'private-history', sessionId: 'private-session' };
+    const metadata = {
+      note: 'keep',
+      __promptfoo: { remote: true, combinations: { first: vars }, scenarioRows: { 0: { vars } } },
+    };
+    const config = { metadata, defaultTest: { metadata } };
+    const ordinary = JSON.stringify(sanitizeConfigForOutput(config));
+    expect(ordinary).toContain('private-history');
+    expect(ordinary).not.toContain('private-session');
+    const safeMetadata = { note: 'keep', __promptfoo: { remote: true } };
+    expect(sanitizeConfigForOutput(config, { shouldStripTestVars: true })).toEqual({
+      metadata: safeMetadata,
+      defaultTest: { metadata: safeMetadata },
+    });
+    expect(metadata.__promptfoo.scenarioRows[0].vars).toBe(vars);
+  });
+
   it('redacts credentials on saved provider endpoints and preserves public resource URLs', () => {
     const resourceUrl = 'https://gateway.example/resources/2e163f4d-28e2-4f84-b6d2-05e13058d6aa';
     const settings = (address: string, user: string) => ({

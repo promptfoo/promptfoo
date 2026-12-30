@@ -795,6 +795,16 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+/** A filtered test can carry replay variables even when it has no vars field. */
+export function stripReplayVars<T>(value: T): T {
+  const internal = (value as { __promptfoo?: Record<string, unknown> })?.__promptfoo;
+  if (internal?.combinations === undefined && internal?.scenarioRows === undefined) {
+    return value;
+  }
+  const { combinations: _combinations, scenarioRows: _scenarioRows, ...safe } = internal;
+  return { ...value, __promptfoo: safe };
+}
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -828,6 +838,7 @@ export function sanitizeConfigForOutput(
   }
   const sanitized = sanitizeObject(outputConfig, {
     context: 'output config',
+    stripReplay: options.shouldStripTestVars,
     sanitizeUrls: true,
     throwOnError: true,
     maxDepth: Number.POSITIVE_INFINITY,
@@ -1504,6 +1515,7 @@ export function sanitizeObject(
   obj: any,
   options: {
     context?: string;
+    stripReplay?: boolean;
     throwOnError?: boolean;
     maxDepth?: number;
     // Config output and provider configs can carry credentials in any URL string or map key.
@@ -1537,7 +1549,10 @@ export function sanitizeObject(
     const replacer = createCircularReplacer('[Circular]', (value) =>
       value instanceof Error ? { name: value.name, message: value.message } : value,
     );
-    const safeObj = JSON.parse(JSON.stringify(obj, replacer));
+    const safeObj = JSON.parse(
+      JSON.stringify(obj, replacer),
+      options.stripReplay ? (_key, value) => stripReplayVars(value) : undefined,
+    );
 
     // Apply recursive sanitization with depth limiting
     return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls);

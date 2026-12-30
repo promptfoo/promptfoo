@@ -239,7 +239,20 @@ export default class EvalResult {
     const db = await getDb();
     const { id, testIdx, promptIdx } = evalResultsTable;
     return db
-      .select({ id, testIdx, promptIdx })
+      .select({
+        id,
+        testIdx,
+        promptIdx,
+        sourceTestIndex: sql<
+          number | null
+        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.sourceTestIndex')`,
+        scenarioIndex: sql<
+          number | null
+        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.scenarioIndex')`,
+        expansionId: sql<
+          string | null
+        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.expansionId')`,
+      })
       .from(evalResultsTable)
       .where(
         and(

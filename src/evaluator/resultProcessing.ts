@@ -17,6 +17,7 @@ import {
   REDACTED,
   sanitizeObject,
   stripProviderPromptSelectors,
+  stripReplayVars,
   stripTestProviderPromptSelectors,
 } from '../util/sanitizer';
 
@@ -64,6 +65,7 @@ export function projectOutputMetadata<T>(
   responseMetadata: ProviderResponse['metadata'],
   testMetadata?: AtomicTestCase['metadata'],
 ): T {
+  metadata = stripReplayVars(metadata);
   if (!stripOutput || !metadata || !responseMetadata || typeof metadata !== 'object') {
     return metadata;
   }
@@ -221,6 +223,9 @@ export function projectTestCase(
 
   if (options.stripVars) {
     projectedTestCase.vars = undefined;
+    if (projectedTestCase.metadata) {
+      projectedTestCase.metadata = stripReplayVars(projectedTestCase.metadata);
+    }
   }
   if (options.stripOutput) {
     delete projectedTestCase.providerOutput;

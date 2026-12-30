@@ -23,7 +23,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
-import { sanitizeConfigForOutput } from './util/sanitizer';
+import { sanitizeConfigForOutput, stripReplayVars } from './util/sanitizer';
 
 import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
@@ -302,7 +302,10 @@ async function sendEvalRecord(
     }
   }
 
-  const jsonData = JSON.stringify(evalData);
+  const jsonData = JSON.stringify(
+    evalData,
+    stripFlags.shouldStripTestVars ? (_key, value) => stripReplayVars(value) : undefined,
+  );
 
   logger.debug(
     `Sending initial eval data to ${url} - eval ${evalRecord.id} with ${evalRecord.prompts.length} prompts ${traces.length > 0 ? `and trace data` : ''}`,
@@ -352,7 +355,8 @@ async function sendChunkOfResults(
   headers: Record<string, string>,
 ): Promise<ChunkSendResult> {
   const targetUrl = `${url}/${evalId}/results`;
-  const stringifiedChunk = JSON.stringify(chunk);
+  // Result rows never need config replay state, including nested copies from hooks.
+  const stringifiedChunk = JSON.stringify(chunk, (_key, value) => stripReplayVars(value));
   const chunkSizeBytes = Buffer.byteLength(stringifiedChunk, 'utf8');
 
   logger.debug(

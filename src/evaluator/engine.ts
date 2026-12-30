@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -13,7 +12,12 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  applyInputTransform,
+  buildScenarioTests,
+  getTestVarCombinations,
+  runExtensionHook,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -65,6 +69,7 @@ import {
   TestSuiteConfigSchema,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
+import { identifyExpansions } from '../util/comparison';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
@@ -108,7 +113,6 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
@@ -135,7 +139,6 @@ import type {
   ScoringFunction,
   TokenUsage,
   Vars,
-  VarValue,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
@@ -314,56 +317,6 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
   return typeof httpStatus === 'number' && isNonTransientHttpStatus(httpStatus)
     ? httpStatus
     : undefined;
-}
-
-export function generateVarCombinations(
-  vars: Record<string, string | string[] | unknown>,
-): Record<string, VarValue>[] {
-  const keys = Object.keys(vars);
-  const combinations: Record<string, VarValue>[] = [{}];
-
-  for (const key of keys) {
-    let values: Array<string | object> = [];
-
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
-      const filePath = vars[key].slice('file://'.length);
-
-      // For glob patterns, we need to resolve the base directory and use relative patterns
-      const basePath = cliState.basePath || '';
-      const filePaths =
-        globSync(filePath, {
-          cwd: basePath || process.cwd(),
-          windowsPathsNoEscape: true,
-        }) || [];
-
-      values = filePaths.map((path: string) => `file://${path}`);
-      if (values.length === 0) {
-        throw new Error(
-          `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
-        );
-      }
-    } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
-    }
-
-    const newCombinations: Record<string, VarValue>[] = [];
-
-    for (const combination of combinations) {
-      for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
-      }
-    }
-
-    combinations.length = 0;
-    combinations.push(...newCombinations);
-  }
-
-  return combinations;
 }
 
 function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
@@ -1021,8 +974,23 @@ function buildTestsFromSuite(testSuite: TestSuite): AtomicTestCase[] {
   let scenarioIndex = 0;
   for (const scenario of testSuite.scenarios) {
     for (const data of scenario.config) {
-      tests.push(...buildScenarioTests(testSuite, scenario, data, scenarioIndex));
-      scenarioIndex++;
+      const index = scenarioIndex++;
+      // Report filters can select different tests for each row of one scenario.
+      // Wait until after beforeAll to apply that selection to the authored group.
+      const selected = scenario.tests?.filter((test) => {
+        const selection = test.metadata?.__promptfoo;
+        return selection?.scenarioRows
+          ? selection.scenarioRows[index] !== undefined
+          : (selection?.scenarioIndex ?? index) === index;
+      });
+      tests.push(
+        ...buildScenarioTests(
+          { ...scenario, tests: selected },
+          data,
+          index,
+          getDefaultTest(testSuite),
+        ),
+      );
     }
   }
   return tests;
@@ -1033,49 +1001,6 @@ function getInitialTests(testSuite: TestSuite): AtomicTestCase[] {
     return testSuite.tests as AtomicTestCase[];
   }
   return testSuite.scenarios ? [] : [{} as AtomicTestCase];
-}
-
-function buildScenarioTests(
-  testSuite: TestSuite,
-  scenario: NonNullable<TestSuite['scenarios']>[number],
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  scenarioIndex: number,
-): AtomicTestCase[] {
-  const scenarioTests = scenario.tests || [{}];
-  return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
-}
-
-function mergeScenarioTest(
-  testSuite: TestSuite,
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  test: NonNullable<TestSuite['scenarios']>[number]['tests'][number],
-  scenarioIndex: number,
-): AtomicTestCase {
-  const defaultTest = getDefaultTest(testSuite);
-  const mergedMetadata = {
-    ...(defaultTest?.metadata || {}),
-    ...data.metadata,
-    ...test.metadata,
-  };
-  mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
-
-  return {
-    ...(defaultTest || {}),
-    ...data,
-    ...test,
-    vars: {
-      ...(defaultTest?.vars || {}),
-      ...data.vars,
-      ...test.vars,
-    },
-    options: {
-      ...(defaultTest?.options || {}),
-      ...data.options,
-      ...test.options,
-    },
-    assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: mergedMetadata,
-  } as AtomicTestCase;
 }
 
 async function prepareTestVariables(
@@ -1101,32 +1026,6 @@ async function prepareTestVariables(
   }
 
   return varNames;
-}
-
-async function applyInputTransform(
-  testCase: AtomicTestCase,
-  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
-) {
-  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
-  if (!inputTransform) {
-    return;
-  }
-
-  const transformedVars = await transform(
-    inputTransform,
-    testCase.vars,
-    {
-      prompt: {},
-      uuid: crypto.randomUUID(),
-    },
-    true,
-    TransformInputType.VARS,
-  );
-  invariant(
-    typeof transformedVars === 'object',
-    'Transform function did not return a valid object',
-  );
-  testCase.vars = { ...testCase.vars, ...transformedVars };
 }
 
 async function buildRunEvalOptions({
@@ -1282,10 +1181,16 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
-  const varCombinations =
-    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+  const varCombinations = getTestVarCombinations(testCase);
+  const { combinations, ...source } = testCase.metadata?.__promptfoo ?? {};
+  const keys = identifyExpansions(testCase, varCombinations);
+  if (combinations) {
+    const available = new Set(keys);
+    invariant(
+      Object.keys(combinations).every((key) => available.has(key)),
+      'Missing selected variable combination',
+    );
+  }
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1295,6 +1200,18 @@ function appendRunEvalOptionsForTestCase({
   };
   for (let repeatIndex = 0; repeatIndex < testRepeat; repeatIndex++) {
     for (const [varCombinationIndex, vars] of varCombinations.entries()) {
+      const key = keys[varCombinationIndex];
+      const runtime = key && combinations?.[key];
+      if (combinations && !runtime) {
+        continue;
+      }
+      const expanded =
+        key === undefined
+          ? testCase
+          : {
+              ...testCase,
+              metadata: { ...testCase.metadata, __promptfoo: { ...source, expansionId: key } },
+            };
       appendRunEvalOptionsForVars({
         concurrency,
         conversations,
@@ -1310,10 +1227,10 @@ function appendRunEvalOptionsForTestCase({
           testRepeat > 1 ? `test-${testCaseIndex}-vars-${varCombinationIndex}` : undefined,
         repeatIndex,
         runEvalOptions,
-        testCase,
+        testCase: expanded,
         testIdx: nextTestIdx,
         testSuite,
-        vars,
+        vars: runtime ? { ...vars, ...runtime } : vars,
       });
       nextTestIdx++;
     }
@@ -1820,12 +1737,24 @@ async function filterCompletedResumeSteps(
       ? await store.readErrorIndexRows()
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
-          .map((row) => store.toEvaluateResult(row));
-    const errors = new Set<string>();
+          .map((row) => ({
+            id: store.toEvaluateResult(row).id,
+            testIdx: row.testIdx,
+            promptIdx: row.promptIdx,
+            expansionId: row.testCase.metadata?.__promptfoo?.expansionId,
+            sourceTestIndex: row.testCase.metadata?.__promptfoo?.sourceTestIndex,
+            scenarioIndex: row.testCase.metadata?.__promptfoo?.scenarioIndex,
+          }));
+    // A prior retry may have saved replacements before cleanup failed.
+    const completed = await store.readCompletedIndexPairs({ excludeErrors: true });
+    const errors = new Map<string, (typeof errorRows)[number]>();
     let selectedRows = 0;
     for (const row of errorRows) {
       if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
-        errors.add(getResultIndexKey(row));
+        const key = getResultIndexKey(row);
+        if (!completed.has(key)) {
+          errors.set(key, row);
+        }
         selectedRows++;
       }
     }
@@ -1833,14 +1762,20 @@ async function filterCompletedResumeSteps(
       !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
       'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
-    // A previous retry may have committed replacements before cleanup failed.
-    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
-    for (const key of errors) {
-      if (completedPairs.has(key)) {
-        errors.delete(key);
+    const pending = runEvalOptions.filter((step) => {
+      const key = getResultIndexKey(step);
+      const saved = errors.get(key);
+      if (saved) {
+        const current = step.test.metadata?.__promptfoo;
+        invariant(
+          (['expansionId', 'sourceTestIndex', 'scenarioIndex'] as const).every(
+            (field) => saved[field] == null || saved[field] === current?.[field],
+          ),
+          'Cannot retry because the test order or variable expansion changed. Existing errors were preserved.',
+        );
       }
-    }
-    const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
+      return errors.delete(key);
+    });
     invariant(
       errors.size === 0,
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
@@ -3899,7 +3834,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    if (
+      cliState.resume &&
+      !this.store.evaluation.runtimeOptions?.testSelection &&
+      firstN !== undefined &&
+      testSuite.tests
+    ) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange
