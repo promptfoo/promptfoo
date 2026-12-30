@@ -137,3 +137,13 @@ it.each(['Say ""yes""', 'Say ""yes"", please'])(
     ]);
   },
 );
+
+it('ignores padding outside quoted prompts while preserving whitespace inside', async () => {
+  const rows = await csv('prompt\r\n  "  Compare red, green\r\nand blue  " \r\n\r\n  End  ');
+  expect(rows.map((row) => row.raw)).toEqual(['  Compare red, green\r\nand blue  ', '  End  ']);
+});
+
+it('keeps Unicode indentation and ignores blank rows around a padded quoted field', async () => {
+  const rows = await csv('\uFEFF\u00a0\n\u00a0"café"\n\u2002日本語');
+  expect(rows.map((row) => row.raw)).toEqual(['café', '\u2002日本語']);
+});

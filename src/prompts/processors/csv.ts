@@ -51,8 +51,7 @@ function buildCsvPrompts(
 
 /** Skip blank rows and an optional prompt header without trimming the prompt text. */
 function processCsvLines(content: string | string[], basePrompt: Partial<Prompt>): Prompt[] {
-  const rows =
-    typeof content === 'string' ? content.replace(/^\uFEFF/, '').split(/\r?\n/) : content;
+  const rows = typeof content === 'string' ? content.split(/\r?\n/) : content;
   const lines = rows.filter((line) => line.trim());
 
   const startIndex = lines[0]?.toLowerCase().trim() === 'prompt' ? 1 : 0;
@@ -78,18 +77,17 @@ export async function processCsvPrompts(
   filePath: string,
   basePrompt: Partial<Prompt>,
 ): Promise<Prompt[]> {
-  const content = fs.readFileSync(filePath, 'utf8');
+  const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
 
   const delimiter = getEnvString('PROMPTFOO_CSV_DELIMITER', ',');
   const enforceStrict = getEnvBool('PROMPTFOO_CSV_STRICT', false);
 
-  if (!content.includes(delimiter) && !/^[ \t\uFEFF]*"/m.test(content)) {
+  if (!content.includes(delimiter) && !/^[^\S\r\n]*"/m.test(content)) {
     return processCsvLines(content, basePrompt);
   }
 
   try {
     const options = {
-      bom: true,
       delimiter,
       relax_quotes: !enforceStrict,
       skip_empty_lines: true,
@@ -97,8 +95,24 @@ export async function processCsvPrompts(
     // A delimiter inside quotes does not make a second column.
     const [first] = parse(content, { ...options, trim: true, to: 1 });
     if (first?.length === 1) {
-      const lines = parse(content, options).map(([prompt]) => prompt);
-      return processCsvLines(lines, basePrompt);
+      // Trim outside quotes, but preserve the exact bytes of unquoted prompts.
+      const input = Buffer.from(content);
+      let start = 0;
+      const rows = parse(input, {
+        ...options,
+        trim: true,
+        skip_empty_lines: false,
+        cast: (value, { quoting, bytes }) =>
+          quoting ? value : input.toString('utf8', start, bytes),
+        on_record: (row, { bytes }) => {
+          start = bytes;
+          return row;
+        },
+      });
+      return processCsvLines(
+        rows.map(([prompt]) => prompt),
+        basePrompt,
+      );
     }
 
     const records = parse<Record<string, string>>(content, {
