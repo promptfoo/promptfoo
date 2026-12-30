@@ -323,6 +323,9 @@ describe('response sanitization', () => {
     expect(JSON.stringify(debug.mock.calls)).not.toContain(secret);
     expect(response.headers.get('x-id')).toBe(secret);
     expect(transport).toHaveBeenCalledOnce();
+    // The entry was replaced above, so it no longer belongs to this response.
+    await first.deleteFromCache!({ ifUnchanged: true });
+    expect(await request()).toMatchObject({ status: 201, cached: true });
     await first.deleteFromCache!();
     expect(await request()).toMatchObject({ data: 1, cached: false });
   });

@@ -316,7 +316,8 @@ export type FetchWithCacheResult<T> = {
   statusText: string;
   headers?: Record<string, string>;
   latencyMs?: number;
-  deleteFromCache?: () => Promise<void>;
+  /** With `ifUnchanged`, keeps an entry that another call has replaced since this response. */
+  deleteFromCache?: (options?: { ifUnchanged?: boolean }) => Promise<void>;
   updateCache?: (
     data: unknown,
     status: number,
@@ -693,7 +694,10 @@ function deserializeFetchResponse<T>(
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs: parsedResponse.latencyMs,
-    deleteFromCache: async () => {
+    deleteFromCache: async ({ ifUnchanged = false } = {}) => {
+      if (ifUnchanged && (await cache.get(cacheKey)) !== response) {
+        return;
+      }
       await cache.del(cacheKey);
       logger.debug(`Evicted from cache: ${cacheKey}`);
     },

@@ -8,7 +8,7 @@ import httpZ from 'http-z';
 import { LRUCache } from 'lru-cache';
 import { Agent, type Dispatcher } from 'undici';
 import { z } from 'zod';
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import {
   HttpProviderConfigFieldsSchema,
@@ -25,6 +25,7 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -2436,16 +2437,38 @@ export class HttpProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const request = await this.prepareRequest(prompt, context, options);
-    const { vars, transformedPrompt } = request;
-    const raw = 'parsedRequest' in request;
-    const {
+    const response = await this.sendRequest(request, context, options);
+    let failed = true;
+    try {
+      const result = await this.readResponse(request, response, context);
+      failed = Boolean(result.error);
+      return result;
+    } finally {
+      // The cache keeps every 2xx response, so a later run would replay this error.
+      if (failed && response.deleteFromCache) {
+        const evicted = response
+          .deleteFromCache({ ifUnchanged: true })
+          .catch(() => logger.warn('[HTTP Provider]: Failed to evict an error response'));
+        // Stop waiting on cancellation, or the scheduler would replace this error.
+        await waitForPromiseWithAbort(evicted, options?.abortSignal).catch(() => {});
+      }
+    }
+  }
+
+  private async readResponse(
+    request: Awaited<ReturnType<HttpProvider['prepareRequest']>>,
+    {
       data,
       cached,
       status,
       statusText,
       headers: responseHeaders,
       latencyMs,
-    } = await this.sendRequest(request, context, options);
+    }: FetchWithCacheResult<string>,
+    context?: CallApiContextParams,
+  ): Promise<ProviderResponse> {
+    const { vars, transformedPrompt } = request;
+    const raw = 'parsedRequest' in request;
 
     logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
       length: data.length,

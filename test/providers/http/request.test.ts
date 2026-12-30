@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
+import { getCache, withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
@@ -32,6 +32,81 @@ it('requires string values for headers', () => {
 });
 
 describe('response handling', () => {
+  const error = 'json.error ? { error: json.error } : json.answer';
+  it.each([
+    ['returned by the transform', '{"error":"busy"}', { transformResponse: error }],
+    ['thrown by the transform', '{"error":"busy"}', { transformResponse: 'json.data.answer' }],
+    ['from the session parser', '{"error":"busy"}', { sessionParser: 'data.body.data.id' }],
+    ['from validateStatus', '{}', { ...rawGet, validateStatus: 'status === 201' }],
+  ])('requests a new response after an error %s', async (_, body, config) => {
+    const answer = '{"answer":"Paris","data":{"answer":"Paris","id":"s1"}}';
+    reply(body);
+    reply(answer, { status: 201 });
+    const client = provider({ ...get, transformResponse: 'json.answer', ...config });
+    await withCacheNamespace(crypto.randomUUID(), () =>
+      withCacheEnabled(true, async () => {
+        const failure = await client.callApi('q').catch((error) => ({ error }));
+        expect(failure.error).toBeDefined();
+        expect(await client.callApi('q')).toMatchObject({ output: 'Paris', cached: false });
+        expect(await client.callApi('q')).toMatchObject({ output: 'Paris', cached: true });
+      }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repeat a request because a response header mentions a timeout', async () => {
+    const init = { headers: { 'Keep-Alive': 'timeout=5' } };
+    vi.mocked(fetch).mockImplementation(async () => new Response('{"answer":"Paris"}', init));
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => registry.dispose());
+    const client = provider({ ...get, transformResponse: 'json.data.answer' });
+    await expect(
+      withCacheNamespace(crypto.randomUUID(), () =>
+        wrapProviderWithRateLimiting(client, registry).callApi('q'),
+      ),
+    ).rejects.toThrow('{"answer":"Paris"} : {"answer":"Paris"} : {"status":200}');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the original error when the call is cancelled during eviction', async () => {
+    const controller = new AbortController();
+    const evict = vi.spyOn(getCache(), 'del').mockImplementation(() => {
+      setImmediate(() => controller.abort(new Error('cancelled')));
+      return new Promise(() => {});
+    });
+    onTestFinished(() => evict.mockRestore());
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => registry.dispose());
+    const sessionParser = () => {
+      throw new Error('bad session');
+    };
+    await expect(
+      withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, () =>
+          wrapProviderWithRateLimiting(provider({ ...get, sessionParser }), registry).callApi(
+            'q',
+            undefined,
+            { abortSignal: controller.signal },
+          ),
+        ),
+      ),
+    ).rejects.toThrow('bad session');
+    expect(evict).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the cache alone after a status that is never cached', async () => {
+    const evict = vi.spyOn(getCache(), 'del');
+    onTestFinished(() => evict.mockRestore());
+    reply('busy', { status: 400 });
+    const client = provider({ ...get, validateStatus: 'status === 200' });
+    await expect(
+      withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, () => client.callApi('q')),
+      ),
+    ).rejects.toThrow('HTTP call failed with status 400');
+    expect(evict).not.toHaveBeenCalled();
+  });
+
   it.each(modes)(
     'keeps the $mode response envelope outside debug mode',
     async ({ mode, config }) => {

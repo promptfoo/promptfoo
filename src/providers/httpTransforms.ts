@@ -47,14 +47,16 @@ export async function createTransformResponse(
         // Check if it's a function expression (either arrow or regular)
         const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedParser);
         // Add process parameter for ESM compatibility - allows process.mainModule.require to work
+        // Leave response headers out of the error. The scheduler retries on words such as the
+        // "timeout" in "Keep-Alive: timeout=5".
         const transformFn = new Function(
           'json',
           'text',
           'context',
           'process',
           isFunctionExpression
-            ? `try { return (${trimmedParser})(json, text, context); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`
-            : `try { return (${trimmedParser}); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
+            ? `try { return (${trimmedParser})(json, text, context); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify({ status: context?.response?.status })); }`
+            : `try { return (${trimmedParser}); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify({ status: context?.response?.status })); }`,
         );
         const processShim = getProcessShim();
         const resp = transformFn(data || null, text, context || undefined, processShim);
