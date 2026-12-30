@@ -156,6 +156,27 @@ it('requires an AbliteratedAI credential even when OpenAI credentials are presen
   expect(send).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['the default provider credential', {}, 'ABLITERATEDAI_API_KEY'],
+  [
+    'a custom credential selector',
+    { apiKeyEnvar: 'CUSTOM_ABLITERATEDAI_KEY' },
+    'CUSTOM_ABLITERATEDAI_KEY',
+  ],
+] as const)('preserves a provider-scoped empty mask for %s', async (_label, config, key) => {
+  mockProcessEnv({ [key]: 'ambient-secret' });
+  const provider = await loadApiProvider('abliteratedai:' + deepseek, {
+    options: {
+      config: { ...config, apiBaseUrl: 'https://override.test/v1' },
+      env: { [key]: '' },
+    },
+  });
+  await expect(provider.callApi('question')).rejects.toThrow(
+    new RegExp(`API key is not set.*${key}`),
+  );
+  expect(send).not.toHaveBeenCalled();
+});
+
 it('returns the status and retry delay from a rejected request', async () => {
   send.mockImplementation(async () =>
     Response.json(
