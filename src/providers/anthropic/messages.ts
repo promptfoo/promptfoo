@@ -880,9 +880,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const text = message.finalText ?? blocks.map((block) => block.text).join('');
       const last = blocks[blocks.length - 1]?.text;
       // A reply with a tool call is parsed whole, so its text never replaces the call.
+      // Only a finished turn tries its last block alone: the tail of a cut-off document can
+      // be valid JSON by itself.
       const candidates = message.content.some((block) => block.type === 'tool_use')
         ? [output]
-        : last && text !== last && text.endsWith(last)
+        : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
           ? [last, text]
           : [text];
       for (const candidate of candidates) {

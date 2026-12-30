@@ -2036,6 +2036,20 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
+    it('returns the whole text of a cut-off reply whose last block is valid JSON', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const blocks = ['{"items":[', '{"status":"partial"}'];
+      reply(
+        message(
+          blocks.map((text) => ({ type: 'text', text })),
+          'max_tokens',
+        ),
+      );
+      expect((await provider.callApi('Extract status')).output).toBe(blocks.join(''));
+    });
+
     it('returns a lone tool call as an object when structured output is on', async () => {
       const provider = createProvider('claude-sonnet-4-6', {
         config: { output_format: statusFormat },
