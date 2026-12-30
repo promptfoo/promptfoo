@@ -594,8 +594,9 @@ abstract class OllamaGenerationProvider implements ApiProvider {
             if (getOllamaResponseError(result)) {
               return;
             }
-            prepared = this.normalizeGeneration(result, chat);
-            if (!prepared.error) {
+            const generation = this.normalizeGeneration(result, chat);
+            prepared = generation.response;
+            if (generation.completed) {
               onTargetResponse(prompt, prepared);
             }
           }
@@ -604,13 +605,13 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     if ('error' in response) {
       return response;
     }
-    return prepared ?? this.normalizeGeneration(response, chat);
+    return prepared ?? this.normalizeGeneration(response, chat).response;
   }
 
   private normalizeGeneration(
     response: FetchWithCacheResult<string>,
     chat: boolean,
-  ): ProviderResponse {
+  ): { response: ProviderResponse; completed: boolean } {
     try {
       const frames: OllamaGenerationFrame[] = response.data
         .split('\n')
@@ -642,13 +643,20 @@ abstract class OllamaGenerationProvider implements ApiProvider {
       const finishReason = normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
-      return withResponseCacheMetadata(
-        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
-        response.cached,
-      );
+      // A partial stream can have usable text without a completed generation.
+      return {
+        completed: finalChunk?.done === true,
+        response: withResponseCacheMetadata(
+          { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
+          response.cached,
+        ),
+      };
     } catch (err) {
       return {
-        error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        completed: false,
+        response: {
+          error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        },
       };
     }
   }

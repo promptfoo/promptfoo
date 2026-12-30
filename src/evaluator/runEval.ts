@@ -790,27 +790,21 @@ function preserveKnownTargetCosts(
   response: ProviderResponse,
   previous: CompletedTargetResponse[],
 ): ProviderResponse {
-  // A terminal error represents its own work, not an aggregate of earlier calls.
+  // A priced replacement can supersede an earlier estimate of the same call.
+  // Only inherit incurred costs if the children carry separate billing information.
   if (
     response.cost !== undefined &&
-    (response.error || response.cached || response.incurredCost !== undefined)
+    (response.error ||
+      response.cached ||
+      response.incurredCost !== undefined ||
+      !previous.some(
+        ({ response: child, accountingOnly }) =>
+          !accountingOnly && (child.cached || child.incurredCost !== undefined),
+      ))
   ) {
     return response;
   }
-  let cost: number | undefined;
-  let incurredCost: number | undefined;
-  for (const { response: child, accountingOnly } of previous) {
-    if (accountingOnly) {
-      continue;
-    }
-    if (child.cost !== undefined) {
-      cost = (cost ?? 0) + child.cost;
-    }
-    const incurred = child.incurredCost ?? (child.cached ? 0 : child.cost);
-    if (incurred !== undefined) {
-      incurredCost = (incurredCost ?? 0) + incurred;
-    }
-  }
+  const { cost, incurredCost } = summarizeResponses(previous);
   return {
     ...response,
     ...(response.cost === undefined && cost !== undefined && { cost }),

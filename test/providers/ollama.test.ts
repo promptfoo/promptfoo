@@ -260,6 +260,22 @@ describe.each([
     },
   );
 
+  it.each(['partial', 'empty'])(
+    'does not record %s output as a completed generation',
+    async (kind) => {
+      const provider = new Provider(model);
+      const onTargetResponse = vi.fn();
+      const partial = kind === 'partial';
+      reply(partial ? JSON.stringify({ ...text('start'), done: false }) : '');
+      const result = await withProviderCallExecutionContext(
+        { targetProvider: provider, onTargetResponse },
+        () => provider.callApi('hi'),
+      );
+      expect(result.output).toBe(partial ? 'start' : '');
+      expect(onTargetResponse).not.toHaveBeenCalled();
+    },
+  );
+
   it('honors cancellation as the response arrives', async () => {
     const controller = new AbortController();
     const reason = new Error('canceled on delivery');

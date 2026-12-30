@@ -338,18 +338,6 @@ export class SimulatedUser implements ApiProvider {
       abortSignal?.addEventListener('abort', scheduleAbortFlush, { once: true });
     }
     let response: ProviderResponse;
-    let completedTargetResponses: typeof targetResponses = [];
-    let completedErrorResponses: typeof targetResponses | undefined;
-    const captureCompletedResponses = (response: ProviderResponse) => {
-      if (published !== 0) {
-        return;
-      }
-      if (!response.error && (response.cost === undefined || response.incurredCost === undefined)) {
-        completedTargetResponses = targetResponses.slice();
-      } else if (response.error && targetResponses.length > 0) {
-        completedErrorResponses = targetResponses.slice();
-      }
-    };
     const publishErrorResponses = (
       errorResponse: ProviderResponse,
       completedResponses: typeof targetResponses,
@@ -384,6 +372,7 @@ export class SimulatedUser implements ApiProvider {
         retains: [prefixScope, ...(completedResponses[terminalIndex]?.metadata?.retains ?? [])],
       });
     };
+    let completedResponses: typeof targetResponses;
     try {
       response = onTargetResponse
         ? await withProviderCallExecutionContext(
@@ -411,7 +400,7 @@ export class SimulatedUser implements ApiProvider {
             invokeTarget,
           )
         : await invokeTarget();
-      captureCompletedResponses(response);
+      completedResponses = published === 0 ? targetResponses.splice(0) : [];
     } catch (error) {
       // Some targets create a fresh abort error. Keep the caller's reason linked
       // so a CLI pause can retain responses from earlier completed turns.
@@ -428,17 +417,19 @@ export class SimulatedUser implements ApiProvider {
     // The evaluator must retain completed work if a pause interrupts the delay
     // or the next turn. A successful aggregate replaces its nested snapshots,
     // unless cancellation already published them before this call settled.
-    const hasKnownChildCosts = completedTargetResponses.some(
+    const needsChildCosts = completedResponses.some(
       ({ response: child, metadata }) =>
-        !metadata?.aggregateOnly && (child.cost !== undefined || child.incurredCost !== undefined),
+        (response.cost === undefined || response.incurredCost === undefined) &&
+        !metadata?.aggregateOnly &&
+        (child.cost !== undefined || child.incurredCost !== undefined),
     );
-    if (completedErrorResponses) {
-      publishErrorResponses(response, completedErrorResponses);
-    } else if (hasKnownChildCosts) {
+    if (response.error && completedResponses.length > 0) {
+      publishErrorResponses(response, completedResponses);
+    } else if (needsChildCosts) {
       // Reconcile through the existing recorder so nested replacements and
       // cached costs are respected without changing the public return value.
       const costScope = {};
-      for (const completed of completedTargetResponses) {
+      for (const completed of completedResponses) {
         onTargetResponse?.(completed.prompt, completed.response, {
           ...completed.metadata,
           scopes: [costScope, ...(completed.metadata?.scopes ?? [])],

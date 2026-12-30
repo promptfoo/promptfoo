@@ -5,9 +5,14 @@ import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
+import { AzureResponsesProvider } from '../../src/providers/azure/responses';
+import { createLiteLLMProvider } from '../../src/providers/litellm';
+import { NovitaCompletionProvider } from '../../src/providers/novita';
+import { OpenAiCompletionProvider } from '../../src/providers/openai/completion';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
 import { createResponseMessage } from '../factories/literalFixtures';
@@ -222,10 +227,13 @@ describeCancellationEvaluator('Responses completed body and cache publication pa
     cache.enableCache();
   });
 
-  function respondWith(data: unknown, status = 200) {
+  function respondWith(
+    data: unknown,
+    status = 200,
+    url = 'https://completed-responses.fixture.test/v1/responses',
+  ) {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = input instanceof Request ? input.url : String(input);
-      expect(url).toBe('https://completed-responses.fixture.test/v1/responses');
+      expect(input instanceof Request ? input.url : String(input)).toBe(url);
       requests++;
       return Response.json(data, {
         status,
@@ -233,6 +241,108 @@ describeCancellationEvaluator('Responses completed body and cache publication pa
       });
     });
   }
+
+  const completionConfig = {
+    apiBaseUrl: 'https://completed-responses.fixture.test/v1',
+    apiKey: 'fixture-key',
+    cost: 0.05,
+    maxRetries: 0,
+  };
+  const completion = {
+    choices: [{ text: 'paid completion', logprobs: { token_logprobs: [null, -0.5] } }],
+    usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+  };
+  const completionUrl = `${completionConfig.apiBaseUrl}/completions`;
+  const azureUrl = 'https://models.example/openai/v1/responses?api-version=preview';
+  const azureConfig = {
+    apiHost: 'models.example',
+    apiKey: 'fixture-key',
+    modelName: 'gpt-6.2-sol',
+    cost: 0.05,
+  };
+
+  it.each(
+    [
+      new OpenAiCompletionProvider('writer', { config: completionConfig }),
+      new NovitaCompletionProvider('writer', { config: completionConfig }),
+      createLiteLLMProvider('litellm:completion:writer', {
+        providerOptions: { config: completionConfig },
+      }),
+      new AzureResponsesProvider('writer', { config: azureConfig }),
+    ].map((target) => ({ target, name: target.id() })),
+  )('retains the delivered $name result if paused during cache publication', async ({ target }) => {
+    const azure = target instanceof AzureResponsesProvider;
+    respondWith(azure ? completedResponse() : completion, 200, azure ? azureUrl : completionUrl);
+    const canonical = await target.callApi(promptText);
+    delete canonical.latencyMs;
+    expect(canonical).toMatchObject({
+      output: azure ? 'paid Responses answer' : 'paid completion',
+      cost: 0.25,
+    });
+    const suite = suiteFor(target);
+    await withPausedPublication(suite, async (record, finish) => {
+      const rows = await expectRetained(record, canonical);
+      await finish();
+      expect(await record.getResults()).toEqual(rows);
+      await resumeWithoutReplay(suite, record);
+      expect(requests).toBe(2);
+    });
+  });
+
+  it('retains an uncached completion delivered immediately before a pause', async () => {
+    respondWith(completion, 200, completionUrl);
+    const target = new OpenAiCompletionProvider('writer', { config: completionConfig });
+    const canonical = await target.callApi(promptText);
+    delete canonical.latencyMs;
+    const controller = new AbortController();
+    const spy = pauseAfterTransport(controller);
+    const suite = suiteFor(target);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    await expectRetained(record, canonical);
+    spy.mockRestore();
+    await resumeWithoutReplay(suite, record);
+    expect(requests).toBe(2);
+  });
+
+  it.each([
+    { name: 'malformed completion', azure: false, body: { choices: [{}] } },
+    { name: 'malformed Azure response', azure: true, body: { output: null } },
+    {
+      name: 'queued Azure response',
+      azure: true,
+      body: { ...completedResponse(), status: 'queued' },
+    },
+  ])('does not count a $name as completed work on pause', async ({ azure, body }) => {
+    respondWith(body, 200, azure ? azureUrl : completionUrl);
+    const target = azure
+      ? new AzureResponsesProvider('writer', { config: azureConfig })
+      : new OpenAiCompletionProvider('writer', { config: completionConfig });
+    await withPausedPublication(suiteFor(target), async (record) => {
+      expect(await record.getResults()).toHaveLength(0);
+    });
+  });
+
+  it('preserves the Azure cancellation reason even when response normalization throws', async () => {
+    const target = new AzureResponsesProvider('writer', { config: azureConfig });
+    const controller = new AbortController();
+    const reason = new Error('pause after delivery');
+    const onTargetResponse = vi.fn();
+    // Formatting this malformed error as a string throws.
+    respondWith({ error: { message: { toString: null } } }, 200, azureUrl);
+    const original = cache.fetchWithCache;
+    vi.spyOn(cache, 'fetchWithCache').mockImplementationOnce(async (...args) => {
+      await original(...args);
+      controller.abort(reason);
+      throw reason;
+    });
+    await expect(
+      withProviderCallExecutionContext({ targetProvider: target, onTargetResponse }, () =>
+        target.callApi(promptText, undefined, { abortSignal: controller.signal }),
+      ),
+    ).rejects.toBe(reason);
+    expect(onTargetResponse).not.toHaveBeenCalled();
+  });
 
   it.each(['simulation', 'helper'] as const)(
     'retains the canonical delivered response through %s without replay',

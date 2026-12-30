@@ -7,6 +7,7 @@ import {
 } from '../../tracing/genaiTracer';
 import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
+import { getTargetFetchObserver } from '../targetResponse';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -20,6 +21,7 @@ import {
   OPENAI_COMPLETION_MODELS,
 } from './util';
 
+import type { FetchWithCacheResult } from '../../cache';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
@@ -27,6 +29,15 @@ import type {
 } from '../../types/index';
 import type { ProviderOptions } from '../../types/providers';
 import type { OpenAiCompletionOptions } from './types';
+
+type CompletionData =
+  | Parameters<typeof formatOpenAiError>[0]
+  | {
+      error?: never;
+      choices?: { text: string; logprobs?: { token_logprobs?: unknown } }[];
+      usage?: unknown;
+      service_tier?: string;
+    };
 
 export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   static OPENAI_COMPLETION_MODELS = OPENAI_COMPLETION_MODELS;
@@ -130,21 +141,21 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         ...getSpanTestContext(context),
         requestBody: prompt,
       },
-      () => this.callApiInternal(body, context, callApiOptions?.abortSignal),
+      () => this.callApiInternal(prompt, body, context, callApiOptions?.abortSignal),
       extractProviderResponseAttributes,
     );
   }
 
   private async callApiInternal(
+    prompt: string,
     body: Record<string, unknown>,
     context?: CallApiContextParams,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
-    let data,
-      cached = false,
-      latencyMs: number | undefined;
+    const observer = body.stream ? undefined : getTargetFetchObserver<CompletionData>(this, signal);
+    let response: FetchWithCacheResult<CompletionData>;
     try {
-      ({ data, cached, latencyMs } = (await fetchProviderApi(
+      response = await fetchProviderApi(
         appendOpenAiApiPath(this.getApiUrl(), 'completions'),
         {
           method: 'POST',
@@ -160,8 +171,17 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         'json',
         context?.bustCache ?? context?.debug,
         this.config.maxRetries,
-      )) as unknown as any);
+        observer?.onPrepared,
+      );
+      if (!response.data?.error) {
+        throwIfAborted(signal);
+      }
     } catch (err) {
+      await observer?.publishOnAbort(err, prompt, (result) =>
+        !result.data?.error && typeof result.data?.choices?.[0]?.text === 'string'
+          ? this.normalizeCompletion(body, result)
+          : undefined,
+      );
       rethrowCallerAbort(err, signal);
       logger.error(`API call error: ${String(err)}`);
       return {
@@ -169,12 +189,18 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       };
     }
 
+    return this.normalizeCompletion(body, response);
+  }
+
+  private normalizeCompletion(
+    body: Record<string, unknown> & { service_tier?: string | null },
+    { data, cached, latencyMs }: FetchWithCacheResult<CompletionData>,
+  ): ProviderResponse {
     if (data?.error) {
       return {
         error: formatOpenAiError(data),
       };
     }
-    throwIfAborted(signal);
     if (!data?.choices?.[0]) {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,

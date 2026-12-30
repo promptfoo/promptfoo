@@ -23,7 +23,7 @@ interface Fixture {
   pauseAt: 'later-step' | 'same-turn' | 'next-input';
   cached?: 'all' | 'first';
   knownCosts?: 'first' | 'incurred-only' | 'none';
-  explicitCost?: number;
+  pricing?: Pick<ProviderResponse, 'cost' | 'incurredCost'>;
   nested?: boolean;
   independent?: boolean;
   expectedCost?: number;
@@ -73,7 +73,39 @@ const fixtures: Fixture[] = [
   {
     name: 'explicit child aggregate costs',
     pauseAt: 'later-step',
-    explicitCost: 0.75,
+    pricing: { cost: 0.75, incurredCost: 0.125 },
+    expectedCost: 0.75,
+    expectedIncurredCost: 0.125,
+  },
+  {
+    name: 'priced aggregate with mixed cached children',
+    pauseAt: 'later-step',
+    pricing: { cost: 0.5 },
+    cached: 'first',
+    expectedCost: 0.5,
+    expectedIncurredCost: 0.25,
+  },
+  {
+    name: 'priced aggregate with nested cached children',
+    pauseAt: 'later-step',
+    pricing: { cost: 0.75 },
+    nested: true,
+    cached: 'all',
+    expectedCost: 0.75,
+    expectedIncurredCost: 0,
+  },
+  {
+    name: 'explicit zero incurred cost without a logical price',
+    pauseAt: 'later-step',
+    pricing: { incurredCost: 0 },
+    expectedCost: 0.5,
+    expectedIncurredCost: 0,
+  },
+  {
+    name: 'priced aggregate without known child costs',
+    pauseAt: 'later-step',
+    pricing: { cost: 0.75 },
+    knownCosts: 'none',
     expectedCost: 0.75,
     expectedIncurredCost: 0.75,
   },
@@ -182,10 +214,7 @@ describeCancellationEvaluator('known costs from completed Sequence children', ()
           compositeResponse = {
             output: outputs.join(' / '),
             tokenUsage,
-            ...(fixture.explicitCost !== undefined && {
-              cost: fixture.explicitCost,
-              incurredCost: fixture.explicitCost,
-            }),
+            ...fixture.pricing,
           };
           if (fixture.pauseAt === 'same-turn') {
             controller.abort(reason);
@@ -269,7 +298,8 @@ describeCancellationEvaluator('known costs from completed Sequence children', ()
           fixture.cached === 'all' ? 0 : 1,
         );
       }
-      expect(compositeResponse?.cost).toBe(fixture.explicitCost);
+      expect(compositeResponse?.cost).toBe(fixture.pricing?.cost);
+      expect(compositeResponse?.incurredCost).toBe(fixture.pricing?.incurredCost);
       if (fixture.pauseAt !== 'next-input') {
         expect(sequenceResponse?.output).toBe(compositeResponse?.output);
         expect(sequenceResponse?.cost).toBeUndefined();

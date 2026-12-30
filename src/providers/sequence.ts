@@ -192,7 +192,7 @@ export class SequenceProvider implements ApiProvider {
           );
           const preserveChildCosts =
             !response.error &&
-            response.cost === undefined &&
+            (response.cost === undefined || response.incurredCost === undefined) &&
             targetResponses
               .slice(start)
               .some(({ response, metadata }) => hasKnownTargetCosts(response, metadata));
