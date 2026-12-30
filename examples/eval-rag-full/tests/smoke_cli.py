@@ -16,6 +16,15 @@ from pathlib import Path
 EXAMPLE = Path(__file__).resolve().parents[1]
 REPO = EXAMPLE.parents[1]
 ANSWER = "Revenue increased to 42 million dollars."
+INGEST = f"""
+from ingest import CHROMA_PATH, Chroma, Document, create_vector_store
+
+docs = [Document(page_content={ANSWER!r}), Document(page_content="The prior revenue was 40 million dollars.")]
+create_vector_store(docs[:1])
+create_vector_store(docs, batch_size=1)
+db = Chroma(persist_directory=CHROMA_PATH, collection_name="rag_collection")
+assert len(db.get()["ids"]) == 2
+"""
 TOKENIZER_URL = (
     "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
 )
@@ -211,17 +220,8 @@ def main():
                 LANGCHAIN_TRACING_V2="false",
                 ANONYMIZED_TELEMETRY="False",
             )
-            # A separate process must persist both the first and subsequent batches.
-            run_process(
-                [
-                    sys.executable,
-                    "-c",
-                    "from ingest import create_vector_store; from langchain_core.documents import Document; create_vector_store([Document(page_content='Revenue increased to 42 million dollars.'), Document(page_content='The prior revenue was 40 million dollars.')], batch_size=1)",
-                ],
-                cwd=root,
-                env=env,
-                timeout=120,
-            )
+            # Retry from a partially populated store, then reopen it in the CLI.
+            run_process([sys.executable, "-c", INGEST], cwd=root, env=env, timeout=120)
             if not (root / "db" / "chroma.sqlite3").is_file():
                 raise AssertionError("Ingestion did not persist the Chroma database")
             output = root / "results.json"
