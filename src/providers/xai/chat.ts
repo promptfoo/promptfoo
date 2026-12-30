@@ -368,6 +368,13 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
   ),
 ];
 
+function modelSlugs(...modelIds: string[]) {
+  return XAI_CHAT_MODELS.filter(({ id }) => modelIds.includes(id)).flatMap(({ id, aliases }) => [
+    id,
+    ...(aliases ?? []),
+  ]);
+}
+
 // xAI's May 15, 2026 migration guide confirms the following behaviour for the
 // listed legacy chat slugs: requests continue to work after
 // the cutoff but redirect to grok-4.3 (low reasoning effort for the reasoning
@@ -375,73 +382,33 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
 // grok-4.3 pricing ($1.25 / 1M input, $2.50 / 1M output). The set mirrors
 // the retired model families that share that target. Grok Code Fast is excluded:
 // its aliases route to Grok Build 0.1 instead.
-const GROK_43_REDIRECTED_CHAT_MODELS = new Set([
-  // grok-4-1-fast-{reasoning,non-reasoning} family
-  'grok-4-1-fast-reasoning',
-  'grok-4-1-fast-non-reasoning',
-  'grok-4-1-fast',
-  'grok-4-1-fast-latest',
-  'grok-4-1-fast-reasoning-latest',
-  'grok-4-1-fast-non-reasoning-latest',
-  // grok-4-fast-{reasoning,non-reasoning} family
-  'grok-4-fast-reasoning',
-  'grok-4-fast-non-reasoning',
-  'grok-4-fast',
-  'grok-4-fast-latest',
-  'grok-4-fast-reasoning-latest',
-  'grok-4-fast-non-reasoning-latest',
-  // grok-4 (0709) family
-  'grok-4-0709',
-  'grok-4',
-  'grok-4-latest',
-  // NOTE: the grok-code-fast family is NOT redirected here — xAI's current docs
-  // list those slugs as aliases of grok-build-0.1, which has its own pricing.
-  // grok-3 family — xAI's catalog collapses every -beta/-fast variant into
-  // the same id, so they all share the post-retirement billing target.
-  'grok-3',
-  'grok-3-latest',
-  'grok-3-beta',
-  'grok-3-fast',
-  'grok-3-fast-latest',
-  'grok-3-fast-beta',
-]);
+const GROK_43_REDIRECTED_CHAT_MODELS = new Set(
+  modelSlugs(
+    'grok-4-1-fast-reasoning',
+    'grok-4-1-fast-non-reasoning',
+    'grok-4-fast-reasoning',
+    'grok-4-fast-non-reasoning',
+    'grok-4-0709',
+    'grok-3-beta',
+    'grok-3-fast-beta',
+  ),
+);
 
-export const GROK_3_MINI_MODELS = [
-  'grok-3-mini-beta',
-  'grok-3-mini',
-  'grok-3-mini-latest',
-  'grok-3-mini-fast-beta',
-  'grok-3-mini-fast',
-  'grok-3-mini-fast-latest',
-];
+export const GROK_3_MINI_MODELS = modelSlugs('grok-3-mini-beta', 'grok-3-mini-fast-beta');
+const GROK_43_MODELS = modelSlugs('grok-4.3');
+
+// Grok 4.5 and newer models cannot disable reasoning. Keep the original export name.
+export const GROK_45_MODELS: ReadonlySet<string> = new Set(
+  modelSlugs('grok-4.7', 'grok-4.6', 'grok-4.5'),
+);
 
 // Models that support reasoning_effort on the chat-completions-compatible API.
 // Grok 4.6 and 4.7 additionally support `xhigh`; Grok 4.3 accepts `none`.
 export const GROK_REASONING_EFFORT_MODELS = [
-  'grok-4.7',
-  'grok-4.6',
-  'grok-4.5',
-  'grok-4.5-latest',
-  'grok-build-latest',
-  'grok-4.3',
-  'grok-4.3-latest',
-  'grok-latest',
-  'grok-3-mini-beta',
-  'grok-3-mini',
-  'grok-3-mini-latest',
-  'grok-3-mini-fast-beta',
-  'grok-3-mini-fast',
-  'grok-3-mini-fast-latest',
+  ...GROK_45_MODELS,
+  ...GROK_43_MODELS,
+  ...GROK_3_MINI_MODELS,
 ];
-
-// Grok 4.5 and newer models cannot disable reasoning. Keep the original export name.
-export const GROK_45_MODELS: ReadonlySet<string> = new Set([
-  'grok-4.7',
-  'grok-4.6',
-  'grok-4.5',
-  'grok-4.5-latest',
-  'grok-build-latest',
-]);
 
 export class XAIRequestConfigError extends Error {}
 
@@ -458,7 +425,7 @@ export function validateXAIReasoningEffort(
   effort: unknown,
   parameter: 'reasoning_effort' | 'reasoning.effort',
 ): void {
-  const supportsNone = ['grok-4.3', 'grok-4.3-latest', 'grok-latest'].includes(modelName);
+  const supportsNone = GROK_43_MODELS.includes(modelName);
   if ((!GROK_45_MODELS.has(modelName) && !supportsNone) || effort === undefined) {
     return;
   }
@@ -502,146 +469,37 @@ export function resolveGrok47ReasoningEffort(
 
 // All reasoning models, including older families that reason without a tunable effort knob.
 export const GROK_REASONING_MODELS = [
-  // Grok 4.7
-  'grok-4.7',
-  // Grok 4.6
-  'grok-4.6',
-  // Grok 4.5
-  'grok-4.5',
-  'grok-4.5-latest',
-  'grok-build-latest',
-  // Grok 4.20
-  'grok-4.20-0309-reasoning',
-  'grok-4.20-reasoning',
-  'grok-4.20',
-  'grok-4.20-reasoning-latest',
-  'grok-4.20-0309',
-  'grok-4.20-beta',
-  'grok-4.20-beta-0309',
-  'grok-4.20-beta-0309-reasoning',
-  'grok-4.20-beta-latest',
-  'grok-4.20-beta-latest-reasoning',
-  'grok-4.20-beta-reasoning',
-  'grok-4.20-experimental-beta-0304',
-  'grok-4.20-experimental-beta-0304-reasoning',
-  'grok-4.20-experimental-beta-latest',
-  'grok-4.20-experimental-beta-reasoning-latest',
-  'grok-4.20-reasoning-gv2',
-  'grok-4.20-multi-agent-0309',
-  'grok-4.20-multi-agent',
-  'grok-4.20-multi-agent-latest',
-  'grok-4.20-multi-agent-beta-latest',
-  'grok-4.20-multi-agent-beta-0309',
-  'grok-4.20-multi-agent-experimental-beta-0304',
-  'grok-4.20-multi-agent-experimental-beta-latest',
-  // Grok 4.3
-  'grok-4.3',
-  'grok-4.3-latest',
-  'grok-latest',
-  // Grok 4.1 Fast reasoning
-  'grok-4-1-fast-reasoning',
-  'grok-4-1-fast',
-  'grok-4-1-fast-latest',
-  'grok-4-1-fast-reasoning-latest',
-  'grok-build-0.1',
-  'grok-code-fast-1',
-  'grok-code-fast',
-  'grok-code-fast-1-0825',
-  // Grok 4 Fast reasoning
-  'grok-4-fast-reasoning',
-  'grok-4-fast',
-  'grok-4-fast-latest',
-  'grok-4-fast-reasoning-latest',
-  // Grok 4
-  'grok-4-0709',
-  'grok-4',
-  'grok-4-latest',
-  // Grok 3 mini
-  'grok-3-mini-beta',
-  'grok-3-mini',
-  'grok-3-mini-latest',
-  'grok-3-mini-fast-beta',
-  'grok-3-mini-fast',
-  'grok-3-mini-fast-latest',
+  ...GROK_45_MODELS,
+  ...modelSlugs(
+    'grok-4.20-0309-reasoning',
+    'grok-4.20-multi-agent-0309',
+    'grok-4.3',
+    'grok-4-1-fast-reasoning',
+    'grok-build-0.1',
+    'grok-4-fast-reasoning',
+    'grok-4-0709',
+  ),
+  ...GROK_3_MINI_MODELS,
 ];
 
-const GROK_BUILD_CHAT_MODELS = new Set([
-  'grok-build-0.1',
-  'grok-code-fast-1',
-  'grok-code-fast',
-  'grok-code-fast-1-0825',
-]);
+const GROK_BUILD_CHAT_MODELS = new Set(modelSlugs('grok-build-0.1'));
 
-// Grok-4+ models that have specific sampling-parameter restrictions.
+// Grok 4+ models that reject presence_penalty, frequency_penalty, and stop.
+// Verified live for Grok 4.5 on 2026-07-09 and Grok 4.6 on 2026-08-31.
 export const GROK_4_MODELS = [
-  // Grok 4.7 rejects presence_penalty, frequency_penalty, and stop.
-  'grok-4.7',
-  // Grok 4.6 (rejects presence_penalty, frequency_penalty, and stop; verified live 2026-08-31)
-  'grok-4.6',
-  // Grok 4.5 (rejects presence_penalty, frequency_penalty, and stop; verified live 2026-07-09)
-  'grok-4.5',
-  'grok-4.5-latest',
-  'grok-build-latest',
-  // Grok 4.20
-  'grok-4.20-0309-reasoning',
-  'grok-4.20-reasoning',
-  'grok-4.20',
-  'grok-4.20-reasoning-latest',
-  'grok-4.20-0309',
-  'grok-4.20-beta',
-  'grok-4.20-beta-0309',
-  'grok-4.20-beta-0309-reasoning',
-  'grok-4.20-beta-latest',
-  'grok-4.20-beta-latest-reasoning',
-  'grok-4.20-beta-reasoning',
-  'grok-4.20-experimental-beta-0304',
-  'grok-4.20-experimental-beta-0304-reasoning',
-  'grok-4.20-experimental-beta-latest',
-  'grok-4.20-experimental-beta-reasoning-latest',
-  'grok-4.20-reasoning-gv2',
-  'grok-4.20-0309-non-reasoning',
-  'grok-4.20-non-reasoning',
-  'grok-4.20-non-reasoning-latest',
-  'grok-4.20-beta-non-reasoning',
-  'grok-4.20-beta-latest-non-reasoning',
-  'grok-4.20-beta-0309-non-reasoning',
-  'grok-4.20-experimental-beta-0304-non-reasoning',
-  'grok-4.20-experimental-beta-non-reasoning-latest',
-  'grok-4.20-non-reasoning-gv2',
-  'grok-4.20-multi-agent-0309',
-  'grok-4.20-multi-agent',
-  'grok-4.20-multi-agent-latest',
-  'grok-4.20-multi-agent-beta-latest',
-  'grok-4.20-multi-agent-beta-0309',
-  'grok-4.20-multi-agent-experimental-beta-0304',
-  'grok-4.20-multi-agent-experimental-beta-latest',
-  // Grok 4.3
-  'grok-4.3',
-  'grok-4.3-latest',
-  'grok-latest',
-  // Grok 4.1 Fast
-  'grok-4-1-fast-reasoning',
-  'grok-4-1-fast',
-  'grok-4-1-fast-latest',
-  'grok-4-1-fast-reasoning-latest',
-  'grok-4-1-fast-non-reasoning',
-  'grok-4-1-fast-non-reasoning-latest',
-  // Grok Build and retired Grok Code Fast aliases
-  'grok-build-0.1',
-  'grok-code-fast-1',
-  'grok-code-fast',
-  'grok-code-fast-1-0825',
-  // Grok 4 Fast
-  'grok-4-fast-reasoning',
-  'grok-4-fast',
-  'grok-4-fast-latest',
-  'grok-4-fast-reasoning-latest',
-  'grok-4-fast-non-reasoning',
-  'grok-4-fast-non-reasoning-latest',
-  // Grok 4
-  'grok-4-0709',
-  'grok-4',
-  'grok-4-latest',
+  ...GROK_45_MODELS,
+  ...modelSlugs(
+    'grok-4.20-0309-reasoning',
+    'grok-4.20-0309-non-reasoning',
+    'grok-4.20-multi-agent-0309',
+    'grok-4.3',
+    'grok-4-1-fast-reasoning',
+    'grok-4-1-fast-non-reasoning',
+    'grok-build-0.1',
+    'grok-4-fast-reasoning',
+    'grok-4-fast-non-reasoning',
+    'grok-4-0709',
+  ),
 ];
 
 /**
@@ -955,13 +813,6 @@ class XAIProvider extends OpenAiChatCompletionProvider {
 
   protected isReasoningModel(): boolean {
     return GROK_REASONING_MODELS.includes(this.modelName);
-  }
-
-  protected supportsReasoningEffort(): boolean {
-    // Redirected legacy aliases still reject reasoning_effort under their old
-    // request contract. Strip it for those aliases; users who want to tune
-    // effort should target grok-4.3 directly.
-    return GROK_REASONING_EFFORT_MODELS.includes(this.modelName);
   }
 
   protected supportsTemperature(): boolean {

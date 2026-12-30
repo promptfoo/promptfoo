@@ -96,7 +96,7 @@ providers:
   - id: opencode:sdk
     config:
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
 
       # Optional: pass credentials directly when promptfoo starts the server
       apiKey: '{{env.OPENAI_API_KEY}}'
