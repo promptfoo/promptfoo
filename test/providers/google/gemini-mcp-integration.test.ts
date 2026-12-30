@@ -32,7 +32,15 @@ describe.each([
           [key]: {
             Address: {
               type: 'object',
-              properties: { city: { type: 'string', default: 'Rome' } },
+              properties: {
+                city: { type: 'string', default: 'Rome' },
+                zone: { type: 'integer', enum: [1, 2] },
+                extras: { type: 'array', items: false },
+                color: {
+                  type: index === 0 ? ['string', 'null'] : ['null', 'string'],
+                  enum: ['red', null],
+                },
+              },
               required: ['city'],
               additionalProperties: false,
             },
@@ -56,7 +64,12 @@ describe.each([
       const body = await http.mock.calls[0][0].json();
       const address = {
         type: 'OBJECT',
-        properties: { city: { type: 'STRING' } },
+        properties: {
+          city: { type: 'STRING' },
+          zone: { type: 'INTEGER' },
+          extras: { type: 'ARRAY', items: {} },
+          color: { type: 'STRING', nullable: true, enum: ['red'] },
+        },
         required: ['city'],
       };
       expect(body.tools[0].functionDeclarations).toEqual(

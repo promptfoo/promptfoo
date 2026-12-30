@@ -14,9 +14,19 @@ describe('Google MCP tool references', () => {
         constrained: { ...child, type: 'string' },
         scoped: { $id: 'nested', properties: { local: child } },
         missing: { $ref: '#/$defs/Missing' },
+        union: { $ref: '#/$defs/Union' },
+        nil: { $ref: '#/$defs/Nil' },
+        choice: { $ref: '#/$defs/Choice' },
+        restricted: { $ref: '#/$defs/Restricted' },
         remote: { $ref: 'https://example.org/schema#/$defs/Node' },
       },
-      $defs: { Node: { type: 'object', properties: { child, value: { type: 'string' } } } },
+      $defs: {
+        Node: { type: 'object', properties: { child, value: { type: 'string' } } },
+        Union: { type: ['string', 'number'] },
+        Nil: { type: 'null' },
+        Choice: { enum: ['red', null] },
+        Restricted: { type: ['string', 'null'], enum: ['red'] },
+      },
     };
     const original = structuredClone(inputSchema);
     const tools = transformMCPToolsToGoogle([{ name: 'read', description: 'Read', inputSchema }]);
@@ -25,6 +35,10 @@ describe('Google MCP tool references', () => {
       constrained: { type: 'STRING' },
       scoped: { properties: { local: {} } },
       missing: {},
+      union: {},
+      nil: {},
+      choice: { type: 'STRING', enum: ['red'], nullable: true },
+      restricted: { type: 'STRING', enum: ['red'], nullable: false },
       remote: {},
     });
     expect(inputSchema).toEqual(original);

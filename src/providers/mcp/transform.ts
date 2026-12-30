@@ -76,6 +76,36 @@ export function transformMCPToolsToAnthropic(tools: MCPTool[]): Anthropic.Tool[]
   });
 }
 
+// Gemini accepts one type, a nullable flag and string enum values. Only adjust
+// the copy of a schema introduced by expanding a reference.
+function normalizeExpandedType(schema: MCPToolInputSchema): MCPToolInputSchema {
+  const choices = Array.isArray(schema.enum) ? schema.enum : undefined;
+  if (Array.isArray(schema.type)) {
+    const types = schema.type.filter((type) => type !== 'null');
+    if (types.length !== 1 || typeof types[0] !== 'string') {
+      return {};
+    }
+    schema.nullable = schema.type.includes('null') && (!choices || choices.includes(null));
+    schema.type = types[0];
+  }
+  if (schema.type === 'null') {
+    return {};
+  }
+  if (choices) {
+    const values = choices.filter((value) => value !== null);
+    if (values.length && values.every((value) => typeof value === 'string')) {
+      if (schema.type === undefined) {
+        schema.type = 'string';
+        schema.nullable = choices.includes(null);
+      }
+      schema.enum = values;
+    } else {
+      delete schema.enum;
+    }
+  }
+  return schema;
+}
+
 // Gemini's parameters schema drops $ref and definition tables. Inline named local
 // references before sanitizing, without changing the schema used by other providers.
 function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
@@ -112,7 +142,8 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
       return node;
     }
     if (!node || typeof node !== 'object' || Array.isArray(node)) {
-      return node;
+      // Gemini requires an object even for boolean subschemas.
+      return active.size > 0 ? {} : node;
     }
 
     const inScope = local && (node === root || node.$id === undefined);
@@ -139,10 +170,10 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
         Object.entries(node.properties).map(([name, value]) => [name, descend(value)]),
       );
     }
-    if (node.items) {
+    if (node.items !== undefined) {
       result.items = descend(node.items);
     }
-    return result;
+    return active.size > 0 ? normalizeExpandedType(result) : result;
   }
 
   const expanded = visit(root, 0);
