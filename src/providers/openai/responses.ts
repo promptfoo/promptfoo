@@ -23,6 +23,7 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleepWithAbort } from '../../util/time';
 import { resolveProviderEnv } from '../env';
+import { partitionInFlightKeyByGuardContext } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiSearchToolType, hasResponsesSearchTool } from '../nativeSearch';
 import {
@@ -714,7 +715,10 @@ async function coalesceBackgroundResponse(
     );
   }
   const subscriberDeadline = callDeadline ?? Date.now() + timeout;
-  const cacheKey = getScopedCacheKey(cacheIdentity.key);
+  // Partition the poll key by guard context, like the other provider-level
+  // in-flight maps: without this a guarded caller joins an ordinary caller's
+  // poll and receives its response without guarded transport validation.
+  const cacheKey = partitionInFlightKeyByGuardContext(getScopedCacheKey(cacheIdentity.key));
   let inFlight = inFlightBackgroundResponses.get(cacheKey);
   if (!inFlight) {
     const controller = new AbortController();

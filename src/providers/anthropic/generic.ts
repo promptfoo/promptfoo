@@ -7,6 +7,7 @@ import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } f
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
 import { resolveProviderApiKey } from '../credentials';
+import { guardedSdkFetch } from '../fetch';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
   CLAUDE_CODE_USER_AGENT,
@@ -394,6 +395,7 @@ export class AnthropicGenericProvider implements ApiProvider {
       this.buildAnthropicClientOptions({
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
+        fetch: guardedSdkFetch,
         baseURL: this.getApiBaseUrl(),
         streamIdleTimeout,
         openTelemetry: telemetry.client,
