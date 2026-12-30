@@ -1,9 +1,11 @@
 import { getCache, isCacheEnabled } from '../../cache';
+import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { sha256 } from '../../util/createHash';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { isSamplingParamsDeprecatedClaudeModel } from '../anthropic/util';
+import { createEnvironmentScopedState, destroyScopedClient } from '../scopedState';
 import { AwsBedrockGenericProvider } from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import { assertBedrockModelIsAvailable } from './index';
@@ -74,7 +76,31 @@ export class AwsBedrockKnowledgeBaseProvider
   extends AwsBedrockGenericProvider
   implements ApiProvider
 {
-  knowledgeBaseClient?: BedrockAgentRuntimeClient;
+  protected override get responseCacheNamespace(): string | undefined {
+    return this.getClientState().cacheNamespace;
+  }
+
+  private injectedClient?: BedrockAgentRuntimeClient;
+  get knowledgeBaseClient(): BedrockAgentRuntimeClient | undefined {
+    return this.injectedClient ?? this.getClientState().client;
+  }
+  set knowledgeBaseClient(client: BedrockAgentRuntimeClient | undefined) {
+    this.injectedClient = client || undefined;
+    if (!client) {
+      this.getClientState.reset();
+    }
+  }
+  private readonly getClientState = createEnvironmentScopedState(
+    () => ({
+      cacheNamespace: this.selectResponseCacheNamespace(this.getIamCredentialConfig()),
+      client: undefined as BedrockAgentRuntimeClient | undefined,
+      initialization: undefined as Promise<BedrockAgentRuntimeClient> | undefined,
+    }),
+    (state) =>
+      destroyScopedClient(state.client, state.initialization, (error) =>
+        logger.warn('Error destroying late SDK client', { error }),
+      ),
+  );
   kbConfig: BedrockKnowledgeBaseOptions;
 
   constructor(
@@ -107,12 +133,18 @@ export class AwsBedrockKnowledgeBaseProvider
     return `[Amazon Bedrock Knowledge Base Provider ${this.kbConfig.knowledgeBaseId}]`;
   }
 
+  protected override getApiKey(): string | undefined {
+    // Provider-only bearer values were ignored by this SigV4 client. Preserve
+    // its existing config/invocation/ambient handler selection and IAM cache.
+    return this.config.apiKey || getEnvString('AWS_BEARER_TOKEN_BEDROCK');
+  }
+
   async getKnowledgeBaseClient() {
     this.checkAgentRuntimeCacheIdentity();
-    if (!this.knowledgeBaseClient || !this.isCurrentClient(this.knowledgeBaseClient)) {
-      this.knowledgeBaseClient = await this.createAgentRuntimeClient('knowledgeBase');
-    }
-    return this.knowledgeBaseClient;
+    return (
+      this.injectedClient ??
+      this.loadClient(this.getClientState(), () => this.createAgentRuntimeClient('knowledgeBase'))
+    );
   }
 
   private buildGenerationConfiguration(modelArn: string) {

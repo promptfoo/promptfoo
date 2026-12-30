@@ -137,6 +137,30 @@ it.each([undefined, '/untrusted'])(
   },
 );
 
+it('validates known credential selectors and preserves scoped process variables', async () => {
+  const evaluate = vi.spyOn(node, 'evaluateWithSource').mockResolvedValue(new Eval({}));
+  await api
+    .post('/api/eval/job')
+    .send({ ...suite, env: { AWS_ACCESS_KEY_ID: null } })
+    .expect(400);
+  expect(evaluate).not.toHaveBeenCalled();
+  const env = {
+    AWS_PROFILE: 'scoped',
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME: 'https://fixture.invalid',
+    CUSTOM_EMPTY_MASK: '',
+  };
+  await waitForJob(
+    await start({
+      env: { ...env, AWS_USE_FIPS_ENDPOINT: false, CUSTOM_PORT: 1234, IS_TESTING: 'true' },
+    }),
+  );
+  expect(evaluate.mock.calls[0][0].env).toEqual({
+    ...env,
+    AWS_USE_FIPS_ENDPOINT: 'false',
+    CUSTOM_PORT: '1234',
+  });
+});
+
 it('reports progress while evaluating and waits for the summary before publishing completion', async () => {
   const evaluation = createDeferred<Eval>();
   const result = createDeferred<typeof summary>();

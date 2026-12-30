@@ -380,7 +380,7 @@ describe('GoogleLiveProvider', () => {
         await new GoogleLiveProvider('gemini-3.8-live', { config: { credentials } }).callApi(
           'Hello',
         );
-        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials);
+        expect(getGoogleAccessToken).toHaveBeenCalledWith(credentials, undefined);
         expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?access_token=oauth'));
       },
     );
