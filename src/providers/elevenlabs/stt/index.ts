@@ -13,13 +13,11 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { getCache, isCacheEnabled } from '../../../cache';
-import { getEnvString } from '../../../envars';
 import logger from '../../../logger';
-import { ElevenLabsClient } from '../client';
+import { ElevenLabsProvider, getElevenLabsBaseConfig } from '../client';
 import { CostTracker } from '../cost-tracker';
 import { calculateWER } from './wer';
 
-import type { EnvOverrides } from '../../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -36,45 +34,32 @@ interface STTCallContext {
 /**
  * ElevenLabs STT Provider Implementation
  */
-export class ElevenLabsSTTProvider implements ApiProvider {
-  private client: ElevenLabsClient;
-  private costTracker: CostTracker;
-  private env?: EnvOverrides;
-  config: ElevenLabsSTTConfig;
+export class ElevenLabsSTTProvider
+  extends ElevenLabsProvider<ElevenLabsSTTConfig>
+  implements ApiProvider
+{
+  private costTracker = new CostTracker();
 
-  constructor(
-    private modelName: string,
-    private options: ProviderOptions = {},
-  ) {
+  constructor(_modelName: string, options: ProviderOptions = {}) {
     const config = options.config as ElevenLabsSTTConfig;
-    this.env = options.env;
-
-    this.config = {
-      modelId: config?.modelId || 'scribe_v2',
-      language: config?.language,
-      diarization: config?.diarization || false,
-      maxSpeakers: config?.maxSpeakers,
-      audioFile: config?.audioFile,
-      audioFormat: config?.audioFormat,
-      referenceText: config?.referenceText,
-      calculateWER: config?.calculateWER || false,
-      baseUrl: config?.baseUrl || 'https://api.elevenlabs.io/v1',
-      timeout: config?.timeout || 120000,
-      retries: config?.retries ?? 3,
-      label: options.label || config?.label,
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar,
-    };
-
-    const apiKey = this.getApiKey();
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout,
-      retries: this.config.retries,
-    });
-
-    this.costTracker = new CostTracker();
+    super(
+      'speech-to-text',
+      {
+        ...getElevenLabsBaseConfig(config),
+        modelId: config?.modelId || 'scribe_v2',
+        language: config?.language,
+        diarization: config?.diarization || false,
+        maxSpeakers: config?.maxSpeakers,
+        audioFile: config?.audioFile,
+        audioFormat: config?.audioFormat,
+        referenceText: config?.referenceText,
+        calculateWER: config?.calculateWER || false,
+        cache: config?.cache,
+        cacheTTL: config?.cacheTTL,
+        label: options.label || config?.label,
+      },
+      options.env,
+    );
   }
 
   id(): string {
@@ -87,28 +72,6 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       parts.push('(diarization enabled)');
     }
     return parts.join(' ');
-  }
-
-  /**
-   * Get API key from config or environment
-   * Priority: config.apiKey > apiKeyEnvar in env > apiKeyEnvar in process.env > ELEVENLABS_API_KEY in env > ELEVENLABS_API_KEY in process.env
-   */
-  private getApiKey(): string {
-    const apiKey =
-      this.config.apiKey ||
-      (this.config.apiKeyEnvar && this.env?.[this.config.apiKeyEnvar as keyof EnvOverrides]) ||
-      (this.config.apiKeyEnvar && getEnvString(this.config.apiKeyEnvar as any)) ||
-      this.env?.ELEVENLABS_API_KEY ||
-      getEnvString('ELEVENLABS_API_KEY') ||
-      '';
-
-    if (!apiKey) {
-      throw new Error(
-        'ElevenLabs API key not found. Set ELEVENLABS_API_KEY environment variable or provide apiKey in config.',
-      );
-    }
-
-    return apiKey;
   }
 
   /**
@@ -128,7 +91,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       }
 
       // Check cache first
-      if (isCacheEnabled()) {
+      if (this.config.cache !== false && isCacheEnabled()) {
         const cached = await this.getCachedResponse(audioFilePath);
         if (cached) {
           logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
@@ -188,7 +151,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       };
 
       // Cache the response
-      if (isCacheEnabled()) {
+      if (this.config.cache !== false && isCacheEnabled()) {
         await this.cacheResponse(audioFilePath, response);
       }
 
@@ -359,7 +322,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
     try {
       const cache = await getCache();
       const cacheKey = await this.getCacheKey(audioFilePath);
-      await cache.set(cacheKey, response);
+      const ttlMs = this.config.cacheTTL ? this.config.cacheTTL * 1000 : undefined;
+      await cache.set(cacheKey, response, ttlMs);
 
       logger.debug('[ElevenLabs STT] Response cached', { audioFilePath });
     } catch (error) {

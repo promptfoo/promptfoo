@@ -21,7 +21,12 @@ userRouter.get('/email', async (_req: Request, res: Response): Promise<void> => 
   try {
     const email = getUserEmail();
     // Return 200 with null email instead of 404 to avoid console errors when no email is configured
-    res.json(UserSchemas.Get.Response.parse({ email: email || null }));
+    res.json(
+      UserSchemas.Get.Response.parse({
+        email: email || null,
+        telemetryEnabled: !telemetry.disabled,
+      }),
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
       logger.error(`Error getting email: ${z.prettifyError(error)}`);
@@ -97,14 +102,7 @@ userRouter.get('/email/status', async (req: Request, res: Response): Promise<voi
     const { validate } = queryResult.data;
     const result = await checkEmailStatus({ validate });
 
-    res.json(
-      UserSchemas.EmailStatus.Response.parse({
-        hasEmail: result.hasEmail,
-        email: result.email,
-        status: result.status,
-        message: result.message,
-      }),
-    );
+    res.json(UserSchemas.EmailStatus.Response.parse(result));
   } catch (error) {
     logger.error(`Error checking email status: ${error}`);
     res.status(500).json({ error: 'Failed to check email status' });

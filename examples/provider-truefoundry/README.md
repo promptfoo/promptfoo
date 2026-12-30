@@ -23,11 +23,13 @@ cd provider-truefoundry
 
 ## Examples
 
+Use the account and model IDs enabled on your TrueFoundry gateway. For the MCP example, select a model with tool support and replace the integration and tool names with your own.
+
 ### 1. Basic Configuration (`promptfooconfig.yaml`)
 
 A simple example demonstrating basic TrueFoundry usage with multiple models:
 
-- GPT-5 via OpenAI
+- GPT-6.1 Terra via OpenAI
 - Claude Sonnet 5 via Anthropic
 - Custom metadata and logging configuration
 
@@ -64,8 +66,9 @@ npx promptfoo eval -c promptfooconfig-mcp.yaml
 
 ```yaml
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 500
 ```
@@ -95,42 +98,6 @@ config:
         - name: 'web_search'
         - name: 'code_executor'
   iteration_limit: 20
-```
-
-## Supported Models
-
-TrueFoundry provides access to models from multiple providers. Use the format `provider-account/model-name`:
-
-### OpenAI
-
-```yaml
-- truefoundry:openai-main/gpt-5
-- truefoundry:openai-main/gpt-4o
-- truefoundry:openai-main/gpt-4o-mini
-- truefoundry:openai-main/o1
-```
-
-### Anthropic
-
-```yaml
-- truefoundry:anthropic-main/claude-opus-5
-- truefoundry:anthropic-main/claude-sonnet-5
-- truefoundry:anthropic-main/claude-haiku-4-5
-```
-
-### Google Gemini
-
-```yaml
-- truefoundry:vertex-ai-main/gemini-2.5-pro
-- truefoundry:vertex-ai-main/gemini-2.5-flash
-- truefoundry:vertex-ai-main/gemini-1.5-pro
-```
-
-### Other Providers
-
-```yaml
-- truefoundry:groq-main/llama-3.3-70b-versatile
-- truefoundry:mistral-main/mistral-large-latest
 ```
 
 ## Embeddings
@@ -193,4 +160,4 @@ For TrueFoundry-specific questions:
 For promptfoo-related questions:
 
 - Visit [promptfoo.dev](https://www.promptfoo.dev/)
-- Join the [Discord community](https://discord.gg/promptfoo)
+- Join the [Discord community](https://discord.gg/gHPS9jjfbs)

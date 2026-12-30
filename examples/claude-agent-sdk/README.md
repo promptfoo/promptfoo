@@ -12,7 +12,7 @@ cd claude-agent-sdk
 Install the Claude Agent SDK:
 
 ```bash
-npm install @anthropic-ai/claude-agent-sdk
+npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273
 ```
 
 Export your Anthropic API key as `ANTHROPIC_API_KEY`:
@@ -39,7 +39,7 @@ This example shows Claude Agent SDK in its simplest form - running in a temporar
 
 `./basic/promptfooconfig.tracing.yaml` enables OTEL tracing and uses
 `trace-span-count` over the `gen_ai.turn *` marker spans the provider emits (one
-per `assistant` message / LLM round) to assert how many rounds a task took. See
+per LLM round) to assert how many rounds a task took. See
 [Turn marker spans](https://www.promptfoo.dev/docs/tracing/#per-llm-turn-spans)
 for the per-provider table and the subagent/cache-hit caveats.
 

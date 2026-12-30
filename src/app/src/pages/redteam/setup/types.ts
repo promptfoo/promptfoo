@@ -15,12 +15,8 @@ interface TlsConfigUI {
   jksInputType?: 'upload' | 'path';
   pfxInputType?: 'upload' | 'path' | 'base64';
   caInputType?: 'upload' | 'path' | 'inline';
-  jksContent?: string;
   jksFileName?: string;
-  jksPath?: string;
-  keyAlias?: string;
-  jksExtractConfigured?: boolean;
-  certificateType?: 'pem' | 'pfx' | 'pkcs12' | 'jks';
+  certificateType?: 'none' | 'pem' | 'pfx' | 'pkcs12' | 'jks';
 }
 
 /**
@@ -73,6 +69,7 @@ export interface Config {
   strategies: RedteamStrategy[];
   purpose?: string;
   numTests?: number;
+  excludeTargetOutputFromAgenticAttackGeneration?: boolean;
   maxCharsPerMessage?: number;
   maxConcurrency?: number;
   applicationDefinition: ApplicationDefinition;
@@ -96,7 +93,7 @@ export interface ProviderOptions {
     // biome-ignore lint/suspicious/noExplicitAny: Custom provider config can have anything
     [key: string]: any;
 
-    type?: 'http' | 'websocket' | 'browser';
+    type?: 'http' | 'websocket' | 'browser' | 'llamafile' | 'vllm' | 'text-generation-webui';
     // HTTP/WebSocket specific options
     url?: string;
     method?: string;
@@ -124,7 +121,7 @@ export interface ProviderOptions {
   };
 }
 
-interface BrowserStep {
+export interface BrowserStep {
   action: 'navigate' | 'click' | 'type' | 'extract' | 'screenshot' | 'wait' | 'waitForNewChildren';
   args?: {
     url?: string;
@@ -143,9 +140,4 @@ interface BrowserStep {
 
 export interface LocalPluginConfig {
   [key: string]: PluginConfig;
-}
-
-export interface RedteamUITarget {
-  value: string;
-  label: string;
 }

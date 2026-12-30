@@ -1,11 +1,11 @@
 ---
 sidebar_label: Databricks
-description: Configure Databricks Foundation Model APIs with Llama-3, Claude, and custom endpoints for unified access to hosted and external LLMs through OpenAI-compatible interface
+description: Configure Databricks Foundation Model APIs with hosted and custom endpoints through an OpenAI-compatible interface
 ---
 
 # Databricks Foundation Model APIs
 
-The `databricks:` provider sends chat requests through Databricks' OpenAI-compatible Foundation Model APIs. It supports pay-per-token, provisioned, and external chat endpoints. Use the exact serving endpoint name as the provider suffix; custom endpoint names are workspace-specific identities.
+The `databricks:` provider sends chat requests through Databricks' OpenAI-compatible Foundation Model APIs. It supports pay-per-token, provisioned, and external chat endpoints. Use the exact Unity Gateway model service or workspace serving endpoint name after `databricks:`.
 
 ## Overview
 
@@ -30,11 +30,25 @@ export DATABRICKS_TOKEN=your-token-here
 
 ## Basic Usage
 
+### Unity Gateway model services
+
+Names beginning with `system.ai.` use [Unity Gateway Chat Completions](https://docs.databricks.com/aws/en/machine-learning/model-serving/query-chat-models) at `/ai-gateway/mlflow/v1/chat/completions`. Promptfoo leaves the default token limit and temperature to the model service. Choose a chat service available in your workspace. A provider-level `passthrough.model` also selects the endpoint. Use separate providers to switch between Unity Gateway and workspace endpoints across prompts. For GPT reasoning models, set the output limit with `max_completion_tokens`. Unsupported Claude sampling options are omitted for recognized model IDs.
+
+```yaml
+providers:
+  - id: databricks:system.ai.gpt-6-3-astra
+    config:
+      reasoning_effort: low
+      max_completion_tokens: 4096
+```
+
+For GPT-6.3 Astra tools, choose `openai:responses:system.ai.gpt-6-3-astra` and set `apiBaseUrl` to `{{env.DATABRICKS_WORKSPACE_URL}}/ai-gateway/openai/v1`, `apiKeyEnvar` to `DATABRICKS_TOKEN`, and `omitDefaults` to `true`. See [Databricks Responses](https://docs.databricks.com/aws/en/machine-learning/model-serving/query-openai-responses) for supported tools.
+
 ### Pay-per-token Endpoints
 
 Access pre-configured Foundation Model endpoints with simple configuration:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: databricks:databricks-meta-llama-3-3-70b-instruct
     config:
@@ -47,7 +61,7 @@ Example pay-per-token chat endpoints include:
 - `databricks-meta-llama-3-3-70b-instruct` - Meta Llama 3.3 70B Instruct
 - `databricks-claude-sonnet-4-6` - Anthropic Claude Sonnet 4.6
 
-Check the [current model catalog](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models) and [retirement policy](https://docs.databricks.com/aws/en/machine-learning/retired-models-policy) for availability. The pay-per-token offerings for Claude 3.7 Sonnet and DBRX have retired; this does not rename custom endpoints in your workspace.
+Check the [current model catalog](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models) and [retirement policy](https://docs.databricks.com/aws/en/machine-learning/retired-models-policy) for availability. For custom endpoints, use the name assigned in your workspace.
 
 Databricks also offers embedding models such as `databricks-gte-large-en`, but the `databricks:` provider is chat-only. Embedding requests require a separate integration with the [Databricks embeddings API](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/api-reference#embeddings-api).
 
@@ -88,7 +102,7 @@ The Databricks provider extends the [OpenAI configuration options](/docs/provide
 
 ### Advanced Configuration
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: databricks:databricks-claude-sonnet-4-6
     config:
@@ -124,6 +138,7 @@ Both pay-per-token and custom chat endpoints use `/serving-endpoints/chat/comple
 Vision models on Databricks require structured JSON prompts similar to OpenAI's format. Here's how to use them:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - file://vision-prompt.json
 
@@ -224,6 +239,7 @@ Usage data is available through Databricks system tables:
 ## Example: Multi-Model Comparison
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Explain quantum computing to a 10-year-old'
 

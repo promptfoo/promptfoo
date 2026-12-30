@@ -4,11 +4,16 @@
  * Test and evaluate voice AI agents with LLM backends
  */
 
-import { getEnvString } from '../../../envars';
 import logger from '../../../logger';
-import { ElevenLabsCache } from '../cache';
-import { ElevenLabsClient } from '../client';
+import { providerRegistry } from '../../providerRegistry';
+import { waitForPromiseWithAbort } from '../../shared';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 import { CostTracker } from '../cost-tracker';
+import { ElevenLabsAPIError } from '../errors';
 import { buildSimulationRequest, parseConversation } from './conversation';
 import {
   calculateOverallScore,
@@ -17,63 +22,56 @@ import {
 } from './evaluation';
 import { analyzeToolUsage, extractToolCalls, generateToolUsageSummary } from './tools';
 
-import type { EnvOverrides } from '../../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types/providers';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../../../types/providers';
 import type { AgentSimulationResponse, ElevenLabsAgentsConfig } from './types';
 
 /**
  * ElevenLabs Agents Provider Implementation
  */
-export class ElevenLabsAgentsProvider implements ApiProvider {
-  private client: ElevenLabsClient;
-  private cache: ElevenLabsCache;
+export class ElevenLabsAgentsProvider
+  extends ElevenLabsProvider<ElevenLabsAgentsConfig>
+  implements ApiProvider
+{
   private costTracker: CostTracker;
-  config: ElevenLabsAgentsConfig;
-  private env?: EnvOverrides;
   private ephemeralAgentId: string | null = null;
-  private initPromise: Promise<void> | null = null;
+  private agentCreationPromise: Promise<string> | null = null;
+  private pendingAgentDeletions = new Set<string>();
+  private agentCreationController = new AbortController();
+  private operationController = new AbortController();
+  private cleanupPromise?: Promise<void>;
+  private readonly resource = { shutdown: () => this.cleanup() };
+  private creationWaiters = 0;
 
-  constructor(
-    modelName: string,
-    options: {
-      config?: Partial<ElevenLabsAgentsConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, env } = options;
-    this.env = env;
-    this.config = this.parseConfig(modelName, options);
+  constructor(_modelName: string, options: ElevenLabsProviderOptions<ElevenLabsAgentsConfig> = {}) {
+    const { id, env, config } = options;
+    super(
+      'Agents',
+      {
+        ...getElevenLabsBaseConfig(config, 180_000),
+        cache: config?.cache,
+        cacheTTL: config?.cacheTTL,
 
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs Agents.',
-      );
-    }
-
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout || 180000, // 3 minutes for agents
-      retries: this.config.retries,
-    });
-
-    this.cache = new ElevenLabsCache({
-      enabled: this.config.cache !== false,
-      ttl: this.config.cacheTTL,
-    });
+        agentId: config?.agentId,
+        agentConfig: config?.agentConfig,
+        simulatedUser: config?.simulatedUser,
+        evaluationCriteria: config?.evaluationCriteria,
+        toolMockConfig: config?.toolMockConfig,
+        maxTurns: config?.maxTurns ?? 10,
+        label: options.label || options.id,
+      },
+      env,
+    );
 
     this.costTracker = new CostTracker();
 
-    // Override id if provided
     if (id) {
       this.id = () => id;
     }
-
-    // Initialize advanced features asynchronously
-    this.initPromise = this.initializeAdvancedFeatures();
   }
 
   id(): string {
@@ -84,43 +82,33 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     return `[ElevenLabs Agents Provider] ${this.config.agentId || 'Ephemeral Agent'}`;
   }
 
-  /**
-   * Initialize advanced features
-   */
-  private async initializeAdvancedFeatures(): Promise<void> {
-    try {
-      // Validate configurations
-      this.validateConfigurations();
-
-      // No initialization needed yet - will be done per-agent during callApi
-    } catch (error) {
-      logger.error('[ElevenLabs Agents] Advanced features initialization failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      // Don't throw - fall back to basic agent functionality
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    options?.abortSignal?.throwIfAborted();
+    await providerRegistry.useResource(this.resource, options?.abortSignal);
+    if (this.cleanupPromise) {
+      await waitForPromiseWithAbort(this.cleanupPromise, options?.abortSignal);
     }
-  }
-
-  /**
-   * Validate all advanced feature configurations
-   */
-  private validateConfigurations(): void {
-    // No advanced feature validations needed currently
-    // Future advanced features will be validated here
-  }
-
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    // Wait for initialization
-    if (this.initPromise != null) {
-      await this.initPromise;
-      this.initPromise = null;
+    providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
+    if (!providerRegistry.has(this.resource)) {
+      providerRegistry.register(this.resource);
     }
+    if (this.operationController.signal.aborted) {
+      this.operationController = new AbortController();
+    }
+    const signal = options?.abortSignal
+      ? AbortSignal.any([this.operationController.signal, options.abortSignal])
+      : this.operationController.signal;
 
     const startTime = Date.now();
 
     try {
       // Get or create agent
-      const agentId = await this.getOrCreateAgent();
+      const agentId = await this.getOrCreateAgent(signal);
+      signal.throwIfAborted();
 
       logger.debug('[ElevenLabs Agents] Running simulation', {
         agentId,
@@ -151,6 +139,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       const response = await this.client.post<AgentSimulationResponse>(
         `/convai/agents/${agentId}/simulate-conversation`,
         simulationRequest,
+        { signal },
       );
 
       // Check for failed simulation
@@ -181,24 +170,53 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
   /**
    * Get or create agent
    */
-  private async getOrCreateAgent(): Promise<string> {
+  private async getOrCreateAgent(signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
     // Use existing agent if provided
     if (this.config.agentId) {
       return this.config.agentId;
     }
 
-    // Check cache for ephemeral agent
-    const cacheKey = this.cache.generateKey('agent', this.config.agentConfig);
-    const cachedAgentId = await this.cache.get<string>(cacheKey);
-
-    if (cachedAgentId) {
-      logger.debug('[ElevenLabs Agents] Using cached ephemeral agent', {
-        agentId: cachedAgentId,
-      });
-      this.ephemeralAgentId = cachedAgentId;
-      return cachedAgentId;
+    // Ephemeral agents belong to this provider's lifecycle, not the shared
+    // response cache. Sharing a remote ID would let one evaluation delete
+    // another evaluation's agent, or reuse an ID after it was deleted.
+    if (this.ephemeralAgentId) {
+      return this.ephemeralAgentId;
     }
+    if (!this.agentCreationPromise) {
+      // Let queued cleanup cancel this call before it sends a non-idempotent create request.
+      await Promise.resolve();
+      providerRegistry.throwIfResourceUseAborted(signal);
+    }
+    if (this.agentCreationController.signal.aborted) {
+      // A cancelled caller can be followed by a new call before the old fetch's
+      // rejection handler runs. Retire that promise before admitting a replacement.
+      if (this.agentCreationPromise) {
+        await waitForPromiseWithAbort(
+          this.agentCreationPromise.catch(() => undefined),
+          signal,
+        );
+      }
+      if (this.agentCreationController.signal.aborted) {
+        this.agentCreationController = new AbortController();
+      }
+    }
+    this.agentCreationPromise ??= this.createEphemeralAgent().catch((error) => {
+      this.agentCreationPromise = null;
+      throw error;
+    });
+    this.creationWaiters++;
+    try {
+      return await waitForPromiseWithAbort(this.agentCreationPromise, signal);
+    } finally {
+      this.creationWaiters--;
+      if (signal.aborted && this.creationWaiters === 0) {
+        this.agentCreationController.abort();
+      }
+    }
+  }
 
+  private async createEphemeralAgent(): Promise<string> {
     // Create new ephemeral agent
     logger.debug('[ElevenLabs Agents] Creating ephemeral agent');
 
@@ -225,10 +243,10 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     const response = await this.client.post<{ agent_id: string }>(
       '/convai/agents/create',
       agentCreationRequest,
+      { signal: this.agentCreationController.signal },
     );
 
     this.ephemeralAgentId = response.agent_id;
-    await this.cache.set(cacheKey, this.ephemeralAgentId);
 
     logger.debug('[ElevenLabs Agents] Ephemeral agent created', {
       agentId: this.ephemeralAgentId,
@@ -323,68 +341,56 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
   }
 
   /**
-   * Parse configuration from constructor options
-   */
-  private parseConfig(
-    _modelName: string,
-    options: {
-      config?: Partial<ElevenLabsAgentsConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): ElevenLabsAgentsConfig {
-    const { config } = options;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 180000,
-      cache: config?.cache,
-      cacheTTL: config?.cacheTTL,
-      retries: config?.retries ?? 3,
-
-      // Agent-specific config
-      agentId: config?.agentId,
-      agentConfig: config?.agentConfig,
-      simulatedUser: config?.simulatedUser,
-      evaluationCriteria: config?.evaluationCriteria,
-      toolMockConfig: config?.toolMockConfig,
-      maxTurns: config?.maxTurns ?? 10,
-      label: options.label || options.id,
-    };
-  }
-
-  /**
-   * Get API key from config or environment
-   */
-  private getApiKey(): string | undefined {
-    return (
-      this.config.apiKey ||
-      (this.config.apiKeyEnvar && this.env?.[this.config.apiKeyEnvar as keyof EnvOverrides]) ||
-      (this.config.apiKeyEnvar && getEnvString(this.config.apiKeyEnvar as any)) ||
-      this.env?.ELEVENLABS_API_KEY ||
-      getEnvString('ELEVENLABS_API_KEY')
-    );
-  }
-
-  /**
    * Clean up resources
    */
-  async cleanup(): Promise<void> {
-    // Delete ephemeral agent if created
-    if (this.ephemeralAgentId) {
-      try {
-        await this.client.delete(`/convai/agents/${this.ephemeralAgentId}`);
-        logger.debug('[ElevenLabs Agents] Ephemeral agent deleted', {
-          agentId: this.ephemeralAgentId,
-        });
-      } catch (error) {
-        logger.warn('[ElevenLabs Agents] Failed to delete ephemeral agent', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+  cleanup(): Promise<void> {
+    if (this.cleanupPromise) {
+      return this.cleanupPromise;
     }
+    this.operationController.abort();
+    this.agentCreationController.abort();
+    const cleanup = this.cleanupAgents().finally(() => {
+      if (this.pendingAgentDeletions.size > 0) {
+        providerRegistry.retainForProcessShutdown(this.resource);
+      } else {
+        providerRegistry.unregister(this.resource);
+      }
+      if (this.cleanupPromise === cleanup) {
+        this.cleanupPromise = undefined;
+      }
+    });
+    this.cleanupPromise = cleanup;
+    return cleanup;
+  }
+
+  private async cleanupAgents(): Promise<void> {
+    await this.agentCreationPromise?.catch(() => undefined);
+    if (this.ephemeralAgentId) {
+      this.pendingAgentDeletions.add(this.ephemeralAgentId);
+      this.ephemeralAgentId = null;
+    }
+    this.agentCreationPromise = null;
+    if (this.pendingAgentDeletions.size === 0) {
+      return;
+    }
+    // All retries share one deadline, so an outage cannot multiply teardown time.
+    const signal = AbortSignal.timeout(5000);
+    await Promise.all(
+      [...this.pendingAgentDeletions].map(async (agentId) => {
+        try {
+          await this.client.delete(`/convai/agents/${agentId}`, { signal });
+          this.pendingAgentDeletions.delete(agentId);
+          logger.debug('[ElevenLabs Agents] Ephemeral agent deleted', { agentId });
+        } catch (error) {
+          if (error instanceof ElevenLabsAPIError && error.statusCode === 404) {
+            this.pendingAgentDeletions.delete(agentId);
+            return;
+          }
+          logger.warn('[ElevenLabs Agents] Failed to delete ephemeral agent', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }),
+    );
   }
 }

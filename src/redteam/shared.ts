@@ -8,20 +8,24 @@ import * as yaml from 'js-yaml';
 import logger, { clearLogCallbackIfOwned, setLogCallback, setLogLevel } from '../logger';
 import { doEval } from '../node/doEval';
 import { isCliEventSource } from '../types/eventSource';
-import { checkRemoteHealth } from '../util/apiHealth';
 import { loadDefaultConfig } from '../util/config/default';
 import { pathExists } from '../util/file';
 import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
-import { getRemoteHealthUrl } from './remoteGeneration';
 import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
+import type { InternalEvaluateOptions } from '../types/internal';
 import type { RedteamRunOptions } from './types';
 
-export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | undefined> {
+export async function doRedteamRun({
+  allowedMetaTicketRevisions,
+  ...options
+}: RedteamRunOptions & Pick<InternalEvaluateOptions, 'allowedMetaTicketRevisions'>): Promise<
+  Eval | undefined
+> {
   const isCliInvocation = isCliEventSource(options);
 
   if (options.verbose) {
@@ -52,38 +56,20 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
       redteamPath = path.join(configDir, 'redteam.yaml');
     }
 
-    // Check API health before proceeding
-    try {
-      const healthUrl = getRemoteHealthUrl();
-      if (healthUrl) {
-        logger.debug(`Checking Promptfoo API health at ${healthUrl}...`);
-        const healthResult = await checkRemoteHealth(healthUrl);
-        if (healthResult.status !== 'OK') {
-          throw new Error(
-            `Unable to proceed with redteam: ${healthResult.message}\n` +
-              'Please check your API configuration or try again later.',
-          );
-        }
-        logger.debug('API health check passed');
-      }
-    } catch (error) {
-      logger.warn(
-        `API health check failed with error: ${error}.\nPlease check your API configuration or try again later.`,
-      );
-    }
-
     if (options.liveRedteamConfig) {
       // Write liveRedteamConfig to a temporary file
-      const filename = `redteam-${Date.now()}.yaml`;
+      const filename = `redteam-${randomUUID()}.yaml`;
       const tmpDir = options.loadedFromCloud ? '' : os.tmpdir();
       const tmpFile = path.join(tmpDir, filename);
       await fs.mkdir(path.dirname(tmpFile), { recursive: true });
-      await fs.writeFile(tmpFile, yaml.dump(options.liveRedteamConfig));
+      await fs.writeFile(tmpFile, yaml.dump(options.liveRedteamConfig), {
+        flag: 'wx',
+        mode: 0o600,
+      });
       redteamPath = tmpFile;
       // Do not use default config.
       configPath = tmpFile;
       logger.debug(`Using live config from ${tmpFile}`);
-      logger.debug(`Live config: ${JSON.stringify(options.liveRedteamConfig, null, 2)}`);
     }
 
     // Generate new test cases
@@ -93,6 +79,10 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     // the eval below via `evalOptions`, which is destructured from the untouched `options`
     // object (see the `doEval` call), where they are persisted onto the eval result.
     const { maxConcurrency, tags: _runtimeTags, ...passThroughOptions } = options;
+    // Generation's envFile is a caller option that mutates process.env before
+    // evaluation. A live config must not use it to change remote task policy.
+    const { envFile: _configEnvFile, ...generationCommandOptions } =
+      options.liveRedteamConfig?.commandLineOptions ?? {};
 
     let redteamConfig;
     const generationRunId = randomUUID();
@@ -100,7 +90,7 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     try {
       redteamConfig = await doGenerateRedteam({
         ...passThroughOptions,
-        ...(options.liveRedteamConfig?.commandLineOptions || {}),
+        ...generationCommandOptions,
         ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
         config: configPath,
         output: redteamPath,
@@ -156,6 +146,7 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
         abortSignal: options.abortSignal,
         progressCallback: options.progressCallback,
         eventSource: options.eventSource,
+        ...(allowedMetaTicketRevisions && { allowedMetaTicketRevisions }),
         ...(generatedDuringRun && generation.tokenUsage
           ? { generationEventId: generation.id, generationTokenUsage: generation.tokenUsage }
           : {}),

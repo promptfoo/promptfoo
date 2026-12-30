@@ -45,33 +45,3 @@ export function shouldInjectApiKey(
 ): boolean {
   return Boolean(apiKey) && (!usesCustomModelProvider(config) || Boolean(config.apiKey));
 }
-
-/**
- * Apply the resolved Codex/OpenAI API key to the spawned Codex CLI environment.
- *
- * Inject it only when {@link shouldInjectApiKey} allows (the key belongs to the active
- * backend). When routing to a non-OpenAI provider without an explicit key, an ambient
- * OPENAI_API_KEY / CODEX_API_KEY is unrelated to the backend; never inject one, and also strip
- * any inherited via `inherit_process_env` — unless the user passed it explicitly through
- * cli_env.
- */
-export function applyApiKeyToCliEnv(
-  sortedEnv: Record<string, string>,
-  config: CodexApiKeyGatingConfig,
-  apiKey: string | undefined,
-): void {
-  // The `apiKey &&` guard narrows `apiKey` to `string` for the assignments below;
-  // `shouldInjectApiKey` already short-circuits on a falsy key.
-  if (apiKey && shouldInjectApiKey(config, apiKey)) {
-    sortedEnv.OPENAI_API_KEY = apiKey;
-    sortedEnv.CODEX_API_KEY = apiKey;
-    return;
-  }
-  if (usesCustomModelProvider(config)) {
-    for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY'] as const) {
-      if (!(key in (config.cli_env ?? {}))) {
-        delete sortedEnv[key];
-      }
-    }
-  }
-}

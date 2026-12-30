@@ -1,8 +1,8 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { normalizeFinishReason } from '../../util/finishReason';
 import invariant from '../../util/invariant';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -51,7 +51,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
     let data;
     let cached = false;
     try {
-      ({ data, cached } = (await fetchWithCache(
+      ({ data, cached } = (await fetchProviderApi(
         `${this.getApiBaseUrl()}/openai/deployments/${
           this.deploymentName
         }/completions?api-version=${this.config.apiVersion || DEFAULT_AZURE_API_VERSION}`,
@@ -92,9 +92,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
         };
       }
 
-      // Optional-chain choices so an empty array or a degenerate 200 response
-      // with no `choices` takes the graceful no-output path instead of throwing,
-      // matching the chat path (#9867).
+      // Missing choices leave output undefined for the evaluator's no-output handling.
       const choice = data.choices?.[0];
       const finishReason = normalizeFinishReason(choice?.finish_reason);
 
@@ -102,7 +100,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
       const contentFilterTriggered = finishReason === 'content_filter';
 
       let output = choice?.text;
-      if (output == null) {
+      if (choice && output == null) {
         if (contentFilterTriggered) {
           output =
             "The generated content was filtered due to triggering Azure OpenAI Service's content filtering system.";

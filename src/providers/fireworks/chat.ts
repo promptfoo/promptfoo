@@ -103,12 +103,6 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     return resolveFireworksApiKey(this.config, this.env);
   }
 
-  // OpenAI-Organization is OpenAI-specific; it must not leak onto requests
-  // sent to api.fireworks.ai.
-  override getOrganization(): string | undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return resolveFireworksApiUrl(this.config);
   }
@@ -119,7 +113,7 @@ export class FireworksProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const response = await super.callApi(prompt, context, callApiOptions);
-    if (response.error) {
+    if (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage)) {
       return response;
     }
 
@@ -194,14 +188,14 @@ export function createFireworksProvider(
 
   if (FIREWORKS_RESERVED_PROVIDER_SUBTYPES.has(subtype)) {
     throw new Error(
-      `The fireworks:${subtype}:* subtype is reserved for a future dedicated provider. Pass the model directly, e.g. "fireworks:accounts/fireworks/models/llama-v3p3-70b-instruct".`,
+      `The fireworks:${subtype}:* subtype is reserved for a future dedicated provider. Pass the model directly, e.g. "fireworks:accounts/fireworks/models/<model>".`,
     );
   }
 
   const modelName = splits.slice(1).join(':');
   if (!modelName) {
     throw new Error(
-      `Fireworks provider needs a model identifier (e.g. "fireworks:accounts/fireworks/models/llama-v3p3-70b-instruct"), got "${providerPath}".`,
+      `Fireworks provider needs a model identifier (e.g. "fireworks:accounts/fireworks/models/<model>"), got "${providerPath}".`,
     );
   }
 

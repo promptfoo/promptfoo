@@ -5,24 +5,24 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
-import { readAssertions } from '../../assertions/index';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
+import { processConfigField } from '../../contracts/literalVars';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
-import { importModule } from '../../esm';
+import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
-import { readPrompts, readProviderPromptMap } from '../../prompts/index';
+import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
+  type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
   type Prompt,
-  type ProviderOptions,
   ProvidersSchema,
   type RedteamPluginObject,
   type RedteamStrategyObject,
@@ -35,15 +35,20 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { maybeLoadFromExternalFile } from '../../util/file';
+import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import { filterProviderConfigs, getProviderIdAndLabel } from '../eval/filterProviders';
+import {
+  excludedProviderIdentities,
+  filterProviderConfigs,
+  getProviderIdAndLabel,
+} from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
+import { normalizeProviderRef } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
   isRemoteTestsReference,
@@ -85,10 +90,6 @@ export function logConfigResolutionError(error: ConfigResolutionError, prefix?: 
   logger[error.logLevel](prefix ? `${prefix}${error.cliMessage}` : error.cliMessage);
 }
 
-function failConfigResolution(message: string, options?: ConfigResolutionErrorOptions): never {
-  throw new ConfigResolutionError(message, options);
-}
-
 function normalizeConfiguredCommandLineOptions(
   commandLineOptions: Partial<CommandLineOptions> | undefined,
   configDescription: string,
@@ -99,7 +100,7 @@ function normalizeConfiguredCommandLineOptions(
 
   const validationResult = CommandLineOptionsSchema.partial().safeParse(commandLineOptions);
   if (!validationResult.success) {
-    failConfigResolution(
+    throw new ConfigResolutionError(
       `Invalid commandLineOptions in ${configDescription}:\n${z.prettifyError(validationResult.error)}`,
     );
   }
@@ -189,115 +190,42 @@ export function resolveCliProvidersWithConfig(
   });
 }
 
-export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<UnifiedConfig> {
+export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<UnifiedConfig> {
   if (getEnvBool('PROMPTFOO_DISABLE_REF_PARSER')) {
     return rawConfig;
   }
 
-  // Track and delete tools[i].function for each tool, preserving the rest of the properties
-  // https://github.com/promptfoo/promptfoo/issues/364
-
-  // Remove parameters from functions and tools to prevent dereferencing
-  const extractFunctionParameters = (functions: { parameters?: object }[]) => {
-    return functions.map((func) => {
-      const { parameters } = func;
-      delete func.parameters;
-      return { parameters };
-    });
-  };
-
-  const extractToolParameters = (tools: { function?: { parameters?: object } }[]) => {
-    return tools.map((tool) => {
-      const { parameters } = tool.function || {};
-      if (tool.function?.parameters) {
-        delete tool.function.parameters;
+  // A YAML anchor can expose a tool schema before its provider is visited (#364).
+  const schemas = new Set<unknown>();
+  for (const providers of [rawConfig.providers, rawConfig.targets]) {
+    if (!Array.isArray(providers)) {
+      continue;
+    }
+    for (const provider of providers) {
+      const ref = normalizeProviderRef(provider);
+      const config = 'loadOptions' in ref ? ref.loadOptions.config : undefined;
+      if (Array.isArray(config?.functions)) {
+        config.functions.forEach((fn: { parameters?: unknown }) => schemas.add(fn?.parameters));
       }
-      return { parameters };
-    });
-  };
-
-  // Restore parameters to functions and tools after dereferencing
-  const restoreFunctionParameters = (
-    functions: { parameters?: object }[],
-    parametersList: { parameters?: object }[],
-  ) => {
-    functions.forEach((func, index) => {
-      if (parametersList[index]?.parameters) {
-        func.parameters = parametersList[index].parameters;
-      }
-    });
-  };
-
-  const restoreToolParameters = (
-    tools: { function?: { parameters?: object } }[],
-    parametersList: { parameters?: object }[],
-  ) => {
-    tools.forEach((tool, index) => {
-      if (parametersList[index]?.parameters) {
-        tool.function = tool.function || {};
-        tool.function.parameters = parametersList[index].parameters;
-      }
-    });
-  };
-
-  const functionsParametersList: { parameters?: object }[][] = [];
-  const toolsParametersList: { parameters?: object }[][] = [];
-
-  if (Array.isArray(rawConfig.providers)) {
-    rawConfig.providers.forEach((provider, providerIndex) => {
-      if (typeof provider === 'string') {
-        return;
-      }
-      if (typeof provider === 'function') {
-        return;
-      }
-      if (!provider.config) {
-        // Handle when provider is a map
-        provider = Object.values(provider)[0] as ProviderOptions;
-      }
-
-      // Handle dereferencing for inline tools, but skip external file paths (which are just strings)
-      if (Array.isArray(provider.config?.functions)) {
-        functionsParametersList[providerIndex] = extractFunctionParameters(
-          provider.config.functions,
+      if (Array.isArray(config?.tools)) {
+        config.tools.forEach((tool: { function?: { parameters?: unknown } }) =>
+          schemas.add(tool?.function?.parameters),
         );
       }
-
-      if (Array.isArray(provider.config?.tools)) {
-        toolsParametersList[providerIndex] = extractToolParameters(provider.config.tools);
-      }
-    });
+    }
   }
 
-  // Dereference JSON
-  const config = (await $RefParser.dereference(rawConfig)) as unknown as UnifiedConfig;
+  // Keep the path check for schemas reached only after resolving a provider $ref.
+  const excludedPathMatcher = (path: string, value?: unknown) =>
+    (value !== null && typeof value === 'object' && schemas.has(value)) ||
+    /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:functions\/\d+|tools\/\d+\/function)\/parameters$/.test(
+      path,
+    );
 
-  // Restore functions and tools parameters
-  if (Array.isArray(config.providers)) {
-    config.providers.forEach((provider, index) => {
-      if (typeof provider === 'string') {
-        return;
-      }
-      if (typeof provider === 'function') {
-        return;
-      }
-      if (!provider.config) {
-        // Handle when provider is a map
-        provider = Object.values(provider)[0] as ProviderOptions;
-      }
-
-      if (functionsParametersList[index]) {
-        provider.config.functions = provider.config.functions || [];
-        restoreFunctionParameters(provider.config.functions, functionsParametersList[index]);
-      }
-
-      if (toolsParametersList[index]) {
-        provider.config.tools = provider.config.tools || [];
-        restoreToolParameters(provider.config.tools, toolsParametersList[index]);
-      }
-    });
-  }
-  return config;
+  return (await $RefParser.dereference(rawConfig, {
+    resolveExcludedPathMatcher: excludedPathMatcher,
+    dereference: { excludedPathMatcher },
+  })) as unknown as UnifiedConfig;
 }
 
 /**
@@ -346,83 +274,97 @@ function renderConfigEnvTemplatesInScope<T extends { env?: Record<string, string
 }
 
 export async function readConfig(configPath: string): Promise<UnifiedConfig> {
-  return cliState.withEnv(undefined, () => readConfigInScope(configPath));
+  return readConfigFile(configPath);
 }
 
-async function readConfigInScope(configPath: string): Promise<UnifiedConfig> {
-  let ret: UnifiedConfig & {
-    targets?: UnifiedConfig['providers'];
-    plugins?: RedteamPluginObject[];
-    strategies?: RedteamStrategyObject[];
-  };
-  const ext = path.parse(configPath).ext;
-  if (ext === '.json' || ext === '.yaml' || ext === '.yml') {
-    const rawConfig = loadYaml(await fsPromises.readFile(configPath, 'utf-8')) ?? {};
-    const dereferencedConfig = await dereferenceConfig(rawConfig as UnifiedConfig);
+type LoadedConfig = UnifiedConfig & {
+  targets?: UnifiedConfig['providers'];
+  plugins?: RedteamPluginObject[];
+  strategies?: RedteamStrategyObject[];
+};
 
-    // Render environment variable templates (e.g., {{ env.VAR }}) before validation.
-    // This allows env vars to be used in paths and other config values.
-    // Runtime templates like {{ vars.x }} are preserved for later evaluation.
-    const renderedConfig = renderConfigEnvTemplates(dereferencedConfig as UnifiedConfig);
-    const normalizedCommandLineOptions = normalizeConfiguredCommandLineOptions(
-      renderedConfig.commandLineOptions,
-      `configuration file ${configPath}`,
-    );
-    const normalizedConfig =
-      normalizedCommandLineOptions === undefined
-        ? renderedConfig
-        : { ...renderedConfig, commandLineOptions: normalizedCommandLineOptions };
-
-    // Validator requires `prompts`, but prompts is not actually required for redteam.
-    // We create a relaxed schema for validation that makes prompts optional
-    const UnifiedConfigSchemaWithoutPrompts = TestSuiteConfigSchema.extend({
-      evaluateOptions: EvaluateOptionsSchema.optional(),
-      commandLineOptions: CommandLineOptionsSchema.partial().optional(),
-      providers: ProvidersSchema.optional(),
-      targets: ProvidersSchema.optional(),
-      prompts: TestSuiteConfigSchema.shape.prompts.optional(),
-    }).refine(
-      (data) => {
-        const hasTargets = data.targets !== undefined;
-        const hasProviders = data.providers !== undefined;
-        return (hasTargets && !hasProviders) || (!hasTargets && hasProviders);
-      },
-      {
-        message: "Exactly one of 'targets' or 'providers' must be provided, but not both",
-      },
-    );
-    const validationResult = UnifiedConfigSchemaWithoutPrompts.safeParse(normalizedConfig);
-    if (!validationResult.success) {
-      logger.warn(
-        `Invalid configuration file ${configPath}:\n${z.prettifyError(validationResult.error)}`,
-      );
+function readConfigFile(
+  configPath: string,
+  cacheCjsFallback = false,
+  promptReferenceSources?: PromptReferenceSource[],
+): Promise<UnifiedConfig> {
+  return cliState.withEnv(undefined, async () => {
+    let ret: LoadedConfig;
+    const ext = path.parse(configPath).ext;
+    const isYaml = ext === '.yaml' || ext === '.yml';
+    const isDeclarative = ext === '.json' || isYaml;
+    if (isDeclarative) {
+      const content = await fsPromises.readFile(configPath, 'utf-8');
+      if (isYaml) {
+        promptReferenceSources?.push({ path: configPath, content });
+      }
+      const rawConfig = loadYaml(content) ?? {};
+      ret = await dereferenceConfig(rawConfig as UnifiedConfig);
+    } else if (isJavascriptFile(configPath)) {
+      // importModule normalizes ERR_MODULE_NOT_FOUND to ENOENT for missing files
+      ret = cacheCjsFallback
+        ? await importModule(configPath, undefined, { cacheCjsFallback: true })
+        : await importModule(configPath);
+    } else {
+      throw new Error(`Unsupported configuration file format: ${ext}`);
     }
-    ret = normalizedConfig;
-  } else if (isJavascriptFile(configPath)) {
-    // importModule normalizes ERR_MODULE_NOT_FOUND to ENOENT for missing files
-    const imported = await importModule(configPath);
 
-    // Render environment variable templates for JS configs too.
-    // This ensures consistent behavior across config file types.
-    const renderedConfig = renderConfigEnvTemplates(imported as UnifiedConfig);
-    const normalizedCommandLineOptions = normalizeConfiguredCommandLineOptions(
-      renderedConfig.commandLineOptions,
-      `configuration file ${configPath}`,
-    );
-    const normalizedConfig =
-      normalizedCommandLineOptions === undefined
-        ? renderedConfig
-        : { ...renderedConfig, commandLineOptions: normalizedCommandLineOptions };
-
-    const validationResult = UnifiedConfigSchema.safeParse(normalizedConfig);
-    if (!validationResult.success) {
-      logger.warn(
-        `Invalid configuration file ${configPath}:\n${z.prettifyError(validationResult.error)}`,
-      );
+    try {
+      return normalizeLoadedConfig(ret, configPath, isDeclarative);
+    } catch (error) {
+      if (cacheCjsFallback) {
+        // A failed default-config load must be retryable after the file is repaired.
+        clearCjsModuleCache({ path: configPath, exports: ret });
+      }
+      throw error;
     }
-    ret = normalizedConfig;
-  } else {
-    throw new Error(`Unsupported configuration file format: ${ext}`);
+  });
+}
+
+function normalizeLoadedConfig(
+  ret: LoadedConfig,
+  configPath: string,
+  isDeclarative: boolean,
+): UnifiedConfig {
+  // Render environment variable templates (e.g., {{ env.VAR }}) before validation.
+  // This allows env vars to be used in paths and other config values.
+  // Runtime templates like {{ vars.x }} are preserved for later evaluation.
+  // JS configs use the same rendering path as declarative configs.
+  // This ensures consistent behavior across config file types.
+  ret = renderConfigEnvTemplates(ret);
+  const normalizedCommandLineOptions = normalizeConfiguredCommandLineOptions(
+    ret.commandLineOptions,
+    `configuration file ${configPath}`,
+  );
+  if (normalizedCommandLineOptions !== undefined) {
+    ret = { ...ret, commandLineOptions: normalizedCommandLineOptions };
+  }
+
+  // Validator requires `prompts`, but prompts is not actually required for redteam.
+  // We create a relaxed schema for validation that makes prompts optional
+  const validationSchema = isDeclarative
+    ? TestSuiteConfigSchema.extend({
+        evaluateOptions: EvaluateOptionsSchema.optional(),
+        commandLineOptions: CommandLineOptionsSchema.partial().optional(),
+        providers: ProvidersSchema.optional(),
+        targets: ProvidersSchema.optional(),
+        prompts: TestSuiteConfigSchema.shape.prompts.optional(),
+      }).refine(
+        (data) => {
+          const hasTargets = data.targets !== undefined;
+          const hasProviders = data.providers !== undefined;
+          return (hasTargets && !hasProviders) || (!hasTargets && hasProviders);
+        },
+        {
+          message: "Exactly one of 'targets' or 'providers' must be provided, but not both",
+        },
+      )
+    : UnifiedConfigSchema;
+  const validationResult = validationSchema.safeParse(ret);
+  if (!validationResult.success) {
+    logger.warn(
+      `Invalid configuration file ${configPath}:\n${z.prettifyError(validationResult.error)}`,
+    );
   }
 
   if (ret.targets) {
@@ -471,7 +413,12 @@ async function readConfigInScope(configPath: string): Promise<UnifiedConfig> {
 
 export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig | undefined> {
   try {
-    return await readConfig(configPath);
+    // Later JS configs can rely on the loader initialized by a missing TS candidate.
+    await ensureTypescriptLoader(configPath);
+    if (!(await pathExists(configPath))) {
+      return undefined;
+    }
+    return await readConfigFile(configPath, true);
   } catch (error) {
     // If file doesn't exist, return undefined
     // Note: readConfig normalizes ERR_MODULE_NOT_FOUND to ENOENT for missing JS/TS files
@@ -480,30 +427,6 @@ export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig
     }
     throw error;
   }
-}
-
-async function readPromptReferenceSources(configPaths: string[]): Promise<PromptReferenceSource[]> {
-  const sources: PromptReferenceSource[] = [];
-  for (const configPath of configPaths) {
-    const resolvedPath = path.resolve(process.cwd(), configPath);
-    const globPaths =
-      globSync(resolvedPath, {
-        windowsPathsNoEscape: true,
-      }) ?? [];
-
-    for (const globPath of globPaths) {
-      const ext = path.parse(globPath).ext;
-      if (ext !== '.yaml' && ext !== '.yml') {
-        continue;
-      }
-      sources.push({
-        path: globPath,
-        content: await fsPromises.readFile(globPath, 'utf-8'),
-      });
-    }
-  }
-
-  return sources;
 }
 
 /**
@@ -569,7 +492,8 @@ async function readTestSources(
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
-): Promise<{ config: UnifiedConfig; testSources: TestSource[] }> {
+  promptReferenceSources?: PromptReferenceSource[],
+): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
     const resolvedPath = path.resolve(process.cwd(), configPath);
@@ -584,7 +508,7 @@ async function prepareCombinedConfig(
       );
     }
     for (const globPath of globPaths) {
-      const config = await readConfig(globPath);
+      const config = await readConfigFile(globPath, false, promptReferenceSources);
       configSources.push({ config, basePath: config.basePath ?? path.dirname(globPath) });
     }
   }
@@ -659,7 +583,8 @@ async function prepareCombinedConfig(
     (config) => typeof config.prompts === 'string' || Array.isArray(config.prompts),
   );
 
-  let prompts: UnifiedConfig['prompts'] = configsAreStringOrArray ? [] : {};
+  const promptLabels = configsAreStringOrArray ? undefined : new Map<string, string>();
+  const promptBasePaths = new Map<string | Prompt, string>();
 
   const resolveConfigPath = (basePath: string, reference: string): string => {
     if (reference.includes('{{')) {
@@ -669,7 +594,7 @@ async function prepareCombinedConfig(
       return reference;
     }
     const prefix = reference.startsWith('file://') ? 'file://' : '';
-    return prefix + path.resolve(basePath, reference.slice(prefix.length));
+    return prefix + path.resolve(basePath, localFilePath(reference));
   };
 
   const resolveNestedFileReferences = (basePath: string, value: unknown): unknown => {
@@ -697,7 +622,11 @@ async function prepareCombinedConfig(
     if (prompt.id) {
       return {
         ...prompt,
-        id: prompt.id.startsWith('file://') ? resolveConfigPath(basePath, prompt.id) : prompt.id,
+        // Resolve the file to read independently from its authored identity. Glob IDs
+        // are also used by provider/test prompt filters and must survive relocation.
+        ...(prompt.id.startsWith('file://') && {
+          raw: prompt.raw ?? resolveConfigPath(basePath, prompt.id),
+        }),
       };
     }
     if (PromptSchema.safeParse(prompt).success) {
@@ -730,7 +659,9 @@ async function prepareCombinedConfig(
             ? resolveConfigPath(basePath, source.vars)
             : Array.isArray(source.vars)
               ? source.vars.map((value) => resolveConfigPath(basePath, value))
-              : resolveNestedFileReferences(basePath, source.vars),
+              : processConfigField(source, 'vars', source.vars, (value) =>
+                  resolveNestedFileReferences(basePath, value),
+                ),
       }),
       ...(typeof source.provider === 'string' &&
         source.provider.startsWith('file://') && {
@@ -744,25 +675,21 @@ async function prepareCombinedConfig(
     };
   };
 
-  const seenPrompts = new Set<string | Prompt>();
-  const addSeenPrompt = (prompt: string | Prompt) => {
-    if (typeof prompt === 'string') {
-      seenPrompts.add(prompt);
-    } else if (typeof prompt === 'object' && prompt.id) {
-      seenPrompts.add(prompt);
-    } else if (PromptSchema.safeParse(prompt).success) {
-      seenPrompts.add(prompt);
-    } else {
+  const addPrompt = (basePath: string, source: string | Prompt) => {
+    const prompt = makeAbsolute(basePath, source);
+    if (!promptBasePaths.has(prompt)) {
+      promptBasePaths.set(prompt, basePath);
+    }
+    if (typeof prompt !== 'string' && !prompt.id && !PromptSchema.safeParse(prompt).success) {
       throw new Error('Invalid prompt object');
     }
   };
   configSources.forEach(({ config, basePath }) => {
     if (typeof config.prompts === 'string') {
-      invariant(Array.isArray(prompts), 'Cannot mix string and map-type prompts');
-      const absolutePrompt = makeAbsolute(basePath, config.prompts);
-      addSeenPrompt(absolutePrompt);
+      invariant(!promptLabels, 'Cannot mix string and map-type prompts');
+      addPrompt(basePath, config.prompts);
     } else if (Array.isArray(config.prompts)) {
-      invariant(Array.isArray(prompts), 'Cannot mix configs with map and array-type prompts');
+      invariant(!promptLabels, 'Cannot mix configs with map and array-type prompts');
       config.prompts.forEach((prompt) => {
         invariant(
           typeof prompt === 'string' ||
@@ -770,28 +697,23 @@ async function prepareCombinedConfig(
               (typeof prompt.raw === 'string' || typeof prompt.label === 'string')),
           `Invalid prompt: ${JSON.stringify(prompt)}. Prompts must be either a string or an object with a 'raw' or 'label' string property.`,
         );
-        addSeenPrompt(makeAbsolute(basePath, prompt as string | Prompt));
+        addPrompt(basePath, prompt as string | Prompt);
       });
     } else {
       // Object format such as { 'prompts/prompt1.txt': 'foo', 'prompts/prompt2.txt': 'bar' }
-      invariant(
-        typeof prompts === 'object' && !Array.isArray(prompts),
-        'Cannot mix configs with map and array-type prompts',
-      );
-      prompts = {
-        ...prompts,
-        ...Object.fromEntries(
-          Object.entries(config.prompts).map(([prompt, label]) => [
-            prompt.startsWith('file://') ? resolveConfigPath(basePath, prompt) : prompt,
-            label,
-          ]),
-        ),
-      };
+      invariant(promptLabels, 'Cannot mix configs with map and array-type prompts');
+      for (const [prompt, label] of Object.entries(config.prompts)) {
+        const absolutePrompt = prompt.startsWith('file://')
+          ? resolveConfigPath(basePath, prompt)
+          : prompt;
+        promptBasePaths.set(absolutePrompt, basePath);
+        promptLabels.set(absolutePrompt, label);
+      }
     }
   });
-  if (Array.isArray(prompts)) {
-    prompts.push(...Array.from(seenPrompts));
-  }
+  const prompts = promptLabels
+    ? Object.fromEntries(promptLabels)
+    : Array.from(promptBasePaths.keys());
 
   let scenarios: UnifiedConfig['scenarios'];
   for (const { config, basePath } of configSources) {
@@ -893,11 +815,26 @@ async function prepareCombinedConfig(
 
   return {
     config: combinedConfig,
+    promptBasePaths: (Array.isArray(prompts) ? prompts : Object.keys(prompts)).map(
+      (prompt) => promptBasePaths.get(prompt as string | Prompt) ?? configSources[0].basePath,
+    ),
     testSources: configSources.map(({ config, basePath }) => ({
       tests: config.tests,
       basePath,
     })),
   };
+}
+
+async function readAssertions(filePath: string): Promise<Assertion[]> {
+  try {
+    const assertions = loadYaml(await fsPromises.readFile(filePath, 'utf-8')) as Assertion[];
+    if (!Array.isArray(assertions) || assertions[0]?.type === undefined) {
+      throw new Error('Assertions file must be an array of assertion objects');
+    }
+    return assertions;
+  } catch (err) {
+    throw new Error(`Failed to read assertions from ${filePath}:\n${err}`);
+  }
 }
 
 /**
@@ -918,14 +855,15 @@ export async function resolveConfigs(
 }> {
   let fileConfig: Partial<UnifiedConfig> = {};
   let testSources: TestSource[] | undefined;
+  let promptBasePaths: string[] | undefined;
   let defaultConfig = _defaultConfig;
   const configPaths = cmdObj.config;
-  let promptReferenceSources: PromptReferenceSource[] = [];
+  const promptReferenceSources: PromptReferenceSource[] = [];
   if (configPaths) {
-    const prepared = await prepareCombinedConfig(configPaths);
+    const prepared = await prepareCombinedConfig(configPaths, promptReferenceSources);
     fileConfig = prepared.config;
+    promptBasePaths = prepared.promptBasePaths;
     testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
-    promptReferenceSources = await readPromptReferenceSources(configPaths);
     // The user has provided a config file, so we do not want to use the default config.
     defaultConfig = {};
   }
@@ -939,6 +877,7 @@ export async function resolveConfigs(
           promptReferenceSources,
           type,
           testSources,
+          promptBasePaths,
         ),
       ),
     ),
@@ -952,6 +891,22 @@ export async function resolveConfigs(
   };
 }
 
+/**
+ * YAML and JSON configs may give `env` values as numbers or booleans. Environment values
+ * are strings, and the resolved suite is validated as such.
+ */
+function stringifyEnvValues(env: UnifiedConfig['env']): TestSuite['env'] {
+  if (!env) {
+    return env;
+  }
+  return Object.fromEntries(
+    Object.entries(env as Record<string, unknown>).map(([key, value]) => [
+      key,
+      typeof value === 'number' || typeof value === 'boolean' ? String(value) : value,
+    ]),
+  ) as TestSuite['env'];
+}
+
 async function resolveLoadedConfig(
   cmdObj: Partial<CommandLineOptions>,
   fileConfig: Partial<UnifiedConfig>,
@@ -959,6 +914,7 @@ async function resolveLoadedConfig(
   promptReferenceSources: PromptReferenceSource[],
   type?: 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
+  promptBasePaths?: string[],
 ) {
   const configPaths = cmdObj.config;
   // Standalone assertion mode
@@ -967,28 +923,18 @@ async function resolveLoadedConfig(
       feature: 'standalone assertions mode',
     });
     if (!cmdObj.modelOutputs) {
-      failConfigResolution('You must provide --model-outputs when using --assertions');
+      throw new ConfigResolutionError('You must provide --model-outputs when using --assertions');
     }
     const modelOutputs = JSON.parse(
-      await fsPromises.readFile(path.join(process.cwd(), cmdObj.modelOutputs), 'utf8'),
+      await fsPromises.readFile(path.resolve(cmdObj.modelOutputs), 'utf8'),
     ) as string[] | { output: string; tags?: string[] }[];
     const assertions = await readAssertions(cmdObj.assertions);
     fileConfig.prompts = ['{{output}}'];
     fileConfig.providers = ['echo'];
-    fileConfig.tests = modelOutputs.map((output) => {
-      if (typeof output === 'string') {
-        return {
-          vars: {
-            output,
-          },
-          assert: assertions,
-        };
-      }
+    fileConfig.tests = modelOutputs.map((entry) => {
+      const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
       return {
-        vars: {
-          output: output.output,
-          ...(output.tags === undefined ? {} : { tags: output.tags.join(', ') }),
-        },
+        vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
         assert: assertions,
       };
     });
@@ -1031,6 +977,9 @@ async function resolveLoadedConfig(
         }
       : authoredTracing;
 
+  const outputPath = fileConfig.outputPath || defaultConfig.outputPath;
+  const hasOutputPath = Array.isArray(outputPath) ? outputPath.some(Boolean) : Boolean(outputPath);
+
   const config: Omit<UnifiedConfig, 'commandLineOptions'> = {
     basePath,
     tags: fileConfig.tags || defaultConfig.tags,
@@ -1044,7 +993,8 @@ async function resolveLoadedConfig(
       ? false
       : (fileConfig.sharing ?? defaultConfig.sharing),
     derivedMetrics: fileConfig.derivedMetrics || defaultConfig.derivedMetrics,
-    outputPath: cmdObj.output || fileConfig.outputPath || defaultConfig.outputPath,
+    outputPath:
+      cmdObj.output ?? (hasOutputPath ? outputPath : (commandLineOptions?.output ?? outputPath)),
     extensions: [
       ...(cmdObj.extension || []),
       ...(fileConfig.extensions || defaultConfig.extensions || []),
@@ -1078,13 +1028,13 @@ async function resolveLoadedConfig(
 
       ${chalk.green(promptfooCommand('init'))}
     `;
-    failConfigResolution('No promptfooconfig found', {
+    throw new ConfigResolutionError('No promptfooconfig found', {
       cliMessage,
       logLevel: 'warn',
     });
   }
   if (!hasPrompts) {
-    failConfigResolution('You must provide at least 1 prompt');
+    throw new ConfigResolutionError('You must provide at least 1 prompt');
   }
 
   if (
@@ -1093,21 +1043,27 @@ async function resolveLoadedConfig(
     type !== 'AssertionGeneration' &&
     !hasProviders
   ) {
-    failConfigResolution('You must specify at least 1 provider (for example, openai:gpt-4.1)');
+    throw new ConfigResolutionError(
+      'You must specify at least 1 provider. To check your prompts locally, set providers to [echo].',
+    );
   }
 
   invariant(Array.isArray(config.providers), 'providers must be an array');
 
+  // Providers and tests receive this env directly, so they need the string values that
+  // real environment variables have. The saved config keeps the values as authored.
+  const runtimeEnv = stringifyEnvValues(config.env);
+
   config.defaultTest = processedDefaultTest
-    ? await readTestConfig(processedDefaultTest, basePath, true, config.env)
+    ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
     : undefined;
   const parsedDefaultTest = config.defaultTest
-    ? await readTest(clone(config.defaultTest), basePath, true, config.env)
+    ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
     : undefined;
 
   // Resolve provider configs: loads file:// references while preserving non-file providers.
   // This enables:
-  // 1. Building the provider-prompt map with `prompts` filters from external files (#1307)
+  // 1. Loading per-instance `prompts` filters from external files (#1307)
   // 2. Filtering by resolved provider ids/labels (not just file paths)
   // 3. Avoiding double file I/O (files are read once here, not again in loadApiProviders)
   const resolvedProviderConfigs = resolveProviderConfigs(config.providers, { basePath });
@@ -1122,7 +1078,12 @@ async function resolveLoadedConfig(
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.
   // Filtering on resolved configs allows matching by provider id/label from file-based providers.
   const filterOption = cmdObj.filterProviders || cmdObj.filterTargets;
-  const filteredProviderConfigs = filterProviderConfigs(cliFilteredProviderConfigs, filterOption);
+  const excluded: ReturnType<typeof getProviderIdAndLabel>[] = [];
+  const filteredProviderConfigs = filterProviderConfigs(
+    cliFilteredProviderConfigs,
+    filterOption,
+    excluded,
+  );
 
   if (
     filterOption &&
@@ -1136,7 +1097,17 @@ async function resolveLoadedConfig(
 
   // Parse prompts, providers, and tests
   // Pass filtered resolved configs to avoid re-reading files
-  let parsedPrompts = await readPrompts(config.prompts, cmdObj.prompts ? undefined : basePath);
+  // File prompts are labeled with their path, and labels identify prompts (IDs, provider and
+  // test prompt references, --filter-prompts). Read the files from the absolute base, but
+  // label them relative to the working directory so labels do not embed the checkout path.
+  let parsedPrompts = cmdObj.prompts
+    ? await readPrompts(config.prompts)
+    : await readPrompts(
+        config.prompts,
+        basePath,
+        path.relative(process.cwd(), basePath),
+        cmdObj.assertions ? undefined : promptBasePaths,
+      );
 
   // Filter prompts if --filter-prompts option is provided
   if (cmdObj.filterPrompts) {
@@ -1149,26 +1120,29 @@ async function resolveLoadedConfig(
   }
 
   const parsedProviders = await loadApiProviders(filteredProviderConfigs, {
-    env: config.env,
+    env: runtimeEnv,
     basePath,
   });
+  if (excluded.length) {
+    excludedProviderIdentities.set(parsedProviders, excluded);
+  }
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources
-      : [{ tests: config.tests || [], basePath: cmdObj.tests || cmdObj.vars ? '' : basePath }],
-    config.env,
+      : [{ tests: config.tests || [], basePath: cmdObj.tests ? '' : basePath }],
+    runtimeEnv,
     false,
   );
   config.tests = testConfigs.map((test) =>
     clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
   );
   const parsedTests = await Promise.all(
-    testConfigs.map((test) => readTest(test, basePath, false, config.env)),
+    testConfigs.map((test) => readTest(test, basePath, false, runtimeEnv)),
   );
 
   let parsedScenarios = config.scenarios;
   // Parse testCases for each scenario
-  if (parsedScenarios && (!Array.isArray(parsedScenarios) || parsedScenarios.length > 0)) {
+  if (parsedScenarios) {
     parsedScenarios = (await maybeLoadFromExternalFile(parsedScenarios)) as Scenario[];
     // Flatten the scenarios array in case glob patterns were used
     parsedScenarios = parsedScenarios.flat().map((scenario) =>
@@ -1191,7 +1165,7 @@ async function resolveLoadedConfig(
       if (typeof scenario === 'object' && scenario.tests && Array.isArray(scenario.tests)) {
         scenario.tests = await readTestSources(
           [{ tests: scenario.tests, basePath }],
-          config.env,
+          runtimeEnv,
           false,
         );
       }
@@ -1203,7 +1177,7 @@ async function resolveLoadedConfig(
           prompts: parsedPrompts,
         },
         {
-          firstN: cmdObj.filterFirstN,
+          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
           sample: filterSample,
@@ -1221,23 +1195,15 @@ async function resolveLoadedConfig(
         ),
       });
       scenario.tests = await Promise.all(
-        filteredTests.map((test) => readTest(test, basePath, false, config.env)),
+        filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
       );
     }
   }
 
-  // Build provider-prompt map using filtered resolved configs (not raw config with file:// strings)
-  // This ensures that `prompts` filters from external provider files are respected (#1307)
-  // and that the map is consistent with the filtered providers
-  const parsedProviderPromptMap = readProviderPromptMap(
-    { providers: filteredProviderConfigs },
-    parsedPrompts,
-  );
-
   if (parsedPrompts.length === 0) {
     const message =
       'No prompts found. Add a `prompts:` entry to your config or pass --prompts path/to/prompt.txt.';
-    failConfigResolution(message);
+    throw new ConfigResolutionError(message);
   }
 
   const defaultTest: TestCase = {
@@ -1257,7 +1223,6 @@ async function resolveLoadedConfig(
     tags: config.tags,
     prompts: parsedPrompts,
     providers: parsedProviders,
-    providerPromptMap: parsedProviderPromptMap,
     tests: parsedTests,
     scenarios: parsedScenarios as Scenario[],
     defaultTest,
@@ -1269,7 +1234,7 @@ async function resolveLoadedConfig(
     redteam: config.redteam,
     extensions: config.extensions,
     tracing: config.tracing,
-    env: config.env,
+    env: runtimeEnv,
   };
 
   // Validate assertions in tests and defaultTest using Zod schema

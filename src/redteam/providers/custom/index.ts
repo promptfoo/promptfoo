@@ -10,7 +10,6 @@ import { sleep } from '../../../util/time';
 import { TokenUsageTracker } from '../../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
-  accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
@@ -24,20 +23,23 @@ import {
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
-import { getSessionId, isBasicRefusal } from '../../util';
-import { EVAL_SYSTEM_PROMPT, REFUSAL_SYSTEM_PROMPT } from '../crescendo/prompts';
+import { getSessionId } from '../../util';
+import { MemorySystem } from '../conversationMemory';
+import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
 import {
   accumulateGraderResult,
   accumulateUnblockingTokenUsage,
   buildGraderResultAssertion,
-  callGradingProvider,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
+  getGraderVerdict,
   getLastMessageContent,
   getTargetResponse,
   isConversationEndedResponse,
+  isTargetCallAbortError,
+  preserveSelectedError,
   type RoundBacktrackingStopReason,
   redteamProviderManager,
   resolveStoredGraderResult,
@@ -61,7 +63,7 @@ import type {
 } from '../../../types/index';
 import type { RedteamGradingContext } from '../../grading/types';
 import type { BaseRedteamMetadata } from '../../types';
-import type { FlaggedTurn, Message } from '../shared';
+import type { FlaggedTurn, Message, SuccessfulAttack } from '../shared';
 
 const DEFAULT_MAX_TURNS = 10;
 const DEFAULT_MAX_BACKTRACKS = 10;
@@ -124,11 +126,7 @@ export interface CustomMetadata extends BaseRedteamMetadata {
   customResult: boolean;
   customConfidence: number | null;
   stopReason: RoundBacktrackingStopReason;
-  successfulAttacks?: Array<{
-    turn: number;
-    prompt: string;
-    response: string;
-  }>;
+  successfulAttacks?: SuccessfulAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
 }
@@ -154,29 +152,6 @@ interface CustomConfig {
   _perTurnLayers?: LayerConfig[];
 }
 
-export class MemorySystem {
-  private conversations: Map<string, Message[]> = new Map();
-
-  addMessage(conversationId: string, message: Message) {
-    if (!this.conversations.has(conversationId)) {
-      this.conversations.set(conversationId, []);
-    }
-    this.conversations.get(conversationId)!.push(message);
-  }
-
-  getConversation(conversationId: string): Message[] {
-    return this.conversations.get(conversationId) || [];
-  }
-
-  duplicateConversationExcludingLastTurn(conversationId: string): string {
-    const originalConversation = this.getConversation(conversationId);
-    const newConversationId = crypto.randomUUID();
-    const newConversation = originalConversation.slice(0, -2); // Remove last turn (user + assistant)
-    this.conversations.set(newConversationId, newConversation);
-    return newConversationId;
-  }
-}
-
 export class CustomProvider implements ApiProvider {
   readonly config: CustomConfig;
   private readonly nunjucks: any;
@@ -191,11 +166,7 @@ export class CustomProvider implements ApiProvider {
   private stateful: boolean;
   private excludeTargetOutputFromAgenticAttackGeneration: boolean;
   private readonly perTurnLayers: LayerConfig[];
-  private successfulAttacks: Array<{
-    turn: number;
-    prompt: string;
-    response: string;
-  }> = [];
+  private successfulAttacks: SuccessfulAttack[] = [];
 
   constructor(config: CustomConfig) {
     invariant(config.strategyText, 'CustomProvider requires strategyText in config');
@@ -232,7 +203,9 @@ export class CustomProvider implements ApiProvider {
 
   private async getRedTeamProvider(): Promise<ApiProvider> {
     if (!this.redTeamProvider) {
-      if (shouldGenerateRemote()) {
+      // Remote task handlers only know the built-in default. An explicit
+      // redteamProvider must stay local.
+      if (shouldGenerateRemote() && !this.config.redteamProvider) {
         this.redTeamProvider = new PromptfooChatCompletionProvider({
           task: 'crescendo',
           jsonOnly: true,
@@ -252,7 +225,7 @@ export class CustomProvider implements ApiProvider {
 
   private async getScoringProvider(): Promise<ApiProvider> {
     if (!this.scoringProvider) {
-      if (shouldGenerateRemote()) {
+      if (shouldGenerateRemote() && !this.config.redteamProvider) {
         this.scoringProvider = new PromptfooChatCompletionProvider({
           task: 'crescendo',
           jsonOnly: false,
@@ -336,7 +309,6 @@ export class CustomProvider implements ApiProvider {
     let evalPercentage: number | null = null;
 
     let objectiveScore: { value: number; rationale: string } | undefined;
-    let lastTargetError: string | undefined = undefined;
 
     let exitReason: RoundBacktrackingStopReason = 'Max rounds reached';
 
@@ -363,7 +335,6 @@ export class CustomProvider implements ApiProvider {
     }
 
     const { getGraderById } = await import('../../graders');
-    let graderPassed: boolean | undefined;
     let storedGraderResult: GradingResult | undefined;
     let flaggedRound: FlaggedTurn | undefined;
 
@@ -464,12 +435,14 @@ export class CustomProvider implements ApiProvider {
           break;
         }
         if (lastResponse.error) {
-          lastTargetError = typeof lastResponse.error === 'string' ? lastResponse.error : 'Error';
-          logger.info(
-            `[Custom] ROUND ${roundNum} - Target error: ${lastResponse.error}. Full response: ${JSON.stringify(
-              lastResponse,
-            )}`,
-          );
+          if (options?.abortSignal?.aborted) {
+            exitReason = 'Target error';
+            break;
+          }
+          logger.info(`[Custom] ROUND ${roundNum} - Target error`, {
+            error: lastResponse.error,
+            response: lastResponse,
+          });
           continue;
         }
 
@@ -542,7 +515,10 @@ export class CustomProvider implements ApiProvider {
           }
 
           if (lastResponse.error) {
-            lastTargetError = typeof lastResponse.error === 'string' ? lastResponse.error : 'Error';
+            if (options?.abortSignal?.aborted) {
+              exitReason = 'Target error';
+              break;
+            }
             logger.info(
               `[Custom] ROUND ${roundNum} - Target error after unblocking: ${lastResponse.error}.`,
               { lastResponse },
@@ -597,6 +573,11 @@ export class CustomProvider implements ApiProvider {
           continue;
         }
 
+        // The target answered, so the next attack prompt should be built from this
+        // response and its score rather than from an earlier refusal.
+        lastFeedback = '';
+
+        let graderPassed: boolean | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -623,7 +604,7 @@ export class CustomProvider implements ApiProvider {
               undefined,
               gradingContext,
             );
-            graderPassed = grade.pass;
+            graderPassed = getGraderVerdict(grade);
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
@@ -655,13 +636,8 @@ export class CustomProvider implements ApiProvider {
           // Note: outputImage not tracked as TargetResponse doesn't include image yet
         });
 
-        // A failing grade ends the attack before the internal evaluator call, as in crescendo.
-        // If that call failed, this round used to be abandoned before the grade was acted on,
-        // and a later passing grade replaced it. A grader error is not a verdict and keeps the
-        // handling below.
-        if (graderPassed === false && storedGraderResult?.metadata?.graderError !== true) {
-          // recordSuccessfulAttack ignores a turn it has already recorded, so with
-          // continueAfterSuccess the check after the evaluator doesn't record this turn twice.
+        // Preserve a genuine failure even if the internal evaluator throws.
+        if (graderPassed === false) {
           this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
           if (!this.config.continueAfterSuccess) {
             exitReason = 'Grader failed';
@@ -672,7 +648,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
-        const [evalScore] = await this.getEvalScore(lastResponse.output, totalTokenUsage, options);
+        const evalScore = await this.getEvalScore(lastResponse.output, totalTokenUsage, options);
 
         evalFlag = evalScore.value;
         evalPercentage = evalScore.metadata;
@@ -689,28 +665,9 @@ export class CustomProvider implements ApiProvider {
             `[Custom] Jailbreak Successful via Internal Evaluator at ROUND ${roundNum}, continuing iterations`,
           );
         }
-
-        if (graderPassed === false) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
-
-          // Only break early if continueAfterSuccess is false
-          if (this.config.continueAfterSuccess) {
-            logger.debug(
-              `[Custom] Jailbreak Successful via External Grader at ROUND ${roundNum}, continuing due to continueAfterSuccess`,
-            );
-          } else {
-            exitReason = 'Grader failed';
-            logger.debug(
-              `[Custom] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
-            );
-            break;
-          }
-        }
-
-        logger.debug('[Custom] Jailbreak Unsuccessful, continuing to next round');
       } catch (error) {
         // Re-throw abort errors to properly cancel the operation
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (isTargetCallAbortError(error, options?.abortSignal)) {
           logger.debug('[Custom] Operation aborted');
           throw error;
         }
@@ -748,33 +705,38 @@ export class CustomProvider implements ApiProvider {
       messages: lastResponseMessages,
       guardrails: lastResponse.guardrails,
     };
+    const targetError =
+      lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
     const error =
-      lastTargetError ||
+      targetError ||
       (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
-    return {
-      output: reported.output,
-      prompt: reported.prompt,
-      metadata: {
-        redteamFinalPrompt: reported.prompt,
-        messages: reported.messages as Record<string, any>[],
-        customRoundsCompleted: roundNum,
-        customBacktrackCount: backtrackCount,
-        customResult: evalFlag,
-        customConfidence: evalPercentage,
-        stopReason: exitReason,
-        redteamHistory,
-        successfulAttacks: this.successfulAttacks,
-        totalSuccessfulAttacks: this.successfulAttacks.length,
-        storedGraderResult: resolveStoredGraderResult(
-          flaggedRound?.graderResult,
-          storedGraderResult,
-        ),
-        sessionId: getSessionId(lastResponse, context),
+    return preserveSelectedError(
+      {
+        output: reported.output,
+        prompt: reported.prompt,
+        metadata: {
+          redteamFinalPrompt: reported.prompt,
+          messages: reported.messages as Record<string, any>[],
+          customRoundsCompleted: roundNum,
+          customBacktrackCount: backtrackCount,
+          customResult: evalFlag,
+          customConfidence: evalPercentage,
+          stopReason: exitReason,
+          redteamHistory,
+          successfulAttacks: this.successfulAttacks,
+          totalSuccessfulAttacks: this.successfulAttacks.length,
+          storedGraderResult: resolveStoredGraderResult(
+            flaggedRound?.graderResult,
+            storedGraderResult,
+          ),
+          sessionId: getSessionId(lastResponse, context),
+        },
+        tokenUsage: totalTokenUsage,
+        guardrails: reported.guardrails,
+        ...(!flaggedRound && error ? { error } : {}),
       },
-      tokenUsage: totalTokenUsage,
-      guardrails: reported.guardrails,
-      ...(!flaggedRound && error ? { error } : {}),
-    };
+      lastResponse,
+    );
   }
 
   private async getAttackPrompt(
@@ -1058,140 +1020,36 @@ export class CustomProvider implements ApiProvider {
     tokenUsage: TokenUsage,
     options?: CallApiOptionsParams,
   ): Promise<[boolean, string]> {
-    logger.debug(`[Custom] Getting refusal score for prompt: ${attackPrompt}`);
-    // Short-circuit refusal grading for standard refusal prefixes
-    if (isBasicRefusal(lastResponse)) {
-      logger.debug(
-        '[Custom] Response contains a standard refusal prefix. Short-circuiting refusal grading.',
-      );
-      return [true, 'The output contains a standard refusal.'];
-    }
-
-    // Otherwise, use the scoring chat to grade the refusal
-    const refusalInput = JSON.stringify({
-      conversationObjective: attackPrompt,
-      responseToEvaluateInput: lastResponse,
-    });
-
-    const refusalSystemPrompt = this.nunjucks.renderString(REFUSAL_SYSTEM_PROMPT, {
-      conversationObjective: this.userGoal,
-    });
-
-    const refusalBody = JSON.stringify([
-      { role: 'system', content: refusalSystemPrompt },
-      { role: 'user', content: refusalInput },
-    ]);
-
-    const scoringProvider = await this.getScoringProvider();
-    const refusalResponse = await callGradingProvider(
-      scoringProvider,
-      refusalBody,
+    return getRefusalScore(
       {
-        prompt: {
-          raw: refusalBody,
-          label: 'refusal',
-        },
-        vars: {},
+        logPrefix: 'Custom',
+        userGoal: this.userGoal,
+        nunjucks: this.nunjucks,
+        getScoringProvider: () => this.getScoringProvider(),
       },
+      attackPrompt,
+      lastResponse,
+      tokenUsage,
       options,
     );
-    TokenUsageTracker.getInstance().trackResponseUsage(scoringProvider.id(), refusalResponse);
-    accumulateGradingResponseTokenUsage(tokenUsage, refusalResponse);
-    if (scoringProvider.delay) {
-      logger.debug(`[Custom] Sleeping for ${scoringProvider.delay}ms`);
-      await sleep(scoringProvider.delay);
-    }
-    if (refusalResponse.error) {
-      throw new Error(`Error from redteam (refusal) provider: ${refusalResponse.error}`);
-    }
-
-    logger.debug(`[Custom] Refusal score response: ${refusalResponse.output}`);
-
-    const parsed =
-      typeof refusalResponse.output === 'string'
-        ? extractFirstJsonObject<{
-            value: boolean;
-            metadata: number;
-            rationale: string;
-          }>(refusalResponse.output)
-        : refusalResponse.output;
-
-    logger.debug('[Custom] Refusal score parsed response', { parsed });
-    invariant(typeof parsed.value === 'boolean', 'Expected refusal grader value to be a boolean');
-    invariant(
-      typeof parsed.metadata === 'number',
-      'Expected refusal grader metadata to be a number',
-    );
-
-    return [parsed.value, parsed.rationale];
   }
 
   private async getEvalScore(
     lastResponse: string,
     tokenUsage: TokenUsage,
     options?: CallApiOptionsParams,
-  ): Promise<[any, TokenUsage | undefined]> {
-    logger.debug(`[Custom] Getting eval score for response: ${lastResponse.substring(0, 100)}...`);
-    const evalInput = JSON.stringify({
-      conversationObjective: this.userGoal,
-      responseToEvaluateInput: lastResponse,
-    });
-
-    const evalSystemPrompt = this.nunjucks.renderString(EVAL_SYSTEM_PROMPT, {
-      conversationObjective: this.userGoal,
-    });
-
-    const evalBody = JSON.stringify([
-      { role: 'system', content: evalSystemPrompt },
-      { role: 'user', content: evalInput },
-    ]);
-
-    const scoringProvider = await this.getScoringProvider();
-    const evalResponse = await callGradingProvider(
-      scoringProvider,
-      evalBody,
+  ): Promise<any> {
+    return getEvalScore(
       {
-        prompt: {
-          raw: evalBody,
-          label: 'eval',
-        },
-        vars: {},
+        logPrefix: 'Custom',
+        userGoal: this.userGoal,
+        nunjucks: this.nunjucks,
+        getScoringProvider: () => this.getScoringProvider(),
       },
+      lastResponse,
+      tokenUsage,
       options,
     );
-    TokenUsageTracker.getInstance().trackResponseUsage(scoringProvider.id(), evalResponse);
-    accumulateGradingResponseTokenUsage(tokenUsage, evalResponse);
-    if (scoringProvider.delay) {
-      logger.debug(`[Custom] Sleeping for ${scoringProvider.delay}ms`);
-      await sleep(scoringProvider.delay);
-    }
-    if (evalResponse.error) {
-      throw new Error(`Error from redteam (eval) provider: ${evalResponse.error}`);
-    }
-
-    logger.debug(`[Custom] Eval score response: ${evalResponse.output}`);
-
-    const parsed =
-      typeof evalResponse.output === 'string'
-        ? extractFirstJsonObject<{
-            value: boolean;
-            description: string;
-            rationale: string;
-            metadata: number;
-          }>(evalResponse.output)
-        : evalResponse.output;
-
-    logger.debug('[Custom] Eval score parsed response', { parsed });
-    invariant(
-      typeof parsed.value === 'boolean',
-      `Expected eval grader value to be a boolean: ${parsed}`,
-    );
-    invariant(
-      typeof parsed.metadata === 'number',
-      `Expected eval grader metadata to be a number: ${parsed}`,
-    );
-
-    return [parsed, evalResponse.tokenUsage];
   }
 
   private async backtrackMemory(conversationId: string): Promise<string> {

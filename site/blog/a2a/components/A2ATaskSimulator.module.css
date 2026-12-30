@@ -83,7 +83,8 @@
   margin-bottom: 24px;
 }
 
-.stateVisualizer h5 {
+.stateVisualizer h5,
+.section h5 {
   margin: 0 0 16px;
   font-size: 1rem;
   color: #111827;
@@ -108,21 +109,27 @@
   background: color-mix(in srgb, var(--state-color) 10%, white);
 }
 
-.stateHeader {
+.stateHeader,
+.statusHeader {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
 }
 
-.stateDot {
+.stateDot,
+.statusDot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+}
+
+.stateDot {
   background: var(--state-color);
 }
 
-.stateName {
+.stateName,
+.statusState {
   font-weight: 500;
   color: #111827;
 }
@@ -132,42 +139,6 @@
   font-size: 0.875rem;
   color: #6b7280;
   line-height: 1.4;
-}
-
-.controls {
-  margin-bottom: 24px;
-}
-
-.controls h5 {
-  margin: 0 0 16px;
-  font-size: 1rem;
-  color: #111827;
-}
-
-.transitionButtons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.transitionButton {
-  padding: 8px 16px;
-  border: 1px solid var(--state-color);
-  border-radius: 6px;
-  background: white;
-  color: var(--state-color);
-  cursor: pointer;
-  transition: all 0.2s;
-  font-size: 0.875rem;
-}
-
-.transitionButton:hover {
-  background: color-mix(in srgb, var(--state-color) 10%, white);
-}
-
-.transitionButton:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .taskDetails {
@@ -182,34 +153,11 @@
   border-radius: 8px;
 }
 
-.section h5 {
-  margin: 0 0 16px;
-  font-size: 1rem;
-  color: #111827;
-}
-
-.statusCard {
+.statusCard,
+.artifact {
   padding: 16px;
   background: #f9fafb;
   border-radius: 6px;
-}
-
-.statusHeader {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.statusDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.statusState {
-  font-weight: 500;
-  color: #111827;
 }
 
 .statusMessage {
@@ -269,12 +217,6 @@
   gap: 16px;
 }
 
-.artifact {
-  padding: 16px;
-  background: #f9fafb;
-  border-radius: 6px;
-}
-
 .artifactHeader {
   display: flex;
   justify-content: space-between;
@@ -324,7 +266,9 @@ html[data-theme='dark'] .container {
   background: var(--ifm-background-surface-color);
 }
 
-html[data-theme='dark'] .taskSelector h4 {
+html[data-theme='dark'] .taskSelector h4,
+html[data-theme='dark'] .stateVisualizer h5,
+html[data-theme='dark'] .section h5 {
   color: var(--ifm-color-white);
 }
 
@@ -346,18 +290,9 @@ html[data-theme='dark'] .taskButton.active {
   color: var(--ifm-color-white);
 }
 
-html[data-theme='dark'] .simulator {
-  background: var(--ifm-card-background-color);
-  border-color: var(--ifm-color-emphasis-300);
-}
-
-html[data-theme='dark'] .stateVisualizer h5,
-html[data-theme='dark'] .controls h5,
-html[data-theme='dark'] .section h5 {
-  color: var(--ifm-color-white);
-}
-
-html[data-theme='dark'] .state {
+html[data-theme='dark'] .simulator,
+html[data-theme='dark'] .state,
+html[data-theme='dark'] .section {
   background: var(--ifm-card-background-color);
   border-color: var(--ifm-color-emphasis-300);
 }
@@ -374,17 +309,9 @@ html[data-theme='dark'] .stateDescription {
   color: var(--ifm-color-emphasis-600);
 }
 
+/* Keep this rule: production CSS minification uses it to preserve the homepage's dark card cascade. */
 html[data-theme='dark'] .transitionButton {
   background: var(--ifm-card-background-color);
-}
-
-html[data-theme='dark'] .transitionButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--state-color) 15%, var(--ifm-card-background-color));
-}
-
-html[data-theme='dark'] .section {
-  background: var(--ifm-card-background-color);
-  border-color: var(--ifm-color-emphasis-300);
 }
 
 html[data-theme='dark'] .statusCard,

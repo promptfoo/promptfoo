@@ -6,8 +6,9 @@ import { parse as parsePath } from 'path';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob';
+import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -23,7 +24,7 @@ import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } fr
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
-import { parseXlsxFile } from './xlsx';
+import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
 
 import type {
@@ -199,6 +200,27 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
   return undefined;
 }
 
+function getTestGeneratorPath(reference: string): string | undefined {
+  const file = stripFunctionSuffix(reference);
+  return isJavascriptFile(file) || file.endsWith('.py') ? file : undefined;
+}
+
+function getLocalTestWorkbookPath(reference: string): string | undefined {
+  const workbook = getExcelWorkbookPath(reference);
+  if (!workbook || workbook === reference) {
+    return workbook;
+  }
+
+  // A colon cannot appear in a sheet name. Otherwise prefer the workbook over a literal file.
+  const script = getTestGeneratorPath(reference);
+  if (script && script !== reference) {
+    return undefined;
+  }
+  // Without a workbook, let the YAML loader handle both exact filenames and globs.
+  const fallback = /\.ya?ml$/.test(reference) || (script && fs.existsSync(reference));
+  return fallback && !fs.existsSync(workbook) ? undefined : workbook;
+}
+
 async function readLocalStandaloneTestsFile(
   varsPath: string,
   basePath: string,
@@ -207,11 +229,18 @@ async function readLocalStandaloneTestsFile(
   const { resolvedVarsPath, pathWithoutFunction, maybeFunctionName, fileExtension } =
     getStandaloneTestsFileMetadata(varsPath, basePath);
 
-  if (isJavascriptFile(pathWithoutFunction)) {
+  const workbook = getLocalTestWorkbookPath(resolvedVarsPath);
+  if (!workbook && isJavascriptFile(pathWithoutFunction)) {
     telemetry.record('feature_used', {
       feature: 'js tests file',
     });
     return readJavascriptTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
+  }
+  if (workbook) {
+    telemetry.record('feature_used', {
+      feature: 'xlsx tests file - local',
+    });
+    return csvRowsToTestCases(await parseXlsxFile(resolvedVarsPath));
   }
   if (fileExtension === 'py') {
     telemetry.record('feature_used', {
@@ -225,12 +254,6 @@ async function readLocalStandaloneTestsFile(
       feature: 'csv tests file - local',
     });
     return csvRowsToTestCases(await readLocalCsvRows(resolvedVarsPath));
-  }
-  if (fileExtension === 'xlsx' || fileExtension === 'xls') {
-    telemetry.record('feature_used', {
-      feature: 'xlsx tests file - local',
-    });
-    return csvRowsToTestCases(await parseXlsxFile(resolvedVarsPath));
   }
   if (fileExtension === 'json') {
     telemetry.record('feature_used', {
@@ -284,20 +307,12 @@ function getStandaloneTestsFileMetadata(
   const pathWithoutFunction = stripFunctionSuffix(resolvedVarsPath);
   const maybeFunctionName =
     lastColonIndex > 1 ? resolvedVarsPath.slice(lastColonIndex + 1) : undefined;
-  // Sheet specifiers apply only to xlsx/xls basenames. Inspecting the basename preserves `#`
-  // characters in parent directories and non-Excel filenames.
-  const fileNameWithoutSheet = path.basename(pathWithoutFunction).split('#')[0];
-  const sheetAwareExtension = parsePath(fileNameWithoutSheet).ext.slice(1);
-  const fileExtension =
-    sheetAwareExtension === 'xlsx' || sheetAwareExtension === 'xls'
-      ? sheetAwareExtension
-      : parsePath(pathWithoutFunction).ext.slice(1);
 
   return {
     resolvedVarsPath,
     pathWithoutFunction,
     maybeFunctionName,
-    fileExtension,
+    fileExtension: parsePath(pathWithoutFunction).ext.slice(1),
   };
 }
 
@@ -346,12 +361,30 @@ function parseLocalCsv(fileContent: string, delimiter: string, relaxQuotes: bool
     bom: true,
     delimiter,
     relax_quotes: relaxQuotes,
+    skip_empty_lines: true,
   });
 }
 
 async function readLocalCsvRows(resolvedVarsPath: string): Promise<CsvRow[]> {
-  const fileContent = await fsPromises.readFile(resolvedVarsPath, 'utf-8');
-  return parseCsvRows(fileContent);
+  const fileBytes = await fsPromises.readFile(resolvedVarsPath);
+  return parseCsvRows(decodeUtf8CsvFile(fileBytes, resolvedVarsPath));
+}
+
+/**
+ * Decodes a local CSV test file as strict UTF-8.
+ *
+ * Decoding with the 'utf-8' encoding name replaces invalid bytes with U+FFFD, so a CSV saved in
+ * a legacy code page (Excel's default "CSV (Comma delimited)" on Windows) would load as corrupted
+ * text whose assertions still match.
+ */
+function decodeUtf8CsvFile(fileBytes: Uint8Array, filePath: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(fileBytes);
+  } catch {
+    throw new Error(
+      `CSV test file ${filePath} is not valid UTF-8. Save it with UTF-8 encoding (in Excel: "CSV UTF-8 (Comma delimited)"), or use the .xlsx file directly.`,
+    );
+  }
 }
 
 function parseCsvRows(fileContent: string): CsvRow[] {
@@ -382,6 +415,10 @@ async function readJsonTestCases(resolvedVarsPath: string): Promise<TestCase[]> 
   return parseJsonTestCases(fileContent, resolvedVarsPath);
 }
 
+function withDefaultDescription(testCase: TestCase, index: number): TestCase {
+  return { ...testCase, description: testCase.description || `Row #${index + 1}` };
+}
+
 function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
   let jsonData: any;
   try {
@@ -392,10 +429,7 @@ function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
     );
   }
   const testCases: TestCase[] = Array.isArray(jsonData) ? jsonData : [jsonData];
-  return testCases.map((item, idx) => ({
-    ...item,
-    description: item.description || `Row #${idx + 1}`,
-  }));
+  return testCases.map(withDefaultDescription);
 }
 
 async function readJsonlTestCases(resolvedVarsPath: string): Promise<TestCase[]> {
@@ -418,7 +452,10 @@ function parseJsonOrThrow(text: string, context: string): unknown {
 /** Parse the non-empty lines of a JSONL file into raw test cases. */
 function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
   const rows: TestCase[] = [];
-  for (const [lineIndex, line] of fileContent.split('\n').entries()) {
+  for (const [lineIndex, line] of fileContent
+    .replace(/^\uFEFF/, '')
+    .split('\n')
+    .entries()) {
     if (!line.trim()) {
       continue;
     }
@@ -433,10 +470,7 @@ function parseJsonlLines(fileContent: string, filePath: string): TestCase[] {
 }
 
 function parseJsonlTestCases(fileContent: string, filePath: string): TestCase[] {
-  return parseJsonlLines(fileContent, filePath).map((testCase, idx) => ({
-    ...testCase,
-    description: testCase.description || `Row #${idx + 1}`,
-  }));
+  return parseJsonlLines(fileContent, filePath).map(withDefaultDescription);
 }
 
 function parseYamlTestCases(fileContent: string): TestCase[] {
@@ -444,10 +478,7 @@ function parseYamlTestCases(fileContent: string): TestCase[] {
   const testCases: TestCase[] = Array.isArray(rawContent)
     ? (rawContent as TestCase[])
     : [rawContent as TestCase];
-  return testCases.map((item, idx) => ({
-    ...item,
-    description: item.description || `Row #${idx + 1}`,
-  }));
+  return testCases.map(withDefaultDescription);
 }
 
 async function loadTestWithVars(
@@ -511,25 +542,50 @@ async function readTestWithEnv(
   isDefaultTest: boolean,
   env: EnvOverrides | undefined,
   loadProviders = true,
+  // Bare vars-file references and providers in imported rows use the tests file's directory.
+  sourceBasePath = basePath,
 ): Promise<TestCase> {
   if (typeof test === 'object' && isRemoteTestCase(test)) {
     return test as TestCase;
   }
   let testCase: TestCase;
-  let effectiveBasePath = basePath;
+  let effectiveBasePath = sourceBasePath;
 
   if (typeof test === 'string') {
-    const testFilePath = path.resolve(basePath, test);
+    const testFilePath = path.resolve(sourceBasePath, test);
     effectiveBasePath = path.dirname(testFilePath);
     const rawContent = loadYaml(await fsPromises.readFile(testFilePath, 'utf-8'));
     const rawTestCase = maybeLoadConfigFromExternalFile(rawContent) as TestCaseWithVarsFile;
     testCase = await loadTestWithVars(rawTestCase, effectiveBasePath);
   } else {
-    testCase = await loadTestWithVars(test, basePath);
+    testCase = await loadTestWithVars(test, sourceBasePath);
+  }
+
+  const providerId =
+    typeof testCase.provider === 'string' ? testCase.provider : testCase.provider?.id;
+  // Provider construction is deferred until after parsing. Keep the source directory
+  // in replayable rows without rewriting bare provider IDs.
+  if (
+    effectiveBasePath !== basePath &&
+    typeof providerId === 'string' &&
+    !isApiProvider(testCase.provider)
+  ) {
+    testCase.metadata = {
+      ...testCase.metadata,
+      __promptfoo: {
+        ...testCase.metadata?.__promptfoo,
+        providerBasePath: path.resolve(effectiveBasePath),
+      },
+    };
+  }
+  if (typeof testCase.metadata?.__promptfoo?.providerBasePath === 'string') {
+    effectiveBasePath = testCase.metadata.__promptfoo.providerBasePath;
   }
 
   if (!loadProviders) {
-    testCase.vars = resolveVarsFileReferences(testCase.vars, basePath) as TestCase['vars'];
+    testCase.vars = processConfigField(testCase, 'vars', testCase.vars, (value) =>
+      resolveVarsFileReferences(value, basePath),
+    ) as TestCase['vars'];
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = resolveVarsFileReferences(testCase.provider, effectiveBasePath) as string;
     } else if (
@@ -545,18 +601,21 @@ async function readTestWithEnv(
   }
 
   if (loadProviders && testCase.provider && typeof testCase.provider !== 'function') {
-    // Load provider - resolve paths relative to the test case's location
-    if (typeof testCase.provider === 'string') {
-      testCase.provider = await loadApiProvider(testCase.provider, {
-        basePath: effectiveBasePath,
-        env,
-      });
-    } else if (typeof testCase.provider.id === 'string') {
-      testCase.provider = await loadApiProvider(testCase.provider.id, {
-        options: testCase.provider as ProviderOptions,
-        basePath: effectiveBasePath,
-        env,
-      });
+    // Inherit the suite environment without turning it into an explicit override
+    // of defaults in a provider file. Resolve paths relative to the test case.
+    const provider = testCase.provider;
+    if (typeof provider === 'string') {
+      testCase.provider = await cliState.withEnv(env, () =>
+        loadApiProvider(provider, { basePath: effectiveBasePath }),
+      );
+    } else if (typeof provider.id === 'string') {
+      const providerPath = provider.id;
+      testCase.provider = await cliState.withEnv(env, () =>
+        loadApiProvider(providerPath, {
+          options: provider as ProviderOptions,
+          basePath: effectiveBasePath,
+        }),
+      );
     }
   }
 
@@ -639,13 +698,8 @@ async function loadTestsFromGlobWithEnv(
         },
       );
 
-  // Check for possible function names in the path (Windows-aware)
-  const pathWithoutFunction = stripFunctionSuffix(resolvedPath);
-  // Only add the file if it's not already included by glob and it's a special file type
-  if (
-    (isJavascriptFile(pathWithoutFunction) || pathWithoutFunction.endsWith('.py')) &&
-    !testFiles.some((file) => file === resolvedPath || file === pathWithoutFunction)
-  ) {
+  const script = getTestGeneratorPath(resolvedPath);
+  if (script && !testFiles.some((file) => file === resolvedPath || file === script)) {
     testFiles.push(resolvedPath);
   }
 
@@ -669,18 +723,12 @@ async function loadTestsFromGlobWithEnv(
   }
   for (const testFile of testFiles) {
     let testCases: TestCase[] | undefined;
-    // Extract path without function name (Windows-aware)
-    const pathWithoutFunction = stripFunctionSuffix(testFile);
 
-    // Handle xlsx/xls files with optional sheet specifier (e.g., file.xlsx#Sheet1)
-    const fileWithoutSheet = testFile.split('#')[0];
     if (
       testFile.endsWith('.csv') ||
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
-      isJavascriptFile(pathWithoutFunction) ||
-      pathWithoutFunction.endsWith('.py') ||
-      fileWithoutSheet.endsWith('.xlsx') ||
-      fileWithoutSheet.endsWith('.xls')
+      getTestGeneratorPath(testFile) ||
+      getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
@@ -695,7 +743,7 @@ async function loadTestsFromGlobWithEnv(
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
-        fileContent,
+        fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
@@ -709,7 +757,16 @@ async function loadTestsFromGlobWithEnv(
         testCases = [testCases];
       }
       for (const testCase of testCases) {
-        ret.push(await readTestWithEnv(testCase, basePath, false, env, loadProviders));
+        ret.push(
+          await readTestWithEnv(
+            testCase,
+            basePath,
+            false,
+            env,
+            loadProviders,
+            path.dirname(testFile),
+          ),
+        );
       }
     }
   }
@@ -737,6 +794,18 @@ export async function readTestConfigs(
   );
 }
 
+function resolveStandaloneWorkbook(source: string, basePath: string): string | undefined {
+  if (isRemoteTestsReference(source)) {
+    return undefined;
+  }
+  const resolved = path.resolve(basePath, source);
+  const workbook = getLocalTestWorkbookPath(resolved);
+  // A sheet name can contain glob characters. Expand only bare workbook globs.
+  return workbook === resolved && hasGlobMagic(source) && !fs.existsSync(resolved)
+    ? undefined
+    : workbook;
+}
+
 async function readTestsWithEnv(
   tests: TestSuiteConfig['tests'],
   basePath: string,
@@ -757,14 +826,14 @@ async function readTestsWithEnv(
 
   if (typeof tests === 'string') {
     const source = renderEnvOnlyInObject(tests);
-    if (source.startsWith('az://')) {
+    const withoutScheme = source.replace(/^file:\/\//, '');
+    if (source.startsWith('az://') || resolveStandaloneWorkbook(withoutScheme, basePath)) {
       return loadStandalone(source);
     }
     // Points to a tests file with multiple test cases
     if (source.endsWith('yaml') || source.endsWith('yml')) {
       return loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
     }
-    const withoutScheme = source.replace(/^file:\/\//, '');
     if (!hasGlobMagic(withoutScheme) || fs.existsSync(path.resolve(basePath, withoutScheme))) {
       // Preserve standalone parsing for literal files, including names with glob characters.
       return loadStandalone(source);
@@ -781,7 +850,7 @@ async function readTestsWithEnv(
     return loadStandalone(tests.path, tests.config);
   }
   if (!Array.isArray(tests)) {
-    if (tests !== undefined && tests !== null) {
+    if (tests != null) {
       logger.warn(dedent`
         Warning: Unsupported 'tests' format in promptfooconfig.yaml.
         Expected: string, string[], or TestCase[], but received: ${typeof tests}
@@ -797,19 +866,13 @@ async function readTestsWithEnv(
   for (const entry of tests) {
     const globOrTest = typeof entry === 'string' ? renderEnvOnlyInObject(entry) : entry;
     if (typeof globOrTest === 'string') {
-      // Extract path without function name (Windows-aware)
       const pathWithoutScheme = globOrTest.replace(/^file:\/\//, '');
-      const pathWithoutFunction = stripFunctionSuffix(pathWithoutScheme);
-      // Handle xlsx/xls files with optional sheet specifier (e.g., file.xlsx#Sheet1)
-      const pathWithoutSheet = globOrTest.split('#')[0];
       // Read standalone sources, then resolve provider and vars references for local rows.
       if (
         isRemoteTestsReference(globOrTest) ||
-        isJavascriptFile(pathWithoutFunction) ||
-        pathWithoutFunction.endsWith('.py') ||
-        pathWithoutSheet.endsWith('.xlsx') ||
-        pathWithoutSheet.endsWith('.xls') ||
-        pathWithoutFunction !== pathWithoutScheme
+        stripFunctionSuffix(pathWithoutScheme) !== pathWithoutScheme ||
+        getTestGeneratorPath(pathWithoutScheme) ||
+        resolveStandaloneWorkbook(pathWithoutScheme, basePath)
       ) {
         ret.push(...(await loadStandalone(globOrTest)));
       } else {
@@ -870,27 +933,6 @@ function stripFunctionSuffix(resolvedPath: string): string {
   return lastColonIndex > 1 ? resolvedPath.slice(0, lastColonIndex) : resolvedPath;
 }
 
-/**
- * Strip an Excel `#SheetName` selector from a path.
- *
- * Sheet specifiers apply only to xlsx/xls basenames, so this inspects the basename and
- * preserves `#` characters in parent directories and in non-Excel filenames, matching
- * `getStandaloneTestsFileMetadata`.
- */
-function stripSheetSelector(resolvedPath: string): string {
-  const base = path.basename(resolvedPath);
-  const hashIndex = base.indexOf('#');
-  if (hashIndex === -1) {
-    return resolvedPath;
-  }
-  const baseWithoutSheet = base.slice(0, hashIndex);
-  const ext = parsePath(baseWithoutSheet).ext.slice(1).toLowerCase();
-  if (ext !== 'xlsx' && ext !== 'xls') {
-    return resolvedPath;
-  }
-  return path.join(path.dirname(resolvedPath), baseWithoutSheet);
-}
-
 /** References the loader fetches over the network rather than reading from disk. */
 export function isRemoteTestsReference(reference: string): boolean {
   return reference.includes('://') && !reference.startsWith('file://');
@@ -904,7 +946,7 @@ function hasGlobMagic(reference: string): boolean {
  * Resolve a single `tests` string reference to the file paths the loader will read.
  *
  * Globs are expanded with the same `globSync` call `loadTestsFromGlob` uses, because
- * chokidar v5 does not expand glob patterns itself. Only concrete files are returned:
+ * chokidar does not expand glob patterns itself. Only concrete files are returned:
  * watching a pattern's parent directory instead would rerun the evaluation on every
  * unrelated edit beneath it, including the run's own output file.
  */
@@ -916,7 +958,13 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
-  if (hasGlobMagic(withoutScheme)) {
+  const workbook = resolveStandaloneWorkbook(withoutScheme, basePath);
+  const script = getTestGeneratorPath(resolved);
+  const candidate = getExcelWorkbookPath(resolved);
+  if (candidate && (workbook || script || fs.existsSync(resolved))) {
+    return [workbook ?? script ?? resolved];
+  }
+  if (candidate || hasGlobMagic(withoutScheme)) {
     const matches = globSync(
       path.resolve(
         escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
@@ -925,18 +973,13 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
       { windowsPathsNoEscape: true },
     );
     if (matches.length > 0) {
-      return matches.map((match) => stripSheetSelector(match));
+      return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
     // No matches: fall through, since the reference may be a literal filename that
     // happens to contain a glob metacharacter.
   }
 
-  // A concrete path. Only strip a `:functionName` suffix for script references, so that
-  // a vars file whose name legally contains a colon is still watched in full.
-  const withoutSheet = stripSheetSelector(resolved);
-  const withoutFunction = stripFunctionSuffix(withoutSheet);
-  const isScript = isJavascriptFile(withoutFunction) || withoutFunction.endsWith('.py');
-  return [isScript ? withoutFunction : withoutSheet];
+  return [script ?? resolved];
 }
 
 /**
@@ -946,7 +989,11 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
  * unreadable file is left to the loader to report, since this runs only to decide what
  * to watch.
  */
-function collectNestedFileReferences(testsFile: string, basePath: string): string[] {
+function collectNestedFileReferences(
+  testsFile: string,
+  basePath: string,
+  varsBasePath: string,
+): string[] {
   const ext = parsePath(testsFile).ext.slice(1).toLowerCase();
   if (!['yaml', 'yml', 'json', 'jsonl'].includes(ext)) {
     return [];
@@ -955,11 +1002,35 @@ function collectNestedFileReferences(testsFile: string, basePath: string): strin
     const raw = fs.readFileSync(testsFile, 'utf-8');
     const parsed =
       ext === 'json'
-        ? JSON.parse(raw)
+        ? JSON.parse(raw.replace(/^\uFEFF/, ''))
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    return collectConfigFileReferences(parsed, basePath);
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const varsFiles = rows.flatMap((row) =>
+      row && (typeof row.vars === 'string' || Array.isArray(row.vars))
+        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
+        : [],
+    );
+    // Script providers use the row's directory; provider config files and inline
+    // vars still use the config directory. Rewrite only the script ID for collection.
+    const scopedRows = rows.map((row) => {
+      const provider = row?.provider;
+      const id = typeof provider === 'string' ? provider : provider?.id;
+      if (typeof id !== 'string' || !id.startsWith('file://')) {
+        return row;
+      }
+      const script = stripFunctionSuffix(renderEnvOnlyInObject(id).slice('file://'.length));
+      if (!script.endsWith('.py') && !isJavascriptFile(script)) {
+        return row;
+      }
+      const resolvedId = resolveVarsFileReferences(id, varsBasePath);
+      return {
+        ...row,
+        provider: typeof provider === 'string' ? resolvedId : { ...provider, id: resolvedId },
+      };
+    });
+    return [...collectConfigFileReferences(scopedRows, basePath), ...varsFiles];
   } catch {
     return [];
   }
@@ -976,6 +1047,7 @@ function collectConfigFileReferences(
   value: unknown,
   basePath: string,
   seen: WeakSet<object> = new WeakSet(),
+  literalKeys?: string[],
 ): string[] {
   if (typeof value === 'string') {
     return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
@@ -989,8 +1061,11 @@ function collectConfigFileReferences(
     return [];
   }
   seen.add(value);
-  const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+  return Object.entries(value).flatMap(([key, item]) =>
+    literalKeys?.includes(key)
+      ? []
+      : collectConfigFileReferences(item, basePath, seen, getLiteralVarNames(value, key)),
+  );
 }
 
 /**
@@ -1017,9 +1092,19 @@ export function resolveTestsWatchPaths(
       // A tests file may itself point at more files, e.g. a case with
       // `vars: {data: file://vars.yaml}`. The loader reads those before the resolved
       // config is built, so collect them here as well.
+      const source = renderEnvOnlyInObject(entry).replace(/^file:\/\//, '');
+      const useSourceDirectory =
+        Array.isArray(tests) ||
+        source.endsWith('yaml') ||
+        source.endsWith('yml') ||
+        (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
       return resolveTestsFileReference(entry, basePath).flatMap((file) => [
         file,
-        ...collectNestedFileReferences(file, basePath),
+        ...collectNestedFileReferences(
+          file,
+          basePath,
+          useSourceDirectory ? path.dirname(file) : basePath,
+        ),
       ]);
     }
     if (!entry || typeof entry !== 'object') {
@@ -1042,8 +1127,9 @@ export function resolveTestsWatchPaths(
         );
       }
       // A mapping: only file:// values are file references, the rest are literal vars.
-      return Object.values(entry.vars).flatMap((value) =>
-        typeof value === 'string' && value.startsWith('file://')
+      const literal = getLiteralVarNames(entry, 'vars');
+      return Object.entries(entry.vars).flatMap(([key, value]) =>
+        !literal?.includes(key) && typeof value === 'string' && value.startsWith('file://')
           ? resolveTestsFileReference(value, basePath)
           : [],
       );

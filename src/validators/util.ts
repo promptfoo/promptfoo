@@ -2,57 +2,8 @@ import logger from '../logger';
 
 import type { ApiProvider } from '../types/providers';
 
-/**
- * Formats config body for troubleshooting display
- */
-export function formatConfigBody({ body }: { body: unknown }): string {
-  if (!body) {
-    return 'None configured';
-  }
-
-  if (typeof body === 'string') {
-    // Try to parse and pretty-print JSON strings
-    try {
-      const parsed = JSON.parse(body);
-      return (
-        '\n' +
-        JSON.stringify(parsed, null, 2)
-          .split('\n')
-          .map((line) => `    ${line}`)
-          .join('\n')
-      );
-    } catch {
-      // If not JSON, just indent it
-      return '\n    ' + body;
-    }
-  }
-
-  // If it's already an object, stringify it
-  return (
-    '\n' +
-    JSON.stringify(body, null, 2)
-      .split('\n')
-      .map((line) => `    ${line}`)
-      .join('\n')
-  );
-}
-
-/**
- * Formats config headers for troubleshooting display
- */
-export function formatConfigHeaders({
-  headers,
-}: {
-  headers: Record<string, unknown> | undefined;
-}): string {
-  if (!headers) {
-    return 'None configured';
-  }
-
-  const headerLines = Object.entries(headers)
-    .map(([key, value]) => `    ${key}: ${value}`)
-    .join('\n');
-  return `\n${headerLines}`;
+export function usesSessionIdTemplate(config: ApiProvider['config']): boolean {
+  return /\{\{\s*sessionId\s*\}\}/.test(JSON.stringify(config ?? {}));
 }
 
 /**
@@ -68,11 +19,8 @@ export function validateSessionConfig({
   sessionSource: string;
   sessionConfig?: { sessionSource?: string; sessionParser?: string };
 }): void {
-  const configStr = JSON.stringify(provider.config || {});
-  const hasSessionIdTemplate = configStr.includes('{{sessionId}}');
-
   // Both client and server sessions require {{sessionId}} in the config
-  if (!hasSessionIdTemplate) {
+  if (!usesSessionIdTemplate(provider.config)) {
     const reasonMessage =
       sessionSource === 'client'
         ? 'When using client-side sessions, you should include {{sessionId}} in your request headers or body to send the client-generated session ID.'
@@ -117,6 +65,6 @@ export function determineEffectiveSessionSource({
   return (
     sessionConfig?.sessionSource ||
     provider.config?.sessionSource ||
-    (provider.config?.sessionParser ? 'server' : 'client')
+    (sessionConfig?.sessionParser || provider.config?.sessionParser ? 'server' : 'client')
   );
 }

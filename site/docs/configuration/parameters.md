@@ -21,7 +21,7 @@ pagination_next: configuration/prompts
 Configure how promptfoo evaluates your LLM applications.
 
 :::tip Detailed Documentation
-For comprehensive guides, see the dedicated pages:
+See the dedicated pages for:
 
 - **[Prompts](/docs/configuration/prompts)** - Configure what you send to LLMs
 - **[Test Cases](/docs/configuration/test-cases)** - Set up evaluation scenarios
@@ -170,7 +170,7 @@ prompts:
   - file://prompts/generate_prompt.js
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
   - anthropic:claude-haiku-4-5
 
 tests:

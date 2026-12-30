@@ -1,203 +1,197 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleLlmRubric } from '../../src/assertions/llmRubric';
-import { fetchWithCache } from '../../src/cache';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { clearCache, withCacheEnabled } from '../../src/cache';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiLiveProvider } from '../../src/providers/openai/live';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import { mockHttp } from '../providers/mockHttp';
 
-import type { ApiProvider, AssertionParams, ProviderResponse } from '../../src/types/index';
-
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
+import type { Assertion, ProviderResponse } from '../../src/types/index';
 
 describe('llm-rubric audio grading', () => {
-  const audio = { data: 'UklGRgAAAABXQVZF', format: 'wav', transcript: 'Hello.' };
+  const send = mockHttp('OPENAI_');
+  const data = 'UklGRgAAAABXQVZF';
+  const wrapped = data.replace(/.{4}/g, '$&\r\n');
+  const audio = { data, format: 'wav', transcript: 'Hello.' };
+  const voice = { output: 'Hello.', audio };
+  const system = { role: 'system', content: 'Return a JSON grade.' };
+  const text = 'Grade Hello. for The speaker sounds calm.';
+  const calm = { pass: true, score: 0.9, reason: 'Calm.' };
 
-  function grade(
-    provider: ApiProvider,
-    targetAudio: ProviderResponse['audio'] = audio,
-    overrides: Partial<AssertionParams> = {},
-  ) {
-    return handleLlmRubric({
-      assertion: { type: 'llm-rubric', value: 'The speaker sounds calm.' },
-      baseType: 'llm-rubric',
-      assertionValueContext: { prompt: 'Say hello', vars: {}, test: {} },
-      inverse: false,
-      renderedValue: 'The speaker sounds calm.',
-      output: 'Hello.',
-      outputString: 'Hello.',
+  function grade(providerResponse: ProviderResponse, assertion: Partial<Assertion> = {}) {
+    return runAssertion({
+      assertion: { type: 'llm-rubric', value: 'The speaker sounds calm.', ...assertion },
       test: {
         options: {
-          provider,
-          rubricPrompt: [
-            { role: 'system', content: 'Return a JSON grade.' },
-            { role: 'user', content: 'Grade {{output}} for {{rubric}}' },
-          ],
+          provider: 'openai:chat:gpt-audio-1.5',
+          rubricPrompt: [system, { role: 'user', content: 'Grade {{output}} for {{rubric}}' }],
         },
       },
-      providerResponse: { output: 'Hello.', audio: targetAudio },
-      ...overrides,
-    } as AssertionParams);
+      providerResponse,
+    });
   }
 
+  function reply(verdict = calm) {
+    return Response.json({
+      choices: [{ message: { role: 'assistant', content: JSON.stringify(verdict) } }],
+      usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+    });
+  }
+
+  aroundEach((run) => withCacheEnabled(false, run));
   beforeEach(() => {
     vi.stubEnv('OPENAI_API_KEY', 'test-key');
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-      data: {
-        choices: [
-          { message: { content: JSON.stringify({ pass: true, score: 1, reason: 'Calm.' }) } },
-        ],
-        usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
-      },
-    });
+    send.mockImplementation(async () => reply());
   });
-
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.clearAllMocks();
     vi.unstubAllEnvs();
   });
 
   it.each([
-    ['gpt-audio-1.5', 'voice-quality-judge'],
+    ['gpt-4.1', 'voice-quality-judge', 'gpt-audio-1.5'],
     ['gpt-4o-audio-preview', 'voice-quality-judge'],
     ['gpt-4o-mini-audio-preview', 'voice-quality-judge'],
     ['gpt-audio-1.5', 'responses:voice-quality-judge'],
     ['gpt-audio-1.5', 'google:voice-quality-judge'],
-  ])('sends native audio through the Chat transport for %s with ID %s', async (model, id) => {
-    const provider = new OpenAiChatCompletionProvider(model, {
-      id,
-      config: { modalities: ['text'] },
-    });
-    const result = await grade(provider);
-    const body = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string);
-    expect(body.model).toBe(model);
-    expect(body.modalities).toEqual(['text']);
-    expect(body.messages[0]).toEqual({ role: 'system', content: 'Return a JSON grade.' });
-    expect(body.messages[1].content[0]).toEqual({
-      type: 'text',
-      text: 'Grade Hello. for The speaker sounds calm.',
-    });
-    expect(body.messages[1].content).toContainEqual({
-      type: 'input_audio',
-      input_audio: { data: audio.data, format: 'wav' },
-    });
-    expect(result).toMatchObject({ pass: true, score: 1, tokensUsed: { total: 30 } });
-    expect(result.metadata?.renderedGradingPromptAudio).toBe(true);
-    expect(result.metadata?.renderedGradingPrompt).not.toContain(audio.data);
-  });
-
-  it('accepts MP3 and preserves a failing grade', async () => {
-    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-    vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: JSON.stringify({ pass: false, score: 0.2, reason: 'Speech is clipped.' }),
-    });
-    expect(await grade(provider, { ...audio, format: 'mp3' })).toMatchObject({
-      pass: false,
-      score: 0.2,
-    });
-    expect(JSON.parse(vi.mocked(provider.callApi).mock.calls[0][0])[1].content).toContainEqual({
-      type: 'input_audio',
-      input_audio: { data: audio.data, format: 'mp3' },
-    });
-  });
-
-  it.each([undefined, 'Hello.'])(
-    'removes duplicated audio from grading text with transcript %s',
-    async (transcript) => {
-      const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-      const targetAudio = { ...audio, transcript };
-      const result = await grade(provider, targetAudio, {
-        output: audio.data,
-        outputString: audio.data,
-        providerResponse: { output: audio.data, isBase64: true, audio: targetAudio },
+  ])(
+    'sends WAV using the effective Chat model for %s with alias %s',
+    async (model, id, override?: string) => {
+      const apiBaseUrl = model.endsWith('-preview')
+        ? 'https://gateway.example.com/v1'
+        : 'https://api.openai.com/v1';
+      const provider = new OpenAiChatCompletionProvider(model, {
+        id,
+        config: {
+          apiBaseUrl,
+          modalities: ['text'],
+          passthrough: override ? { model: override } : undefined,
+        },
       });
-      const body = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string);
-      expect(body.messages[1].content[0]).toEqual({
-        type: 'text',
-        text: `Grade ${transcript || '[Audio output]'} for The speaker sounds calm.`,
+      const result = await grade(voice, { provider });
+      const [request] = send.mock.calls[0];
+      expect(request.url).toBe(apiBaseUrl + '/chat/completions');
+      expect(await request.json()).toMatchObject({
+        model: override ?? model,
+        modalities: ['text'],
+        messages: [
+          system,
+          {
+            role: 'user',
+            content: expect.arrayContaining([
+              { type: 'text', text },
+              { type: 'input_audio', input_audio: { data, format: 'wav' } },
+            ]),
+          },
+        ],
       });
-      expect(body.messages[1].content).toContainEqual({
-        type: 'input_audio',
-        input_audio: { data: audio.data, format: 'wav' },
+      expect(result).toMatchObject({
+        ...calm,
+        tokensUsed: { total: 30 },
+        metadata: { renderedGradingPromptAudio: true },
       });
-      expect(result.metadata?.renderedGradingPrompt).not.toContain(audio.data);
+      expect(result.metadata?.renderedGradingPrompt).not.toContain(data);
     },
   );
 
-  it('accepts line-wrapped base64 at the decoded audio size limit', async () => {
-    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-    const data = Buffer.alloc(20 * 1024 * 1024).toString('base64');
-    const call = vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: '{"pass":true,"score":1}',
+  it('caches the verdict for each MP3 by its bytes without including them in grading metadata', async () => {
+    const clipped = { pass: false, score: 0.2, reason: 'Speech is clipped.' };
+    send.mockResolvedValueOnce(reply(clipped));
+    const first = { output: 'Hello.', audio: { ...audio, format: 'mp3', data: 'SUQzAQID' } };
+    const second = { output: 'Hello.', audio: { ...first.audio, data: 'SUQzBAUG' } };
+    await clearCache();
+    await withCacheEnabled(true, async () => {
+      await expect(grade(first)).resolves.toMatchObject(clipped);
+      await expect(grade(second)).resolves.toMatchObject(calm);
+      const replay = await grade(first);
+      expect(replay).toMatchObject({
+        ...clipped,
+        tokensUsed: { cached: 30 },
+        metadata: { cachedResponse: true, renderedGradingPromptAudio: true },
+      });
+      expect(JSON.stringify(replay)).not.toContain(first.audio.data);
     });
-    const result = await grade(provider, { ...audio, data: data.replace(/.{76}/g, '$&\r\n') });
-    expect(result.pass).toBe(true);
-    const parts = JSON.parse(call.mock.calls[0][0])[1].content;
-    expect(
-      parts.find((part: { type: string }) => part.type === 'input_audio').input_audio.data,
-    ).toBe(data);
+    expect(send).toHaveBeenCalledTimes(2);
+    const bodies = await Promise.all(send.mock.calls.map(([request]) => request.json()));
+    for (const [index, target] of [first, second].entries()) {
+      expect(bodies[index].messages[1].content).toContainEqual({
+        type: 'input_audio',
+        input_audio: { data: target.audio.data, format: 'mp3' },
+      });
+    }
   });
 
   it.each([
-    [audio.data, audio.data.replace(/.{4}/g, '$&\r\n')],
-    [audio.data.replace(/.{4}/g, '$&\r\n'), audio.data],
-    [`data:audio/wav;base64,${audio.data}`, audio.data],
-  ])('recognizes equivalent base64 output formatting', async (output, data) => {
-    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-    const targetAudio = { ...audio, data };
-    const result = await grade(provider, targetAudio, {
-      output,
-      outputString: output,
-      providerResponse: { output, audio: targetAudio },
+    {
+      label: 'no transcript',
+      target: { output: data, isBase64: true, audio: { data, format: 'wav' } },
+      expected: 'Grade [Audio output] for The speaker sounds calm.',
+    },
+    {
+      label: 'wrapped audio',
+      target: { output: data, isBase64: true, audio: { ...audio, data: wrapped } },
+      expected: text,
+    },
+    { label: 'wrapped output', target: { output: wrapped, audio }, expected: text },
+    {
+      label: 'data URI',
+      target: { output: 'data:audio/wav;base64,' + data, audio },
+      expected: text,
+    },
+  ])('sends duplicate bytes only as audio ($label)', async ({ target, expected }) => {
+    const result = await grade(target);
+    const { messages } = await send.mock.calls[0][0].json();
+    expect(messages[1].content[0]).toEqual({ type: 'text', text: expected });
+    expect(messages[1].content).toContainEqual({
+      type: 'input_audio',
+      input_audio: { data, format: 'wav' },
     });
-    const body = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string);
-    expect(body.messages[1].content[0]).toEqual({
-      type: 'text',
-      text: 'Grade Hello. for The speaker sounds calm.',
-    });
-    expect(result.metadata?.renderedGradingPrompt).not.toContain(audio.data);
+    expect(result.metadata?.renderedGradingPrompt).not.toContain(data);
   });
 
-  it.each([new OpenAiChatCompletionProvider('gpt-4.1'), new OpenAiResponsesProvider('gpt-5.6')])(
-    'keeps transcript grading for a text grader ($modelName)',
-    async (provider) => {
+  it('allows line-wrapped audio at 20 MiB and rejects one decoded byte more', async () => {
+    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
+    const call = vi.spyOn(provider, 'callApi').mockResolvedValue({ output: '{"pass":true}' });
+    const limit = 20 * 1024 * 1024;
+    const data = Buffer.alloc(limit).toString('base64');
+    const target = (data: string) => ({ output: 'Hello.', audio: { ...audio, data } });
+    await expect(
+      grade(target(data.replace(/.{76}/g, '$&\r\n')), { provider }),
+    ).resolves.toMatchObject({ pass: true });
+    expect(JSON.parse(call.mock.calls[0][0])[1].content).toContainEqual({
+      type: 'input_audio',
+      input_audio: { data, format: 'wav' },
+    });
+    const oversized = Buffer.alloc(limit + 1).toString('base64');
+    await expect(grade(target(oversized), { provider })).rejects.toThrow('20 MiB');
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { provider: new OpenAiChatCompletionProvider('gpt-4.1'), audio: { transcript: 'Hello.' } },
+    { provider: new OpenAiResponsesProvider('gpt-5.6'), audio: { transcript: 'Hello.' } },
+    { provider: new OpenAiLiveProvider('gpt-live-1'), audio: { ...audio, format: 'mp3' } },
+    { provider: new OpenAiLiveProvider('gpt-live-1'), audio },
+  ])(
+    'grades the transcript for $provider.modelName ($audio.format)',
+    async ({ provider, audio }) => {
       const call = vi
         .spyOn(provider, 'callApi')
-        .mockResolvedValue({ output: '{"pass":true,"score":1}' });
-      const result = await grade(provider, { transcript: 'Hello.' });
-      expect(JSON.parse(call.mock.calls[0][0])[1].content).toBe(
-        'Grade Hello. for The speaker sounds calm.',
-      );
+        .mockResolvedValue({ output: JSON.stringify(calm) });
+      const result = await grade({ output: 'Hello.', audio }, { provider });
+      expect(JSON.parse(call.mock.calls[0][0])[1].content).toBe(text);
+      expect(result).toMatchObject(calm);
       expect(result.metadata).not.toHaveProperty('renderedGradingPromptAudio');
     },
   );
 
-  it('does not attach original audio after an assertion transform', async () => {
-    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-    const result = await grade(provider, audio, {
-      assertion: { type: 'llm-rubric', value: 'Contains hello', transform: 'output.toLowerCase()' },
+  it('grades transformed text without attaching the original audio', async () => {
+    const result = await grade(voice, {
+      value: 'Contains hello',
+      transform: 'output.toLowerCase()',
     });
-    const body = JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string);
-    expect(body.messages[1].content).toBe('Grade Hello. for The speaker sounds calm.');
-    expect(result.metadata).not.toHaveProperty('renderedGradingPromptAudio');
-  });
-
-  it.each(['mp3', 'wav'])('uses transcript grading for Live with %s output', async (format) => {
-    const provider = new OpenAiLiveProvider('gpt-live-1');
-    const call = vi
-      .spyOn(provider, 'callApi')
-      .mockResolvedValue({ output: '{"pass":true,"score":1}' });
-    const result = await grade(provider, { ...audio, format });
-    expect(JSON.parse(call.mock.calls[0][0])[1].content).toBe(
-      'Grade Hello. for The speaker sounds calm.',
-    );
-    expect(result).toMatchObject({ pass: true, score: 1 });
+    const { messages } = await send.mock.calls[0][0].json();
+    expect(messages[1]).toEqual({ role: 'user', content: 'Grade hello. for Contains hello' });
     expect(result.metadata).not.toHaveProperty('renderedGradingPromptAudio');
   });
 
@@ -206,30 +200,11 @@ describe('llm-rubric audio grading', () => {
     [{ ...audio, data: 'not base64!' }, 'valid base64'],
     [{ ...audio, format: 'pcm16' }, 'WAV or MP3'],
     [{ ...audio, format: undefined }, 'WAV or MP3'],
-    [{ ...audio, data: 'A'.repeat(28 * 1024 * 1024) }, '20 MiB'],
-    [{ ...audio, data: `promptfoo://blob/${'a'.repeat(64)}` }, 'blob references'],
-  ] as const)(
-    'rejects unsupported audio before contacting the grader',
-    async (targetAudio, error) => {
-      const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-      await expect(grade(provider, targetAudio, { inverse: true })).rejects.toThrow(error);
-      expect(fetchWithCache).not.toHaveBeenCalled();
-    },
-  );
-
-  it('preserves cached grading metadata without embedding audio bytes', async () => {
-    const provider = new OpenAiChatCompletionProvider('gpt-audio-1.5');
-    vi.spyOn(provider, 'callApi').mockResolvedValue({
-      output: '{"pass":true,"score":1}',
-      cached: true,
-      tokenUsage: { total: 30, cached: 30 },
-    });
-    const result = await grade(provider);
-    expect(result.metadata).toMatchObject({
-      cachedResponse: true,
-      renderedGradingPromptAudio: true,
-    });
-    expect(result.tokensUsed?.cached).toBe(30);
-    expect(JSON.stringify(result)).not.toContain(audio.data);
+    [{ ...audio, data: 'promptfoo://blob/' + 'a'.repeat(64) }, 'blob references'],
+  ] as const)('rejects %j before contacting the grader', async (audio, error) => {
+    await expect(grade({ output: 'Hello.', audio }, { type: 'not-llm-rubric' })).rejects.toThrow(
+      error,
+    );
+    expect(send).not.toHaveBeenCalled();
   });
 });

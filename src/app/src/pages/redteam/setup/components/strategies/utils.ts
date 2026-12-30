@@ -1,3 +1,7 @@
+import {
+  getEstimatedProbeCount,
+  normalizeRedteamConfigForPreview,
+} from '@promptfoo/presentation/redteamConfig';
 import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
@@ -11,60 +15,28 @@ export function getStrategyId(strategy: RedteamStrategy): string {
 // Strategies that require configuration before they can be used
 export const STRATEGIES_REQUIRING_CONFIG = ['layer', 'custom'];
 
-/**
- * Checks if layer strategy has valid configuration
- * @param strategy The strategy object
- * @returns true if layer strategy has steps configured
- */
-function isLayerStrategyConfigValid(strategy: RedteamStrategy): boolean {
+export function isStrategyConfigured(strategy: RedteamStrategy): boolean {
+  const id = getStrategyId(strategy);
   const config = typeof strategy === 'object' ? strategy.config : undefined;
-  const steps = config?.steps;
-  // Validate that steps array exists, has length, and contains valid non-empty values
-  return (
-    Array.isArray(steps) &&
-    steps.length > 0 &&
-    steps.every((step) => step != null && step !== '' && typeof step !== 'undefined')
-  );
-}
-
-/**
- * Checks if custom strategy has valid configuration
- * @param strategy The strategy object
- * @returns true if custom strategy has strategyText configured
- */
-function isCustomStrategyConfigValid(strategy: RedteamStrategy): boolean {
-  const config = typeof strategy === 'object' ? strategy.config : undefined;
-  const strategyText = config?.strategyText;
-  return typeof strategyText === 'string' && strategyText.trim().length > 0;
-}
-
-/**
- * Checks if a strategy is properly configured
- * @param strategyId The ID of the strategy to check
- * @param strategy The full strategy object
- * @returns true if the strategy is configured or doesn't require configuration
- */
-export function isStrategyConfigured(strategyId: string, strategy: RedteamStrategy): boolean {
-  if (!STRATEGIES_REQUIRING_CONFIG.includes(strategyId)) {
-    return true;
+  if (id === 'layer') {
+    const steps = config?.steps;
+    return (
+      Array.isArray(steps) && steps.length > 0 && steps.every((step) => step != null && step !== '')
+    );
   }
-
-  if (strategyId === 'layer') {
-    return isLayerStrategyConfigValid(strategy);
+  if (id === 'custom') {
+    const text = config?.strategyText;
+    return typeof text === 'string' && text.trim().length > 0;
   }
-
-  if (strategyId === 'custom') {
-    return isCustomStrategyConfigValid(strategy);
-  }
-
   return true;
 }
 
 const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
+  'arabic-presentation-forms': 1,
   audio: 1,
   'authoritative-markup-injection': 1,
   base64: 1,
-  basic: 1,
+  basic: 0, // The base cases are counted separately below.
   'best-of-n': 1,
   camelcase: 1,
   citation: 1,
@@ -101,26 +73,10 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
 };
 
 export function getEstimatedProbes(config: Config) {
-  const numTests = config.numTests ?? 5;
-  const baseProbes = numTests * config.plugins.length;
-
-  // Calculate total multiplier for all active strategies
-  const strategyMultiplier = config.strategies.reduce((total, strategy) => {
-    const strategyId: Strategy =
-      typeof strategy === 'string' ? (strategy as Strategy) : (strategy.id as Strategy);
-    return total + STRATEGY_PROBE_MULTIPLIER[strategyId];
-  }, 0);
-
-  // Get number of languages from global language config
-  const numLanguages = Array.isArray(config.language)
-    ? config.language.length
-    : config.language
-      ? 1
-      : 1;
-
-  const strategyProbes = strategyMultiplier * baseProbes;
-
-  return (baseProbes + strategyProbes) * numLanguages;
+  return getEstimatedProbeCount(
+    normalizeRedteamConfigForPreview(config),
+    STRATEGY_PROBE_MULTIPLIER,
+  );
 }
 
 export function getEstimatedDuration(config: Config): string {

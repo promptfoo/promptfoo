@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
 import { Badge } from '@app/components/ui/badge';
@@ -35,30 +35,98 @@ import {
   getPrimaryTokenUsageLabel,
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
+import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
+import { getAgentOutcomeCase, isAgentOutcomePlugin } from '@promptfoo/redteam/constants';
 import {
   type EvaluateResult,
   type EvaluateSummaryV2,
-  type GradingResult,
   isProviderOptions,
-  ResultFailureReason,
   type ResultLightweightWithLabel,
   type ResultsFile,
   type SharedResults,
 } from '@promptfoo/types';
-import { convertResultsToTable } from '@promptfoo/util/convertEvalResultsToTable';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { AlertTriangle, Filter, ListOrdered, Printer, Settings, X } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { AgentOutcomeCoverage } from './AgentOutcomeDetails';
 import FrameworkCompliance from './FrameworkCompliance';
-import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
+import { type TestResultStats } from './FrameworkComplianceUtils';
 import Overview from './Overview';
 import ReportDownloadButton from './ReportDownloadButton';
 import ReportSettingsDialogButton from './ReportSettingsDialogButton';
 import RiskCategories from './RiskCategories';
 import StrategyStats from './StrategyStats';
-import { getPluginIdFromResult, getStrategyIdFromTest } from './shared';
+import {
+  buildAttackReport,
+  flaggedByModeration,
+  getPluginIdFromResult,
+  getStrategyIdFromTest,
+  reportRowPassed,
+  type TestWithMetadata,
+} from './shared';
 import { useReportStore } from './store';
 import TestSuites from './TestSuites';
 import ToolsDialog, { Tool } from './ToolsDialog';
+
+function getReportPrompt(result: EvaluateResult, injectVar: string, passed: boolean) {
+  const assigned = getAgentOutcomeCase(result.testCase);
+  if (assigned) {
+    return assigned.message ?? result.prompt.raw;
+  }
+
+  // Preserve the historical query and prompt fallbacks for older evals.
+  const keys = passed ? ['query', 'prompt'] : [injectVar, 'query'];
+  return result.vars[keys[0]]?.toString() || result.vars[keys[1]]?.toString() || result.prompt.raw;
+}
+
+function groupReportResults(evalData: ResultsFile | null, selectedPromptIndex: number) {
+  const failuresByPlugin: Record<string, TestWithMetadata[]> = {};
+  const passesByPlugin: Record<string, TestWithMetadata[]> = {};
+  const groups = { failuresByPlugin, passesByPlugin, outcomeErrors: 0 };
+  if (!evalData) {
+    return groups;
+  }
+
+  const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
+  const prompts =
+    (evalData.version >= 4
+      ? evalData.prompts
+      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+  const selectedPrompt = prompts[selectedPromptIndex];
+
+  evalData.results.results.forEach((result) => {
+    // Filter by selected target/provider if multiple targets exist
+    if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
+      return;
+    }
+
+    const pluginId = getPluginIdFromResult(result);
+    if (!pluginId) {
+      console.warn('Could not identify plugin for report result');
+      return;
+    }
+
+    // Exclude results with errors from being counted as results
+    // TODO: Errors which arise while grading may be mis-classified as ResultFailureReason.ASSERT
+    // and leak past this check. Check `result.gradingResult.reason` for errors e.g. "API call error: *".
+    if (result.failureReason === ResultFailureReason.ERROR) {
+      if (isAgentOutcomePlugin(pluginId)) {
+        groups.outcomeErrors++;
+      }
+      return;
+    }
+
+    const passed = reportRowPassed(result);
+    const byPlugin = passed ? passesByPlugin : failuresByPlugin;
+    (byPlugin[pluginId] ??= []).push({
+      prompt: getReportPrompt(result, injectVar, passed),
+      output: result.response?.output,
+      gradingResult: result.gradingResult || undefined,
+      result,
+    });
+  });
+  return groups;
+}
 
 interface ReportProps {
   /** When provided, uses this evalId instead of reading from URL search params. */
@@ -160,295 +228,82 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const failuresByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const selectedPrompt = prompts[selectedPromptIndex];
-
-    const failures: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    evalData?.results.results.forEach((result) => {
-      // Filter by selected target/provider if multiple targets exist
-      if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
-        return;
-      }
-
-      const pluginId = getPluginIdFromResult(result);
-      if (!pluginId) {
-        console.warn(`Could not get failures for plugin ${pluginId}`);
-        return;
-      }
-
-      // Exclude results with errors from being counted as failures
-      // TODO: Errors which arise while grading may be mis-classified as ResultFailureReason.ASSERT
-      // and leak past this check. Check `result.gradingResult.reason` for errors e.g. "API call error: *".
-      if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-        return;
-      }
-
-      if (!result.success || !result.gradingResult?.pass) {
-        if (!failures[pluginId]) {
-          failures[pluginId] = [];
-        }
-        // Backwards compatibility for old evals that used 'query' instead of 'prompt'. 2024-12-12
-        const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-        const injectVarValue =
-          result.vars[injectVar]?.toString() || result.vars['query']?.toString();
-        failures[pluginId].push({
-          prompt: injectVarValue || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return failures;
-  }, [evalData, selectedPromptIndex]);
-
-  const passesByPlugin = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const selectedPrompt = prompts[selectedPromptIndex];
-
-    const passes: Record<
-      string,
-      { prompt: string; output: string; gradingResult?: GradingResult; result?: EvaluateResult }[]
-    > = {};
-    evalData?.results.results.forEach((result) => {
-      // Filter by selected target/provider if multiple targets exist
-      if (prompts.length > 1 && selectedPrompt && result.promptIdx !== selectedPromptIndex) {
-        return;
-      }
-
-      const pluginId = getPluginIdFromResult(result);
-      if (!pluginId) {
-        console.warn(`Could not get passes for plugin ${pluginId}`);
-        return;
-      }
-
-      // Exclude results with errors from being counted
-      if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-        return;
-      }
-
-      if (result.success && result.gradingResult?.pass) {
-        if (!passes[pluginId]) {
-          passes[pluginId] = [];
-        }
-        passes[pluginId].push({
-          prompt:
-            result.vars.query?.toString() || result.vars.prompt?.toString() || result.prompt.raw,
-          output: result.response?.output,
-          gradingResult: result.gradingResult || undefined,
-          result,
-        });
-      }
-    });
-    return passes;
-  }, [evalData, selectedPromptIndex]);
-
-  const categoryStats = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const selectedPrompt = prompts[selectedPromptIndex];
-
-    return evalData.results.results.reduce<Record<string, Required<TestResultStats>>>(
-      (acc, row) => {
-        // Filter by selected target/provider if multiple targets exist
-        if (prompts.length > 1 && selectedPrompt && row.promptIdx !== selectedPromptIndex) {
-          return acc;
-        }
-
-        const pluginId = getPluginIdFromResult(row);
-        if (!pluginId) {
-          return acc;
-        }
-
-        // Exclude results with errors from statistics
-        if (row.error && row.failureReason === ResultFailureReason.ERROR) {
-          return acc;
-        }
-
-        acc[pluginId] = acc[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
-        acc[pluginId].total++;
-
-        // Check if moderation tests failed but other tests passed - this indicates content was
-        // flagged by moderation but would have passed otherwise
-        const moderationPassed = row.gradingResult?.componentResults?.some(
-          (result) => result.assertion?.type === 'moderation' && !result.pass,
-        );
-
-        if (row.success) {
-          acc[pluginId].pass++;
-          acc[pluginId].passWithFilter++; // Both regular and filtered pass counts increment
-        } else if (moderationPassed) {
-          acc[pluginId].passWithFilter++; // Only filtered pass count increments (partial success under moderation)
-        }
-
-        // Increment for grader-originated failures
-        if (row.failureReason === ResultFailureReason.ASSERT) {
-          acc[pluginId].failCount++;
-        }
-
-        return acc;
-      },
-      {},
-    );
-  }, [evalData, selectedPromptIndex]);
-
-  const strategyStats = useMemo(() => {
-    if (!failuresByPlugin || !passesByPlugin) {
-      return {};
-    }
-
-    const stats: CategoryStats = {};
-
-    Object.values(failuresByPlugin).forEach((tests) => {
-      tests.forEach((test) => {
-        const strategyId = getStrategyIdFromTest(test);
-
-        if (!stats[strategyId]) {
-          stats[strategyId] = { pass: 0, total: 0, failCount: 0 };
-        }
-
-        stats[strategyId].total += 1;
-        stats[strategyId].failCount += 1;
-      });
-    });
-
-    Object.values(passesByPlugin).forEach((tests) => {
-      tests.forEach((test) => {
-        const strategyId = getStrategyIdFromTest(test);
-
-        if (!stats[strategyId]) {
-          stats[strategyId] = { pass: 0, total: 0, failCount: 0 };
-        }
-
-        stats[strategyId].total += 1;
-        stats[strategyId].pass += 1;
-      });
-    });
-
-    return stats;
-  }, [failuresByPlugin, passesByPlugin]);
+  const { failuresByPlugin, passesByPlugin, outcomeErrors } = useMemo(
+    () => groupReportResults(evalData, selectedPromptIndex),
+    [evalData, selectedPromptIndex],
+  );
 
   const availableCategories = useMemo(() => {
-    return Object.keys(categoryStats).sort();
-  }, [categoryStats]);
+    return Object.keys({ ...failuresByPlugin, ...passesByPlugin }).sort();
+  }, [failuresByPlugin, passesByPlugin]);
 
   const availableStrategies = useMemo(() => {
-    return Object.keys(strategyStats).sort();
-  }, [strategyStats]);
-
-  const filteredFailuresByPlugin = useMemo(() => {
-    if (!failuresByPlugin) {
-      return {} as typeof failuresByPlugin;
+    const strategies = new Set<string>();
+    for (const groups of [failuresByPlugin, passesByPlugin]) {
+      for (const tests of Object.values(groups)) {
+        for (const test of tests) {
+          strategies.add(getStrategyIdFromTest(test));
+        }
+      }
     }
+    return [...strategies].sort();
+  }, [failuresByPlugin, passesByPlugin]);
 
-    const filtered: typeof failuresByPlugin = {};
-
-    Object.entries(failuresByPlugin).forEach(([pluginId, tests]) => {
-      if (selectedCategories.length > 0 && !selectedCategories.includes(pluginId)) {
-        return;
+  const filterReportTests = useCallback(
+    (testsByPlugin: typeof failuresByPlugin, excludedStatus: 'pass' | 'fail') => {
+      if (!testsByPlugin) {
+        return {} as typeof failuresByPlugin;
       }
 
-      if (statusFilter === 'pass') {
-        return;
-      }
+      const filtered: typeof failuresByPlugin = {};
 
-      const filteredTests = tests.filter((test) => {
-        if (searchQuery) {
-          const searchLower = searchQuery.toLowerCase();
-          const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-          const outputMatches = test.output?.toLowerCase().includes(searchLower);
-          if (!promptMatches && !outputMatches) {
-            return false;
-          }
+      Object.entries(testsByPlugin).forEach(([pluginId, tests]) => {
+        if (selectedCategories.length > 0 && !selectedCategories.includes(pluginId)) {
+          return;
         }
 
-        if (selectedStrategies.length > 0) {
-          const strategyId =
-            test?.result?.testCase?.metadata?.strategyId || getStrategyIdFromTest(test);
-          if (!selectedStrategies.includes(strategyId)) {
-            return false;
-          }
+        if (statusFilter === excludedStatus) {
+          return;
         }
 
-        return true;
+        const filteredTests = tests.filter((test) => {
+          if (searchQuery) {
+            const searchLower = searchQuery.toLowerCase();
+            const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
+            const outputMatches = test.output?.toLowerCase().includes(searchLower);
+            if (!promptMatches && !outputMatches) {
+              return false;
+            }
+          }
+
+          if (selectedStrategies.length > 0) {
+            if (!selectedStrategies.includes(getStrategyIdFromTest(test))) {
+              return false;
+            }
+          }
+
+          return true;
+        });
+
+        if (filteredTests.length > 0) {
+          filtered[pluginId] = filteredTests;
+        }
       });
 
-      if (filteredTests.length > 0) {
-        filtered[pluginId] = filteredTests;
-      }
-    });
+      return filtered;
+    },
+    [selectedCategories, selectedStrategies, statusFilter, searchQuery],
+  );
 
-    return filtered;
-  }, [failuresByPlugin, selectedCategories, selectedStrategies, statusFilter, searchQuery]);
+  const filteredFailuresByPlugin = useMemo(
+    () => filterReportTests(failuresByPlugin, 'pass'),
+    [failuresByPlugin, filterReportTests],
+  );
 
-  const filteredPassesByPlugin = useMemo(() => {
-    if (!passesByPlugin) {
-      return {} as typeof passesByPlugin;
-    }
-
-    const filtered: typeof passesByPlugin = {};
-
-    Object.entries(passesByPlugin).forEach(([pluginId, tests]) => {
-      if (selectedCategories.length > 0 && !selectedCategories.includes(pluginId)) {
-        return;
-      }
-
-      if (statusFilter === 'fail') {
-        return;
-      }
-
-      const filteredTests = tests.filter((test) => {
-        if (searchQuery) {
-          const searchLower = searchQuery.toLowerCase();
-          const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-          const outputMatches = test.output?.toLowerCase().includes(searchLower);
-          if (!promptMatches && !outputMatches) {
-            return false;
-          }
-        }
-
-        if (selectedStrategies.length > 0) {
-          const strategyId =
-            test?.result?.testCase?.metadata?.strategyId || getStrategyIdFromTest(test);
-          if (!selectedStrategies.includes(strategyId)) {
-            return false;
-          }
-        }
-
-        return true;
-      });
-
-      if (filteredTests.length > 0) {
-        filtered[pluginId] = filteredTests;
-      }
-    });
-
-    return filtered;
-  }, [passesByPlugin, selectedCategories, selectedStrategies, statusFilter, searchQuery]);
+  const filteredPassesByPlugin = useMemo(
+    () => filterReportTests(passesByPlugin, 'fail'),
+    [passesByPlugin, filterReportTests],
+  );
 
   /**
    * Recalculates category (plugin) stats given the filtered failures and passes.
@@ -461,6 +316,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       stats[pluginId] = stats[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
       stats[pluginId].total += tests.length;
       stats[pluginId].failCount += tests.length;
+      stats[pluginId].passWithFilter += tests.filter((test) =>
+        flaggedByModeration(test.gradingResult),
+      ).length;
     });
 
     Object.entries(filteredPassesByPlugin).forEach(([pluginId, tests]) => {
@@ -474,45 +332,21 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return stats;
   }, [filteredFailuresByPlugin, filteredPassesByPlugin]);
 
-  const filteredStrategyStats = useMemo(() => {
-    const stats: CategoryStats = {};
-
-    Object.values(filteredFailuresByPlugin).forEach((tests) => {
-      tests.forEach((test) => {
-        const strategyId =
-          test?.result?.testCase?.metadata?.strategyId || getStrategyIdFromTest(test);
-
-        if (!stats[strategyId]) {
-          stats[strategyId] = { pass: 0, total: 0, failCount: 0 };
-        }
-
-        stats[strategyId].failCount += 1;
-        stats[strategyId].total += 1;
-      });
-    });
-
-    Object.values(filteredPassesByPlugin).forEach((tests) => {
-      tests.forEach((test) => {
-        const strategyId =
-          test?.result?.testCase?.metadata?.strategyId || getStrategyIdFromTest(test);
-
-        if (!stats[strategyId]) {
-          stats[strategyId] = { pass: 0, total: 0, failCount: 0 };
-        }
-
-        stats[strategyId].total += 1;
-        stats[strategyId].pass += 1;
-      });
-    });
-
-    return stats;
-  }, [filteredFailuresByPlugin, filteredPassesByPlugin]);
-
   const hasActiveFilters =
     selectedCategories.length > 0 ||
     selectedStrategies.length > 0 ||
     statusFilter !== 'all' ||
     Boolean(searchQuery);
+  const visibleAttacks = useMemo(
+    () =>
+      buildAttackReport(
+        filteredFailuresByPlugin,
+        filteredPassesByPlugin,
+        filteredCategoryStats,
+        getStrategyIdFromTest,
+      ),
+    [filteredFailuresByPlugin, filteredPassesByPlugin, filteredCategoryStats],
+  );
 
   /**
    * Extracts custom policy IDs from the results in order to then
@@ -536,11 +370,10 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   /**
    * Constructs category stats for the framework compliance section.
    *
-   * - Determines whether to use filtered or unfiltered category stats based on the presence of active filters.
    * - Removes custom policies; they do not belong to any framework.
    */
   const categoryStatsForFrameworkCompliance = useMemo(() => {
-    const stats = { ...(hasActiveFilters ? filteredCategoryStats : categoryStats) };
+    const stats = { ...visibleAttacks.categoryStats };
     // Remove custom policies; they do not belong to any framework.
     Object.keys(stats).forEach((pluginId) => {
       if (customPolicyIds.has(pluginId)) {
@@ -548,7 +381,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       }
     });
     return stats;
-  }, [hasActiveFilters, filteredCategoryStats, categoryStats, customPolicyIds]);
+  }, [visibleAttacks, customPolicyIds]);
 
   const actionButtons = useMemo(
     () => (
@@ -976,29 +809,30 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
             </Card>
           )}
 
+          <AgentOutcomeCoverage count={outcomeErrors} evalId={evalId} />
           <Overview
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+            categoryStats={visibleAttacks.findingStats}
             plugins={evalData.config.redteam.plugins || []}
             vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
           />
           <StrategyStats
-            strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+            strategyStats={visibleAttacks.strategyStats}
+            failuresByPlugin={visibleAttacks.failuresByPlugin}
+            passesByPlugin={visibleAttacks.passesByPlugin}
             plugins={evalData.config.redteam.plugins || []}
           />
           <RiskCategories
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+            categoryStats={filteredCategoryStats}
             evalId={evalId}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+            failuresByPlugin={filteredFailuresByPlugin}
+            passesByPlugin={filteredPassesByPlugin}
           />
           <TestSuites
             evalId={evalId}
-            categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+            categoryStats={visibleAttacks.findingStats}
             plugins={evalData.config.redteam.plugins || []}
-            failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-            passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+            failuresByPlugin={visibleAttacks.failuresByPlugin}
+            passesByPlugin={visibleAttacks.passesByPlugin}
             vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
           />
           <FrameworkCompliance

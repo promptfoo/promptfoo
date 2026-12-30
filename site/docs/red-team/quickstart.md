@@ -1,10 +1,9 @@
 ---
 sidebar_position: 2
 sidebar_label: Getting started
-description: Start red teaming LLMs in minutes by scanning 50+ vulnerabilities including jailbreaks, prompt injection, and data exfiltration
+description: Configure a red team for an AI application, choose a target and attack strategies, review generated test cases, and inspect failures in the results report.
 ---
 
-import CodeBlock from '@theme/CodeBlock';
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 import styles from '@site/src/pages/quickstart.module.css';
@@ -13,14 +12,7 @@ import styles from '@site/src/pages/quickstart.module.css';
 
 Promptfoo is an [open-source](https://github.com/promptfoo/promptfoo) tool for red teaming gen AI applications.
 
-- **Automatically scans 50+ vulnerability types**:
-  - <a href="/docs/red-team/llm-vulnerability-types/#privacy-and-security" className={styles.badge}>Security & data privacy</a>: jailbreaks, injections, RAG poisoning, etc.
-  - <a href="/docs/red-team/llm-vulnerability-types/" className={styles.badge}>Compliance & ethics</a>: harmful & biased content, content filter validation, OWASP/NIST/EU compliance, etc.
-  - <a href="/docs/red-team/configuration/#custom-policies" className={styles.badge}>Custom policies</a>: enforce organizational guidelines.
-- Generates **dynamic attack probes** tailored to your application using specialized uncensored models.
-- Implements state-of-the-art **adversarial ML research** from [Microsoft](/docs/red-team/strategies/multi-turn/), [Meta](/docs/red-team/strategies/goat/), and others.
-- Integrates with [CI/CD](/docs/integrations/ci-cd/).
-- Tests via [HTTP API](#attacking-an-api-endpoint), [browser](/docs/providers/browser/), or [direct model access](#alternative-test-specific-prompts-and-models).
+Choose [vulnerability types](/docs/red-team/llm-vulnerability-types/), configure an authorized target, and review both successful and failed attacks. Targets, attack generators, graders, and hosted plugins can receive data. Use fictional inputs and check [sharing and storage settings](/docs/red-team/configuration/#getting-started) before testing.
 
 <div className={styles.imageContainer}>
   ![llm red team report](/img/riskreport-1@2x.png)
@@ -28,7 +20,7 @@ Promptfoo is an [open-source](https://github.com/promptfoo/promptfoo) tool for r
 
 ## Prerequisites
 
-- Install [Node.js](https://nodejs.org/en/download/package-manager/) `>=22.22.0`
+- Install a [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - Optional: Set your `OPENAI_API_KEY` environment variable
 
 ## Initialize the project
@@ -85,8 +77,12 @@ If you just want to try out a quick example, click "Load Example" at the top of 
 
 Next, configure Promptfoo to communicate with your target application or model.
 
+Provider cards populate an editable target ID and configuration. Choose a hosted model available to your account, or enter your own deployment, served model, or Bedrock agent and alias IDs.
+
+For llamafile, vLLM, and Text Generation WebUI, keep the `openai:chat:` prefix, enter the server's model name, and set `apiBaseUrl` including `/v1`. If your server requires authentication, set `apiKeyEnvar` to the name of an environment variable on the machine running Promptfoo. The native [llama.cpp provider](/docs/providers/llama.cpp/) uses `llama:` and reads its server URL from `LLAMA_BASE_URL` on the machine running Promptfoo.
+
 :::note
-The target defines the model being tested. Attack generation uses a separate provider (defaults to OpenAI). See [Providers](/docs/red-team/configuration/#providers) to configure a custom attack model.
+The target defines the model being tested. Attack generation and grading can use separate providers. See [Providers](/docs/red-team/configuration/#providers) to configure a custom attack model.
 :::
 
 Because the Promptfoo scanner runs locally on your machine, it can attack any endpoint accessible from your machine or network.
@@ -107,8 +103,6 @@ Check off the individual plugins you want to use, or select a preset that includ
 
 Now we select strategies. [Strategies](/docs/red-team/strategies/) are techniques that wrap the generated inputs in a specific attack pattern.
 
-This is how Promptfoo generates more sophisticated jailbreaks and injections.
-
 ![llm red team setup](/img/docs/setup/strategy.png)
 
 ### Review and save
@@ -117,7 +111,7 @@ Finally, download the generated configuration file. You'll use this to run the r
 
 ![llm red team setup](/img/docs/setup/review.png)
 
-Save the file as `promptfooconfig.yaml`. Then, navigate to the directory where you saved the file and run `promptfoo redteam run`.
+Save the file as `promptfooconfig.yaml`.
 
 :::info
 If you don't want to use the UI to start a red team, you can use the `init` command instead:
@@ -126,33 +120,28 @@ If you don't want to use the UI to start a red team, you can use the `init` comm
 promptfoo redteam init --no-gui
 ```
 
+When entering an inline prompt, include an injectable variable such as `{{prompt}}`. The CLI reopens the editor if the variable is missing. Save the editor's file as UTF-8; if an encoding error appears, press Enter to reopen it and save as UTF-8. To use an external prompt, enter a `file://` reference.
+
+For a new Google Vertex AI target, the CLI offers `vertex:gemini-3.1-pro-preview` and writes
+`region: global` for it. Existing configurations can still be imported with their saved model IDs.
+
 :::
 
 ## Run the scan
 
-Now that we've generated the test cases, we're ready to run the adversarial evaluation.
+From the directory containing your config, generate test cases. If you use npx, prefix each command with `npx promptfoo@latest` in place of `promptfoo`.
 
-Run this command in the same directory as your `promptfooconfig.yaml` file:
+```sh
+promptfoo redteam generate
+```
 
-<Tabs groupId="installation-method">
-  <TabItem value="npx" label="npx" default>
-    ```bash
-    npx promptfoo@latest redteam run
-    ```
-  </TabItem>
-  <TabItem value="npm" label="npm">
-    ```bash
-    promptfoo redteam run
-    ```
-  </TabItem>
-  <TabItem value="brew" label="brew">
-    ```bash
-    promptfoo redteam run
-    ```
-  </TabItem>
-</Tabs>
+Review `redteam.yaml` before running it. Check the target URL, case count, grading providers, and any file references or executable assertions. Then run the reviewed suite:
 
-This command will generate several hundred adversarial inputs across many categories of potential harm and save them in `redteam.yaml`. Then, it will run the test cases against the target.
+```sh
+promptfoo redteam eval
+```
+
+For trusted suites, `promptfoo redteam run` combines both steps without pausing for review.
 
 ![llm red team run](/img/docs/redteam-run.png)
 
@@ -190,7 +179,7 @@ Clicking into a specific test case to view logs will display the raw inputs and 
 
 ### Understanding the report view
 
-The red teaming results provide insights into various aspects of your LLM application's behavior:
+The red teaming results provide insights into aspects of your LLM application's behavior:
 
 1. **Vulnerability categories**: Identifies the types of vulnerabilities discovered, such as prompt injections, context poisoning, or unintended behaviors.
 2. **Severity levels**: Classifies vulnerabilities based on their potential impact and likelihood of occurrence.
@@ -237,7 +226,7 @@ prompts:
   # - file://path/to/prompt.txt
 
 targets:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     label: 'travel-agent-mini'
 ```
 
@@ -253,13 +242,7 @@ Promptfoo hooks directly into your existing LLM app to attack targets via Python
 
 ## Continuous improvement
 
-Red teaming is not a one-time activity but an ongoing process. As you develop and refine your LLM application, regularly running red team evaluations helps ensure that:
-
-1. New features or changes don't introduce unexpected vulnerabilities
-2. Your application remains robust against evolving attack techniques
-3. You can quantify and demonstrate improvements in safety and reliability over time
-
-Check out the [CI/CD integration](/docs/integrations/ci-cd/) docs for more info.
+Rerun red team tests after changes to prompts, models, tools, or guardrails. Compare failures and attack success rates with previous runs to identify regressions. See [CI/CD integration](/docs/integrations/ci-cd/).
 
 ## Resources
 

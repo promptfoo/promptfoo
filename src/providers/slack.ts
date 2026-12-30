@@ -1,4 +1,6 @@
 import { WebAPIPlatformError, WebAPIRateLimitedError, WebClient } from '@slack/web-api';
+import { z } from 'zod';
+import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { fetchWithProviderProxy } from './fetch';
 
@@ -35,13 +37,47 @@ export interface SlackProviderOptions {
   };
 }
 
-interface SlackMessage {
-  type: string;
-  user?: string;
-  text?: string;
-  ts?: string;
-  thread_ts?: string;
-  bot_id?: string;
+const responseMetadataSchema = z.object({
+  warnings: z.array(z.string()).optional(),
+  messages: z.array(z.string()).optional(),
+});
+
+const postMessageResponseSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    ts: z.string().trim().min(1),
+    channel: z.string().optional(),
+    response_metadata: responseMetadataSchema.optional(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.string().trim().min(1),
+    response_metadata: responseMetadataSchema.optional(),
+  }),
+]);
+
+const UNCONFIRMED_POST = 'promptfoo_unconfirmed_message_delivery';
+const SLACK_RATE_LIMITED = 'Slack API rate limit exceeded. Please try again later.';
+
+function getSlackErrorMessage(error: unknown, channel: string): string {
+  if (error instanceof WebAPIRateLimitedError) {
+    return SLACK_RATE_LIMITED;
+  }
+  if (error instanceof WebAPIPlatformError) {
+    switch (error.data.error) {
+      case 'channel_not_found':
+        return `Channel ${channel} not found. Please check the channel ID.`;
+      case 'not_in_channel':
+        return `Bot is not in channel ${channel}. Please invite the bot first.`;
+      case 'missing_scope':
+        return 'Bot token is missing required scopes. Please check permissions.';
+      case 'ratelimited':
+        return SLACK_RATE_LIMITED;
+      default:
+        return `Slack API error: ${error.data.error}`;
+    }
+  }
+  return error instanceof Error ? error.message : 'Unknown error';
 }
 
 export class SlackProvider implements ApiProvider {
@@ -52,7 +88,8 @@ export class SlackProvider implements ApiProvider {
     this.options = options;
 
     const token =
-      options.config?.token || options.env?.SLACK_BOT_TOKEN || process.env.SLACK_BOT_TOKEN;
+      options.config?.token ||
+      (getProviderEnvString(options.env, 'SLACK_BOT_TOKEN') ?? getEnvString('SLACK_BOT_TOKEN'));
     if (!token) {
       throw new Error(
         'Slack provider requires a token. Set SLACK_BOT_TOKEN or provide it in config.',
@@ -64,11 +101,30 @@ export class SlackProvider implements ApiProvider {
     }
 
     this.client = new WebClient(token, {
-      fetch: (url, options) => {
+      fetch: async (url, options) => {
         const headers = new Headers(options?.headers);
         headers.set('x-promptfoo-silent', 'true');
 
-        return fetchWithProviderProxy(url.toString(), { ...options, headers });
+        const requestUrl = url.toString();
+        const response = await fetchWithProviderProxy(requestUrl, { ...options, headers });
+        if (response.status !== 200 || !requestUrl.endsWith('/chat.postMessage')) {
+          return response;
+        }
+
+        // Buffer the acknowledgement before the SDK's retryable parser reads it.
+        // A platform error is raised outside the SDK retry loop.
+        try {
+          const body = await response.text();
+          if (
+            response.headers.get('content-type') !== 'application/gzip' &&
+            postMessageResponseSchema.safeParse(JSON.parse(body)).success
+          ) {
+            return new Response(body, { headers: response.headers });
+          }
+        } catch {
+          // Slack may have accepted the post before the acknowledgement was interrupted.
+        }
+        return Response.json({ ok: false, error: UNCONFIRMED_POST });
       },
     });
   }
@@ -87,6 +143,7 @@ export class SlackProvider implements ApiProvider {
     const timeout = config.timeout || 60000;
     const responseStrategy = config.responseStrategy || 'first';
     let responseChannel = channel;
+    let posted = false;
 
     try {
       // Format the message if a custom formatter is provided
@@ -107,6 +164,7 @@ export class SlackProvider implements ApiProvider {
       }
 
       const messageTs = postResult.ts;
+      posted = true;
       // User targets open a DM whose conversation ID is returned by Slack.
       responseChannel = postResult.channel || channel;
 
@@ -160,31 +218,14 @@ export class SlackProvider implements ApiProvider {
     } catch (error) {
       logger.error(`Slack provider error: ${error}`);
 
-      if (error instanceof WebAPIRateLimitedError) {
-        return { error: 'Slack API rate limit exceeded. Please try again later.' };
-      }
-
-      // Handle specific Slack API errors
-      if (error instanceof WebAPIPlatformError) {
-        const slackError = error.data.error;
-        switch (slackError) {
-          case 'channel_not_found':
-            return { error: `Channel ${responseChannel} not found. Please check the channel ID.` };
-          case 'not_in_channel':
-            return {
-              error: `Bot is not in channel ${responseChannel}. Please invite the bot first.`,
-            };
-          case 'missing_scope':
-            return { error: 'Bot token is missing required scopes. Please check permissions.' };
-          case 'ratelimited':
-            return { error: 'Slack API rate limit exceeded. Please try again later.' };
-          default:
-            return { error: `Slack API error: ${slackError}` };
-        }
-      }
-
+      const unconfirmed =
+        error instanceof WebAPIPlatformError && error.data.error === UNCONFIRMED_POST;
       return {
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: unconfirmed
+          ? 'Slack may have posted the message. Check the channel before retrying.'
+          : getSlackErrorMessage(error, responseChannel),
+        // A scheduler retry would restart callApi by posting the prompt again.
+        ...((posted || unconfirmed) && { metadata: { rateLimitRetryable: false } }),
       };
     }
   }
@@ -205,9 +246,9 @@ export class SlackProvider implements ApiProvider {
           limit: 10,
         });
 
-        if (result.messages && result.messages.length > 0) {
+        if (result.messages?.length) {
           // Find first non-bot message after our message
-          const response = (result.messages as unknown as SlackMessage[])
+          const response = result.messages
             .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && !msg.bot_id)
             .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
 
@@ -243,8 +284,8 @@ export class SlackProvider implements ApiProvider {
           limit: 20,
         });
 
-        if (result.messages && result.messages.length > 0) {
-          const response = (result.messages as unknown as SlackMessage[])
+        if (result.messages?.length) {
+          const response = result.messages
             .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && msg.user === userId)
             .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
 
@@ -280,8 +321,8 @@ export class SlackProvider implements ApiProvider {
           limit: 50,
         });
 
-        if (result.messages && result.messages.length > 0) {
-          const newResponses = (result.messages as unknown as SlackMessage[])
+        if (result.messages?.length) {
+          const newResponses = result.messages
             .filter(
               (msg) => !seenTimestamps.has(msg.ts || '') && msg.type === 'message' && !msg.bot_id,
             )

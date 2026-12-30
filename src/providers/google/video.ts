@@ -1,12 +1,19 @@
-import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 
-import { storeBlob } from '../../blobs';
-import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { fetchWithTimeout } from '../../util/fetch/index';
-import { ellipsize } from '../../util/text';
-import { sleep } from '../../util/time';
+import { sleep, sleepWithAbort } from '../../util/time';
+import { resolveProviderEnv } from '../env';
+import { waitForPromiseWithAbort } from '../shared';
+import {
+  DEFAULT_MAX_POLL_TIME_MS,
+  DEFAULT_POLL_INTERVAL_MS,
+  formatVideoOutput,
+  sanitizeVideoSourceUri,
+  storeGeneratedVideo,
+} from '../video/utils';
+import { getVertexApiHostForRegion } from './shared';
 import {
   determineGoogleVertexMode,
   getGoogleApiKey,
@@ -14,10 +21,21 @@ import {
   loadCredentials,
   resolveProjectId,
 } from './util';
+import {
+  downloadGoogleVideo,
+  isGoogleMediaUrl,
+  resolveVideoUrl,
+  STORAGE_ORIGIN,
+  STUDIO_ORIGIN,
+} from './videoDownload';
 
-import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../../types/index';
 import type {
   CompletionOptions,
   GoogleVideoAspectRatio,
@@ -49,41 +67,25 @@ const VEO_EXTENSION_DURATION: GoogleVideoDuration = 8;
 const DEFAULT_ASPECT_RATIO: GoogleVideoAspectRatio = '16:9';
 const DEFAULT_RESOLUTION: GoogleVideoResolution = '720p';
 const DEFAULT_DURATION: GoogleVideoDuration = 8;
-const DEFAULT_POLL_INTERVAL_MS = 10000; // 10 seconds
-const DEFAULT_MAX_POLL_TIME_MS = 600000; // 10 minutes
 const REQUEST_TIMEOUT_MS = 300000; // 5 minutes
-const AI_STUDIO_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const AI_STUDIO_BASE_URL = `${STUDIO_ORIGIN}/v1beta`;
+
+/**
+ * Veo 3.1 video-with-audio output prices in USD per generated second.
+ * Source: https://ai.google.dev/gemini-api/docs/pricing#veo-3.1
+ */
+const VEO_3_1_VIDEO_WITH_AUDIO_PRICES: Record<
+  'standard' | 'fast' | 'lite',
+  Partial<Record<GoogleVideoResolution, number>>
+> = {
+  standard: { '720p': 0.4, '1080p': 0.4, '4k': 0.6 },
+  fast: { '720p': 0.1, '1080p': 0.12, '4k': 0.3 },
+  lite: { '720p': 0.05, '1080p': 0.08 },
+};
 
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-/**
- * Generate a cache key for video generation based on input parameters.
- * This is used for display purposes and deduplication hints.
- */
-export function generateVideoCacheKey(
-  prompt: string,
-  model: string,
-  aspectRatio: string,
-  resolution: string,
-  durationSeconds: number,
-  imageData?: string,
-  negativePrompt?: string,
-): string {
-  const hashInput = JSON.stringify({
-    prompt,
-    model,
-    aspectRatio,
-    resolution,
-    durationSeconds,
-    imageData: imageData || null,
-    negativePrompt: negativePrompt || null,
-  });
-
-  const hash = crypto.createHash('sha256').update(hashInput).digest('hex');
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
-}
 
 export function validateAspectRatio(ratio: string): { valid: boolean; message?: string } {
   if (!['16:9', '9:16'].includes(ratio)) {
@@ -95,9 +97,38 @@ export function validateAspectRatio(ratio: string): { valid: boolean; message?: 
   return { valid: true };
 }
 
+function isVideoOperationName(value: string): boolean {
+  return /^(?:(?:projects\/[^/]+\/locations\/[^/]+\/(?:publishers\/[^/]+\/models\/[^/]+\/)?)|(?:models\/[^/]+\/))?operations\/[^/]+$/.test(
+    value,
+  );
+}
+
+function isReusableAiStudioVideoUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri);
+    return (
+      parsed.origin === STUDIO_ORIGIN &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.pathname.startsWith('/v1beta/files/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getReusableGeneratedVideoUri(uri: string, isVertexMode: boolean): string | undefined {
+  const isReusable = isVertexMode ? uri.startsWith('gs://') : isReusableAiStudioVideoUri(uri);
+  return isReusable ? sanitizeVideoSourceUri(uri) : undefined;
+}
+
 export function validateDuration(
   model: string,
   duration: number,
+  config: Pick<
+    GoogleVideoOptions,
+    'referenceImages' | 'extendVideoId' | 'sourceVideo' | 'resolution' | 'vertexai'
+  > = {},
 ): { valid: boolean; message?: string } {
   const isVeo2 = model.includes('veo-2');
   const validDurations = isVeo2 ? VEO_2_DURATIONS : VEO_3_DURATIONS;
@@ -108,15 +139,39 @@ export function validateDuration(
       message: `Invalid duration ${duration}s for ${model}. Valid: ${validDurations.join(', ')}s`,
     };
   }
+
+  const usesVideoExtension = Boolean(config.extendVideoId || config.sourceVideo);
+  const usesReferenceImages = Boolean(config.referenceImages?.length);
+  const usesHighResolution = config.resolution === '1080p' || config.resolution === '4k';
+
+  const supportsVertexLiteExtension =
+    config.vertexai === true && model === 'veo-3.1-lite-generate-001';
+  if (
+    model.includes('veo-3.1-lite') &&
+    (usesReferenceImages || (usesVideoExtension && !supportsVertexLiteExtension))
+  ) {
+    return {
+      valid: false,
+      message: 'Veo 3.1 Lite does not support video extension or reference images.',
+    };
+  }
+
+  const requiresEightSeconds =
+    usesVideoExtension || usesReferenceImages || (config.vertexai !== true && usesHighResolution);
+  if (duration !== 8 && requiresEightSeconds) {
+    return {
+      valid: false,
+      message:
+        'This configuration requires durationSeconds: 8 when using video extension, ' +
+        `reference images, or 1080p/4k resolution (received ${duration}).`,
+    };
+  }
+
   return { valid: true };
 }
 
-/**
- * Vertex's extend-a-video request body documents only `storageUri` and `sampleCount`, and fixes
- * the added length at 7 seconds -- `durationSeconds` is not an extension parameter. Existing
- * configs nonetheless carry 4 or 6 (this repo's own example shipped 6), so warn and fall back to
- * the extension default rather than failing a request the API would have accepted.
- */
+// AI Studio uses an 8-second request duration for extensions. Vertex omits it;
+// both APIs add a fixed 7 seconds to the source video.
 function resolveExtensionDuration(duration: number): GoogleVideoDuration {
   if (duration !== VEO_EXTENSION_DURATION) {
     logger.warn(
@@ -131,15 +186,24 @@ export function validateResolution(
   model: string,
   aspectRatio: string,
   resolution: string,
+  config: Pick<GoogleVideoOptions, 'extendVideoId' | 'sourceVideo' | 'vertexai'> = {},
 ): { valid: boolean; message?: string } {
-  // Veo 3 only supports 1080p for 16:9 aspect ratio
-  if (model.includes('veo-3') && !model.includes('veo-3.1') && aspectRatio === '9:16') {
-    if (resolution === '1080p') {
-      return {
-        valid: false,
-        message: `Veo 3 only supports 1080p for 16:9 aspect ratio. Use 720p for 9:16.`,
-      };
-    }
+  if (!['720p', '1080p', '4k'].includes(resolution)) {
+    return {
+      valid: false,
+      message: `Invalid resolution "${resolution}". Valid resolutions: 720p, 1080p, 4k`,
+    };
+  }
+
+  if (
+    config.vertexai !== true &&
+    (config.extendVideoId || config.sourceVideo) &&
+    resolution !== '720p'
+  ) {
+    return {
+      valid: false,
+      message: `Video extension requires 720p resolution (received ${resolution}).`,
+    };
   }
 
   // Veo 2 only supports 720p
@@ -150,13 +214,115 @@ export function validateResolution(
     };
   }
 
+  const isStableVeo31Fast = model === 'veo-3.1-fast-generate-001';
+  if (
+    resolution === '4k' &&
+    (!model.includes('veo-3.1') || model.includes('lite') || isStableVeo31Fast)
+  ) {
+    return {
+      valid: false,
+      message: `${model} does not support 4k resolution. Use a Veo 3.1 model that supports 4k.`,
+    };
+  }
+
+  // Veo 3 only supports 1080p for 16:9 aspect ratio
+  if (model.includes('veo-3') && !model.includes('veo-3.1') && aspectRatio === '9:16') {
+    if (resolution === '1080p' || resolution === '4k') {
+      return {
+        valid: false,
+        message: `Veo 3 only supports ${resolution} for 16:9 aspect ratio. Use 720p for 9:16.`,
+      };
+    }
+  }
+
   return { valid: true };
+}
+
+function calculateVeoCost(
+  model: string,
+  resolution: GoogleVideoResolution,
+  generatedDurationSeconds: number,
+): number | undefined {
+  if (!model.includes('veo-3.1')) {
+    return undefined;
+  }
+
+  const modelTier = model.includes('lite') ? 'lite' : model.includes('fast') ? 'fast' : 'standard';
+  const pricePerSecond = VEO_3_1_VIDEO_WITH_AUDIO_PRICES[modelTier][resolution];
+
+  return pricePerSecond === undefined ? undefined : pricePerSecond * generatedDurationSeconds;
 }
 
 interface GoogleVideoProviderOptions {
   config?: GoogleVideoOptions;
   id?: string;
   env?: EnvOverrides;
+}
+
+interface GoogleVideoMediaBasePaths {
+  image?: string;
+  lastFrame?: string;
+  referenceImages?: string;
+  sourceVideo?: string;
+}
+
+function readMediaFile(
+  uri: string,
+  kind: 'Image' | 'Video',
+  basePath?: string,
+): { data: string } | { error: string } {
+  const filePath = path.resolve(basePath || process.cwd(), uri.slice('file://'.length));
+  if (!fs.existsSync(filePath)) {
+    return { error: `${kind} file not found: ${filePath}` };
+  }
+  return { data: fs.readFileSync(filePath).toString('base64') };
+}
+
+function hasOwnVideoOption(
+  config: GoogleVideoOptions | undefined,
+  option: keyof GoogleVideoOptions,
+): boolean {
+  return config !== undefined && Object.prototype.hasOwnProperty.call(config, option);
+}
+
+function mergeGoogleVideoRequestConfig(
+  providerConfig: GoogleVideoOptions,
+  promptConfig: GoogleVideoOptions | undefined,
+): { config: GoogleVideoOptions; mediaBasePaths: GoogleVideoMediaBasePaths } {
+  const promptOwnsImage = hasOwnVideoOption(promptConfig, 'image');
+  const promptOwnsLastFrame =
+    hasOwnVideoOption(promptConfig, 'lastFrame') || hasOwnVideoOption(promptConfig, 'lastImage');
+  const promptOwnsReferenceImages = hasOwnVideoOption(promptConfig, 'referenceImages');
+  const promptOwnsSourceVideo =
+    hasOwnVideoOption(promptConfig, 'sourceVideo') ||
+    hasOwnVideoOption(promptConfig, 'extendVideoId');
+  const lastFrameOwner = promptOwnsLastFrame ? promptConfig : providerConfig;
+  const sourceVideoOwner = promptOwnsSourceVideo ? promptConfig : providerConfig;
+  const promptMediaBasePath = promptConfig?.basePath ?? providerConfig.basePath;
+
+  return {
+    config: {
+      ...providerConfig,
+      ...promptConfig,
+      // Prompts may shape media generation, but provider settings own the authenticated request.
+      apiKey: providerConfig.apiKey,
+      vertexai: providerConfig.vertexai,
+      projectId: providerConfig.projectId,
+      region: providerConfig.region,
+      credentials: providerConfig.credentials,
+      storageUri: providerConfig.storageUri,
+      lastFrame: lastFrameOwner?.lastFrame,
+      lastImage: lastFrameOwner?.lastImage,
+      sourceVideo: sourceVideoOwner?.sourceVideo,
+      extendVideoId: sourceVideoOwner?.extendVideoId,
+    },
+    mediaBasePaths: {
+      image: promptOwnsImage ? promptMediaBasePath : providerConfig.basePath,
+      lastFrame: promptOwnsLastFrame ? promptMediaBasePath : providerConfig.basePath,
+      referenceImages: promptOwnsReferenceImages ? promptMediaBasePath : providerConfig.basePath,
+      sourceVideo: promptOwnsSourceVideo ? promptMediaBasePath : providerConfig.basePath,
+    },
+  };
 }
 
 // =============================================================================
@@ -187,13 +353,13 @@ export class GoogleVideoProvider implements ApiProvider {
   private getLocation(config: GoogleVideoOptions): string {
     return (
       config.region ||
-      getEnvString('GOOGLE_LOCATION') ||
-      this.env?.GOOGLE_LOCATION ||
+      resolveProviderEnv(this.env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_LOCATION'])
+        ?.value ||
       DEFAULT_LOCATION
     );
   }
 
-  private isVertexMode(config: GoogleVideoOptions = this.config): boolean {
+  private isVertexMode(config: GoogleVideoOptions): boolean {
     return determineGoogleVertexMode(
       config as CompletionOptions & { vertexai?: boolean },
       this.env,
@@ -201,7 +367,7 @@ export class GoogleVideoProvider implements ApiProvider {
   }
 
   requiresApiKey(): boolean {
-    // ADC project discovery and prompt-level overrides are resolved inside callApi.
+    // Provider-owned API key and ADC project discovery are resolved inside callApi.
     return false;
   }
 
@@ -220,19 +386,18 @@ export class GoogleVideoProvider implements ApiProvider {
     return client;
   }
 
-  private async getVertexEndpoint(config: GoogleVideoOptions, action: string): Promise<string> {
+  private getVertexEndpoint(model: string, config: GoogleVideoOptions): string {
     const location = this.getLocation(config);
-    const projectId = config.projectId || (await resolveProjectId(config, this.env));
-    return `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${this.modelName}:${action}`;
+    if (!/^[a-z0-9-]+$/.test(location)) {
+      throw new Error('Invalid Vertex region');
+    }
+    const host = getVertexApiHostForRegion(location);
+    return `https://${host}/v1/projects/${config.projectId}/locations/${location}/publishers/google/models/${model}`;
   }
 
-  private getAiStudioEndpoint(pathSuffix: string): string {
-    return `${AI_STUDIO_BASE_URL}/${pathSuffix}`;
-  }
-
-  private async getAiStudioHeaders(config: GoogleVideoOptions): Promise<Record<string, string>> {
+  private getAiStudioHeaders(config: GoogleVideoOptions): Record<string, string> {
     const apiKey = this.getApiKey(config);
-    if (!apiKey) {
+    if (!apiKey && config.apiKeyRequired !== false) {
       throw new Error(
         'Google API key is not set. Set GOOGLE_API_KEY or GEMINI_API_KEY, or add `apiKey` to the provider config.',
       );
@@ -240,135 +405,108 @@ export class GoogleVideoProvider implements ApiProvider {
 
     return {
       'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
+      // Completed operations can contain signed URLs or inline media.
+      'x-promptfoo-silent': 'true',
+      ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
     };
   }
 
-  /**
-   * Load image data from file:// path or return as-is if base64
-   */
-  private loadImageData(imagePath: string): { data?: string; error?: string } {
+  private loadImageData(
+    imagePath: string,
+    basePath?: string,
+  ): { image: { bytesBase64Encoded: string; mimeType: string } } | { error: string } {
+    let bytesBase64Encoded = imagePath;
     if (imagePath.startsWith('file://')) {
-      const filePath = imagePath.slice(7);
-      if (!fs.existsSync(filePath)) {
-        return { error: `Image file not found: ${filePath}` };
+      const file = readMediaFile(imagePath, 'Image', basePath);
+      if ('error' in file) {
+        return file;
       }
-      return { data: fs.readFileSync(filePath).toString('base64') };
+      bytesBase64Encoded = file.data;
     }
-    return { data: imagePath };
+    // Veo accepts JPEG and PNG input. Preserve the existing PNG default.
+    const mimeType = bytesBase64Encoded.startsWith('/9j/') ? 'image/jpeg' : 'image/png';
+    return { image: { bytesBase64Encoded, mimeType } };
   }
 
-  /**
-   * Load video data from file:// path or return as-is if base64
-   */
-  private loadVideoData(videoPath: string): { data?: string; error?: string } {
-    if (videoPath.startsWith('file://')) {
-      const filePath = videoPath.slice(7);
-      if (!fs.existsSync(filePath)) {
-        return { error: `Video file not found: ${filePath}` };
-      }
-      return { data: fs.readFileSync(filePath).toString('base64') };
-    }
-    return { data: videoPath };
+  private loadVideoData(videoPath: string, basePath?: string) {
+    return videoPath.startsWith('file://')
+      ? readMediaFile(videoPath, 'Video', basePath)
+      : { data: videoPath };
   }
 
-  /**
-   * Create a new video generation job
-   */
-  private async createVideoJob(
-    prompt: string,
-    config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    if (this.isVertexMode(config)) {
-      return this.createVertexVideoJob(prompt, config);
-    }
-
-    return this.createAiStudioVideoJob(prompt, config);
-  }
-
-  private addVertexVideoInput(
+  private addVertexSourceVideo(
     instance: Record<string, unknown>,
-    config: GoogleVideoOptions,
+    sourceVideo: string,
+    basePath?: string,
   ): string | undefined {
+    if (isVideoOperationName(sourceVideo)) {
+      return 'Vertex AI Veo does not accept operation IDs for video extension. Set sourceVideo to a gs:// URI, base64 video data, or a file:// path.';
+    }
+    if (/\.(avi|mov|mkv|webm|mpeg|mpg|wmv|flv|3gp|3gpp)(?:[?#]|$)/i.test(sourceVideo)) {
+      return 'Vertex Veo video extension requires an MP4 source video.';
+    }
+    if (sourceVideo.startsWith('gs://')) {
+      instance.video = { gcsUri: sourceVideo, mimeType: 'video/mp4' };
+      return undefined;
+    }
     if (
-      (!config.sourceVideo && config.extendVideoId) ||
-      /^projects\/[^/]+\/locations\/[^/]+\/(?:publishers\/[^/]+\/models\/[^/]+\/)?operations\/[^/]+$/.test(
-        config.sourceVideo ?? '',
-      )
+      /^data:/i.test(sourceVideo) ||
+      (sourceVideo.includes('://') && !sourceVideo.startsWith('file://')) ||
+      (!sourceVideo.startsWith('file://') && !/^[A-Za-z0-9+/]+={0,2}$/.test(sourceVideo))
     ) {
-      return 'Vertex AI Veo does not accept operation IDs for video extension. Set `sourceVideo` to a gs:// URI, base64 video data, or a file:// path.';
+      return 'Vertex AI Veo video extension requires a gs:// URI, base64 video data, or a file:// path.';
     }
-
-    if (!config.sourceVideo) {
-      return undefined;
+    const result = this.loadVideoData(sourceVideo, basePath);
+    if ('error' in result) {
+      return result.error;
     }
-
-    if (config.sourceVideo.startsWith('gs://')) {
-      instance.video = {
-        gcsUri: config.sourceVideo,
-        mimeType: 'video/mp4',
-      };
-      return undefined;
-    }
-
-    const { data: videoData, error } = this.loadVideoData(config.sourceVideo);
-    if (error) {
-      return error;
-    }
-    instance.video = {
-      bytesBase64Encoded: videoData,
-      mimeType: 'video/mp4',
-    };
+    instance.video = { bytesBase64Encoded: result.data, mimeType: 'video/mp4' };
     return undefined;
   }
 
-  private buildVertexRequestBody(
-    prompt: string,
+  private addAiStudioSourceVideo(
+    instance: Record<string, unknown>,
+    sourceVideo: string,
+    basePath?: string,
+  ): string | undefined {
+    if (isVideoOperationName(sourceVideo)) {
+      return 'Google AI Studio Veo does not accept operation IDs for video extension. Provide a previous Veo video URI, file:// path, or base64 bytes via `sourceVideo`.';
+    }
+    if (isReusableAiStudioVideoUri(sourceVideo)) {
+      instance.video = { uri: sourceVideo };
+      return undefined;
+    }
+    if (!sourceVideo.startsWith('file://') && sourceVideo.includes('://')) {
+      return 'Google AI Studio Veo video extension requires a previous Veo video URI, file:// path, or base64 bytes.';
+    }
+    const result = this.loadVideoData(sourceVideo, basePath);
+    if ('error' in result) {
+      return result.error;
+    }
+    instance.video = { inlineData: { mimeType: 'video/mp4', data: result.data } };
+    return undefined;
+  }
+
+  private addImageInputs(
+    instance: Record<string, unknown>,
     config: GoogleVideoOptions,
-  ): { body?: Record<string, unknown>; error?: string } {
-    const instance: Record<string, unknown> = { prompt };
-    const parameters: Record<string, unknown> = {};
-
-    if (config.aspectRatio) {
-      parameters.aspectRatio = config.aspectRatio;
-    }
-    if (config.resolution) {
-      parameters.resolution = config.resolution;
-    }
-    if (config.durationSeconds) {
-      parameters.durationSeconds = config.durationSeconds;
-    }
-    if (config.negativePrompt) {
-      parameters.negativePrompt = config.negativePrompt;
-    }
-    if (config.personGeneration) {
-      parameters.personGeneration = config.personGeneration;
-    }
-    if (config.seed !== undefined) {
-      parameters.seed = config.seed;
-    }
-
+    mediaBasePaths: GoogleVideoMediaBasePaths,
+  ): { error: string } | undefined {
     if (config.image) {
-      const { data: imageData, error } = this.loadImageData(config.image);
-      if (error) {
-        return { error };
+      const result = this.loadImageData(config.image, mediaBasePaths.image);
+      if ('error' in result) {
+        return result;
       }
-      instance.image = {
-        bytesBase64Encoded: imageData,
-        mimeType: 'image/png',
-      };
+      instance.image = result.image;
     }
 
     const lastFrame = config.lastFrame || config.lastImage;
     if (lastFrame) {
-      const { data: lastFrameData, error } = this.loadImageData(lastFrame);
-      if (error) {
-        return { error };
+      const result = this.loadImageData(lastFrame, mediaBasePaths.lastFrame);
+      if ('error' in result) {
+        return result;
       }
-      instance.lastFrame = {
-        bytesBase64Encoded: lastFrameData,
-        mimeType: 'image/png',
-      };
+      instance.lastFrame = result.image;
     }
 
     if (config.referenceImages && config.referenceImages.length > 0) {
@@ -377,469 +515,209 @@ export class GoogleVideoProvider implements ApiProvider {
         const imagePath = typeof ref === 'string' ? ref : ref.image;
         const referenceType = typeof ref === 'string' ? 'asset' : ref.referenceType || 'asset';
 
-        const { data: imageData, error } = this.loadImageData(imagePath);
-        if (error) {
-          return { error };
+        const result = this.loadImageData(imagePath, mediaBasePaths.referenceImages);
+        if ('error' in result) {
+          return result;
         }
-        refs.push({
-          image: { bytesBase64Encoded: imageData, mimeType: 'image/png' },
-          referenceType,
-        });
+        refs.push({ image: result.image, referenceType });
       }
       instance.referenceImages = refs;
     }
 
-    const videoError = this.addVertexVideoInput(instance, config);
-    if (videoError) {
-      return { error: videoError };
-    }
-
-    return {
-      body: {
-        instances: [instance],
-        parameters,
-      },
-    };
+    return undefined;
   }
 
-  private buildAiStudioRequestBody(
+  private async generateVideo(
     prompt: string,
     config: GoogleVideoOptions,
-  ): { body?: Record<string, unknown>; error?: string } {
-    const instance: Record<string, unknown> = { prompt };
-    const parameters: Record<string, unknown> = {};
-
-    if (config.aspectRatio) {
-      parameters.aspectRatio = config.aspectRatio;
-    }
-    if (config.resolution) {
-      parameters.resolution = config.resolution;
-    }
-    if (config.durationSeconds) {
-      parameters.durationSeconds = config.durationSeconds;
-    }
-    if (config.negativePrompt) {
-      parameters.negativePrompt = config.negativePrompt;
-    }
-    if (config.personGeneration) {
-      parameters.personGeneration = config.personGeneration;
-    }
-    if (config.seed !== undefined) {
-      parameters.seed = config.seed;
-    }
-
-    if (config.image) {
-      const { data: imageData, error } = this.loadImageData(config.image);
-      if (error) {
-        return { error };
-      }
-      instance.image = {
-        mimeType: 'image/png',
-        bytesBase64Encoded: imageData,
-      };
-    }
-
-    const lastFrame = config.lastFrame || config.lastImage;
-    if (lastFrame) {
-      const { data: lastFrameData, error } = this.loadImageData(lastFrame);
-      if (error) {
-        return { error };
-      }
-      instance.lastFrame = {
-        mimeType: 'image/png',
-        bytesBase64Encoded: lastFrameData,
-      };
-    }
-
-    if (config.referenceImages && config.referenceImages.length > 0) {
-      const refs = [];
-      for (const ref of config.referenceImages.slice(0, 3)) {
-        const imagePath = typeof ref === 'string' ? ref : ref.image;
-        const referenceType = typeof ref === 'string' ? 'asset' : ref.referenceType || 'asset';
-        const { data: imageData, error } = this.loadImageData(imagePath);
-        if (error) {
-          return { error };
-        }
-        refs.push({
-          image: {
-            mimeType: 'image/png',
-            bytesBase64Encoded: imageData,
-          },
-          referenceType,
-        });
-      }
-      instance.referenceImages = refs;
-    }
-
-    const sourceVideo = config.extendVideoId || config.sourceVideo;
-    if (sourceVideo) {
-      if (!sourceVideo.startsWith('https://') || sourceVideo.includes('/operations/')) {
-        return {
-          error:
-            'Google AI Studio Veo extension requires the original generated video URI from metadata.videoUri as `sourceVideo`. Local files, base64 data, and operation IDs are not supported. For Vertex AI, use a gs:// URI, base64 data, or a file:// path.',
-        };
-      }
-      instance.video = {
-        uri: sourceVideo,
-      };
-    }
-
-    const body: Record<string, unknown> = {
-      instances: [instance],
-    };
-    if (Object.keys(parameters).length > 0) {
-      body.parameters = parameters;
-    }
-
-    return { body };
-  }
-
-  private async createVertexVideoJob(
-    prompt: string,
-    config: GoogleVideoOptions,
+    mediaBasePaths: GoogleVideoMediaBasePaths,
+    signal?: AbortSignal,
   ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    const { body, error: bodyError } = this.buildVertexRequestBody(prompt, config);
-    if (bodyError || !body) {
-      return { error: bodyError || 'Failed to build Vertex Veo request' };
+    const vertex = this.isVertexMode(config);
+    const sourceVideo = config.sourceVideo || config.extendVideoId;
+    const parameters = {
+      aspectRatio: config.aspectRatio,
+      resolution: config.resolution,
+      ...(config.durationSeconds &&
+        !(vertex && sourceVideo) && {
+          durationSeconds: config.durationSeconds,
+        }),
+      ...(config.negativePrompt && { negativePrompt: config.negativePrompt }),
+      ...(config.personGeneration && { personGeneration: config.personGeneration }),
+      ...(config.seed !== undefined && { seed: config.seed }),
+      ...(vertex &&
+        config.storageUri !== undefined &&
+        config.storageUri !== '' && {
+          storageUri: config.storageUri,
+        }),
+    };
+    const instance: Record<string, unknown> = { prompt };
+    const imageError = this.addImageInputs(instance, config, mediaBasePaths);
+    if (imageError) {
+      return imageError;
+    }
+    if (sourceVideo) {
+      const error = vertex
+        ? this.addVertexSourceVideo(instance, sourceVideo, mediaBasePaths.sourceVideo)
+        : this.addAiStudioSourceVideo(instance, sourceVideo, mediaBasePaths.sourceVideo);
+      if (error) {
+        return { error };
+      }
     }
 
+    const pollIntervalMs = config.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS;
+    const maxPollTimeMs = config.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS;
+    let stage = 'Failed to create video job';
     try {
-      const url = await this.getVertexEndpoint(config, 'predictLongRunning');
-      const client = await this.getClientWithCredentials(config);
-      logger.debug('[Google Video] Creating video job', { url, model: this.modelName });
-
-      const response = await client.request({
-        url,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-
-      return { operation: response.data as GoogleVideoOperation };
+      const request = await this.prepareOperationRequest(
+        config,
+        { instances: [instance], parameters },
+        signal,
+      );
+      let operation = await request();
+      const name = operation.name;
+      if (!name) {
+        return { error: 'Video job has no operation name' };
+      }
+      logger.info(`[Google Video] Video job created: ${name}`);
+      stage = 'Polling error';
+      const deadline = Date.now() + maxPollTimeMs;
+      while (!operation.done) {
+        signal?.throwIfAborted();
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          return { error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds` };
+        }
+        operation = await request(name, Math.min(REQUEST_TIMEOUT_MS, remaining));
+        if (!operation.done) {
+          const delay = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+          await (signal ? sleepWithAbort(delay, signal) : sleep(delay));
+        }
+      }
+      if (operation.error) {
+        return { error: `Video generation failed: ${operation.error.message}` };
+      }
+      return { operation: { ...operation, name } };
     } catch (err) {
+      signal?.throwIfAborted();
       const error = err as {
         message?: string;
         response?: { data?: { error?: { message?: string } } };
       };
-      const errorMessage = error.response?.data?.error?.message || error.message || String(err);
       return {
-        error: `Failed to create video job: ${errorMessage}`,
+        error: `${stage}: ${error.response?.data?.error?.message || error.message || String(err)}`,
       };
     }
   }
 
-  private async createAiStudioVideoJob(
-    prompt: string,
+  // Vertex polls via POST with the operation name. AI Studio polls the operation URL.
+  private async prepareOperationRequest(
     config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    const { body, error: bodyError } = this.buildAiStudioRequestBody(prompt, config);
-    if (bodyError || !body) {
-      return { error: bodyError || 'Failed to build Google AI Studio Veo request' };
-    }
-
-    try {
-      const headers = await this.getAiStudioHeaders(config);
-      const url = this.getAiStudioEndpoint(`models/${this.modelName}:predictLongRunning`);
-
-      logger.debug('[Google Video] Creating video job', {
-        url,
-        model: this.modelName,
-        transport: 'google-ai-studio',
-      });
-
-      const response = await fetchWithTimeout(
-        url,
-        {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-        },
-        REQUEST_TIMEOUT_MS,
-      );
-
-      const data = (await response.json()) as GoogleVideoOperation & {
-        error?: { message?: string };
-      };
-
-      if (!response.ok) {
-        return {
-          error: `Failed to create video job: ${data.error?.message || response.statusText}`,
-        };
-      }
-
-      return { operation: data };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Failed to create video job: ${error.message || String(err)}`,
-      };
-    }
-  }
-
-  /**
-   * Poll for video job completion using fetchPredictOperation endpoint
-   */
-  private async pollOperationStatus(
-    operationName: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
-    config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) {
+    const model = config.model || this.modelName;
     if (this.isVertexMode(config)) {
-      return this.pollVertexOperationStatus(operationName, pollIntervalMs, maxPollTimeMs, config);
-    }
-
-    return this.pollAiStudioOperationStatus(operationName, pollIntervalMs, maxPollTimeMs, config);
-  }
-
-  private async pollVertexOperationStatus(
-    operationName: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
-    config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    const startTime = Date.now();
-
-    // Veo uses fetchPredictOperation endpoint for polling (POST request)
-    // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/veo-video-generation
-    const url = await this.getVertexEndpoint(config, 'fetchPredictOperation');
-
-    logger.debug(`[Google Video] Polling operation via fetchPredictOperation: ${url}`);
-
-    const client = await this.getClientWithCredentials(config);
-
-    while (Date.now() - startTime < maxPollTimeMs) {
-      try {
-        const response = await client.request({
-          url,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            operationName,
-          }),
-        });
-
-        const operation = response.data as GoogleVideoOperation;
-
-        logger.debug(
-          `[Google Video] Operation status: done=${operation.done}, progress=${operation.metadata?.progress}%`,
-        );
-
-        if (operation.done) {
-          if (operation.error) {
-            return {
-              error: `Video generation failed: ${operation.error.message}`,
-            };
-          }
-          return { operation };
-        }
-
-        await sleep(pollIntervalMs);
-      } catch (err) {
-        const error = err as {
-          message?: string;
-          response?: { data?: { error?: { message?: string } } };
-        };
-        const errorMessage = error.response?.data?.error?.message || error.message || String(err);
-        return {
-          error: `Polling error: ${errorMessage}`,
-        };
-      }
-    }
-
-    return {
-      error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds`,
-    };
-  }
-
-  private async pollAiStudioOperationStatus(
-    operationName: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
-    config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    const startTime = Date.now();
-    const url = this.getAiStudioEndpoint(operationName);
-    const headers = await this.getAiStudioHeaders(config);
-
-    logger.debug(`[Google Video] Polling operation via Google AI Studio: ${url}`);
-
-    while (Date.now() - startTime < maxPollTimeMs) {
-      try {
-        const response = await fetchWithTimeout(
-          url,
-          {
-            method: 'GET',
-            headers,
-          },
-          REQUEST_TIMEOUT_MS,
-        );
-
-        const operation = (await response.json()) as GoogleVideoOperation & {
-          error?: { message?: string };
-        };
-
-        if (!response.ok) {
-          return {
-            error: `Polling error: ${operation.error?.message || response.statusText}`,
-          };
-        }
-
-        logger.debug(
-          `[Google Video] Operation status: done=${operation.done}, progress=${operation.metadata?.progress}%`,
-        );
-
-        if (operation.done) {
-          if (operation.error) {
-            return {
-              error: `Video generation failed: ${operation.error.message}`,
-            };
-          }
-          return { operation };
-        }
-
-        await sleep(pollIntervalMs);
-      } catch (err) {
-        const error = err as { message?: string };
-        return {
-          error: `Polling error: ${error.message || String(err)}`,
-        };
-      }
-    }
-
-    return {
-      error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds`,
-    };
-  }
-
-  /**
-   * Download video from URI and store to blob storage
-   */
-  private async downloadVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    if (this.isVertexMode(config)) {
-      return this.downloadVertexVideoToBlob(videoUri, config, context);
-    }
-
-    return this.downloadAiStudioVideoToBlob(videoUri, config, context);
-  }
-
-  private async downloadVertexVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
+      const url = this.getVertexEndpoint(model, config);
       const client = await this.getClientWithCredentials(config);
-
-      // Use authenticated request to download video
-      const response = await client.request({
-        url: videoUri,
-        method: 'GET',
-        responseType: 'arraybuffer',
-      });
-
-      const buffer = Buffer.from(response.data as ArrayBuffer);
-
-      // Store to blob storage
-      const { ref } = await storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      });
-
-      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Download error: ${error.message || String(err)}`,
+      return async (operationName?: string, timeout = REQUEST_TIMEOUT_MS) => {
+        signal?.throwIfAborted();
+        const response = await client.request({
+          url: `${url}:${operationName ? 'fetchPredictOperation' : 'predictLongRunning'}`,
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          timeout,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(operationName ? { operationName } : body),
+        });
+        return response.data as GoogleVideoOperation;
       };
     }
-  }
 
-  private async downloadAiStudioVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
-      const headers = await this.getAiStudioHeaders(config);
+    const headers = this.getAiStudioHeaders(config);
+    return async (operationName?: string, timeout = REQUEST_TIMEOUT_MS) => {
+      signal?.throwIfAborted();
       const response = await fetchWithTimeout(
-        videoUri,
+        `${AI_STUDIO_BASE_URL}/${operationName ?? `models/${model}:predictLongRunning`}`,
         {
-          method: 'GET',
+          method: operationName ? 'GET' : 'POST',
+          redirect: 'error',
           headers,
+          signal,
+          body: operationName ? undefined : JSON.stringify(body),
         },
-        REQUEST_TIMEOUT_MS,
+        timeout,
       );
-
+      const operation = (await response.json()) as GoogleVideoOperation;
       if (!response.ok) {
-        return {
-          error: `Download error: ${response.statusText}`,
-        };
+        throw new Error(operation.error?.message || response.statusText);
       }
-
-      const buffer = Buffer.from(await response.arrayBuffer());
-      const { ref } = await storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      });
-
-      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Download error: ${error.message || String(err)}`,
-      };
-    }
+      return operation;
+    };
   }
 
-  /**
-   * Store base64 encoded video to blob storage
-   */
-  private async storeBase64VideoToBlob(
-    base64Data: string,
+  private async downloadVideo(videoUri: string, config: GoogleVideoOptions, signal?: AbortSignal) {
+    const vertex = this.isVertexMode(config);
+    const url = resolveVideoUrl(videoUri, vertex);
+    const providerOrigin = vertex
+      ? `https://${getVertexApiHostForRegion(this.getLocation(config))}`
+      : STUDIO_ORIGIN;
+    const fromProvider = url.origin === providerOrigin;
+    if (!fromProvider && !isGoogleMediaUrl(url)) {
+      throw new Error('Untrusted video URL');
+    }
+
+    return downloadGoogleVideo(url, {
+      signal,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      client:
+        vertex && (fromProvider || url.origin === STORAGE_ORIGIN)
+          ? await this.getClientWithCredentials(config)
+          : undefined,
+      headers: !vertex && fromProvider ? this.getAiStudioHeaders(config) : undefined,
+    });
+  }
+
+  private async resolveBackend(config: GoogleVideoOptions): Promise<GoogleVideoOptions | string> {
+    const vertex = this.isVertexMode(config);
+    const missingKey =
+      'Google Veo video generation via Google AI Studio requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or add `apiKey` to the provider config.';
+    if (!vertex) {
+      if (this.getApiKey(config) || config.apiKeyRequired === false) {
+        return config;
+      }
+      const useVertexEnv = resolveProviderEnv(this.env, ['GOOGLE_GENAI_USE_VERTEXAI'])?.value;
+      if (config.vertexai === false || useVertexEnv === 'false' || useVertexEnv === '0') {
+        return missingKey;
+      }
+    }
+
+    // An implicit backend can use Application Default Credentials when no API key is set.
+    const projectId = await resolveProjectId(config, this.env).catch(() => undefined);
+    if (projectId) {
+      return { ...config, vertexai: true, projectId };
+    }
+    return vertex
+      ? 'Google Veo video generation via Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT or add `projectId` to the provider config, then run "gcloud auth application-default login".'
+      : missingKey;
+  }
+
+  async callApi(
+    prompt: string,
     context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
-      const buffer = Buffer.from(base64Data, 'base64');
-
-      // Store to blob storage
-      const { ref, deduplicated } = await storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      });
-
-      logger.debug(
-        `[Google Video] Stored video to blob storage: ${ref.uri} (deduplicated: ${deduplicated})`,
-      );
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Save error: ${error.message || String(err)}`,
-      };
-    }
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
+    return waitForPromiseWithAbort(this.callVideo(prompt, context, signal), signal);
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  private async callVideo(
+    prompt: string,
+    context?: CallApiContextParams,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
     // Validate prompt first
     if (!prompt || prompt.trim() === '') {
       return {
@@ -847,69 +725,25 @@ export class GoogleVideoProvider implements ApiProvider {
       };
     }
 
-    const config: GoogleVideoOptions = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
-    let effectiveConfig = config;
-    const isVertexMode = this.isVertexMode(effectiveConfig);
-
-    if (isVertexMode) {
-      let projectId =
-        effectiveConfig.projectId ||
-        getEnvString('GOOGLE_CLOUD_PROJECT') ||
-        getEnvString('GOOGLE_PROJECT_ID') ||
-        this.env?.GOOGLE_CLOUD_PROJECT ||
-        this.env?.GOOGLE_PROJECT_ID;
-
-      if (!projectId) {
-        try {
-          projectId = await resolveProjectId(effectiveConfig, this.env);
-        } catch {
-          return {
-            error:
-              'Google Veo video generation via Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT or add `projectId` to the provider config, then run "gcloud auth application-default login".',
-          };
-        }
-      }
-      effectiveConfig = {
-        ...effectiveConfig,
-        vertexai: true,
-        ...(projectId ? { projectId } : {}),
-      };
-    } else if (!this.getApiKey(effectiveConfig)) {
-      try {
-        const adcProjectId = await resolveProjectId(effectiveConfig, this.env);
-        if (adcProjectId) {
-          effectiveConfig = {
-            ...effectiveConfig,
-            vertexai: true,
-            projectId: adcProjectId,
-          };
-        } else {
-          return {
-            error:
-              'Google Veo video generation via Google AI Studio requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or add `apiKey` to the provider config.',
-          };
-        }
-      } catch {
-        return {
-          error:
-            'Google Veo video generation via Google AI Studio requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or add `apiKey` to the provider config.',
-        };
-      }
+    const { config, mediaBasePaths } = mergeGoogleVideoRequestConfig(
+      this.config,
+      context?.prompt?.config as GoogleVideoOptions | undefined,
+    );
+    const effectiveConfig = await this.resolveBackend(config);
+    if (typeof effectiveConfig === 'string') {
+      return { error: effectiveConfig };
     }
 
     const model = effectiveConfig.model || this.modelName;
     const aspectRatio = effectiveConfig.aspectRatio || DEFAULT_ASPECT_RATIO;
     const resolution = effectiveConfig.resolution || DEFAULT_RESOLUTION;
     const isVideoExtension = Boolean(effectiveConfig.sourceVideo || effectiveConfig.extendVideoId);
-    const isVertexExtension = isVideoExtension && this.isVertexMode(effectiveConfig);
     // Support both 'durationSeconds' and 'duration' (alias)
-    let durationSeconds =
-      effectiveConfig.durationSeconds ??
-      effectiveConfig.duration ??
-      (isVideoExtension ? VEO_EXTENSION_DURATION : DEFAULT_DURATION);
+    const configuredDuration =
+      effectiveConfig.durationSeconds ?? effectiveConfig.duration ?? DEFAULT_DURATION;
+    const durationSeconds = isVideoExtension
+      ? resolveExtensionDuration(configuredDuration)
+      : configuredDuration;
 
     // Validate aspect ratio
     const ratioValidation = validateAspectRatio(aspectRatio);
@@ -917,115 +751,87 @@ export class GoogleVideoProvider implements ApiProvider {
       return { error: ratioValidation.message };
     }
 
-    // Validate duration
-    if (isVertexExtension) {
-      durationSeconds = resolveExtensionDuration(durationSeconds);
-    } else if (isVideoExtension && durationSeconds !== VEO_EXTENSION_DURATION) {
-      return { error: 'Google AI Studio video extension requires durationSeconds: 8.' };
-    } else {
-      const durationValidation = validateDuration(model, durationSeconds);
-      if (!durationValidation.valid) {
-        return { error: durationValidation.message };
-      }
-    }
-
     // Validate resolution
-    const resolutionValidation = validateResolution(model, aspectRatio, resolution);
+    const resolutionValidation = validateResolution(
+      model,
+      aspectRatio,
+      resolution,
+      effectiveConfig,
+    );
     if (!resolutionValidation.valid) {
       return { error: resolutionValidation.message };
     }
 
+    // Validate duration after resolution so unsupported resolutions report their own constraint.
+    const durationValidation = validateDuration(model, durationSeconds, effectiveConfig);
+    if (!durationValidation.valid) {
+      return { error: durationValidation.message };
+    }
+
     const startTime = Date.now();
 
-    // Step 1: Create video job
+    signal?.throwIfAborted();
     logger.info(`[Google Video] Creating video job for model ${model}...`);
     const {
       duration: _duration,
       durationSeconds: _durationSeconds,
       ...requestConfig
     } = effectiveConfig;
-    const { operation: createdOp, error: createError } = await this.createVideoJob(prompt, {
-      ...requestConfig,
-      aspectRatio,
-      resolution,
-      ...(isVertexExtension ? {} : { durationSeconds }),
-    });
-
-    if (createError || !createdOp) {
-      return { error: createError || 'Failed to create video job' };
-    }
-
-    const operationName = createdOp.name;
-    logger.info(`[Google Video] Video job created: ${operationName}`);
-
-    // Step 2: Poll for completion
-    const pollIntervalMs = effectiveConfig.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS;
-    const maxPollTimeMs = effectiveConfig.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS;
-
-    const { operation: completedOp, error: pollError } = await this.pollOperationStatus(
-      operationName,
-      pollIntervalMs,
-      maxPollTimeMs,
-      effectiveConfig,
+    const { operation: completedOp, error } = await this.generateVideo(
+      prompt,
+      {
+        ...requestConfig,
+        aspectRatio,
+        resolution,
+        ...(isVideoExtension && this.isVertexMode(effectiveConfig) ? {} : { durationSeconds }),
+      },
+      mediaBasePaths,
+      signal,
     );
-
-    if (pollError || !completedOp) {
-      return { error: pollError || 'Polling failed' };
+    signal?.throwIfAborted();
+    if (!completedOp) {
+      return { error };
     }
-
-    // Step 3: Store video to blob storage
-    let blobRef: BlobRef | undefined;
-    const videoUri = completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-
-    // Check for base64 encoded video (new format)
-    const base64Video = completedOp.response?.videos?.[0]?.bytesBase64Encoded;
-    if (base64Video) {
-      logger.debug(`[Google Video] Storing base64 encoded video to blob storage...`);
-      const { blobRef: ref, error } = await this.storeBase64VideoToBlob(base64Video, context);
-      if (error) {
-        return { error };
-      }
-      blobRef = ref;
-    } else {
-      // Fallback to URI format (legacy)
-      if (!videoUri) {
-        logger.debug(`[Google Video] Response: ${JSON.stringify(completedOp.response)}`);
+    const operationName = completedOp.name;
+    const video = completedOp.response?.videos?.[0];
+    const data = video?.bytesBase64Encoded;
+    const uri =
+      video?.gcsUri ??
+      completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
+    let stored;
+    let sourceVideoUri: string | undefined;
+    try {
+      let bytes: Buffer;
+      if (data) {
+        bytes = Buffer.from(data, 'base64');
+      } else if (uri) {
+        sourceVideoUri = getReusableGeneratedVideoUri(uri, this.isVertexMode(effectiveConfig));
+        bytes = await this.downloadVideo(uri, effectiveConfig, signal);
+      } else {
         return { error: 'No video data in response' };
       }
-
-      const { blobRef: ref, error: downloadError } = await this.downloadVideoToBlob(
-        videoUri,
-        effectiveConfig,
-        context,
-      );
-      if (downloadError) {
-        return { error: downloadError };
-      }
-      blobRef = ref;
+      signal?.throwIfAborted();
+      stored = await storeGeneratedVideo(bytes, context);
+    } catch (err) {
+      signal?.throwIfAborted();
+      return {
+        error: `${data ? 'Save' : 'Download'} error: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
-
-    if (!blobRef) {
-      return { error: 'Failed to store video' };
-    }
-
+    const { blobRef, url } = stored;
     const latencyMs = Date.now() - startTime;
-
-    // Format output with blob URI
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')');
-    const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
-    const output = `[Video: ${ellipsizedPrompt}](${blobRef.uri})`;
+    const output = formatVideoOutput(prompt, url);
+    const generatedDurationSeconds = isVideoExtension ? 7 : durationSeconds;
 
     return {
       output,
       cached: false,
+      cost: calculateVeoCost(model, resolution, generatedDurationSeconds),
       latencyMs,
       video: {
         id: operationName,
         blobRef,
-        url: blobRef.uri, // Expose URI directly for consistent API surface with Sora
+        url,
         format: 'mp4',
         size: resolution,
         ...(isVideoExtension ? {} : { duration: durationSeconds }),
@@ -1035,12 +841,15 @@ export class GoogleVideoProvider implements ApiProvider {
       },
       metadata: {
         operationName,
-        ...(videoUri ? { videoUri } : {}),
+        ...(sourceVideoUri ? { videoUri: sourceVideoUri } : {}),
         model,
         aspectRatio,
         resolution,
-        ...(isVideoExtension ? { extensionSeconds: 7 } : { durationSeconds }),
-        blobHash: blobRef.hash,
+        ...(isVideoExtension
+          ? { extensionSeconds: generatedDurationSeconds }
+          : { durationSeconds }),
+        ...(blobRef && { blobHash: blobRef.hash }),
+        ...(sourceVideoUri ? { sourceVideoUri } : {}),
       },
     };
   }

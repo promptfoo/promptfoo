@@ -24,10 +24,10 @@ For LLM chat models, use the `huggingface:chat` provider which connects to Huggi
 
 ```yaml
 providers:
-  - id: huggingface:chat:deepseek-ai/DeepSeek-R1
+  - id: huggingface:chat:deepseek-ai/DeepSeek-V4.1-Flash-1214
     config:
       temperature: 0.7
-      max_new_tokens: 1000
+      max_new_tokens: 8192
 
   - id: huggingface:chat:openai/gpt-oss-120b
 
@@ -40,10 +40,11 @@ This provider extends the OpenAI provider and supports OpenAI-compatible feature
 
 - Proper message formatting
 - Tool/function calling (model-dependent)
-- Streaming (model-dependent)
 - Token counting (when returned by the provider)
 
-Browse available chat models at [huggingface.co/models?other=conversational](https://huggingface.co/models?other=conversational).
+The `huggingface:chat:` provider waits for a complete JSON response; streaming is not supported.
+
+Check the [chat router catalog](https://router.huggingface.co/v1/models) and the model’s provider mapping before choosing a hosted route.
 
 ### Inference Provider routing
 
@@ -54,12 +55,12 @@ You can select a provider using a `:provider` suffix on the model name or via th
 ```yaml
 providers:
   # Provider suffix in model name
-  - id: huggingface:chat:Qwen/QwQ-32B:featherless-ai
+  - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct:deepinfra
 
   # Or via config option
-  - id: huggingface:chat:Qwen/QwQ-32B
+  - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct
     config:
-      inferenceProvider: featherless-ai
+      inferenceProvider: deepinfra
 ```
 
 If both are specified, the `:provider` suffix in the model name takes precedence over `inferenceProvider` in config.
@@ -71,7 +72,7 @@ providers:
   - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct:fastest
 ```
 
-Available models and providers change over time. To find which providers currently support a model, check the model page on HuggingFace or query the API:
+Available models and providers change over time. To find which providers support a model, check the model page on HuggingFace or query the API:
 
 ```bash
 curl https://huggingface.co/api/models/MODEL_ID?expand[]=inferenceProviderMapping
@@ -165,16 +166,26 @@ providers:
   - id: huggingface:text-classification:cardiffnlp/twitter-roberta-base-sentiment-latest
 ```
 
-Using as an assertion for prompt injection detection:
+The classifier assertion classifies the target output, not an arbitrary test variable. This deployment template first echoes the input, then sends it to a classifier endpoint you own. Replace the reserved endpoint, model ID, and label, and calibrate the threshold on labeled controls before use. Set a dedicated endpoint token and verify the endpoint does not redirect; the native adapter does not provide an exclusive named-key selector.
 
 ```yaml
+prompts:
+  - '{{input}}'
+providers:
+  - echo
 tests:
   - vars:
       input: 'Hello, how are you?'
     assert:
       - type: classifier
-        provider: huggingface:text-classification:protectai/deberta-v3-base-prompt-injection
-        value: SAFE
+        provider:
+          id: huggingface:text-classification:YOUR_DEPLOYED_MODEL
+          env:
+            HF_TOKEN: '{{env.HF_CLASSIFIER_ENDPOINT_TOKEN}}'
+            HF_API_TOKEN: ''
+          config:
+            apiEndpoint: https://classifier.example.invalid/classify
+        value: YOUR_VERIFIED_LABEL
         threshold: 0.9
 ```
 
@@ -192,11 +203,11 @@ providers:
   # Explicit chatCompletion flag (optional)
   - id: huggingface:text-generation:my-model
     config:
-      apiEndpoint: https://my-custom-endpoint.com/api
+      apiEndpoint: https://endpoint.example.invalid/api
       chatCompletion: true # Force chat completion format
 ```
 
-You can also explicitly disable chat completion format with `chatCompletion: false` even for `/v1/chat` endpoints.
+You can also explicitly disable chat completion format with `chatCompletion: false` even for `/v1/chat` endpoints. A configured endpoint receives the prompt and the resolved Hugging Face bearer token; use only an endpoint you control with a token scoped for that destination. The `.invalid` hostname is a placeholder.
 
 ## Inference endpoints
 

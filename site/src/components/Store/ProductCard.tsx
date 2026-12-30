@@ -6,11 +6,11 @@ import Skeleton from '@mui/material/Skeleton';
 import Typography from '@mui/material/Typography';
 import { formatPrice } from './useFourthwall';
 
-import type { FourthwallProduct } from './types';
+import type { FourthwallCatalogItem } from './types';
 
 interface ProductCardProps {
-  product: FourthwallProduct;
-  onClick: (product: FourthwallProduct) => void;
+  product: FourthwallCatalogItem;
+  onClick: (product: FourthwallCatalogItem) => void;
 }
 
 export function ProductCard({ product, onClick }: ProductCardProps) {
@@ -24,11 +24,13 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
 
   const lowestPrice = useMemo(
     () =>
-      product.variants.reduce(
-        (min, v) => (v.unitPrice.value < min.value ? v.unitPrice : min),
-        product.variants[0]?.unitPrice ?? { value: 0, currency: 'USD' },
-      ),
-    [product.variants],
+      product.type === 'BUNDLE'
+        ? product.price
+        : product.variants.reduce(
+            (min, v) => (v.unitPrice.value < min.value ? v.unitPrice : min),
+            product.variants[0]?.unitPrice ?? { value: 0, currency: 'USD' },
+          ),
+    [product],
   );
 
   return (
@@ -49,41 +51,20 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
         WebkitTapHighlightColor: 'transparent',
         // Only apply hover effect on devices that support hover
         '@media (hover: hover)': {
-          '&:hover': {
-            transform: 'translateY(-4px)',
-            boxShadow: 'var(--store-card-shadow-hover)',
-          },
+          '&:hover': { transform: 'translateY(-4px)', boxShadow: 'var(--store-card-shadow-hover)' },
         },
         // Active state for touch feedback
-        '&:active': {
-          opacity: 0.8,
-          transform: 'scale(0.98)',
-        },
-        '&:focus-visible': {
-          outline: '2px solid var(--ifm-color-primary)',
-          outlineOffset: '2px',
-        },
+        '&:active': { opacity: 0.8, transform: 'scale(0.98)' },
+        '&:focus-visible': { outline: '2px solid var(--ifm-color-primary)', outlineOffset: '2px' },
       }}
       aria-label={`View ${product.name}`}
     >
-      <Box
-        sx={{
-          width: '100%',
-          aspectRatio: '1',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
+      <Box sx={{ width: '100%', aspectRatio: '1', position: 'relative', overflow: 'hidden' }}>
         {!primaryLoaded && (
           <Skeleton
             variant="rectangular"
             animation="wave"
-            sx={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-            }}
+            sx={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
           />
         )}
         {/* Primary image — always rendered */}
@@ -121,13 +102,7 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
           />
         )}
       </Box>
-      <Box
-        sx={{
-          px: 1.5,
-          py: 1.25,
-          textAlign: 'left',
-        }}
-      >
+      <Box sx={{ px: 1.5, py: 1.25, textAlign: 'left' }}>
         <Typography
           variant="body2"
           sx={{
@@ -144,11 +119,7 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
         </Typography>
         <Typography
           variant="body2"
-          sx={{
-            mt: 0.25,
-            color: 'var(--ifm-color-emphasis-700)',
-            fontSize: '0.8rem',
-          }}
+          sx={{ mt: 0.25, color: 'var(--ifm-color-emphasis-700)', fontSize: '0.8rem' }}
         >
           {formatPrice(lowestPrice)}
         </Typography>

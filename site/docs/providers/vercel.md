@@ -2,16 +2,28 @@
 title: Vercel AI Gateway
 sidebar_label: Vercel AI Gateway
 sidebar_position: 48
-description: Access OpenAI, Anthropic, Google, and 20+ AI providers through Vercel's unified AI Gateway. Supports text generation, streaming, structured output, and embeddings.
+description: Access language and embedding models through Vercel's unified AI Gateway
 ---
 
 # Vercel AI Gateway
 
-[Vercel AI Gateway](https://vercel.com/docs/ai-gateway) provides a unified interface to access AI models from 20+ providers through a single API. This provider uses the official [Vercel AI SDK](https://ai-sdk.dev/).
+[Vercel AI Gateway](https://vercel.com/docs/ai-gateway) provides a unified interface to access
+models through a single API. This provider uses the official [Vercel AI SDK](https://ai-sdk.dev/).
 
 When [tracing](/docs/tracing/) is enabled, Promptfoo automatically turns on the AI SDK's built-in tracing for text generation, streaming, structured output, and embeddings. SDK spans inherit the current evaluation trace, including direct provider calls that supply a `traceparent`. Prompt and response content are not recorded. If you call the SDK directly from a [`file://` custom provider](/docs/providers/custom-api/), enable `experimental_telemetry` yourself; Promptfoo's [trajectory assertions](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used) can normalize its tool-call spans from `ai.toolCall.name` plus the matching `ai.toolCall.args`, `ai.toolCall.arguments`, or `ai.toolCall.input` attributes.
 
 ## Setup
+
+The `vercel:` provider requires the optional `ai` package. Install it in the same project as Promptfoo:
+
+```bash
+npm install promptfoo "ai@^6.0.286"
+npx promptfoo eval -c promptfooconfig.yaml
+```
+
+For a global installation, use the same package manager for both packages. With npm, run `npm install -g promptfoo "ai@^6.0.286"`. Installing `ai` in a project does not make it available to a separate global or npx-cached Promptfoo installation.
+
+Other SDK versions can coexist with Promptfoo when the `vercel:` provider is unused. The provider checks for the supported `^6.0.286` range when invoked and reports an installation error for incompatible versions.
 
 1. Enable AI Gateway in your [Vercel Dashboard](https://vercel.com/dashboard)
 2. Get your API key from the AI Gateway settings
@@ -29,9 +41,9 @@ The Vercel provider uses the format: `vercel:<provider>/<model>`
 
 ```yaml
 providers:
-  - vercel:openai/gpt-4o-mini
+  - vercel:openai/gpt-6-luna
   - vercel:anthropic/claude-sonnet-5
-  - vercel:google/gemini-2.5-flash
+  - vercel:google/gemini-3.5-flash-lite
 ```
 
 ### Embedding Models
@@ -47,33 +59,34 @@ providers:
 
 ### Basic Configuration
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
       maxTokens: 1000
 ```
 
 ### Full Configuration Options
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
       # Authentication
       apiKey: '{{env.VERCEL_AI_GATEWAY_API_KEY}}'
       # Or omit apiKey and set apiKeyEnvar: CUSTOM_API_KEY_VAR
 
       # Model settings
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
       maxTokens: 2000
       topP: 0.9
-      topK: 40
-      frequencyPenalty: 0.5
-      presencePenalty: 0.3
-      stopSequences:
-        - "\n\n"
 
       # Request settings
       timeout: 60000
@@ -84,7 +97,37 @@ providers:
       streaming: true
 ```
 
-When using Claude 5, omit `temperature`, `topP`, and `topK`.
+### Claude
+
+Use the IDs in [Vercel's Claude catalog](https://vercel.com/ai-gateway/models/labs/anthropic), such as `vercel:anthropic/claude-opus-5.6` and `vercel:anthropic/claude-sonnet-5.6`. Promptfoo omits `temperature`, `topP`, and `topK` for these models. Set `providerOptions.anthropic.effort` to adjust [reasoning effort](https://ai-sdk.dev/providers/ai-sdk-providers/anthropic#effort).
+
+### GPT-6.2
+
+Use `vercel:openai/gpt-6.2-astra` or `vercel:openai/gpt-6.2-sol`. For Fast mode, append `-fast` to either model ID. For Ultrafast, set `providerOptions.openai.serviceTier` to `ultrafast`. Both options reduce latency at a higher per-token price. [Vercel model catalog](https://vercel.com/ai-gateway/models/labs/openai) · [GPT-6.2 announcement](https://vercel.com/changelog/gpt-6-2-astra-and-sol-now-available-on-ai-gateway)
+
+```yaml
+providers:
+  - id: vercel:openai/gpt-6.2-astra
+    config:
+      providerOptions:
+        openai:
+          reasoningEffort: high
+          serviceTier: ultrafast
+```
+
+For tool calls, use the same gateway key with Promptfoo's OpenAI Responses provider. [Vercel's Responses endpoint](https://vercel.com/docs/ai-gateway/sdks-and-apis/responses)
+
+```yaml
+providers:
+  - id: openai:responses:openai/gpt-6.2-sol
+    config:
+      apiBaseUrl: https://ai-gateway.vercel.sh/v1
+      apiKeyEnvar: VERCEL_AI_GATEWAY_API_KEY
+      tools:
+        - type: web_search
+```
+
+The `vercel:` provider reports the gateway's USD charge from `providerMetadata.gateway.cost` for text generation and streaming. If the gateway omits the charge, the cost remains unknown. [Vercel AI Gateway pricing](https://vercel.com/academy/ai-gateway/ai-gateway-pricing)
 
 ### Configuration Parameters
 
@@ -95,6 +138,7 @@ When using Claude 5, omit `temperature`, `topP`, and `topK`.
 | `temperature`      | number   | Controls randomness; range depends on the model |
 | `maxTokens`        | number   | Maximum number of tokens to generate            |
 | `maxRetries`       | number   | Retry attempts for a failed request             |
+| `providerOptions`  | object   | Anthropic effort or OpenAI effort and tier      |
 | `topP`             | number   | Nucleus sampling parameter                      |
 | `topK`             | number   | Top-k sampling parameter                        |
 | `frequencyPenalty` | number   | Penalizes frequent tokens                       |
@@ -111,8 +155,9 @@ When using Claude 5, omit `temperature`, `topP`, and `topK`.
 Generate structured JSON output by providing a JSON schema:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-6.1-terra
     config:
       responseSchema:
         type: object
@@ -146,32 +191,30 @@ tests:
 
 Use Vercel's streaming API for text generation. Promptfoo collects the chunks and runs assertions on the completed response:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: vercel:anthropic/claude-sonnet-5
+  - id: vercel:anthropic/claude-sonnet-5.6
     config:
       streaming: true
-      maxTokens: 2000
+      maxTokens: 4096
+      providerOptions:
+        anthropic:
+          effort: medium
 ```
 
 The provider normalizes the AI SDK's `tool-calls` and `content-filter` finish reasons to `tool_calls` and `content_filter`. Use the [`finish-reason` assertion](/docs/configuration/expected-outputs/deterministic/#finish-reason) with these values, or `stop` and `length`, for both streaming and non-streaming responses.
 
 ## Supported Providers
 
-The Vercel AI Gateway supports models from these providers:
+Query Vercel's public model catalog for IDs, capabilities, and pricing:
 
-| Provider   | Example Models                                            |
-| ---------- | --------------------------------------------------------- |
-| OpenAI     | `openai/gpt-5`, `openai/o3-mini`, `openai/gpt-4o-mini`    |
-| Anthropic  | `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-4.5` |
-| Google     | `google/gemini-2.5-flash`, `google/gemini-2.5-pro`        |
-| Mistral    | `mistral/mistral-large`, `mistral/magistral-medium`       |
-| Cohere     | `cohere/command-a`                                        |
-| DeepSeek   | `deepseek/deepseek-r1`, `deepseek/deepseek-v3`            |
-| Perplexity | `perplexity/sonar-pro`, `perplexity/sonar-reasoning`      |
-| xAI        | `xai/grok-3`, `xai/grok-4`                                |
+```bash
+curl -fsS https://ai-gateway.vercel.sh/v1/models
+```
 
-For a complete list, see the [Vercel AI Gateway documentation](https://vercel.com/docs/ai-gateway/models-and-providers).
+The endpoint requires no authentication. See the
+[Vercel AI Gateway documentation](https://vercel.com/docs/ai-gateway/models-and-providers)
+for response fields and filtering examples.
 
 ## Embedding Models
 
@@ -206,7 +249,7 @@ Supported embedding models:
 | Provider | Example Models                                                   |
 | -------- | ---------------------------------------------------------------- |
 | OpenAI   | `openai/text-embedding-3-small`, `openai/text-embedding-3-large` |
-| Google   | `google/gemini-embedding-001`, `google/text-embedding-005`       |
+| Google   | `google/gemini-embedding-001`, `google/gemini-embedding-2`       |
 | Cohere   | `cohere/embed-v4.0`                                              |
 | Voyage   | `voyage/voyage-3.5`, `voyage/voyage-code-3`                      |
 
@@ -215,16 +258,20 @@ Supported embedding models:
 ### Multi-Provider Comparison
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
   - id: vercel:anthropic/claude-sonnet-5
     config:
       maxTokens: 1000
-  - id: vercel:google/gemini-2.5-flash
+  - id: vercel:google/gemini-3.5-flash-lite
     config:
-      temperature: 0.7
+      maxTokens: 1024
 
 prompts:
   - 'Explain {{concept}} in simple terms'
@@ -240,8 +287,9 @@ tests:
 ### JSON Response with Validation
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-6.1-terra
     config:
       responseSchema:
         type: object

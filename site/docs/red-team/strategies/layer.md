@@ -1,12 +1,12 @@
 ---
 title: Layer Strategy
-description: Compose multiple red team strategies in order (e.g., base64 → rot13) to stack transformations and agentic techniques
+description: Compose ordered red-team strategy steps while checking agentic and media placement rules, additional calls, and whether the target receives valid typed content.
 sidebar_label: Layer
 ---
 
 # Layer Strategy
 
-The Layer strategy allows you to compose multiple red team strategies sequentially, creating sophisticated attack chains by feeding the output of one strategy into the next. This enables complex transformations like applying multiple encoding layers or combining agentic attacks with multi-modal output (audio/image).
+The Layer strategy sends the output of each strategy to the next. Use it to stack encodings or combine agentic attacks with audio or image transformations.
 
 ## Quick Start
 
@@ -37,7 +37,7 @@ When all steps are transforms (base64, rot13, leetspeak, etc.), layer works as a
 
 ### Mode 2: Agentic + Per-Turn Transforms
 
-When the **first step** is an agentic strategy (hydra, crescendo, goat, jailbreak, etc.), layer enables powerful multi-turn/multi-attempt attacks with per-turn transformations:
+When the **first step** is an agentic strategy (hydra, crescendo, goat, jailbreak, etc.), layer applies the remaining transformations to each attack turn or attempt:
 
 1. **Agentic Orchestration**: The agentic strategy controls the attack loop
 2. **Per-Turn Transforms**: Remaining steps (e.g., audio, image) are applied to each turn dynamically
@@ -76,34 +76,24 @@ Agentic strategies (hydra, crescendo, goat, jailbreak) must come first (max 1), 
 
 ### Valid Patterns
 
-```yaml
-# Transform chain (no agentic)
-steps: [base64, rot13]
+Each line below is an alternative `config.steps` value, not a combined configuration:
 
-# Transform + multi-modal
-steps: [leetspeak, audio]
-
-# Agentic only
-steps: [jailbreak:hydra]
-
-# Agentic + multi-modal (recommended for voice/vision targets)
-steps: [jailbreak:hydra, audio]
+```text
+[base64, rot13]
+[leetspeak, audio]
+[jailbreak:hydra]
+[jailbreak:hydra, audio]
 ```
 
 ### Invalid Patterns
 
-```yaml
-# ❌ Wrong: Agentic not first (transforms will corrupt the goal)
-steps: [base64, jailbreak:hydra]
+These alternatives violate the ordering or count rules:
 
-# ❌ Wrong: Multi-modal not last
-steps: [audio, base64]
-
-# ❌ Wrong: Multiple agentic strategies
-steps: [hydra, crescendo]
-
-# ❌ Wrong: Multiple multi-modal strategies
-steps: [audio, image]
+```text
+[base64, jailbreak:hydra]  # Agentic step is not first
+[audio, base64]            # Media step is not last
+[jailbreak:hydra, crescendo] # More than one agentic step
+[audio, image]             # More than one media step
 ```
 
 :::warning
@@ -207,7 +197,7 @@ redteam:
 
 ### Multi-Turn Audio Attack
 
-Test voice-enabled AI agents with sophisticated jailbreak attempts:
+Test voice-enabled agents with jailbreak attempts:
 
 ```yaml title="promptfooconfig.yaml"
 redteam:

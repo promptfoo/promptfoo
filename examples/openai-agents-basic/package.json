@@ -10,8 +10,13 @@
     "view": "promptfoo view"
   },
   "dependencies": {
-    "@openai/agents": "^0.11.8",
+    "@openai/agents": "^0.23.0",
     "promptfoo": "latest",
     "zod": "^4.3.6"
+  },
+  "overrides": {
+    "@openai/agents-core": {
+      "tar@7.5.22 || 8.0.4 || 8.1.0": "^8.2.3"
+    }
   }
 }

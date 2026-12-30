@@ -15,12 +15,14 @@ Choose a config and set its required environment variables:
 | `provider_example.yaml`      | Call OpenAI through the Portkey gateway.                                                              | `PORTKEY_API_KEY`, `OPENAI_API_KEY` |
 | `model_catalog_example.yaml` | Use credentials stored in Portkey's model catalog. Replace the provider slug and model with your own. | `PORTKEY_API_KEY`                   |
 
-Run the selected config:
+Use synthetic test data. The saved prompt example sends all test variables to Portkey and the rendered messages to OpenAI.
+
+Run the command for the config you chose:
 
 ```bash
-promptfoo eval -c prompt_example.yaml
-promptfoo eval -c provider_example.yaml
-promptfoo eval -c model_catalog_example.yaml
+promptfoo eval -c prompt_example.yaml --no-share
+promptfoo eval -c provider_example.yaml --no-share
+promptfoo eval -c model_catalog_example.yaml --no-share
 ```
 
 Run `promptfoo view` to inspect the results.

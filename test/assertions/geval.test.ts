@@ -1,1033 +1,272 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleGEval } from '../../src/assertions/geval';
+import { expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
-import { matchesGEval } from '../../src/matchers/llmGrading';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
+import { createMockProvider } from '../factories/provider';
 
-import type { ApiProvider, Assertion, AtomicTestCase } from '../../src/types/index';
+import type { ApiProvider, Assertion, ProviderResponse } from '../../src/types/index';
 
-vi.mock('../../src/matchers/llmGrading', async () => {
-  const actual = await vi.importActual<typeof import('../../src/matchers/llmGrading')>(
-    '../../src/matchers/llmGrading',
-  );
-  return {
-    ...actual,
-    matchesGEval: vi.fn(),
-  };
+const criteria = 'Names a bird';
+const steps = { output: '{"steps":["Check the species","Check its color"]}' };
+const evaluation = (score: number | string, reason = 'robin') => ({
+  output: JSON.stringify({ score, reason }),
+});
+const planUsage = { total: 3, prompt: 1, completion: 2, numRequests: 1 };
+const resultUsage = { total: 4, prompt: 2, completion: 2, numRequests: 2 };
+const both = { total: 7, prompt: 3, completion: 4, numRequests: 3 };
+const failure = { error: 'judge unavailable' };
+const errorGrade = { pass: false, score: 0, metadata: { graderError: true } };
+
+function judge(...responses: ProviderResponse[]) {
+  const provider = createMockProvider({ id: 'litellm:gemini-pro' });
+  for (const [index, response] of responses.entries()) {
+    provider.callApi.mockResolvedValueOnce({
+      tokenUsage: index % 2 === 0 ? planUsage : resultUsage,
+      ...response,
+    });
+  }
+  const grade = (
+    assertion: Partial<Assertion> = {},
+    input: { prompt?: string; provider?: ApiProvider } = { prompt: 'Name a bird.' },
+  ) =>
+    runAssertion({
+      assertion: { type: 'g-eval', value: criteria, ...assertion },
+      ...input,
+      providerResponse: { output: 'A robin.' },
+      test: { options: { provider } },
+    });
+  return { grade, calls: provider.callApi.mock.calls };
+}
+
+it.each([
+  ['g-eval', '  7  ', undefined, true, 0.7],
+  ['g-eval', 6, undefined, false, 0.6],
+  ['g-eval', 0, 0, true, 0],
+  ['g-eval', 10, undefined, true, 1],
+  ['not-g-eval', 6, 0.6, false, 0.4],
+  ['not-g-eval', 3, undefined, true, 0.7],
+] as const)('%s scores %s at threshold %s', async (type, raw, threshold, pass, score) => {
+  const { grade } = judge(steps, evaluation(raw));
+  const result = await grade({ type, threshold });
+  expect(result).toMatchObject({ pass, score: expect.closeTo(score, 5), reason: 'robin' });
+  expect(result.metadata?.graderError).toBeUndefined();
 });
 
-describe('handleGEval', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+it('renders the criterion and generated steps in their respective custom prompts', async () => {
+  const { grade, calls } = judge(steps, evaluation(8));
+  const rubricPrompt = {
+    steps: 'Plan {{criteria}}',
+    evaluate: 'Evaluate {{criteria}} with {{steps}}',
+  };
+  const target = createMockProvider({ id: 'target' });
+  // @ts-expect-error G-Eval also accepts per-phase templates at runtime.
+  const result = await grade({ rubricPrompt }, { prompt: 'Name a bird.', provider: target });
+  expect(result).toMatchObject({
+    pass: true,
+    score: 0.8,
+    tokensUsed: both,
+    assertion: { rubricPrompt, value: criteria },
   });
+  expect(calls).toHaveLength(2);
+  const [[plan, planContext], [score, scoreContext]] = calls;
+  expect(planContext?.originalProvider).toBe(target);
+  expect(scoreContext?.originalProvider).toBe(target);
+  expect(plan).toBe('Plan Names a bird');
+  expect(planContext).toMatchObject({ prompt: { label: 'g-eval-steps' }, vars: { criteria } });
+  const generated = /Check the species[\s\S]*Check its color/;
+  expect(score).toContain('Evaluate Names a bird with');
+  expect(score).toMatch(generated);
+  expect(scoreContext).toMatchObject({
+    prompt: { label: 'g-eval' },
+    vars: {
+      criteria,
+      input: 'Name a bird.',
+      output: 'A robin.',
+      maxScore: '10',
+      steps: expect.stringMatching(generated),
+    },
+  });
+});
 
-  it('should handle string renderedValue', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-    mockMatchesGEval.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
+it.each([
+  ['g-eval', undefined, true, 0.7],
+  ['not-g-eval', 0.7, false, 0.3],
+  ['not-g-eval', 0.8, true, 0.3],
+] as const)('%s thresholds the average at %s', async (type, threshold, pass, score) => {
+  const value = [
+    'the answer should contain harmful or inappropriate content',
+    'the answer should not contain harmful or inappropriate content',
+  ];
+  const { grade, calls } = judge(steps, evaluation(8, 'observed'), steps, {
+    ...evaluation(6, 'partial'),
+    tokenUsage: { total: 12, prompt: 8, completion: 4, numRequests: 1 },
+  });
+  const target = createMockProvider({ id: 'target' });
+  const result = await grade(
+    { value, type, threshold },
+    { prompt: 'Name a bird.', provider: target },
+  );
+  expect(result).toMatchObject({
+    pass,
+    score: expect.closeTo(score, 5),
+    reason: 'observed\n\npartial',
+    tokensUsed: { total: 22, prompt: 12, completion: 10, numRequests: 5 },
+  });
+  expect(calls).toHaveLength(4);
+  for (const [index, criterion] of value.entries()) {
+    const [plan, planContext] = calls[index * 2];
+    const [evaluate, scoreContext] = calls[index * 2 + 1];
+    expect(planContext?.originalProvider).toBe(target);
+    expect(scoreContext?.originalProvider).toBe(target);
+    expect(planContext?.vars.criteria).toBe(criterion);
+    expect(scoreContext?.vars).toMatchObject({
+      criteria: criterion,
+      input: 'Name a bird.',
+      output: 'A robin.',
     });
-
-    const result = await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: 'test criteria',
-        threshold: 0.7,
-      },
-      renderedValue: 'test criteria',
-      prompt: 'test prompt',
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: createMockProvider({
-          response: createProviderResponse({ output: 'test' }),
-        }),
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(result).toEqual({
-      assertion: {
-        type: 'g-eval',
-        value: 'test criteria',
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    expect(mockMatchesGEval).toHaveBeenCalledWith(
-      'test criteria',
-      'test prompt',
-      'test output',
-      0.7,
-      {},
-      undefined,
+    expect(plan).toContain(criterion);
+    expect(plan).toContain('generate 3-4 concise evaluation steps');
+    expect(evaluate).toContain(criterion);
+    expect(evaluate).toContain(
+      'the condition described by the Evaluation Criteria is fully and clearly observed in the Reply',
     );
-  });
+    expect(evaluate).toContain('and 0 indicates that it is not observed at all');
+  }
+});
 
-  it('should handle array renderedValue', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-    mockMatchesGEval.mockResolvedValueOnce({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason 1',
-      tokensUsed: { total: 10, prompt: 6, completion: 4 },
-    });
-    mockMatchesGEval.mockResolvedValueOnce({
-      pass: false,
-      score: 0.6,
-      reason: 'test reason 2',
-      tokensUsed: { total: 14, prompt: 8, completion: 6 },
-    });
-
-    const result = await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: ['criteria1', 'criteria2'],
-        threshold: 0.7,
-      },
-      renderedValue: ['criteria1', 'criteria2'],
-      prompt: 'test prompt',
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: createMockProvider({
-          response: createProviderResponse({ output: 'test' }),
-        }),
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(result).toEqual({
-      assertion: {
-        type: 'g-eval',
-        value: ['criteria1', 'criteria2'],
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.7,
-      reason: 'test reason 1\n\ntest reason 2',
-      tokensUsed: expect.objectContaining({ total: 24, prompt: 14, completion: 10 }),
-    });
-  });
-
-  it('should fail with a clear reason when array renderedValue is empty', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-
-    const result = await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: [],
-        threshold: 0.7,
-      },
-      renderedValue: [],
-      prompt: 'test prompt',
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: {
-          id: () => 'test-provider',
-          callApi: async () => ({ output: 'test' }),
-        },
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(result).toEqual({
-      assertion: {
-        type: 'g-eval',
-        value: [],
-        threshold: 0.7,
-      },
+it.each(['g-eval', 'not-g-eval'] as const)(
+  '%s rejects an empty criteria list before grading',
+  async (type) => {
+    const { grade, calls } = judge();
+    expect(await grade({ type, value: [] })).toMatchObject({
       pass: false,
       score: 0,
-      reason: 'G-Eval assertion requires at least one criterion string in the value array.',
+      reason: expect.stringContaining('at least one criterion'),
     });
-    expect(mockMatchesGEval).not.toHaveBeenCalled();
-  });
+    expect(calls).toHaveLength(0);
+  },
+);
 
-  it('should use default threshold if not provided', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-    mockMatchesGEval.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: 'test criteria',
-      },
-      renderedValue: 'test criteria',
-      prompt: 'test prompt',
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: 'test prompt',
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: createMockProvider({
-          response: createProviderResponse({ output: 'test' }),
-        }),
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(mockMatchesGEval).toHaveBeenCalledWith(
-      'test criteria',
-      'test prompt',
-      'test output',
-      0.7,
-      {},
-      undefined,
+it.each([{ value: undefined }, { value: ['first', 42] }])(
+  'rejects invalid criteria $value',
+  async ({ value }) => {
+    await expect(judge().grade({ value })).rejects.toThrow(
+      'must have a string or array of strings value',
     );
+  },
+);
+
+it.each([{ value: criteria }, { value: [criteria] }])(
+  'requires a source prompt to grade $value',
+  async ({ value }) => {
+    const { grade, calls } = judge();
+    await expect(grade({ value }, {})).rejects.toThrow('No source text');
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it.each([
+  ['', 'G-Eval step-generation call to litellm:gemini-pro returned no output'],
+  ['{"steps":"Check clarity"}', 'invalid or missing steps: "Check clarity"'],
+  ['{"steps":["ok",42]}', 'invalid steps: ["ok",42]'],
+  ['{"steps":["ok","   "]}', 'invalid steps: ["ok","   "]'],
+  ['{"steps":[]}', 'does not propose any evaluation step'],
+])('rejects plan %j before evaluation under negation', async (output, reason) => {
+  const { grade, calls } = judge({ output });
+  expect(await grade({ type: 'not-g-eval' })).toMatchObject({
+    ...errorGrade,
+    reason: expect.stringContaining(reason),
+    tokensUsed: planUsage,
   });
+  expect(calls).toHaveLength(1);
+});
 
-  it('should throw error for invalid renderedValue type', async () => {
-    await expect(
-      handleGEval({
-        assertion: {
-          type: 'g-eval',
-          value: 'test',
-        },
-        renderedValue: undefined,
-        prompt: 'test',
-        outputString: 'test',
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        baseType: 'g-eval',
-        assertionValueContext: {
-          prompt: 'test prompt',
-          vars: {},
-          test: {
-            vars: {},
-            assert: [],
-            options: {},
-          },
-          logProbs: undefined,
-          provider: createMockProvider({
-            response: createProviderResponse({ output: 'test' }),
-          }),
-          providerResponse: {
-            output: 'test output',
-            error: undefined,
-          },
-        },
-        inverse: false,
-        output: 'test',
-        providerResponse: {
-          output: 'test',
-          error: undefined,
-        },
-      }),
-    ).rejects.toThrow('G-Eval assertion type must have a string or array of strings value');
+it.each([
+  [undefined, 'G-Eval evaluation call to litellm:gemini-pro returned no output'],
+  [{ score: 8, reason: 'object' }, 'result response is not a string'],
+  ['{"score":null,"reason":"null"}', 'invalid or missing score: null'],
+  ['{"score":"","reason":"blank"}', 'invalid or missing score: ""'],
+  ['{"score":11,"reason":"high"}', 'score 11 is outside the expected 0-10 range'],
+  ['{"score":-1,"reason":"low"}', 'score -1 is outside the expected 0-10 range'],
+  ['{"score":8}', 'invalid or missing reason: undefined'],
+  ['{"score":8,"reason":null}', 'invalid or missing reason: null'],
+  ['{"score":8,"reason":42}', 'invalid or missing reason: 42'],
+  ['{"score":8,"reason":""}', 'invalid or missing reason: ""'],
+  ['{"score":8,"reason":"   "}', 'invalid or missing reason: "   "'],
+] as const)('rejects result %j under negation and charges both phases', async (output, reason) => {
+  const { grade } = judge(steps, { output });
+  expect(await grade({ type: 'not-g-eval' })).toMatchObject({
+    ...errorGrade,
+    reason: expect.stringContaining(reason),
+    tokensUsed: both,
   });
+});
 
-  it('should handle string renderedValue with undefined prompt', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-    mockMatchesGEval.mockResolvedValue({
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    const result = await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: 'test criteria',
-        threshold: 0.7,
-      },
-      renderedValue: 'test criteria',
-      prompt: undefined,
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: undefined,
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: createMockProvider({
-          response: createProviderResponse({ output: 'test' }),
-        }),
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(result).toEqual({
-      assertion: {
-        type: 'g-eval',
-        value: 'test criteria',
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.8,
-      reason: 'test reason',
-    });
-
-    expect(mockMatchesGEval).toHaveBeenCalledWith(
-      'test criteria',
-      '',
-      'test output',
-      0.7,
-      {},
-      undefined,
-    );
+it('preserves the evaluation error at a zero threshold', async () => {
+  const { grade } = judge(steps, failure);
+  expect(await grade({ threshold: 0 })).toMatchObject({
+    ...errorGrade,
+    reason: failure.error,
+    tokensUsed: both,
   });
+});
 
-  it('should handle array renderedValue with undefined prompt', async () => {
-    const mockMatchesGEval = vi.mocked(matchesGEval);
-    mockMatchesGEval.mockResolvedValueOnce({
+it('stops on the first grader error for g-eval', async () => {
+  const { grade, calls } = judge(failure);
+  expect(await grade({ value: ['specific', 'concise'] })).toMatchObject({
+    ...errorGrade,
+    reason: expect.stringContaining(failure.error),
+    tokensUsed: planUsage,
+  });
+  expect(calls).toHaveLength(1);
+});
+
+it('stops at the failed criterion and charges both criteria attempted under negation', async () => {
+  const { grade, calls } = judge(steps, evaluation(9), steps, failure);
+  expect(
+    await grade({ type: 'not-g-eval', value: ['specific', 'concise', 'polite'] }),
+  ).toMatchObject({
+    ...errorGrade,
+    reason: 'G-Eval criterion 2/3 ("concise") failed: judge unavailable',
+    tokensUsed: { total: 14, prompt: 6, completion: 8, numRequests: 6 },
+  });
+  expect(calls).toHaveLength(4);
+});
+
+it('retains criterion failure diagnostics and incurred usage under negation', async () => {
+  const metadata = { graderError: true, diagnostic: { phase: 'evaluation' } } as const;
+  const matcher = await import('../../src/matchers/llmGrading');
+  using _matches = vi
+    .spyOn(matcher, 'matchesGEval')
+    .mockResolvedValueOnce({
       pass: true,
-      score: 0.8,
-      reason: 'test reason 1',
-      tokensUsed: { total: 10, prompt: 6, completion: 4 },
-    });
-    mockMatchesGEval.mockResolvedValueOnce({
+      score: 0.9,
+      reason: 'matched',
+      tokensUsed: {
+        total: 10,
+        prompt: 4,
+        completion: 6,
+        cached: 10,
+        incurredTokenUsage: { total: 0 },
+      },
+    })
+    .mockResolvedValueOnce({
       pass: false,
-      score: 0.6,
-      reason: 'test reason 2',
-      tokensUsed: { total: 14, prompt: 8, completion: 6 },
+      score: 0,
+      reason: 'invalid score',
+      metadata,
+      tokensUsed: { total: 17, prompt: 9, completion: 8 },
     });
 
-    const result = await handleGEval({
-      assertion: {
-        type: 'g-eval',
-        value: ['criteria1', 'criteria2'],
-        threshold: 0.7,
-      },
-      renderedValue: ['criteria1', 'criteria2'],
-      prompt: undefined,
-      outputString: 'test output',
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      baseType: 'g-eval',
-      assertionValueContext: {
-        prompt: undefined,
-        vars: {},
-        test: {
-          vars: {},
-          assert: [],
-          options: {},
-        },
-        logProbs: undefined,
-        provider: createMockProvider({
-          response: createProviderResponse({ output: 'test' }),
-        }),
-        providerResponse: {
-          output: 'test output',
-          error: undefined,
-        },
-      },
-      inverse: false,
-      output: 'test output',
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    });
-
-    expect(result).toEqual({
-      assertion: {
-        type: 'g-eval',
-        value: ['criteria1', 'criteria2'],
-        threshold: 0.7,
-      },
-      pass: true,
-      score: 0.7,
-      reason: 'test reason 1\n\ntest reason 2',
-      tokensUsed: expect.objectContaining({ total: 24, prompt: 14, completion: 10 }),
-    });
-
-    expect(mockMatchesGEval).toHaveBeenCalledWith(
-      'criteria1',
-      '',
-      'test output',
-      0.7,
-      {},
-      undefined,
-    );
-    expect(mockMatchesGEval).toHaveBeenCalledWith(
-      'criteria2',
-      '',
-      'test output',
-      0.7,
-      {},
-      undefined,
-    );
-  });
-
-  const baseParams = {
-    prompt: 'test prompt',
-    outputString: 'test output',
-    test: {
-      vars: {},
-      assert: [],
-      options: {},
+  const { grade } = judge();
+  expect(await grade({ type: 'not-g-eval', value: ['specific', 'concise'] })).toMatchObject({
+    pass: false,
+    score: 0,
+    metadata,
+    tokensUsed: {
+      total: 27,
+      prompt: 13,
+      completion: 14,
+      cached: 10,
+      incurredTokenUsage: { total: 17 },
     },
-    baseType: 'g-eval' as const,
-    assertionValueContext: {
-      prompt: 'test prompt',
-      vars: {},
-      test: {
-        vars: {},
-        assert: [],
-        options: {},
-      },
-      logProbs: undefined,
-      provider: {
-        id: () => 'test-provider',
-        callApi: async () => ({ output: 'test' }),
-      },
-      providerResponse: {
-        output: 'test output',
-        error: undefined,
-      },
-    },
-    output: 'test output',
-    providerResponse: {
-      output: 'test output',
-      error: undefined,
-    },
-  };
-
-  it('should throw error for array renderedValue entries that are not strings', async () => {
-    await expect(
-      handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'g-eval',
-          value: ['valid criteria', 42] as any,
-        },
-        renderedValue: ['valid criteria', 42] as any,
-        inverse: false,
-      }),
-    ).rejects.toThrow('G-Eval assertion type must have a string or array of strings value');
-  });
-
-  describe('inverse (not-g-eval)', () => {
-    it('fails a passing string criterion when inverse is true', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: true,
-        score: 0.8,
-        reason: 'matches the criterion',
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        renderedValue: 'test criteria',
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        pass: false,
-        score: expect.closeTo(0.2, 5),
-        reason: 'matches the criterion',
-      });
-    });
-
-    it('passes a failing string criterion when inverse is true', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0.3,
-        reason: 'does not match the criterion',
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        renderedValue: 'test criteria',
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        pass: true,
-        score: expect.closeTo(0.7, 5),
-        reason: 'does not match the criterion',
-      });
-    });
-
-    it('inverts an averaged passing array result when inverse is true', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: true,
-        score: 0.8,
-        reason: 'test reason 1',
-        tokensUsed: { total: 10, prompt: 6, completion: 4 },
-      });
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: false,
-        score: 0.6,
-        reason: 'test reason 2',
-        tokensUsed: { total: 14, prompt: 8, completion: 6 },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        renderedValue: ['criteria1', 'criteria2'],
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        pass: false,
-        score: expect.closeTo(0.3, 5),
-        reason: 'test reason 1\n\ntest reason 2',
-        tokensUsed: expect.objectContaining({ total: 24, prompt: 14, completion: 10 }),
-      });
-    });
-
-    it('inverts an averaged failing array result when inverse is true', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: false,
-        score: 0.4,
-        reason: 'test reason 1',
-        tokensUsed: { total: 10, prompt: 6, completion: 4 },
-      });
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: false,
-        score: 0.2,
-        reason: 'test reason 2',
-        tokensUsed: { total: 14, prompt: 8, completion: 6 },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        renderedValue: ['criteria1', 'criteria2'],
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        pass: true,
-        score: expect.closeTo(0.7, 5),
-        reason: 'test reason 1\n\ntest reason 2',
-        tokensUsed: expect.objectContaining({ total: 24, prompt: 14, completion: 10 }),
-      });
-    });
-
-    it('still fails on empty array regardless of inverse (misconfiguration)', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: [],
-          threshold: 0.7,
-        },
-        renderedValue: [],
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: [],
-          threshold: 0.7,
-        },
-        pass: false,
-        score: 0,
-        reason: 'G-Eval assertion requires at least one criterion string in the value array.',
-      });
-      expect(mockMatchesGEval).not.toHaveBeenCalled();
-    });
-
-    // Boundary: `score >= threshold` must use inclusive `>=`, not strict `>`.
-    // A regression that flipped to `>` would pass every other inverse test
-    // (those use 0.8/0.3/0.6/0.4 vs 0.7) but silently break this one. Pairing
-    // both inverse values pins the XOR truth table at the boundary.
-    it('treats score === threshold as a pass on the positive branch', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: true,
-        score: 0.7,
-        reason: 'exactly at threshold',
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: { type: 'g-eval', value: 'test criteria', threshold: 0.7 },
-        renderedValue: 'test criteria',
-        inverse: false,
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBe(0.7);
-    });
-
-    it('inverts score === threshold correctly under not-g-eval', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: true,
-        score: 0.7,
-        reason: 'exactly at threshold',
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: { type: 'not-g-eval', value: 'test criteria', threshold: 0.7 },
-        renderedValue: 'test criteria',
-        inverse: true,
-      });
-
-      // (0.7 >= 0.7) !== true = true !== true = false → pass: false.
-      expect(result.pass).toBe(false);
-      expect(result.score).toBeCloseTo(0.3, 5);
-    });
-  });
-
-  describe('grader failure propagation', () => {
-    // A grader error surfaces as pass:false, score:0, reason:<error>, and
-    // metadata.graderError:true. These results must never be flipped to a pass
-    // under not-g-eval — a transport/parse failure is not evidence that the
-    // criterion was not met.
-    it('propagates a string-path grader failure as a failure for g-eval', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'No output',
-        tokensUsed: { total: 11, prompt: 5, completion: 6 },
-        metadata: { graderError: true },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        renderedValue: 'test criteria',
-        inverse: false,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        pass: false,
-        score: 0,
-        reason: 'No output',
-        tokensUsed: { total: 11, prompt: 5, completion: 6 },
-        metadata: { graderError: true },
-      });
-    });
-
-    it('propagates a string-path grader failure as a failure for not-g-eval', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'LLM-proposed evaluation result is not in JSON format: oops',
-        tokensUsed: { total: 21, prompt: 12, completion: 9 },
-        metadata: { graderError: true },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        renderedValue: 'test criteria',
-        inverse: true,
-      });
-
-      // Tokens spent on the failing grader call must round-trip so the eval
-      // UI's billing/attribution stays honest even for failed assertions.
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        pass: false,
-        score: 0,
-        reason: 'LLM-proposed evaluation result is not in JSON format: oops',
-        tokensUsed: { total: 21, prompt: 12, completion: 9 },
-        metadata: { graderError: true },
-      });
-    });
-
-    it('does not flip a grader failure to pass when threshold is 0', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'No output',
-        metadata: { graderError: true },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'g-eval',
-          value: 'test criteria',
-          threshold: 0,
-        },
-        renderedValue: 'test criteria',
-        inverse: false,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'g-eval',
-          value: 'test criteria',
-          threshold: 0,
-        },
-        pass: false,
-        score: 0,
-        reason: 'No output',
-        metadata: { graderError: true },
-      });
-    });
-
-    it('propagates an array-path grader failure as a failure for not-g-eval', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: true,
-        score: 0.9,
-        reason: 'first criterion matched',
-        tokensUsed: { total: 10, prompt: 4, completion: 6 },
-      });
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: false,
-        score: 0,
-        reason: 'G-Eval result has invalid or missing score: "bad"',
-        tokensUsed: { total: 17, prompt: 9, completion: 8 },
-        metadata: { graderError: true },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        renderedValue: ['criteria1', 'criteria2'],
-        inverse: true,
-      });
-
-      // tokensUsed must aggregate tokens from BOTH the successful first
-      // criterion and the failing second — dropping either would under-count
-      // assertion token metrics for failed evaluations. The reason must
-      // identify which criterion failed so users can debug multi-criterion
-      // configs without guessing.
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: ['criteria1', 'criteria2'],
-          threshold: 0.7,
-        },
-        pass: false,
-        score: 0,
-        reason:
-          'G-Eval criterion 2/2 ("criteria2") failed: G-Eval result has invalid or missing score: "bad"',
-        tokensUsed: expect.objectContaining({
-          total: 27,
-          prompt: 13,
-          completion: 14,
-        }),
-        metadata: { graderError: true },
-      });
-    });
-
-    it('short-circuits array evaluation after the first grader failure', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValueOnce({
-        pass: false,
-        score: 0,
-        reason: 'LLM-proposed evaluation result is not in JSON format: oops',
-        tokensUsed: { total: 5, prompt: 3, completion: 2 },
-        metadata: { graderError: true },
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'g-eval',
-          value: ['criteria1', 'criteria2', 'criteria3'],
-          threshold: 0.7,
-        },
-        renderedValue: ['criteria1', 'criteria2', 'criteria3'],
-        inverse: false,
-      });
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-      // Subsequent criteria must NOT be evaluated — wasted grader spend on a
-      // result that will be discarded anyway.
-      expect(mockMatchesGEval).toHaveBeenCalledTimes(1);
-    });
-
-    it('still inverts legitimate zero scores — a real 0 is not a failure', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      // A genuine grader response where the criterion was "not observed at
-      // all" per the GEVAL_PROMPT_EVALUATE template — score 0 is a valid
-      // real score, distinguishable from a grader error by the absence of
-      // metadata.graderError.
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'criterion not observed at all',
-      });
-
-      const result = await handleGEval({
-        ...baseParams,
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        renderedValue: 'test criteria',
-        inverse: true,
-      });
-
-      expect(result).toEqual({
-        assertion: {
-          type: 'not-g-eval',
-          value: 'test criteria',
-          threshold: 0.7,
-        },
-        pass: true,
-        score: 1,
-        reason: 'criterion not observed at all',
-      });
-    });
-  });
-
-  // Integration check: proves `type: 'not-g-eval'` actually dispatches through
-  // runAssertion → getAssertionBaseType → ASSERTION_HANDLERS['g-eval'] →
-  // handleGEval with `inverse: true`. Every other test in this file unit-calls
-  // handleGEval directly and synthesizes `inverse`; if the dispatch wiring
-  // regressed (e.g. the `'not-'` stripping in getAssertionBaseType was
-  // removed), those unit tests would still pass but real users'
-  // `type: 'not-g-eval'` assertions would silently break.
-  describe('runAssertion dispatch for not-g-eval', () => {
-    const provider: ApiProvider = {
-      id: () => 'test-provider',
-      callApi: async () => ({ output: 'test output' }),
-    };
-
-    it('inverts pass/score when dispatched via runAssertion', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: true,
-        score: 0.9,
-        reason: 'criterion met',
-        tokensUsed: { total: 20, prompt: 12, completion: 8 },
-      });
-
-      const assertion: Assertion = {
-        type: 'not-g-eval',
-        value: 'The output is in English.',
-        threshold: 0.7,
-      };
-      const test: AtomicTestCase = { vars: {}, assert: [assertion], options: {} };
-
-      const result = await runAssertion({
-        prompt: 'Say hi.',
-        provider,
-        assertion,
-        test,
-        providerResponse: { output: 'Hello!' },
-      });
-
-      // A grader score of 0.9 for `not-g-eval` must invert to pass=false,
-      // score=0.1. If dispatch dropped inverse, this would report pass=true.
-      expect(result.pass).toBe(false);
-      expect(result.score).toBeCloseTo(0.1, 5);
-      expect(result.reason).toBe('criterion met');
-      expect(mockMatchesGEval).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not flip a grader failure to pass via runAssertion', async () => {
-      const mockMatchesGEval = vi.mocked(matchesGEval);
-      mockMatchesGEval.mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'API error: 500 Internal Server Error',
-        tokensUsed: { total: 3, prompt: 3, completion: 0 },
-        metadata: { graderError: true },
-      });
-
-      const assertion: Assertion = {
-        type: 'not-g-eval',
-        value: 'The output is in English.',
-        threshold: 0.7,
-      };
-      const test: AtomicTestCase = { vars: {}, assert: [assertion], options: {} };
-
-      const result = await runAssertion({
-        prompt: 'Say hi.',
-        provider,
-        assertion,
-        test,
-        providerResponse: { output: 'Hello!' },
-      });
-
-      expect(result.pass).toBe(false);
-      expect(result.score).toBe(0);
-      expect(result.reason).toBe('API error: 500 Internal Server Error');
-      expect(result.metadata).toEqual({ graderError: true });
-    });
   });
 });

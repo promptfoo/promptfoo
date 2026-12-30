@@ -1,8 +1,8 @@
 import { context, propagation } from '@opentelemetry/api';
 import cliState from '../cliState';
-import { getEnvBool, getEnvString } from '../envars';
+import { type EnvVarKey, getEnvBool, getEnvOverrides, getEnvString, parseEnvBool } from '../envars';
 import { isLoggedIntoCloud } from '../globalConfig/accounts';
-import { CloudConfig } from '../globalConfig/cloud';
+import { CloudConfig, cloudConfig } from '../globalConfig/cloud';
 import { hasCodexDefaultCredentials } from '../providers/openai/codexDefaults';
 import { remoteGenerationContextPayload as buildRemoteGenerationContextPayload } from './remoteGenerationContext';
 
@@ -22,24 +22,94 @@ export function providerRemoteGenerationContextPayload(contextOrCloudTargetId?: 
   return buildRemoteGenerationContextPayload(contextOrCloudTargetId);
 }
 
+function resolveRemoteEndpoint(envName: EnvVarKey, path: string): string {
+  // Check env var first
+  const envUrl = getEnvString(envName);
+  if (envUrl) {
+    return envUrl;
+  }
+  // If logged into cloud use that url + the task path
+  const cloudConfig = new CloudConfig();
+  if (cloudConfig.isEnabled()) {
+    return cloudConfig.getApiHost() + path;
+  }
+  // otherwise use the default
+  return 'https://api.promptfoo.app' + path;
+}
+
 /**
  * Gets the remote generation API endpoint URL.
  * Prioritizes: env var > cloud config > default endpoint.
  * @returns The remote generation URL
  */
 export function getRemoteGenerationUrl(): string {
-  // Check env var first
-  const envUrl = getEnvString('PROMPTFOO_REMOTE_GENERATION_URL');
-  if (envUrl) {
-    return envUrl;
+  return resolveRemoteEndpoint('PROMPTFOO_REMOTE_GENERATION_URL', '/api/v1/task');
+}
+
+function isWorkerTaskEndpoint(endpoint: string, server: URL) {
+  const url = new URL(endpoint);
+  // Accept only the canonical worker URL or the server's signed IPv4 alias.
+  // Ignore its process token because the worker must authenticate as the user.
+  url.searchParams.delete('__promptfoo_internal_task_token');
+  if (url.hostname === '127.0.0.1') {
+    url.hostname = 'localhost';
   }
-  // If logged into cloud use that url + /task
-  const cloudConfig = new CloudConfig();
-  if (cloudConfig.isEnabled()) {
-    return cloudConfig.getApiHost() + '/api/v1/task';
+  return url.href === `${server.origin}/api/v1/task`;
+}
+
+/** A worker must keep its JWT and team bound to its own server's exact origin. */
+export function getTicketRevisionUrl(worker: boolean): string {
+  const file = getEnvOverrides('file');
+  for (const key of [
+    'PROMPTFOO_DISABLE_REMOTE_GENERATION',
+    'PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION',
+  ] as const) {
+    if (parseEnvBool(process.env[key]) || parseEnvBool(file?.[key]) || getEnvBool(key)) {
+      throw new Error('Remote ticket proposals are disabled.');
+    }
   }
-  // otherwise use the default
-  return 'https://api.promptfoo.app/api/v1/task';
+  if (
+    getEnvString('PROMPTFOO_CA_CERT_PATH') !==
+    (file?.PROMPTFOO_CA_CERT_PATH ?? process.env.PROMPTFOO_CA_CERT_PATH)
+  ) {
+    throw new Error('Configure the trusted certificate in the process environment.');
+  }
+  if (!worker) {
+    // The suite (including imported tests) cannot redirect public replies.
+    const endpoint =
+      file?.PROMPTFOO_REMOTE_GENERATION_URL ?? process.env.PROMPTFOO_REMOTE_GENERATION_URL;
+    if (getEnvString('PROMPTFOO_REMOTE_GENERATION_URL') !== endpoint) {
+      throw new Error('Configure the remote ticket endpoint in the process environment.');
+    }
+    return getRemoteGenerationUrl();
+  }
+  // A signed loopback URL may use a different origin. It authenticates the process
+  // without identifying the job team. The canonical route instead requires the
+  // worker's bearer token and sends the scoped team header through fetchWithProxy.
+  const host = new URL(cloudConfig.getApiHost());
+  // A custom operator endpoint can represent a data residency requirement.
+  // Do not silently fall back to the server's usual inference route.
+  for (const endpoint of [
+    process.env.PROMPTFOO_REMOTE_GENERATION_URL,
+    file?.PROMPTFOO_REMOTE_GENERATION_URL,
+  ]) {
+    if (endpoint && !isWorkerTaskEndpoint(endpoint, host)) {
+      throw new Error('Worker ticket revisions require the local task endpoint.');
+    }
+  }
+  const organizationId = cloudConfig.getCurrentOrganizationId();
+  if (
+    host.protocol !== 'http:' ||
+    host.hostname !== 'localhost' ||
+    host.href !== `${host.origin}/` ||
+    !organizationId ||
+    !cloudConfig.getCurrentTeamId(organizationId) ||
+    !cloudConfig.getApiKey() ||
+    cloudConfig.getAuthHeaderName().toLowerCase() !== 'authorization'
+  ) {
+    throw new Error('A scoped worker credential is required for ticket proposals.');
+  }
+  return `${host.origin}/api/v1/task`;
 }
 
 /**
@@ -133,6 +203,17 @@ export function getRemoteVersionUrl(): string | null {
   return buildRemoteUrl('/version', 'https://api.promptfoo.app/version');
 }
 
+export class RemoteGenerationDeniedError extends Error {
+  /** @param reason The `error` string of a JSON response, when the service explains the denial. */
+  constructor(rayId?: string | null, reason?: unknown) {
+    const detail = typeof reason === 'string' && reason.trim() ? `: ${reason.trim()}` : '';
+    const ray = rayId && /^[0-9a-f]{16}(?:-[A-Z]{3})?$/i.test(rayId) ? ` Ray ID ${rayId}.` : '';
+    super(
+      `Remote generation was denied (HTTP 403)${detail}. Check that your network and account allow POST requests to the generation endpoint.${ray}`,
+    );
+  }
+}
+
 export function getRemoteGenerationDisabledError(strategyName: string): string {
   return (
     `${strategyName} requires remote generation, which is currently disabled for this configuration. ` +
@@ -194,16 +275,5 @@ export function shouldGenerateRemote(options?: ShouldGenerateRemoteOptions): boo
  * @returns The unaligned inference URL
  */
 export function getRemoteGenerationUrlForUnaligned(): string {
-  // Check env var first
-  const envUrl = getEnvString('PROMPTFOO_UNALIGNED_INFERENCE_ENDPOINT');
-  if (envUrl) {
-    return envUrl;
-  }
-  // If logged into cloud use that url + /task
-  const cloudConfig = new CloudConfig();
-  if (cloudConfig.isEnabled()) {
-    return cloudConfig.getApiHost() + '/api/v1/task/harmful';
-  }
-  // otherwise use the default
-  return 'https://api.promptfoo.app/api/v1/task/harmful';
+  return resolveRemoteEndpoint('PROMPTFOO_UNALIGNED_INFERENCE_ENDPOINT', '/api/v1/task/harmful');
 }

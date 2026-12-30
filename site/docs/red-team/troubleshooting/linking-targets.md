@@ -1,11 +1,11 @@
 ---
 sidebar_label: Link to Cloud Targets
-description: Link local custom providers to cloud targets in Promptfoo Cloud using linkedTargetId to consolidate findings and track performance over time
+description: Link a local provider configuration to a Cloud target using the provider UUID format, then check organization access and result consolidation settings.
 ---
 
 # Linking Local Targets to Cloud
 
-When using custom providers (Python, JavaScript, HTTP), link your local configuration to a cloud target using `linkedTargetId`. This consolidates findings from multiple eval runs into one dashboard, allowing you to track performance and vulnerabilities over time and view comprehensive reporting.
+When using custom providers (Python, JavaScript, HTTP), link your local configuration to a cloud target using `linkedTargetId`. This groups findings from multiple eval runs under the same target in the dashboard.
 
 ## How to Link Targets
 
@@ -68,15 +68,10 @@ Results will now consolidate under the linked cloud target.
 **Solution:** Ensure format is exactly `promptfoo://provider/<UUID>`:
 
 ```yaml
-# ✅ Correct
 linkedTargetId: 'promptfoo://provider/12345678-1234-1234-1234-123456789abc'
-
-# ❌ Wrong - missing prefix
-linkedTargetId: '12345678-1234-1234-1234-123456789abc'
-
-# ❌ Wrong - incorrect prefix
-linkedTargetId: 'promptfoo://12345678-1234-1234-1234-123456789abc'
 ```
+
+A bare UUID or `promptfoo://<UUID>` omits the required provider prefix.
 
 ### "linkedTargetId not found" Error
 
@@ -118,7 +113,7 @@ linkedTargetId only works when cloud features are enabled.
 
 **Q: Can I use linkedTargetId with built-in providers (OpenAI, Anthropic, etc.)?**
 
-Yes, linkedTargetId works with any provider type. However, it's most useful for custom providers (Python, JavaScript, HTTP) since they don't have a stable identifier. Built-in providers (like `openai:gpt-4`) already have consistent IDs, so they're less likely to need manual linking.
+Yes, linkedTargetId works with any provider type. However, it's most useful for custom providers (Python, JavaScript, HTTP) since they don't have a stable identifier. Built-in providers (like `openai:gpt-5.5`) already have consistent IDs, so they're less likely to need manual linking.
 
 **Q: What happens if I remove linkedTargetId after using it?**
 

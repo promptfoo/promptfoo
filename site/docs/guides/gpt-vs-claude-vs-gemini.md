@@ -5,11 +5,7 @@ description: 'Compare GPT, Claude, and Gemini performance on your own data with 
 
 # GPT vs Claude vs Gemini: Benchmark on Your Own Data
 
-When evaluating the performance of LLMs, generic benchmarks will only get you so far. Model capabilities set a _ceiling_ on what you're able to accomplish, but in our experience most LLM apps are highly dependent on their prompting and use case.
-
-So, the sensible thing to do is run an eval on your own data.
-
-This guide will walk you through setting up a comparison between OpenAI's GPT-5.4, Anthropic's Claude Sonnet 5, and Google's Gemini 3.1 Pro Preview using `promptfoo`. The end result is a side-by-side evaluation of how these models perform on custom tasks:
+Compare OpenAI's GPT-5.4, Anthropic's Claude Sonnet 5, and Google's Gemini 3.1 Pro Preview on the same custom tasks using Promptfoo:
 
 <div style={{textAlign: 'center'}}><img src="/img/docs/gpt-vs-claude-vs-gemini-overview.jpg" alt="LLM model comparison" style={{maxWidth: '80%'}} /></div>
 
@@ -40,7 +36,7 @@ Specify the models you want to compare under `providers`:
 
 ```yaml
 providers:
-  - openai:chat:gpt-5.4
+  - openai:gpt-5.4
   - anthropic:messages:claude-sonnet-5
   - google:gemini-3.1-pro-preview
 ```
@@ -49,9 +45,9 @@ Configure token limits separately for each model. Claude Sonnet 5 uses `effort` 
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5.4
+  - id: openai:gpt-5.4
     config:
-      max_tokens: 1024
+      max_output_tokens: 1024
   - id: anthropic:messages:claude-sonnet-5
     config:
       max_tokens: 1024
@@ -102,7 +98,7 @@ prompts:
 providers:
   - id: google:gemini-3.1-pro-preview
     prompts: gemini_prompt
-  - id: openai:chat:gpt-5.4
+  - id: openai:gpt-5.4
     prompts:
       - gpt_prompt
   - id: anthropic:messages:claude-sonnet-5
@@ -180,7 +176,7 @@ With the evaluation complete, it's time to dig into the results and see how the 
 
 Some key things to look for:
 
-- Which model had a higher overall pass rate on the test assertions? In this case, all three models got the riddles correct, which is great - these riddles often trip up less powerful models.
+- Which model had a higher overall pass rate on the test assertions? In this run, all three models answered the riddles correctly.
 - Were there specific test cases where one model significantly outperformed the other?
 - How did the models compare on other output quality metrics.
 - Consider model properties like speed and cost in addition to quality.
@@ -199,7 +195,7 @@ Based on the above observations, let's add the following assertions to all tests
 - Sliding scale Javascript function that penalizes long responses
 
 ```yaml
-// highlight-start
+# highlight-start
 defaultTest:
   assert:
     # Inference should always be faster than this (milliseconds)
@@ -208,7 +204,7 @@ defaultTest:
     # Penalize long responses on a sliding scale
     - type: javascript
       value: 'output.length <= 100 ? 1 : output.length > 1000 ? 0 : 1 - (output.length - 100) / 900'
-// highlight-end
+# highlight-end
 ```
 
 The result is that Gemini sometimes fails our latency requirements:
@@ -231,27 +227,27 @@ Riddles are fun, but you can also test models on logic and reasoning tasks. Here
 tests:
   - vars:
       question: There are 31 books in my house. I read 2 books over the weekend. How many books are still in my house?
-    // highlight-start
+    # highlight-start
     assert:
       - type: contains
         value: 31
-    // highlight-end
+    # highlight-end
   - vars:
       question: Julia has three brothers, each of them has two sisters. How many sisters does Julia have?
-    // highlight-start
+    # highlight-start
     assert:
       - type: icontains-any
         value:
           - 1
           - one
-    // highlight-end
+    # highlight-end
   - vars:
       question: If you place an orange below a plate in the living room, and then move the plate to the kitchen, where is the orange now?
-    // highlight-start
+    # highlight-start
     assert:
       - type: contains
         value: living room
-    // highlight-end
+    # highlight-end
 ```
 
 For more complex validations, you can use models to grade outputs, custom JavaScript or Python functions, or even external webhooks. Have a look at all the [assertion types](/docs/configuration/expected-outputs).
@@ -272,7 +268,7 @@ If you're working on an application that involves classifying images, you can se
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:chat:gpt-5.4
+  - openai:gpt-5.4
   - anthropic:messages:claude-sonnet-5
   - google:gemini-3.1-pro-preview
 
@@ -298,7 +294,7 @@ tests:
         value: 'dog'
 ```
 
-Run the comparison with the `promptfoo eval` command to see how each model performs on your image classification task. While larger models may provide higher accuracy, smaller models' lower cost makes them an attractive option for applications where cost-efficiency is crucial.
+Run the comparison with the `promptfoo eval` command to see how each model performs on your image classification task. Compare accuracy and cost on the same images before choosing a model.
 
 The tradeoff between cost, latency, and accuracy is going to be tailored for each application. That's why it's important to run your own evaluation.
 

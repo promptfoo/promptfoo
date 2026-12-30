@@ -26,7 +26,7 @@ export CDP_TOKEN=your-token-here
 
 Here's a basic example of how to use the Cloudera provider:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: cloudera:your-model-name
     config:
@@ -53,7 +53,7 @@ Example with full configuration:
 
 ```yaml
 providers:
-  - id: cloudera:llama-3-1
+  - id: cloudera:meta/llama-3_1-8b-instruct
     config:
       # Cloudera-specific options
       domain: your-domain
@@ -88,12 +88,14 @@ The Cloudera provider is built on top of the OpenAI protocol, which means it sup
 Example chat conversation:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'You are a helpful assistant. Answer the following question: {{user_input}}'
 
 providers:
-  - id: cloudera:llama-3-1
+  - id: cloudera:meta/llama-3_1-8b-instruct
     config:
+      endpoint: llama-3-1
       temperature: 0.7
       max_tokens: 200
 

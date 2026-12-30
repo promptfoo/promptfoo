@@ -1,7 +1,72 @@
-import { getEnvBool, getEnvInt } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt } from '../envars';
+import {
+  getCallerAbortError,
+  isCallerAbortError,
+  waitForPromiseWithAbort,
+} from '../util/fetch/requestSignal';
+import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { loadYaml } from '../util/yamlLoad';
 
-import type { ApiProvider } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  ProviderEmbeddingResponse,
+  ProviderResponse,
+} from '../types/index';
+
+export { getCallerAbortError, isSafeCost, isSafeTokenCount };
+
+/** An explicit bustCache setting takes precedence over the legacy debug fallback. */
+export function shouldBustProviderCache(
+  context?: Pick<CallApiContextParams, 'bustCache' | 'debug'>,
+): boolean {
+  return context?.bustCache ?? context?.debug ?? false;
+}
+
+/**
+ * Mark cached responses without changing reported usage or cost. The evaluator
+ * uses the cache marker to calculate incurred usage; missing counts stay unknown.
+ */
+export function withResponseCacheMetadata<T extends ProviderResponse | ProviderEmbeddingResponse>(
+  response: T,
+  cached: boolean,
+): Omit<T, 'cached' | 'tokenUsage'> & Pick<ProviderResponse, 'tokenUsage'> & { cached: boolean } {
+  if (!cached || !response.tokenUsage) {
+    return { ...response, cached };
+  }
+  const base: Omit<T, 'cached' | 'tokenUsage'> = response;
+  const { cached: reportedCached, ...usage } = response.tokenUsage;
+  const providerCached =
+    usage.completionDetails?.cacheReadInputTokens ??
+    (response.cached === true ? undefined : reportedCached);
+  return {
+    ...base,
+    cached,
+    tokenUsage: {
+      ...usage,
+      ...(providerCached !== undefined && {
+        completionDetails: { ...usage.completionDetails, cacheReadInputTokens: providerCached },
+      }),
+      ...(usage.total !== undefined && { cached: usage.total }),
+      numRequests: 0,
+      incurredTokenUsage: {},
+    },
+  };
+}
+
+export function throwIfAborted(signal?: AbortSignal | null): void {
+  if (signal?.aborted) {
+    throw getCallerAbortError(signal);
+  }
+}
+
+export function rethrowCallerAbort(error: unknown, signal?: AbortSignal | null): void {
+  if (isCallerAbortError(error, signal)) {
+    throwIfAborted(signal);
+  }
+}
+
+export { waitForPromiseWithAbort };
 
 /** Returns the complete model suffix after the given number of provider/type segments. */
 export function modelNameFromProviderPath(providerPath: string, segments: number): string {
@@ -26,6 +91,14 @@ export function resolveDirectTestVariable(value: unknown, vars?: Record<string, 
     : value;
 }
 
+export function getOpenAIDefaultMaxTokens(omitDefaults?: boolean) {
+  return getEnvInt('OPENAI_MAX_TOKENS') ?? (omitDefaults ? undefined : 1024);
+}
+
+export function getOpenAIDefaultTemperature(omitDefaults?: boolean) {
+  return getEnvFloat('OPENAI_TEMPERATURE') ?? (omitDefaults ? undefined : 0);
+}
+
 /** Match OpenAI-compatible output-limit environment precedence. */
 export function getOpenAIChatOutputLimitFromEnv(): number | undefined {
   return getOpenAICompletionTokenLimitFromEnv() ?? getEnvInt('OPENAI_MAX_TOKENS');
@@ -41,7 +114,7 @@ export function getOpenAICompletionTokenLimitFromEnv(): number | undefined {
  */
 export const LONG_RUNNING_MODEL_TIMEOUT_MS = 600_000; // 10 minutes
 
-interface ModelCost {
+export interface ModelCost {
   input: number;
   output: number;
   audioInput?: number;
@@ -88,39 +161,46 @@ export function calculateCost(
   completionTokens: number | undefined,
   models: ProviderModel[],
 ): number | undefined {
-  if (
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens) ||
-    typeof promptTokens === 'undefined' ||
-    typeof completionTokens === 'undefined'
-  ) {
+  const cost = models.find((m) => m.id === modelName)?.cost;
+  if (!cost) {
     return undefined;
   }
-
-  const model = models.find((m) => m.id === modelName);
-  if (!model || !model.cost) {
-    return undefined;
-  }
-
-  const longContextCost =
-    model.cost.longContext && promptTokens > model.cost.longContext.threshold
-      ? model.cost.longContext
-      : undefined;
-  const inputCost = config.inputCost ?? config.cost ?? longContextCost?.input ?? model.cost.input;
-  const outputCost =
-    config.outputCost ?? config.cost ?? longContextCost?.output ?? model.cost.output;
-  return inputCost * promptTokens + outputCost * completionTokens;
+  const rates =
+    cost.longContext && (promptTokens ?? 0) > cost.longContext.threshold ? cost.longContext : cost;
+  return calculateCachedTokenCost(rates, config, promptTokens, completionTokens);
 }
 
-/**
- * Clamp reported cached prompt tokens to [0, promptTokens] for cost billing.
- *
- * Providers occasionally report cached token counts that exceed prompt tokens
- * (rounding) or values that are negative or non-finite; billing those raw would
- * produce negative or NaN costs.
- */
+/** Discount only whole, nonnegative tokens within the reported prompt. */
 export function clampCachedTokens(cachedTokens: number | undefined, promptTokens: number): number {
-  return Number.isFinite(cachedTokens) ? Math.min(Math.max(cachedTokens!, 0), promptTokens) : 0;
+  return isSafeTokenCount(cachedTokens) ? Math.min(cachedTokens, promptTokens) : 0;
+}
+
+/** Convert prices quoted per million tokens to per-token rates. */
+export function tokenRates(input: number, cachedInput: number, output: number) {
+  return { input: input / 1e6, cachedInput: cachedInput / 1e6, output: output / 1e6 };
+}
+
+/** Price cache reads included in the prompt total. Custom input rates also apply to reads. */
+export function calculateCachedTokenCost(
+  rates: { input: number; output: number; cachedInput?: number } | undefined,
+  config: ProviderConfig & { cacheReadCost?: number },
+  promptTokens?: number,
+  completionTokens?: number,
+  cachedTokens?: number,
+): number | undefined {
+  const inputOverride = config.inputCost ?? config.cost;
+  const input = inputOverride ?? rates?.input;
+  const output = config.outputCost ?? config.cost ?? rates?.output;
+  if (!isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
+    return undefined;
+  }
+  const reads = clampCachedTokens(cachedTokens, promptTokens);
+  const readRate = config.cacheReadCost ?? inputOverride ?? rates?.cachedInput ?? input;
+  if (!isSafeCost(input) || !isSafeCost(output) || !isSafeCost(readRate)) {
+    return undefined;
+  }
+  const cost = (promptTokens - reads) * input + reads * readRate + completionTokens * output;
+  return isSafeCost(cost) ? cost : undefined;
 }
 
 /**
@@ -147,10 +227,6 @@ function looksLikeJson(prompt: string): boolean {
       /^[\d-]/.test(afterBracket) || // number
       /^(true|false|null)/.test(afterBracket) // boolean or null
     ) {
-      return true;
-    }
-    // If it's just whitespace or empty, it might be JSON
-    if (afterBracket.length === 0 || /^\s+$/.test(afterBracket)) {
       return true;
     }
     // Otherwise, it's likely plain text (e.g., [INST]...[/INST])
@@ -216,10 +292,7 @@ export function isPromptfooSampleTarget(provider: ApiProvider) {
  * Providers transform this to their native format.
  */
 export type OpenAIToolChoice =
-  | 'auto'
-  | 'none'
-  | 'required'
-  | { type: 'function'; function: { name: string } };
+  'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
 
 export type ToolChoiceFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
 
@@ -312,6 +385,12 @@ export function openaiToolChoiceToGoogle(
  * If the input is not in OpenAI format, it's returned as-is (native passthrough).
  */
 export function transformToolChoice(toolChoice: unknown, format: ToolChoiceFormat): unknown {
+  // Claude takes a named function in the Chat Completions or the Responses API shape.
+  const namedFunction = format === 'anthropic' ? getOpenAIFunction(toolChoice) : undefined;
+  if (namedFunction) {
+    return { type: 'tool', name: namedFunction.name };
+  }
+
   // If not OpenAI format, pass through as-is (native provider format)
   if (!isOpenAIToolChoice(toolChoice)) {
     return toolChoice;
@@ -358,6 +437,7 @@ export interface AnthropicTool {
   name: string;
   description?: string;
   input_schema: Record<string, unknown>;
+  strict?: boolean;
 }
 
 /**
@@ -406,14 +486,47 @@ export function isOpenAIToolArray(tools: unknown): tools is OpenAITool[] {
 }
 
 /**
- * Transforms OpenAI-format tools to Anthropic format.
+ * Returns the function of an OpenAI function tool or tool choice. Chat Completions nests it under
+ * `function`; the Responses API puts its fields at the top level.
  */
-export function openaiToolsToAnthropic(tools: OpenAITool[]): AnthropicTool[] {
-  return tools.map((tool) => ({
-    name: tool.function.name,
-    ...(tool.function.description ? { description: tool.function.description } : {}),
-    input_schema: tool.function.parameters || { type: 'object', properties: {} },
-  }));
+function getOpenAIFunction(value: unknown): OpenAITool['function'] | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type !== 'function') {
+    return undefined;
+  }
+  const fn =
+    typeof candidate.function === 'object' && candidate.function !== null
+      ? (candidate.function as Record<string, unknown>)
+      : candidate;
+  return typeof fn.name === 'string' ? (fn as unknown as OpenAITool['function']) : undefined;
+}
+
+/**
+ * Transforms OpenAI function tools, in the Chat Completions or the Responses API shape, to Anthropic
+ * format. Claude takes a mix of tool kinds, so any other tool passes through unchanged.
+ */
+export function openaiToolsToAnthropic<T>(tools: T[]): (T | AnthropicTool)[] {
+  return tools.map((tool) => {
+    const fn = getOpenAIFunction(tool);
+    if (!fn) {
+      return tool;
+    }
+    const strict = fn.strict === true;
+    return {
+      name: fn.name,
+      ...(fn.description ? { description: fn.description } : {}),
+      // Claude requires a strict tool's object schemas to be closed, the default one included.
+      input_schema: fn.parameters || {
+        type: 'object',
+        properties: {},
+        ...(strict ? { additionalProperties: false } : {}),
+      },
+      ...(strict ? { strict } : {}),
+    };
+  });
 }
 
 /**
@@ -485,6 +598,25 @@ export function openaiToolsToGoogle(tools: OpenAITool[]): GoogleTool[] {
   return [{ functionDeclarations }];
 }
 
+/**
+ * OpenAI history may contain either JSON-encoded or already-parsed tool arguments. Some
+ * OpenAI-compatible servers send an empty string for a call that takes no arguments.
+ */
+export function parseToolCallArguments(args: unknown): Record<string, unknown> {
+  let parsed: unknown = args === undefined ? {} : args;
+  if (typeof args === 'string') {
+    try {
+      parsed = args.trim() === '' ? {} : JSON.parse(args);
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Tool call arguments must be a JSON object');
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export type ToolFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
 
 /**
@@ -492,6 +624,11 @@ export type ToolFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
  * If the input is not in OpenAI format, it's returned as-is.
  */
 export function transformTools(tools: unknown, format: ToolFormat): unknown {
+  // Claude's conversion checks each tool, so it handles mixed lists.
+  if (format === 'anthropic') {
+    return Array.isArray(tools) ? openaiToolsToAnthropic(tools) : tools;
+  }
+
   // If not OpenAI format, pass through as-is
   if (!isOpenAIToolArray(tools)) {
     return tools;
@@ -500,8 +637,6 @@ export function transformTools(tools: unknown, format: ToolFormat): unknown {
   switch (format) {
     case 'openai':
       return tools; // Already in OpenAI format
-    case 'anthropic':
-      return openaiToolsToAnthropic(tools);
     case 'bedrock':
       return openaiToolsToBedrock(tools);
     case 'google':

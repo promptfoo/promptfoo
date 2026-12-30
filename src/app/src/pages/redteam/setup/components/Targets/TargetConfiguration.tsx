@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { useTelemetry } from '@app/hooks/useTelemetry';
+import { isPlainObject } from '@app/utils/isPlainObject';
 import { AlertTriangle, Info } from 'lucide-react';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { getTargetCredentialError } from '../../utils/wizardDraft';
 import PageWrapper from '../PageWrapper';
 import Prompts from '../Prompts';
 import ProviderConfigEditor from './ProviderConfigEditor';
@@ -25,22 +27,13 @@ const requiresPrompt = (target: ProviderOptions) => {
   );
 };
 
-const hasPlainTargetConfig = (target: ProviderOptions): boolean => {
-  const config = target.config as unknown;
-  if (typeof config !== 'object' || config === null) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(config);
-  return prototype === Object.prototype || prototype === null;
-};
-
 export default function TargetConfiguration({ onNext, onBack }: TargetConfigurationProps) {
   const { config, updateConfig, providerType } = useRedTeamConfig();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: draftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = draftError ?? getTargetCredentialError(config);
   const selectedTarget: ProviderOptions = config.target || DEFAULT_HTTP_TARGET;
-  const [providerError, setProviderError] = useState<string | null>(null);
   const promptRequired = requiresPrompt(selectedTarget);
-  const [validationErrors, setValidationErrors] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
   const [shouldValidate, setShouldValidate] = useState<boolean>(false);
 
   const validateRef = useRef<(() => boolean) | null>(null);
@@ -63,39 +56,11 @@ export default function TargetConfiguration({ onNext, onBack }: TargetConfigurat
     });
   };
 
-  // Handle errors from child components
-  const handleError = (error: string | null) => {
-    setValidationErrors(error);
-    setProviderError(error);
-  };
-
-  const isProviderValid = () => {
-    return (
-      selectedTarget.label &&
-      !providerError &&
-      !targetConfigError &&
-      hasPlainTargetConfig(selectedTarget)
-    );
-  };
-
-  const getNextButtonTooltip = () => {
-    if (!selectedTarget.label) {
-      return 'Please enter a target label';
-    }
-    if (providerError) {
-      return providerError;
-    }
-    if (targetConfigError) {
-      return targetConfigError;
-    }
-    if (!hasPlainTargetConfig(selectedTarget)) {
-      return 'Configuration must be a JSON object';
-    }
-    if (validationErrors) {
-      return validationErrors;
-    }
-    return undefined;
-  };
+  const warningMessage = selectedTarget.label
+    ? validationError ||
+      targetConfigError ||
+      (isPlainObject(selectedTarget.config) ? undefined : 'Configuration must be a JSON object')
+    : 'Please enter a target label';
 
   const handleNext = () => {
     // Enable validation when button is clicked
@@ -105,7 +70,7 @@ export default function TargetConfiguration({ onNext, onBack }: TargetConfigurat
     const isValid = validateRef.current?.() ?? false;
 
     // Only proceed if there are no errors
-    if (isValid && !validationErrors) {
+    if (isValid && !validationError) {
       onNext();
     }
   };
@@ -116,18 +81,17 @@ export default function TargetConfiguration({ onNext, onBack }: TargetConfigurat
       description="Configure the specific settings for your target. The fields below will change based on the target type you selected."
       onNext={handleNext}
       onBack={onBack}
-      nextDisabled={!isProviderValid()}
-      warningMessage={isProviderValid() ? undefined : getNextButtonTooltip()}
+      warningMessage={warningMessage}
     >
       <div className="flex flex-col gap-6">
         {/* Validation Error Display */}
-        {validationErrors && (
+        {validationError && (
           <Alert variant="destructive">
             <AlertTriangle className="size-4" />
             <AlertContent>
               <AlertDescription>
                 <p className="text-sm">Please fix the following issues before continuing:</p>
-                <p className="mt-2 text-sm font-medium">{validationErrors}</p>
+                <p className="mt-2 text-sm font-medium">{validationError}</p>
               </AlertDescription>
             </AlertContent>
           </Alert>
@@ -160,11 +124,8 @@ export default function TargetConfiguration({ onNext, onBack }: TargetConfigurat
           setProvider={handleProviderChange}
           extensions={config.extensions}
           onExtensionsChange={(extensions) => updateConfig('extensions', extensions)}
-          setError={handleError}
+          setError={(error) => setValidationError(error)}
           validateAll={shouldValidate}
-          onValidate={() => {
-            // Validation errors will be displayed through the handleError function
-          }}
           onValidationRequest={handleValidationRequest}
           providerType={providerType}
         />

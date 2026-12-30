@@ -1,84 +1,79 @@
-import React from 'react';
-
-import { EvalHistoryProvider } from '@app/contexts/EvalHistoryContext';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import HistoryPage from './page';
 
-vi.mock('@app/utils/api', () => ({
-  callApi: vi.fn(() =>
-    Promise.resolve({
-      json: () => Promise.resolve({ data: [] }),
-    }),
-  ),
-}));
-
-const renderWithProviders = (ui: React.ReactElement) => {
-  return render(
-    <EvalHistoryProvider>
-      <MemoryRouter>{ui}</MemoryRouter>
-    </EvalHistoryProvider>,
+function openHistory(showDatasetColumn = true) {
+  render(
+    <MemoryRouter>
+      <HistoryPage showDatasetColumn={showDatasetColumn} />
+    </MemoryRouter>,
   );
+}
+
+const record = {
+  evalId: 'eval-2',
+  datasetId: 'abc123def',
+  promptId: 'fed987abc',
+  provider: 'agent',
+  raw: 'Hi {{name}}',
+  metrics: { testPassCount: 7, testFailCount: 2, testErrorCount: 1, score: 0.75 },
 };
 
-vi.mock('../../components/ErrorBoundary', () => ({
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
+it('shows the retrieved metrics with links to the full evaluation, dataset and prompt IDs', async () => {
+  const data = [
+    { ...record, evalId: 'eval-1', metrics: undefined },
+    record,
+    { ...record, evalId: 'eval-3', metrics: { testPassCount: 0, testFailCount: 0, score: -2.5 } },
+  ];
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  const meta = document.createElement('meta');
+  meta.name = 'description';
+  document.head.append(meta);
+  openHistory();
+  meta.remove();
+  expect(meta.content).toBe('Evaluation history');
+  expect(document.title).toBe('History | promptfoo');
+  expect(screen.getByText('Loading data...')).toBeVisible();
+  const row = within(await screen.findByRole('row', { name: /eval-2/ }));
+  expect(request).toHaveBeenCalledWith('/api/history', expect.anything());
+  expect(row.getByRole('link', { name: 'eval-2' })).toHaveAttribute('href', '/eval/eval-2');
+  expect(row.getByRole('link', { name: 'abc123' })).toHaveAttribute(
+    'href',
+    '/datasets?id=abc123def',
+  );
+  expect(row.getByRole('link', { name: '[fed987]' })).toHaveAttribute(
+    'href',
+    '/prompts?id=fed987abc',
+  );
+  expect(row.getByText('agent')).toBeVisible();
+  expect(row.getByText('Hi {{name}}')).toBeVisible();
+  const metrics = (id: string) =>
+    within(screen.getByRole('row', { name: new RegExp(id) }))
+      .getAllByRole('cell')
+      .slice(-4)
+      .map((cell) => cell.textContent);
+  expect(metrics('eval-3')).toEqual(['0.00%', '0', '0', '-2.50']);
+  expect(metrics('eval-2')).toEqual(['77.78%', '7', '2+1 err', '0.75']);
+  expect(metrics('eval-1')).toEqual(['0.00%', '0', '0', '-']);
+});
 
-vi.mock('./History', () => ({
-  default: () => <div data-testid="history-component-mock" />,
-}));
+it('hides the dataset column and its links when requested', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [record] }));
+  openHistory(false);
+  await screen.findByRole('link', { name: 'eval-2' });
+  expect(screen.queryByRole('columnheader', { name: 'Dataset' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'abc123' })).not.toBeInTheDocument();
+});
 
-describe('HistoryPage', () => {
-  const originalTitle = document.title;
+it('offers guidance for an empty history', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [] }));
+  openHistory();
+  expect(await screen.findByText(/Run an evaluation to see results/)).toBeVisible();
+});
 
-  beforeEach(() => {
-    const meta = document.createElement('meta');
-    meta.name = 'description';
-    meta.content = 'Default test description';
-    document.head.appendChild(meta);
-
-    const ogTitle = document.createElement('meta');
-    ogTitle.setAttribute('property', 'og:title');
-    ogTitle.content = 'Default OG Title';
-    document.head.appendChild(ogTitle);
-
-    const ogDescription = document.createElement('meta');
-    ogDescription.setAttribute('property', 'og:description');
-    ogDescription.content = 'Default OG Description';
-    document.head.appendChild(ogDescription);
-
-    const ogImage = document.createElement('meta');
-    ogImage.setAttribute('property', 'og:image');
-    ogImage.content = 'Default OG Image';
-    document.head.appendChild(ogImage);
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
-    document.head.innerHTML = '';
-    document.title = originalTitle;
-  });
-
-  it("should set the page title to 'History' and description to 'Evaluation history' when rendered", async () => {
-    renderWithProviders(<HistoryPage />);
-
-    await waitFor(() => {
-      expect(document.title).toBe('History | promptfoo');
-    });
-
-    const descriptionMetaTag = document.querySelector('meta[name="description"]');
-    expect(descriptionMetaTag).not.toBeNull();
-    expect(descriptionMetaTag?.getAttribute('content')).toBe('Evaluation history');
-  });
-
-  it('should render its children within the ErrorBoundary without triggering an error state', async () => {
-    renderWithProviders(<HistoryPage />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('history-component-mock')).toBeInTheDocument();
-    });
-  });
+it('reports a failed history fetch', async () => {
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+  openHistory();
+  expect(await screen.findByText(/Failed to load history/)).toBeVisible();
 });

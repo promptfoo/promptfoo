@@ -4,10 +4,12 @@ import path from 'node:path';
 import type { Stats } from 'node:fs';
 
 import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
+import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
+import semverSatisfies from 'semver/functions/satisfies.js';
 import cliState from '../cliState';
 import { getEnvString, getProcessEnv } from '../envars';
-import { importModule, resolvePackageEntryPoint } from '../esm';
+import { getDirectory, importModule, resolvePackageEntryPoint } from '../esm';
 import logger from '../logger';
 import {
   addActiveSpanRoleAttribute,
@@ -20,6 +22,7 @@ import {
   sanitizeBody,
   withGenAISpan,
 } from '../tracing/genaiTracer';
+import { getPackageVersion } from '../util/packageVersion';
 import { safeResolve } from '../util/pathUtils';
 import {
   cacheResponse,
@@ -68,6 +71,37 @@ import type {
 } from '../types/index';
 import type { MCPConfig, MCPServerConfig } from './mcp/types';
 
+// A failed result can be followed by a nonzero CLI exit. Keep the result (including
+// usage and denials) when the SDK throws for that exit, and propagate other failures.
+async function* readQueryMessages(query: Query, hasFailedMainResult: () => boolean) {
+  try {
+    yield* query;
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      error.name === 'AbortError' ||
+      !('errorClass' in error) ||
+      (error.errorClass !== 'error_result' && error.errorClass !== 'process_exited_nonzero') ||
+      !hasFailedMainResult()
+    ) {
+      throw error;
+    }
+  }
+}
+
+function resultErrorReason(message: SDKResultMessage): string {
+  if (message.subtype !== 'success') {
+    return message.subtype;
+  }
+  if (message.stop_reason === 'refusal') {
+    return 'refusal';
+  }
+  if (message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
+    return 'auto mode could not check a tool action';
+  }
+  return message.api_error_status ? 'API error' : 'SDK reported an error';
+}
+
 /**
  * Represents a single tool call captured during a Claude Agent SDK session.
  * Available in `response.metadata.toolCalls` after a session completes.
@@ -110,6 +144,8 @@ const MODEL_USAGE_COUNTERS = [
   'thinkingTokens',
   'cacheReadInputTokens',
   'cacheCreationInputTokens',
+  'cacheCreationEphemeral5mInputTokens',
+  'cacheCreationEphemeral1hInputTokens',
   'webSearchRequests',
   'costUSD',
 ] as const;
@@ -336,7 +372,7 @@ function deriveSkillCalls(toolCalls: ToolCallEntry[]): SkillCallEntry[] {
  * Claude Agent SDK Provider
  *
  * This provider requires the @anthropic-ai/claude-agent-sdk package to be installed separately:
- *   npm install @anthropic-ai/claude-agent-sdk
+ *   npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273
  *
  * Two default configurations:
  * - No working_dir: Runs in temp directory with no tools - behaves like plain chat API
@@ -368,22 +404,37 @@ export const CLAUDE_CODE_MODEL_ALIASES = [
   'opusplan[1m]',
 ];
 
+// Accept compatible 0.3.x updates without requiring a Promptfoo release for each SDK patch.
+const CLAUDE_AGENT_SDK_RANGE = '^0.3.273';
+
 /**
  * Helper to load the Claude Agent SDK ESM module
  * Uses resolvePackageEntryPoint to handle ESM-only packages with restrictive exports
  */
-async function loadClaudeCodeSDK(): Promise<typeof import('@anthropic-ai/claude-agent-sdk')> {
+async function loadClaudeCodeSDK() {
   const basePath =
     cliState.basePath && path.isAbsolute(cliState.basePath) ? cliState.basePath : process.cwd();
 
-  const claudeCodePath = resolvePackageEntryPoint('@anthropic-ai/claude-agent-sdk', basePath);
+  const basePaths = new Set([
+    basePath,
+    process.cwd(),
+    path.resolve(getDirectory(), '..'),
+    path.resolve(getDirectory(), '../..'),
+  ]);
+  let claudeCodePath: string | null = null;
+  for (const candidate of basePaths) {
+    claudeCodePath = resolvePackageEntryPoint('@anthropic-ai/claude-agent-sdk', candidate);
+    if (claudeCodePath) {
+      break;
+    }
+  }
 
   if (!claudeCodePath) {
     throw new Error(
       dedent`The @anthropic-ai/claude-agent-sdk package could not be resolved from ${basePath}.
 
       To use the Claude Agent SDK provider, install it with:
-        npm install @anthropic-ai/claude-agent-sdk
+        npm install promptfoo @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_RANGE}
 
       If the package is already installed elsewhere, run promptfoo from the
       project root (or point the config at that root) so node_modules is on
@@ -393,8 +444,16 @@ async function loadClaudeCodeSDK(): Promise<typeof import('@anthropic-ai/claude-
     );
   }
 
+  const version = getPackageVersion('@anthropic-ai/claude-agent-sdk', claudeCodePath);
+  if (!version || !semverSatisfies(version, CLAUDE_AGENT_SDK_RANGE)) {
+    throw new Error(
+      `The Claude Agent SDK provider requires @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_RANGE} (found ${version ?? 'unknown'}). Install it with: npm install promptfoo @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_RANGE}`,
+    );
+  }
+
   try {
-    return await importModule(claudeCodePath);
+    const sdk: typeof import('@anthropic-ai/claude-agent-sdk') = await importModule(claudeCodePath);
+    return { sdk, version };
   } catch (err) {
     logger.error(`Failed to load Claude Agent SDK: ${err}`);
     if ((err as any).stack) {
@@ -404,11 +463,11 @@ async function loadClaudeCodeSDK(): Promise<typeof import('@anthropic-ai/claude-
       dedent`Failed to load @anthropic-ai/claude-agent-sdk.
 
       The package was found but could not be loaded. This may be due to:
-      - Incompatible Node.js version (requires Node.js >=22.22.0)
+      - Incompatible Node.js version (requires Node.js ^22.22.2 || ^24.15.0 || >=26)
       - Corrupted installation
 
       Try reinstalling:
-        npm install @anthropic-ai/claude-agent-sdk
+        npm install promptfoo @anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_RANGE}
 
       For more information, see: https://www.promptfoo.dev/docs/providers/claude-agent-sdk/`,
     );
@@ -1386,7 +1445,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
   // Only SDK and Anthropic are supported for now
   // Could later potentially support Claude Agent SDK via external CLI calls, as well as Bedrock/Vertex providers
   private providerId = 'anthropic:claude-agent-sdk';
-  private claudeCodeModule?: typeof import('@anthropic-ai/claude-agent-sdk');
+  private loadedSdk?: Awaited<ReturnType<typeof loadClaudeCodeSDK>>;
   private readonly credentialCacheScope = crypto.randomUUID();
 
   constructor(
@@ -1679,7 +1738,9 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       model: config.model,
       fallbackModel: config.fallback_model,
       strictMcpConfig: config.strict_mcp_config ?? true, // only allow MCP servers that are explicitly configured - true by default
-      permissionMode: config.permission_mode === 'manual' ? 'default' : config.permission_mode,
+      // SDK 0.3.286 can select auto mode when omitted. Preserve manual approvals by default.
+      permissionMode:
+        config.permission_mode === 'manual' ? 'default' : (config.permission_mode ?? 'default'),
       planModeInstructions: config.plan_mode_instructions,
       systemPrompt:
         config.custom_system_prompt == null
@@ -1813,7 +1874,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       promptCredentialOverrideBypassesCache ||
       statefulSessionBypassesCache ||
       externalCredentialProviderBypassesCache
-        ? { shouldCache: false, shouldReadCache: false, shouldWriteCache: false }
+        ? undefined
         : await initializeAgenticCache(
             {
               cacheKeyPrefix: 'anthropic:claude-agent-sdk',
@@ -2009,41 +2070,45 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           requestBody: prompt,
         },
         async () => {
-          // Propagate trace context to the SDK subprocess so its OTEL spans attach
-          // under our span. Prefer the active span's traceparent; fall back to the
-          // evaluator-supplied one. `getTraceparent()` can return an all-zero trace
-          // id when no OTEL SDK is registered (NonRecordingSpan / INVALID_TRACEID),
-          // which would poison propagation — skip it in that case.
-          const ZERO_TRACE_ID = '00000000000000000000000000000000';
-          const active = getTraceparent();
-          const activeValid = active && !active.includes(ZERO_TRACE_ID) ? active : undefined;
-          const traceparent = activeValid ?? context?.traceparent;
-          // Runtime environment is intentionally excluded from persistent key material and
-          // replaced by the provider-instance scope, so trace propagation cannot affect the key.
-          if (traceparent && !env.TRACEPARENT) {
-            env.TRACEPARENT = traceparent;
+          // Prefer the active span; fall back to the evaluator's parent if the active
+          // context is missing or invalid (including a non-recording span's zero IDs).
+          let traceparent = getTraceparent();
+          let traceContext = traceparent ? parseTraceParent(traceparent) : null;
+          if (!traceContext && context?.traceparent) {
+            traceparent = context.traceparent;
+            traceContext = parseTraceParent(traceparent);
           }
-          // Some SDK telemetry signals (logs in particular) do not inherit
-          // TRACEPARENT into their OTEL context. Encode the trace + parent span
-          // IDs as resource attributes too — promptfoo's OTLP /v1/logs receiver
-          // reads these to link log-derived spans to the evaluation trace.
-          // traceparent format: "version-traceId-spanId-flags".
-          const [, tpTraceId, tpSpanId] = traceparent ? traceparent.split('-') : [];
-          if (tpTraceId && tpSpanId) {
+          if (traceContext && traceparent) {
+            env.TRACEPARENT ||= traceparent;
+            // The OTLP logs receiver uses these attributes for signals that do not
+            // inherit TRACEPARENT in the subprocess.
             env.OTEL_RESOURCE_ATTRIBUTES = appendPromptfooResourceAttrs(
               env.OTEL_RESOURCE_ATTRIBUTES,
-              tpTraceId,
-              tpSpanId,
+              traceContext.traceId,
+              traceContext.spanId,
+            );
+          }
+          const nativeTraceContext = sdkExportsNativeSpans ? traceContext : null;
+
+          // Dynamically import the ESM module once and cache it
+          const { sdk, version } = (this.loadedSdk ??= await loadClaudeCodeSDK());
+          const managedSettings = config.managed_settings;
+          if (
+            managedSettings &&
+            [
+              'disableAllHooks',
+              'disableSkillShellExecution',
+              'allowedHttpHookUrls',
+              'httpHookAllowedEnvVars',
+            ].some((key) => Object.prototype.hasOwnProperty.call(managedSettings, key)) &&
+            !semverSatisfies(version, '^0.3.309')
+          ) {
+            throw new Error(
+              `Managed hook settings require @anthropic-ai/claude-agent-sdk@^0.3.309 (found ${version}). Install it with: npm install @anthropic-ai/claude-agent-sdk@^0.3.309`,
             );
           }
 
-          // Dynamically import the ESM module once and cache it
-          if (!this.claudeCodeModule) {
-            this.claudeCodeModule = await loadClaudeCodeSDK();
-          }
-
-          const res = await this.claudeCodeModule.query(queryParams);
-          query = res;
+          query = await sdk.query(queryParams);
 
           // Collect tool calls and results from intermediate messages
           const toolCallsMap = new Map<string, ToolCallEntry>();
@@ -2054,15 +2119,14 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // Wall-clock start time per tool_use.id, captured when we first see the tool_use
           // message so we can synthesize child spans with realistic durations.
           const toolStartTimes = new Map<string, number>();
-          // Counter for LLM turns observed in this run. Each `assistant` message
-          // emitted by the SDK corresponds to one LLM round; we surface that as a
-          // `gen_ai.turn N` marker span so trace assertions can count rounds.
-          // Tool spans are tagged with the active turn index via `toolTurnIndex`.
+          // The SDK emits one assistant frame per content block. Frames that share a
+          // message ID are one model response, even when other frames arrive between them.
           let turnCount = 0;
+          const responseTurns = new Map<string, number>();
           const toolTurnIndex = new Map<string, number>();
           const deferredSyntheticSpans: Array<() => void> = [];
           const emitOrDeferSyntheticSpan = (emit: () => void): void => {
-            if (sdkExportsNativeSpans) {
+            if (nativeTraceContext) {
               deferredSyntheticSpans.push(emit);
             } else {
               emit();
@@ -2116,6 +2180,14 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             });
             return index;
           };
+          const getOrEmitTurn = (msg: SDKAssistantMessage): number => {
+            const responseId = msg.message?.id;
+            const index = (responseId && responseTurns.get(responseId)) || emitTurnSpan(msg);
+            if (responseId) {
+              responseTurns.set(responseId, index);
+            }
+            return index;
+          };
 
           // Drain any tool_use entries that never saw a matching tool_result. Without
           // this, aborted runs and stop-hook terminations silently drop the tool span.
@@ -2153,87 +2225,159 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // response. See https://github.com/promptfoo/promptfoo/issues/9054.
           let lastResultMsg: SDKResultMessage | undefined;
           let lastMainResultMsg: SDKResultMessage | undefined;
+          const res = readQueryMessages(
+            query,
+            () =>
+              !callOptions?.abortSignal?.aborted &&
+              lastMainResultMsg === lastResultMsg &&
+              lastMainResultMsg?.is_error === true,
+          );
           let resultMsgCount = 0;
+          // A `Workflow` runs in the background. When it finishes after the turn that
+          // launched it, its completion wakes the main agent for another turn, whose
+          // result is the answer. That result is a task notification like any other
+          // background follow-up, but its `origin.runId` names the workflow's run.
+          const mainWorkflowRunIds = new Set<string>();
+          // Completions queued together share one model call. Each gets a result, and all
+          // but the last are empty, so a workflow's empty result hands its answer on to
+          // the next result in the same session.
+          let workflowBatchSessionId: string | undefined;
+          let streamEnded = false;
 
-          for await (const msg of res) {
-            if (msg.type === 'assistant') {
-              const turnIndex = emitTurnSpan(msg);
-              // Extract tool_use content blocks from assistant messages
-              for (const block of msg.message.content) {
-                if (block.type === 'tool_use') {
-                  toolCallsMap.set(block.id, {
-                    id: block.id,
-                    name: block.name,
-                    input: block.input,
-                    output: undefined,
-                    is_error: false,
-                    parentToolUseId: msg.parent_tool_use_id,
-                  });
-                  toolStartTimes.set(block.id, Date.now());
-                  toolTurnIndex.set(block.id, turnIndex);
+          try {
+            for await (const msg of res) {
+              if (msg.type === 'assistant') {
+                const turnIndex = getOrEmitTurn(msg);
+                // Extract tool_use content blocks from assistant messages
+                for (const block of msg.message.content) {
+                  if (block.type === 'tool_use') {
+                    toolCallsMap.set(block.id, {
+                      id: block.id,
+                      name: block.name,
+                      input: block.input,
+                      output: undefined,
+                      is_error: false,
+                      parentToolUseId: msg.parent_tool_use_id,
+                    });
+                    toolStartTimes.set(block.id, Date.now());
+                    toolTurnIndex.set(block.id, turnIndex);
+                  }
                 }
-              }
-              if (msg.error) {
-                assistantErrors.push({
-                  error: msg.error,
-                  uuid: msg.uuid,
-                  parentToolUseId: msg.parent_tool_use_id,
-                  ...(msg.request_id ? { request_id: msg.request_id } : {}),
-                  ...(msg.subagent_type ? { subagent_type: msg.subagent_type } : {}),
-                  ...(msg.task_description ? { task_description: msg.task_description } : {}),
-                });
-              }
-            } else if (msg.type === 'user') {
-              // Extract tool_result content blocks and match to tool calls
-              const content = msg.message?.content;
-              if (Array.isArray(content)) {
-                for (const block of content) {
-                  if (block.type === 'tool_result') {
-                    const entry = toolCallsMap.get(block.tool_use_id);
-                    if (entry) {
-                      entry.output =
-                        entry.name === 'TaskOutput' &&
-                        isRawSubagentTranscript(msg.tool_use_result) &&
-                        !config.forward_subagent_text
-                          ? REDACTED_SUBAGENT_TRANSCRIPT
-                          : block.content;
-                      entry.is_error = block.is_error ?? false;
-                      const startMs = toolStartTimes.get(block.tool_use_id);
-                      if (startMs !== undefined) {
-                        const endedAt = Date.now();
-                        const turnIndex = toolTurnIndex.get(block.tool_use_id);
-                        emitOrDeferSyntheticSpan(() => {
-                          emitToolSpan(entry, startMs, endedAt, entry.is_error, false, turnIndex);
-                        });
-                        toolStartTimes.delete(block.tool_use_id);
-                        toolTurnIndex.delete(block.tool_use_id);
+                if (msg.error) {
+                  assistantErrors.push({
+                    error: msg.error,
+                    uuid: msg.uuid,
+                    parentToolUseId: msg.parent_tool_use_id,
+                    ...(msg.request_id ? { request_id: msg.request_id } : {}),
+                    ...(msg.subagent_type ? { subagent_type: msg.subagent_type } : {}),
+                    ...(msg.task_description ? { task_description: msg.task_description } : {}),
+                  });
+                }
+              } else if (msg.type === 'user') {
+                // Extract tool_result content blocks and match to tool calls
+                const content = msg.message?.content;
+                if (Array.isArray(content)) {
+                  for (const block of content) {
+                    if (block.type === 'tool_result') {
+                      const entry = toolCallsMap.get(block.tool_use_id);
+                      if (entry) {
+                        entry.output =
+                          entry.name === 'TaskOutput' &&
+                          isRawSubagentTranscript(msg.tool_use_result) &&
+                          !config.forward_subagent_text
+                            ? REDACTED_SUBAGENT_TRANSCRIPT
+                            : block.content;
+                        entry.is_error = block.is_error ?? false;
+                        const startMs = toolStartTimes.get(block.tool_use_id);
+                        if (startMs !== undefined) {
+                          const endedAt = Date.now();
+                          const turnIndex = toolTurnIndex.get(block.tool_use_id);
+                          emitOrDeferSyntheticSpan(() => {
+                            emitToolSpan(entry, startMs, endedAt, entry.is_error, false, turnIndex);
+                          });
+                          toolStartTimes.delete(block.tool_use_id);
+                          toolTurnIndex.delete(block.tool_use_id);
+                        }
                       }
                     }
                   }
                 }
+              } else if (msg.type === 'system' && msg.subtype === 'task_started') {
+                const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
+                if (
+                  msg.task_type === 'local_workflow' &&
+                  msg.run_id &&
+                  launcher &&
+                  !launcher.parentToolUseId
+                ) {
+                  mainWorkflowRunIds.add(msg.run_id);
+                }
+              } else if (msg.type === 'result') {
+                lastResultMsg = msg;
+                resultMsgCount++;
+                // A background sub-agent completion is the one result we must not mistake
+                // for the main-agent answer. Scheduled triggers share the task-notification
+                // kind but are the session's own assigned prompt, so they stay candidates.
+                // The sibling 'peer-send-message' subkind is deliberately not exempted: it
+                // is another session's message, not a result for the prompt we submitted.
+                // Absent origin (older SDKs) and every other kind stay candidates too; the
+                // position-based last-wins fallback below covers them.
+                const isBackgroundTaskResult =
+                  msg.origin?.kind === 'task-notification' &&
+                  !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
+                const runId =
+                  msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
+                const answersWorkflow =
+                  workflowBatchSessionId === msg.session_id ||
+                  (runId !== undefined && mainWorkflowRunIds.has(runId));
+                if (
+                  isBackgroundTaskResult &&
+                  msg.subtype === 'success' &&
+                  msg.num_turns === 0 &&
+                  !msg.result
+                ) {
+                  if (answersWorkflow) {
+                    workflowBatchSessionId = msg.session_id;
+                  }
+                } else if (!isBackgroundTaskResult || answersWorkflow) {
+                  lastMainResultMsg = msg;
+                  workflowBatchSessionId = undefined;
+                }
               }
-            } else if (msg.type === 'result') {
-              lastResultMsg = msg;
-              resultMsgCount++;
-              // A background sub-agent completion is the one result we must not mistake
-              // for the main-agent answer. Scheduled triggers share the task-notification
-              // kind but are the session's own assigned prompt, so they stay candidates.
-              // The sibling 'peer-send-message' subkind is deliberately not exempted: it
-              // is another session's message, not a result for the prompt we submitted.
-              // Absent origin (older SDKs) and every other kind stay candidates too; the
-              // position-based last-wins fallback below covers them.
-              const isBackgroundTaskResult =
-                msg.origin?.kind === 'task-notification' &&
-                !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
-              if (!isBackgroundTaskResult) {
-                lastMainResultMsg = msg;
+            }
+            streamEnded = true;
+          } finally {
+            // Runs when the stream aborts or throws too, so a tool that was still
+            // running keeps its span instead of vanishing from the trace.
+            drainOrphans();
+
+            // A failed stream gets the same fallback as a completed one, unless it
+            // failed before producing anything to fall back to.
+            if (nativeTraceContext && (streamEnded || deferredSyntheticSpans.length > 0)) {
+              let nativeSpansArrived = false;
+              try {
+                nativeSpansArrived = await waitForNativeTraceExport(
+                  nativeTraceContext.traceId,
+                  nativeTraceContext.spanId,
+                  env,
+                  callOptions?.abortSignal,
+                );
+              } catch (error) {
+                logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+
+              if (!nativeSpansArrived && !callOptions?.abortSignal?.aborted) {
+                logger.warn(
+                  '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
+                );
+                for (const emit of deferredSyntheticSpans) {
+                  emit();
+                }
               }
             }
           }
-
-          // The stream is about to close; emit any orphan tool spans first so
-          // abort/hook-stop runs don't silently drop them.
-          drainOrphans();
 
           // Prefer the origin-tagged main result; fall back to the last result
           // overall when older SDK servers don't emit `origin` (or — defensively
@@ -2243,31 +2387,6 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
 
           if (!finalMsg) {
             return { error: "Claude Agent SDK call didn't return a result" };
-          }
-
-          if (sdkExportsNativeSpans && tpTraceId && tpSpanId) {
-            let nativeSpansArrived = false;
-            try {
-              nativeSpansArrived = await waitForNativeTraceExport(
-                tpTraceId,
-                tpSpanId,
-                env,
-                callOptions?.abortSignal,
-              );
-            } catch (error) {
-              logger.debug('[ClaudeAgentSDK] Unable to inspect native trace export', {
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-
-            if (!nativeSpansArrived && !callOptions?.abortSignal?.aborted) {
-              logger.warn(
-                '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
-              );
-              for (const emit of deferredSyntheticSpans) {
-                emit();
-              }
-            }
           }
 
           // Truncation guard. With SDK >= 0.2.126 the `origin` field gives a
@@ -2429,60 +2548,33 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const apiErrorStatus =
             'api_error_status' in finalMsg ? finalMsg.api_error_status : undefined;
 
-          if (finalMsg.subtype === 'success') {
+          // A success subtype can still carry a refusal, unchecked action or API error.
+          const succeeded = finalMsg.subtype === 'success' && !finalMsg.is_error;
+          let outcome: { output: unknown } | { error: string };
+          if (succeeded) {
             logger.debug(`Claude Agent SDK response: ${raw}`);
-            // When structured output is enabled and available, use it as the output
-            // Otherwise fall back to the text result
-            const output =
-              finalMsg.structured_output === undefined
-                ? finalMsg.result
-                : finalMsg.structured_output;
-            const response: ProviderResponse = {
-              output,
-              tokenUsage,
-              cost,
-              raw,
-              sessionId,
-              metadata: {
-                skillCalls,
-                toolCalls: toolCallsArray,
-                numTurns: finalMsg.num_turns,
-                durationMs: finalMsg.duration_ms,
-                durationApiMs: finalMsg.duration_api_ms,
-                modelUsage,
-                ...usageMetadata,
-                permissionDenials: finalMsg.permission_denials,
-                ...(finalMsg.terminal_reason === undefined
-                  ? {}
-                  : { terminalReason: finalMsg.terminal_reason }),
-                ...(finalMsg.structured_output === undefined
-                  ? {}
-                  : { structuredOutput: finalMsg.structured_output }),
-                ...(apiErrorStatus === undefined || apiErrorStatus === null
-                  ? {}
-                  : { apiErrorStatus }),
-                ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
-              },
+            outcome = {
+              output:
+                finalMsg.structured_output === undefined
+                  ? finalMsg.result
+                  : finalMsg.structured_output,
             };
-
-            // Cache the response using shared utilities
-            await cacheResponse(cacheResult, response, 'Claude Agent SDK');
-            return response;
+          } else {
+            // The subtype alone can hide the underlying model error.
+            const lastAssistantError =
+              assistantErrors.length > 0
+                ? assistantErrors[assistantErrors.length - 1].error
+                : undefined;
+            const reason = resultErrorReason(finalMsg);
+            outcome = {
+              error: lastAssistantError
+                ? `Claude Agent SDK call failed: ${reason} (${lastAssistantError})`
+                : `Claude Agent SDK call failed: ${reason}`,
+            };
           }
 
-          // Surface the last assistant error code (`model_not_found`,
-          // `rate_limit`, etc.) alongside the subtype so callers can tell
-          // apart "ran out of turns" from "model doesn't exist" without
-          // digging into metadata.
-          const lastAssistantError =
-            assistantErrors.length > 0
-              ? assistantErrors[assistantErrors.length - 1].error
-              : undefined;
-          const errorMessage = lastAssistantError
-            ? `Claude Agent SDK call failed: ${finalMsg.subtype} (${lastAssistantError})`
-            : `Claude Agent SDK call failed: ${finalMsg.subtype}`;
-          return {
-            error: errorMessage,
+          const response: ProviderResponse = {
+            ...outcome,
             tokenUsage,
             cost,
             raw,
@@ -2499,12 +2591,19 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               ...(finalMsg.terminal_reason === undefined
                 ? {}
                 : { terminalReason: finalMsg.terminal_reason }),
+              ...(succeeded && finalMsg.structured_output !== undefined
+                ? { structuredOutput: finalMsg.structured_output }
+                : {}),
               ...(apiErrorStatus === undefined || apiErrorStatus === null
                 ? {}
                 : { apiErrorStatus }),
               ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
             },
           };
+          if (succeeded) {
+            await cacheResponse(cacheResult, response, 'Claude Agent SDK');
+          }
+          return response;
         },
         (response) => {
           const metadata = response.metadata ?? {};

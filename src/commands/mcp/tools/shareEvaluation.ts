@@ -3,13 +3,8 @@ import { z } from 'zod';
 import { cloudConfig } from '../../../globalConfig/cloud';
 import logger from '../../../logger';
 import Eval from '../../../models/eval';
-import {
-  createShareableUrl,
-  getShareableUrl,
-  hasEvalBeenShared,
-  isSharingEnabled,
-} from '../../../share';
-import { loadDefaultConfig } from '../../../util/config/default';
+import { createShareableUrl } from '../../../share';
+import { getExistingShareUrl, prepareSavedShare } from '../../share';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -98,17 +93,6 @@ export function registerShareEvaluationTool(server: McpServer) {
           }
         }
 
-        // Apply sharing configuration from default config if available
-        try {
-          const { defaultConfig } = await loadDefaultConfig();
-          if (defaultConfig && defaultConfig.sharing) {
-            evalRecord.config.sharing = defaultConfig.sharing;
-            logger.debug(`Applied sharing config: ${JSON.stringify(defaultConfig.sharing)}`);
-          }
-        } catch (err) {
-          logger.debug(`Could not load sharing config: ${err}`);
-        }
-
         // Validate that the evaluation can be shared
         if (evalRecord.prompts.length === 0) {
           return createToolResponse(
@@ -128,26 +112,13 @@ export function registerShareEvaluationTool(server: McpServer) {
         }
 
         // Check if sharing is enabled
-        if (isSharingEnabled(evalRecord) === false) {
+        if (!(await prepareSavedShare(evalRecord))) {
           const isCloudEnabled = cloudConfig.isEnabled();
           return createToolResponse(
             'share_evaluation',
             false,
             {
               evalId: evalRecord.id,
-              sharingEnabled: false,
-              cloudEnabled: isCloudEnabled,
-              instructions: {
-                cloudSetup:
-                  isCloudEnabled === false
-                    ? [
-                        'Sign up or log in at https://promptfoo.app',
-                        'Follow instructions at https://promptfoo.app/welcome to login via CLI',
-                        'Configure sharing in your promptfooconfig.yaml',
-                      ]
-                    : null,
-                configHelp: 'Enable sharing by adding "sharing: true" to your promptfooconfig.yaml',
-              },
             },
             dedent`
               Sharing is not enabled for this evaluation.
@@ -161,23 +132,16 @@ export function registerShareEvaluationTool(server: McpServer) {
         }
 
         // Check if evaluation has already been shared (only for cloud)
-        let existingUrl: string | null = null;
-        if (cloudConfig.isEnabled() && !overwrite) {
-          const alreadyShared = await hasEvalBeenShared(evalRecord);
-          if (alreadyShared && evalId) {
-            existingUrl = await getShareableUrl(evalRecord, evalId, showAuth);
-            if (existingUrl) {
-              const shareData = {
-                url: existingUrl,
-                evalId,
-                createdAt: evalRecord.createdAt,
-                description: evalRecord.description,
-                isExisting: true,
-                message: 'Evaluation already shared',
-              };
-              return createToolResponse('share_evaluation', true, shareData);
-            }
-          }
+        const existing = !overwrite && (await getExistingShareUrl(evalRecord, showAuth));
+        if (existing) {
+          return createToolResponse('share_evaluation', true, {
+            url: existing,
+            evalId: evalRecord.id,
+            createdAt: evalRecord.createdAt,
+            description: evalRecord.description,
+            isExisting: true,
+            message: 'Evaluation already shared',
+          });
         }
 
         // Create new shareable URL
@@ -190,13 +154,6 @@ export function registerShareEvaluationTool(server: McpServer) {
             false,
             {
               evalId: evalRecord.id,
-              error: 'Failed to create shareable URL',
-              troubleshooting: [
-                'Check internet connectivity',
-                'Verify sharing service is accessible',
-                'Check authentication credentials',
-                'Ensure evaluation data is valid',
-              ],
             },
             'Failed to create shareable URL. Check connectivity and authentication.',
           );
@@ -231,37 +188,12 @@ export function registerShareEvaluationTool(server: McpServer) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Share evaluation failed: ${errorMessage}`);
 
-        const errorData = {
-          evalId: args.evalId || 'latest',
-          error: errorMessage,
-          sharing: {
-            showAuth: args.showAuth || false,
-            cloudEnabled: cloudConfig.isEnabled(),
-          },
-          troubleshooting: {
-            commonIssues: [
-              'Network connectivity problems',
-              'Authentication/authorization issues',
-              'Invalid evaluation ID',
-              'Sharing service unavailable',
-              'Evaluation not completed or corrupted',
-            ],
-            configurationTips: [
-              'Ensure sharing is enabled in promptfooconfig.yaml',
-              'Check cloud authentication status',
-              'Verify evaluation exists and completed successfully',
-              'Check network connectivity to sharing service',
-            ],
-            examples: {
-              shareLatest: '{"evalId": null}',
-              shareSpecific: '{"evalId": "eval_abc123def456"}',
-              withAuth: '{"evalId": "eval_123", "showAuth": true}',
-              overwrite: '{"evalId": "eval_123", "overwrite": true}',
-            },
-          },
-        };
-
-        return createToolResponse('share_evaluation', false, errorData);
+        return createToolResponse(
+          'share_evaluation',
+          false,
+          undefined,
+          'Failed to create shareable URL. Check the configured destination, login and project.',
+        );
       }
     },
   );

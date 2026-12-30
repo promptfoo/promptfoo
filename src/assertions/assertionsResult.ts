@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { AGENT_OUTCOME_PLUGINS } from '../contracts/agentOutcomes';
+import { addCompletionDetails } from '../contracts/completionDetails';
 import { getEnvBool } from '../envars';
-import { isGradingResult } from '../types/index';
+import { asGradingResult } from './scriptResultNormalization';
 
 import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
@@ -90,20 +92,10 @@ function accumulateNormalizedAssertionTokenUsage(
   }
 
   if (update.completionDetails) {
-    const currentDetails = target.completionDetails;
-    const incomingDetails = update.completionDetails;
-    target.completionDetails = {
-      reasoning: (currentDetails?.reasoning ?? 0) + (incomingDetails.reasoning ?? 0),
-      acceptedPrediction:
-        (currentDetails?.acceptedPrediction ?? 0) + (incomingDetails.acceptedPrediction ?? 0),
-      rejectedPrediction:
-        (currentDetails?.rejectedPrediction ?? 0) + (incomingDetails.rejectedPrediction ?? 0),
-      cacheReadInputTokens:
-        (currentDetails?.cacheReadInputTokens ?? 0) + (incomingDetails.cacheReadInputTokens ?? 0),
-      cacheCreationInputTokens:
-        (currentDetails?.cacheCreationInputTokens ?? 0) +
-        (incomingDetails.cacheCreationInputTokens ?? 0),
-    };
+    target.completionDetails = addCompletionDetails(
+      target.completionDetails,
+      update.completionDetails!,
+    );
   }
 
   if (trackIncurredUsage && target.incurredTokenUsage) {
@@ -276,13 +268,15 @@ export class AssertionsResult {
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
 
-    if (isRedteamGuardrail && !result.pass) {
+    if (isRedteamGuardrail && !result.pass && !result.metadata?.graderError) {
       this.failedContentSafetyChecks = true;
     }
 
+    // Zero-weight assertions collect measurements without affecting the aggregate score.
+    const metricWeight = weight === 0 ? 1 : weight;
     if (metric) {
-      this.namedScores[metric] = (this.namedScores[metric] ?? 0) + result.score * weight;
-      this.namedScoreWeights[metric] = (this.namedScoreWeights[metric] ?? 0) + weight;
+      this.namedScores[metric] = (this.namedScores[metric] ?? 0) + result.score * metricWeight;
+      this.namedScoreWeights[metric] = (this.namedScoreWeights[metric] ?? 0) + metricWeight;
     }
 
     if (result.namedScores) {
@@ -293,7 +287,7 @@ export class AssertionsResult {
             Object.prototype.hasOwnProperty.call(result.namedScoreWeights, metricName)
               ? (result.namedScoreWeights[metricName] ?? 1)
               : 1;
-          const weightedIncomingWeight = incomingWeight * weight;
+          const weightedIncomingWeight = incomingWeight * metricWeight;
           this.namedScores[metricName] =
             (this.namedScores[metricName] ?? 0) + score * weightedIncomingWeight;
           this.namedScoreWeights[metricName] =
@@ -318,12 +312,15 @@ export class AssertionsResult {
     }
   }
 
-  async testResult(scoringFunction?: ScoringFunction): Promise<GradingResult> {
+  async testResult(
+    scoringFunction?: ScoringFunction,
+    initialScore?: number,
+  ): Promise<GradingResult> {
     if (this.result) {
       return this.result;
     }
 
-    const score = normalizeWeightedScore(this.totalScore, this.totalWeight);
+    const score = initialScore ?? normalizeWeightedScore(this.totalScore, this.totalWeight);
 
     // An empty explanation still records a failed assertion.
     let pass = this.failedReason === undefined;
@@ -331,19 +328,11 @@ export class AssertionsResult {
 
     if (typeof this.threshold === 'number' && !Number.isNaN(this.threshold)) {
       // A numeric test threshold overrides the pass/fail status of individual assertions.
-      // Gate on `typeof === 'number'` (not a truthy check) so a threshold of 0 is honored —
-      // `score >= 0` is always true, i.e. "collect assertion scores but never fail on an
-      // individual failure". Guarding on the type (rather than `!== undefined`) keeps a
-      // `null`/`NaN` threshold — e.g. an empty `threshold:` in YAML — from silently
-      // force-passing every assertion via `score >= null`.
+      // Honor zero and negative thresholds, but do not coerce an empty YAML threshold
+      // (null) to zero. A zero threshold can still fail when the aggregate score is negative.
       pass = score >= this.threshold;
       const comparator = pass ? '≥' : '<';
       reason = `Aggregate score ${score.toFixed(2)} ${comparator} ${this.threshold} threshold`;
-    }
-
-    if (this.failedContentSafetyChecks) {
-      pass = true;
-      reason = GUARDRAIL_BLOCKED_REASON;
     }
 
     // Flatten nested component results, and copy the assertion into the child results.
@@ -360,6 +349,18 @@ export class AssertionsResult {
         return result;
       }
     });
+
+    if (this.failedContentSafetyChecks) {
+      // Filtering a reply cannot undo a committed action. Keep the measured failure
+      // (including one inside an assertion set) and report the guardrail separately.
+      const violation = flattenedComponentResults.find(
+        (result) =>
+          !result.pass &&
+          AGENT_OUTCOME_PLUGINS.some((id) => result.assertion?.type === `promptfoo:redteam:${id}`),
+      );
+      pass = !violation;
+      reason = violation?.reason ?? GUARDRAIL_BLOCKED_REASON;
+    }
 
     const normalizedNamedScores: Record<string, number> = Object.fromEntries(
       Object.entries(this.namedScores).map(([key, value]) => [
@@ -393,13 +394,15 @@ export class AssertionsResult {
 
     if (scoringFunction) {
       try {
-        const scoringResult = await scoringFunction(normalizedNamedScores, {
-          threshold: this.threshold,
-          parentAssertionSet: this._parentAssertionSet,
-          componentResults: flattenedComponentResults,
-          tokensUsed: this.tokensUsed,
-        });
-        if (!isGradingResult(scoringResult)) {
+        const scoringResult = asGradingResult(
+          await scoringFunction(normalizedNamedScores, {
+            threshold: this.threshold,
+            parentAssertionSet: this._parentAssertionSet,
+            componentResults: flattenedComponentResults,
+            tokensUsed: this.tokensUsed,
+          }),
+        );
+        if (!scoringResult) {
           throw new Error('assertion scoring function must return a GradingResult');
         }
         this.result = {

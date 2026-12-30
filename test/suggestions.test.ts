@@ -1,234 +1,242 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { evaluate, PromptSuggestionsRejectedError } from '../src/evaluator';
+import logger from '../src/logger';
+import Eval from '../src/models/eval';
 import { getDefaultProviders } from '../src/providers/defaults';
+import { EchoProvider } from '../src/providers/echo';
+import { providerRegistry } from '../src/providers/providerRegistry';
 import { generatePrompts } from '../src/suggestions';
-import { createEmptyTokenUsage } from '../src/util/tokenUsageUtils';
+import { promptYesNo } from '../src/util/readline';
 import { createMockProvider } from './factories/provider';
+import { createDeferred } from './util/utils';
 
-import type { DefaultProviders } from '../src/types/index';
+import type { InternalEvaluateOptions } from '../src/types/internal';
 
-vi.mock('../src/providers/defaults', () => ({
-  getDefaultProviders: vi.fn(),
-}));
+vi.mock('../src/providers/defaults', () => ({ getDefaultProviders: vi.fn() }));
+vi.mock('../src/util/readline', () => ({ promptYesNo: vi.fn() }));
+
+let provider: ReturnType<typeof createMockProvider>;
+beforeEach(() => {
+  provider = createMockProvider({ id: 'suggestions' });
+  const decoy = createMockProvider({ response: { error: 'wrong role' } });
+  vi.mocked(getDefaultProviders).mockResolvedValue({
+    embeddingProvider: decoy,
+    gradingJsonProvider: decoy,
+    gradingProvider: decoy,
+    moderationProvider: decoy,
+    suggestionsProvider: provider,
+    synthesizeProvider: decoy,
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('generatePrompts', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
+  it('skips provider resolution for an already-cancelled request', async () => {
+    const reason = new Error('stop suggestions');
+    await expect(generatePrompts('Original prompt', 1, AbortSignal.abort(reason))).rejects.toBe(
+      reason,
+    );
+    expect(getDefaultProviders).not.toHaveBeenCalled();
   });
 
-  afterEach(() => {
-    vi.resetAllMocks();
+  it('keeps a standalone suggestions provider open when a concurrent evaluation finishes', async () => {
+    const started = createDeferred<void>();
+    const finish = createDeferred<void>();
+    const resource = Object.assign(provider, { shutdown: vi.fn(async () => {}) });
+    provider.callApi.mockImplementation(async () => {
+      started.resolve();
+      await finish.promise;
+      return { output: 'variant' };
+    });
+    providerRegistry.register(resource);
+    const generating = generatePrompts('original', 1);
+    try {
+      await started.promise;
+      await providerRegistry.withEvaluation(() =>
+        providerRegistry.withProvider(provider, async () => {}),
+      );
+      expect(resource.shutdown).not.toHaveBeenCalled();
+      finish.resolve();
+      await expect(generating).resolves.toMatchObject({ prompts: ['variant'] });
+      await nextTurn();
+      expect(resource.shutdown).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([generating]);
+      providerRegistry.unregister(resource);
+    }
+  });
+
+  it('cancels a request waiting for a reused provider without dispatching after cleanup', async () => {
+    const cleanupStarted = createDeferred<void>();
+    const finish = createDeferred<void>();
+    provider.cleanupAfterEvaluation = async () => {
+      cleanupStarted.resolve();
+      await finish.promise;
+    };
+    const preceding = providerRegistry.withEvaluation(() =>
+      providerRegistry.cleanupWhenIdle([provider]),
+    );
+    await cleanupStarted.promise;
+    const controller = new AbortController();
+    const reason = new Error('stop queued suggestions');
+    const generating = providerRegistry.withEvaluation(() =>
+      generatePrompts('Original prompt', 2, controller.signal),
+    );
+    try {
+      await nextTurn();
+      expect(getDefaultProviders).toHaveBeenCalledOnce();
+      controller.abort(reason);
+      await expect(generating).rejects.toBe(reason);
+      finish.resolve();
+      await preceding;
+      await nextTurn();
+      expect(provider.callApi).not.toHaveBeenCalled();
+    } finally {
+      controller.abort(reason);
+      finish.resolve();
+      await Promise.allSettled([preceding, generating]);
+    }
+  });
+
+  it.each([0, 1.5, Number.NaN, 51])(
+    'rejects invalid count %s before requesting a provider',
+    async (num) => {
+      const result = await generatePrompts('seed', num);
+      expect(result.error).toContain('integer between 1 and 50');
+      expect(result.prompts).toBeUndefined();
+      expect(result.tokensUsed.total).toBe(0);
+      expect(getDefaultProviders).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves request order and charges for partial failures', async () => {
+    const first = createDeferred<void>();
+    provider.callApi
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        return { output: 'first', tokenUsage: { prompt: 2, completion: 1, total: 3 } };
+      })
+      .mockResolvedValueOnce({ error: 'billed rejection', tokenUsage: { prompt: 5, total: 5 } })
+      .mockRejectedValueOnce(new Error('transport lost'))
+      .mockImplementationOnce(async () => {
+        first.resolve();
+        return { output: 'last', tokenUsage: { prompt: 7, completion: 3, total: 10 } };
+      });
+    const log = vi.spyOn(logger, 'warn');
+    const result = await generatePrompts('seed {{text}}', 4);
+    expect(result.prompts).toEqual(['first', 'last']);
+    expect(result.error).toBeUndefined();
+    expect(result.tokensUsed).toMatchObject({ prompt: 14, completion: 4, total: 18 });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Generated 2/4 prompt variants'));
+  });
+
+  it('attributes each returned, thrown or empty failure to its variant', async () => {
+    provider.callApi
+      .mockResolvedValueOnce({ error: 'denied', tokenUsage: { prompt: 2, total: 2 } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ output: '' });
+    const result = await generatePrompts('seed', 3);
+    expect(result.prompts).toBeUndefined();
+    expect(result.error).toBe('Variant 1: denied; Variant 2: offline; Variant 3: Unknown error');
+    expect(result.tokensUsed.total).toBe(2);
+  });
+});
+
+describe('evaluation with suggested prompts', () => {
+  const target = new EchoProvider();
+  const ask = vi.mocked(promptYesNo);
+  function run(options: InternalEvaluateOptions = {}) {
+    return evaluate(
+      {
+        providers: [target],
+        prompts: [
+          { raw: 'seed {{text}}', label: 'original' },
+          { raw: 'other', label: 'other' },
+        ],
+        tests: [{ vars: { text: 'green' } }],
+      },
+      new Eval({}, { persisted: false }),
+      { eventSource: 'library', maxConcurrency: 1, generateSuggestions: true, ...options },
+    );
+  }
+  beforeEach(() => {
+    const previous = process.exitCode;
+    process.exitCode = 7;
+    vi.spyOn(target, 'callApi');
+    ask.mockReset().mockResolvedValue(false);
+    return () => {
+      process.exitCode = previous;
+    };
   });
 
   it.each([
-    ['zero', 0],
-    ['negative', -2],
-    ['fractional', 1.5],
-    ['NaN', Number.NaN],
-    ['above max', 51],
-  ])('rejects invalid num (%s) without calling the provider', async (_label, num) => {
-    const provider = createMockProvider({ id: 'openai:codex-sdk' });
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
+    [undefined, 1],
+    [51, 50],
+  ] as const)(
+    'preserves the host exit code after declining all suggestions (requested %s)',
+    async (suggestionsCount, count) => {
+      await expect(run({ suggestionsCount })).rejects.toBeInstanceOf(
+        PromptSuggestionsRejectedError,
+      );
+      expect(provider.callApi).toHaveBeenCalledTimes(count);
+      expect(ask).toHaveBeenCalledTimes(count);
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(7);
+    },
+  );
 
-    const result = await generatePrompts('Original prompt', num);
-
-    expect(provider.callApi).not.toHaveBeenCalled();
-    expect(result.prompts).toBeUndefined();
-    expect(result.error).toContain('num must be an integer between 1 and 50');
+  it('fails the CLI after declining the one fallback variation for a count of zero', async () => {
+    await run({ eventSource: 'cli', suggestionsCount: 0 });
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
-  it('uses the resolved default suggestions provider', async () => {
-    const provider = createMockProvider({
-      id: 'openai:codex-sdk',
-      response: {
-        output: 'Variant prompt',
-        tokenUsage: { completion: 1, prompt: 2, total: 3 },
-      },
-    });
-    const callApi = provider.callApi;
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 1);
-
-    expect(callApi).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({
-      prompts: ['Variant prompt'],
-      tokensUsed: {
-        ...createEmptyTokenUsage(),
-        completion: 1,
-        prompt: 2,
-        total: 3,
-      },
-    });
-  });
-
-  it('returns partial prompts and warns when later iterations fail', async () => {
-    const provider = createMockProvider({ id: 'openai:codex-sdk' });
-    vi.mocked(provider.callApi)
-      .mockResolvedValueOnce({
-        output: 'Variant 1',
-        tokenUsage: { completion: 1, prompt: 2, total: 3 },
-      })
-      .mockResolvedValueOnce({
-        error: 'rate limit',
-        tokenUsage: { completion: 0, prompt: 1, total: 1 },
+  it.each(['caller', 'deadline'] as const)(
+    'stops active and queued requests on %s before asking for approval',
+    async (source) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const controller = new AbortController();
+      const reason = new Error('stop active suggestions');
+      provider.callApi.mockImplementation(async () => {
+        started.resolve();
+        await release.promise;
+        return { output: 'late' };
       });
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(result.error).toBeUndefined();
-    expect(result.prompts).toEqual(['Variant 1']);
-    expect(result.tokensUsed).toEqual({
-      ...createEmptyTokenUsage(),
-      completion: 1,
-      prompt: 3,
-      total: 4,
-    });
-  });
-
-  it('returns an error only when every iteration fails', async () => {
-    const provider = createMockProvider({
-      id: 'openai:codex-sdk',
-      response: {
-        error: 'rate limit',
-        tokenUsage: { completion: 0, prompt: 1, total: 1 },
-      },
-    });
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(result.prompts).toBeUndefined();
-    expect(result.error).toBe('Variant 1: rate limit; Variant 2: rate limit');
-    expect(result.tokensUsed).toEqual({
-      ...createEmptyTokenUsage(),
-      prompt: 2,
-      total: 2,
-    });
-  });
-
-  it('preserves partial successes when a provider call throws', async () => {
-    const provider = createMockProvider({ id: 'openai:codex-sdk' });
-    vi.mocked(provider.callApi)
-      .mockResolvedValueOnce({
-        output: 'Variant 1',
-        tokenUsage: { completion: 1, prompt: 2, total: 3 },
-      })
-      .mockRejectedValueOnce(new Error('socket hang up'));
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(result.error).toBeUndefined();
-    expect(result.prompts).toEqual(['Variant 1']);
-  });
-
-  it('returns aggregated error when every iteration throws', async () => {
-    const provider = createMockProvider({ id: 'openai:codex-sdk' });
-    vi.mocked(provider.callApi)
-      .mockRejectedValueOnce(new Error('socket hang up'))
-      .mockRejectedValueOnce(new Error('ECONNREFUSED'));
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(result.prompts).toBeUndefined();
-    expect(result.error).toBe('Variant 1: socket hang up; Variant 2: ECONNREFUSED');
-  });
-
-  it('aggregates distinct errors when every iteration fails', async () => {
-    const provider = createMockProvider({ id: 'openai:codex-sdk' });
-    vi.mocked(provider.callApi)
-      .mockResolvedValueOnce({ error: 'auth failed' })
-      .mockResolvedValueOnce({ error: 'rate limit' });
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(result.prompts).toBeUndefined();
-    expect(result.error).toBe('Variant 1: auth failed; Variant 2: rate limit');
-  });
-
-  it('generates the requested number of prompt variants and accumulates token usage', async () => {
-    const provider = createMockProvider({
-      id: 'openai:codex-sdk',
-      response: {
-        output: 'Variant prompt',
-        tokenUsage: { completion: 1, prompt: 2, total: 3 },
-      },
-    });
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingJsonProvider: provider,
-      gradingProvider: provider,
-      moderationProvider: provider,
-      suggestionsProvider: provider,
-      synthesizeProvider: provider,
-    } satisfies DefaultProviders);
-
-    const result = await generatePrompts('Original prompt', 2);
-
-    expect(provider.callApi).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({
-      prompts: ['Variant prompt', 'Variant prompt'],
-      tokensUsed: {
-        ...createEmptyTokenUsage(),
-        completion: 2,
-        prompt: 4,
-        total: 6,
-      },
-    });
-  });
+      const options =
+        source === 'caller' ? { abortSignal: controller.signal } : { maxEvalTimeMs: 100 };
+      const generating = run({ suggestionsCount: 8, ...options }).catch((error) => error);
+      try {
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(99);
+        const signals = provider.callApi.mock.calls.map((call) => call[2]?.abortSignal);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([false, false, false, false]);
+        if (source === 'caller') {
+          controller.abort(reason);
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(signals.every((signal) => signal?.aborted)).toBe(true);
+        expect(await generating).toEqual(
+          source === 'caller' ? reason : expect.objectContaining({ name: 'AbortError' }),
+        );
+      } finally {
+        release.resolve();
+        await generating;
+      }
+      await nextTurn();
+      expect(provider.callApi).toHaveBeenCalledTimes(4);
+      expect(ask).not.toHaveBeenCalled();
+      expect(target.callApi).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import dedent from 'dedent';
 import { CLOUD_PROVIDER_PREFIX } from '../constants';
 import { cloudConfig } from '../globalConfig/cloud';
@@ -7,6 +9,7 @@ import { ProviderOptionsSchema } from '../validators/providers';
 import { fetchWithProxy } from './fetch/index';
 import invariant from './invariant';
 import { normalizeProviderRef } from './providerRef';
+import { looksLikeSecret } from './sanitizer';
 import { checkServerFeatureSupport } from './server';
 import { isUuid } from './uuid';
 
@@ -17,6 +20,37 @@ import type { ProviderOptions } from '../types/providers';
 const PERMISSION_CHECK_SERVER_FEATURE_NAME = 'config-permission-check-endpoint';
 const PERMISSION_CHECK_SERVER_FEATURE_DATE = '2025-09-03T14:49:11Z';
 
+type CloudProviderOptions = ProviderOptions & { id: string };
+type CloudProviderResolver = (
+  id: string,
+  localOptions?: ProviderOptions,
+) => CloudProviderOptions | Promise<CloudProviderOptions>;
+
+const cloudProviderResolver = new AsyncLocalStorage<CloudProviderResolver>();
+
+/**
+ * Supplies saved providers for a host-managed operation without putting their settings
+ * through suite rendering. Native loading still merges and renders per-entry options.
+ *
+ * The resolver replaces HTTP lookup for this async scope, including nested calls. It must
+ * throw for unavailable providers. Omitted options indicate a lookup only; an options
+ * object indicates a native load. Treat options and returned settings as read-only, and
+ * do not depend on lookup order: the same provider can be loaded with different options.
+ * Consumed by promptfoo-cloud through source imports, not the public package entry point.
+ */
+export function withCloudProviderResolver<T>(
+  resolver: CloudProviderResolver,
+  callback: () => T,
+): T {
+  return cloudProviderResolver.run(resolver, callback);
+}
+
+function parseCloudProvider(id: string, config: unknown): ProviderOptions & { id: string } {
+  const provider = ProviderOptionsSchema.parse(config);
+  invariant(provider.id, `Provider ${id} has no id`);
+  return { ...provider, id: provider.id };
+}
+
 /**
  * Makes an authenticated HTTP request to the PromptFoo Cloud API.
  * @param path - The API endpoint path (with or without leading slash)
@@ -25,20 +59,18 @@ const PERMISSION_CHECK_SERVER_FEATURE_DATE = '2025-09-03T14:49:11Z';
  * @returns Promise resolving to the fetch Response object
  * @throws Error if the request fails due to network or other issues
  */
-export function makeRequest(path: string, method: string, body?: any): Promise<Response> {
+export async function makeRequest(path: string, method: string, body?: any): Promise<Response> {
   const apiHost = cloudConfig.getApiHost();
   const url = `${apiHost}/api/v1/${path.startsWith('/') ? path.slice(1) : path}`;
   try {
-    return fetchWithProxy(url, {
+    return await fetchWithProxy(url, {
       method,
       body: JSON.stringify(body),
       headers: { ...(cloudConfig.getAuthHeaders() ?? {}), 'Content-Type': 'application/json' },
     });
   } catch (e) {
-    logger.error(`[Cloud] Failed to make request to ${url}: ${e}`);
-    if ((e as any).cause) {
-      logger.error(`Cause: ${(e as any).cause}`);
-    }
+    // Transport diagnostics can embed credentials; preserve them only in the thrown error.
+    logger.error('[Cloud] Failed to make request', { url });
     throw e;
   }
 }
@@ -46,14 +78,27 @@ export function makeRequest(path: string, method: string, body?: any): Promise<R
 /**
  * Fetches a provider configuration from PromptFoo Cloud by its ID.
  * @param id - The unique identifier of the cloud provider
+ * @param localOptions - Per-entry options for a native load; omitted for lookup only
  * @returns Promise resolving to provider options with guaranteed id field
  * @throws Error if cloud is not enabled, provider not found, or request fails
  */
-export async function getProviderFromCloud(id: string): Promise<ProviderOptions & { id: string }> {
+export async function getProviderFromCloud(
+  id: string,
+  localOptions?: ProviderOptions,
+): Promise<ProviderOptions & { id: string }> {
+  const resolver = cloudProviderResolver.getStore();
+  if (resolver) {
+    const prepared = await resolver(id, localOptions);
+    // The HTTP schema strips custom env keys; typed host options must retain them.
+    return { ...parseCloudProvider(id, prepared), ...(prepared.env && { env: prepared.env }) };
+  }
   if (!cloudConfig.isEnabled()) {
     throw new Error(
       `Could not fetch Provider ${id} from cloud. Cloud config is not enabled. Please run \`promptfoo auth login\` to login.`,
     );
+  }
+  if (cloudConfig.hasHostedLogin()) {
+    requireHostedId(id);
   }
   try {
     const response = await makeRequest(`providers/${id}`, 'GET');
@@ -68,10 +113,7 @@ export async function getProviderFromCloud(id: string): Promise<ProviderOptions 
     const body = await response.json();
     logger.debug(`Provider fetched from cloud: ${id}`);
 
-    const provider = ProviderOptionsSchema.parse(body.config);
-    // The provider options schema has ID field as optional but we know it's required for cloud providers
-    invariant(provider.id, `Provider ${id} has no id in ${body.config}`);
-    return { ...provider, id: provider.id };
+    return parseCloudProvider(id, body.config);
   } catch (e) {
     logger.error(`Failed to fetch provider from cloud: ${id}.`);
     logger.error(String(e));
@@ -643,6 +685,63 @@ function convertErrorsToReadableMessage(
   return errors.map((error) => `${error.type} ${error.id}: ${error.message}`).join(', ');
 }
 
+function requireHostedId(id: unknown) {
+  if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || looksLikeSecret(id)) {
+    throw new ConfigPermissionError('Use a valid hosted provider, config or project ID.');
+  }
+}
+
+// The permission service looks up exact identifiers. Redacting or hashing a
+// command/URL would check a different target. Ask for a plain label instead.
+function hostedTargetName(name: string, explicitLabel = false) {
+  if (!explicitLabel && isCloudProvider(name)) {
+    requireHostedId(getCloudDatabaseId(name));
+    return name;
+  }
+  const plain = explicitLabel ? /^[\p{L}\p{N}_.: ()-]+$/u : /^[\w.:-]+$/;
+  if (
+    !plain.test(name) ||
+    /^(?:exec|file|env|python|golang|ruby):/i.test(name) ||
+    name.includes(' --') ||
+    looksLikeSecret(name) ||
+    name.split(/[: ]/).some(looksLikeSecret)
+  ) {
+    throw new ConfigPermissionError(
+      'Set a plain, non-sensitive provider label for hosted permission checks, or run promptfoo auth logout to work locally.',
+    );
+  }
+  return name;
+}
+
+// Sign-in also enables permission checks on unshared evals. Exclude all
+// execution settings and preserve the server's linked target / label / ID order.
+function hostedPermissionConfig({ providers, metadata, redteam }: Partial<UnifiedConfig>) {
+  for (const id of [metadata?.teamId, metadata?.configId]) {
+    if (id != null) {
+      requireHostedId(id);
+    }
+  }
+  return {
+    providers: (Array.isArray(providers) ? providers : [providers]).map((entry) => {
+      const ref = normalizeProviderRef(entry);
+      const id = 'loadProviderPath' in ref ? ref.loadProviderPath : ref.id;
+      const linked = 'loadOptions' in ref && ref.loadOptions.config?.linkedTargetId;
+      if (typeof linked === 'string' && linked) {
+        return {
+          id: isCloudProvider(id) ? hostedTargetName(id) : 'local',
+          config: { linkedTargetId: hostedTargetName(linked) },
+        };
+      }
+      return ref.label && !isCloudProvider(id)
+        ? { id: 'local', label: hostedTargetName(ref.label, true) }
+        : hostedTargetName(id);
+    }),
+    prompts: [], // Required by the server's UnifiedConfig schema.
+    metadata: metadata && { configId: metadata.configId, teamId: metadata.teamId },
+    redteam: redteam ? {} : undefined,
+  };
+}
+
 /**
  * Validates that the current user has necessary permissions for the given configuration.
  * Checks with PromptFoo Cloud to ensure providers and other resources can be accessed.
@@ -680,28 +779,41 @@ export async function checkCloudPermissions(config: Partial<UnifiedConfig>): Pro
     }
 
     const response = await makeRequest('permissions/check', 'POST', {
-      config: minimalConfig,
+      config: cloudConfig.hasHostedLogin() ? hostedPermissionConfig(config) : minimalConfig,
     });
 
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({ errors: ['Unknown error'] }));
-      const errors: { type: string; id: string; message: string }[] = Array.isArray(
-        errorData.errors,
-      )
-        ? errorData.errors.map((error: any) => {
-            // Handle both new structured error format and legacy string format
-            if (typeof error === 'string') {
-              return { type: 'config', id: 'unknown', message: error };
-            }
-            return error;
-          })
-        : [
-            {
-              type: 'config',
-              id: 'unknown',
-              message: errorData.error || 'Permission check failed',
-            },
-          ];
+      const body: unknown = await response.json().catch(() => null);
+      const errorData: Record<string, unknown> = isRecord(body)
+        ? body
+        : { errors: ['Unknown error'] };
+      const errors: { type: string; id: string; message: string }[] =
+        Array.isArray(errorData.errors) && errorData.errors.length > 0
+          ? errorData.errors.map((error: unknown) => {
+              // Handle both new structured error format and legacy string format
+              if (typeof error === 'string') {
+                return { type: 'config', id: 'unknown', message: error };
+              }
+              if (
+                isRecord(error) &&
+                typeof error.type === 'string' &&
+                typeof error.id === 'string' &&
+                typeof error.message === 'string'
+              ) {
+                return { type: error.type, id: error.id, message: error.message };
+              }
+              return { type: 'config', id: 'unknown', message: 'Unknown error' };
+            })
+          : [
+              {
+                type: 'config',
+                id: 'unknown',
+                message:
+                  typeof errorData.error === 'string' && errorData.error
+                    ? errorData.error
+                    : 'Permission check failed',
+              },
+            ];
 
       if (response.status === 403) {
         throw new ConfigPermissionError(
@@ -783,15 +895,13 @@ export async function getPoliciesFromCloud(ids: string[], teamId: string): Promi
     );
   }
   try {
-    // Encode the ids as search params
+    // Encode policy and team IDs as search params.
     const searchParams = new URLSearchParams();
     ids.forEach((id) => {
       searchParams.append('id', id);
     });
-    const response = await makeRequest(
-      `/custom-policies/?${searchParams.toString()}&teamId=${teamId}`,
-      'GET',
-    );
+    searchParams.append('teamId', teamId);
+    const response = await makeRequest(`/custom-policies/?${searchParams.toString()}`, 'GET');
 
     if (!response.ok) {
       const errorMessage = await response.text();

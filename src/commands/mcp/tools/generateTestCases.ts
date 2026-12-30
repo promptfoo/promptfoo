@@ -1,10 +1,10 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { synthesizeFromTestSuite } from '../../../testCase/synthesis';
+import { prepareTestCaseGeneration, synthesizeFromTestSuite } from '../../../testCase/synthesis';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { TestSuite, VarMapping } from '../../../types/index';
+import type { VarMapping } from '../../../types/index';
 
 /**
  * A generated test case with variables and assertions
@@ -60,12 +60,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       assertionTypes: z
         .array(z.enum(['equals', 'contains', 'icontains', 'regex', 'javascript', 'llm-rubric']))
         .optional()
-        .describe(
-          dedent`
-            Types of assertions to generate.
-            Defaults to appropriate types based on the prompt.
-          `,
-        ),
+        .describe('Types of assertions to generate. Defaults to is-json.'),
 
       provider: z
         .string()
@@ -87,27 +82,16 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       const { prompt, instructions, numTestCases = 5, assertionTypes, provider, outputPath } = args;
 
       try {
-        // Extract variables from the prompt
-        const variableMatches = prompt.match(/\{\{(\w+)\}\}/g);
-        const variables = variableMatches
-          ? [...new Set(variableMatches.map((v) => v.slice(2, -2)))]
-          : [];
+        const { testSuite, variables } = prepareTestCaseGeneration(prompt);
 
         if (variables.length === 0) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            { prompt, example: 'Translate to French: {{text}}' },
+            undefined,
             'No variables found in prompt. Use {{variable}} syntax to define variables.',
           );
         }
-
-        // Create a test suite for generation
-        const testSuite: TestSuite = {
-          prompts: [{ label: 'test-case-generation', raw: prompt }],
-          providers: [],
-          tests: [], // Will be generated
-        };
 
         // Generate test cases with variables (with timeout protection)
         const results = await withTimeout(
@@ -130,20 +114,11 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           );
         }
 
-        // Format results as test cases with basic assertions
-        const tests: GeneratedTestCase[] = results.map((vars) => {
-          const testCase: GeneratedTestCase = { vars, assert: [] };
-
-          // Add basic assertions based on the prompt type
-          if (assertionTypes && assertionTypes.length > 0) {
-            testCase.assert = assertionTypes.map((type) => ({ type }));
-          } else {
-            // Default assertions
-            testCase.assert = [{ type: 'is-json' }, { type: 'not-empty' }];
-          }
-
-          return testCase;
-        });
+        const types = assertionTypes?.length ? assertionTypes : ['is-json'];
+        const tests: GeneratedTestCase[] = results.map((vars) => ({
+          vars,
+          assert: types.map((type) => ({ type })),
+        }));
 
         // Save to file if outputPath is provided
         if (outputPath) {
@@ -176,10 +151,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Check that the provider is properly configured with valid credentials',
-            },
+            undefined,
             'Failed to load AI provider for test case generation',
           );
         }
@@ -188,10 +160,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Try reducing numTestCases or wait before retrying',
-            },
+            undefined,
             'Rate limit exceeded while generating test cases',
           );
         }
@@ -200,11 +169,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           return createToolResponse(
             'generate_test_cases',
             false,
-            {
-              originalError: errorMessage,
-              suggestion:
-                'Ensure your provider API keys are correctly configured and the provider is reachable',
-            },
+            undefined,
             'Test case generation timed out',
           );
         }

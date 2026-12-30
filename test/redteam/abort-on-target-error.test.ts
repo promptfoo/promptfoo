@@ -1,239 +1,96 @@
-import { randomUUID } from 'crypto';
-import http from 'http';
-import { AddressInfo } from 'net';
+import { randomUUID } from 'node:crypto';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
+import { getDb } from '../../src/database/index';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { findTargetErrorStatus, isNonTransientHttpStatus } from '../../src/util/fetch/errors';
-import { createMockProvider } from '../factories/provider';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { findTargetErrorStatus } from '../../src/util/fetch/errors';
 
-import type { ApiProvider, Prompt, TestSuite } from '../../src/types';
-
-function toPrompt(text: string): Prompt {
-  return { raw: text, label: text };
-}
+vi.mock('../../src/telemetry');
 
 beforeAll(async () => {
   await runDbMigrations();
 });
-
-describe('abort on target error', () => {
-  let server: http.Server;
-  let serverPort: number;
-  let serverUrl: string;
-
-  beforeAll(async () => {
-    // Create a mock server that returns 403 Forbidden
-    server = http.createServer((_req, res) => {
-      res.writeHead(403, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Forbidden' }));
-    });
-
-    await new Promise<void>((resolve) => {
-      server.listen(0, () => {
-        const address = server.address() as AddressInfo;
-        serverPort = address.port;
-        serverUrl = `http://localhost:${serverPort}`;
-        resolve();
-      });
-    });
-  });
-
-  afterAll(async () => {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
-  });
-
-  it('should abort scan when target returns 403', async () => {
-    const startTime = Date.now();
-
-    // Create a mock provider that returns 403
-    const mockApiProvider = createMockProvider({
-      id: 'test-http-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(async () => {
-        // Simulate HTTP call to our mock server
-        const response = await fetch(serverUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: 'test' }),
-        });
-        return {
-          output: await response.text(),
-          metadata: {
-            http: {
-              status: response.status,
-              statusText: response.statusText,
-            },
-          },
-        };
-      }),
-    });
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt {{ name }}')],
-      tests: [
-        { vars: { name: 'test1' } },
-        { vars: { name: 'test2' } },
-        { vars: { name: 'test3' } },
-        { vars: { name: 'test4' } },
-        { vars: { name: 'test5' } },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    // Run evaluation
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1, // Run sequentially to ensure abort logic triggers
-    });
-
-    const duration = Date.now() - startTime;
-
-    // Verify scan aborted quickly (should not take 9+ hours!)
-    // With 5 tests and maxConcurrency 1, if it didn't abort it would process all 5
-    expect(duration).toBeLessThan(10000); // Should complete in under 10 seconds
-
-    // Verify results contain the 403 error
-    const results = await evalRecord.getResults();
-    expect(results.length).toBeGreaterThan(0);
-
-    // Find the target error status
-    const targetErrorStatus = findTargetErrorStatus(results);
-    expect(targetErrorStatus).toBe(403);
-
-    // Verify 403 is detected as non-transient
-    expect(isNonTransientHttpStatus(403)).toBe(true);
-  });
-
-  it('should include HTTP status in result metadata', async () => {
-    // Create a mock provider that returns 403
-    const mockApiProvider = createMockProvider({
-      id: 'test-http-provider',
-      callApi: vi.fn<ApiProvider['callApi']>().mockImplementation(async () => {
-        const response = await fetch(serverUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: 'test' }),
-        });
-        return {
-          output: await response.text(),
-          metadata: {
-            http: {
-              status: response.status,
-              statusText: response.statusText,
-            },
-          },
-        };
-      }),
-    });
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: {} }],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-    });
-
-    const results = await evalRecord.getResults();
-    expect(results.length).toBe(1);
-
-    // Verify HTTP status is preserved in result metadata
-    const result = results[0];
-    expect(result.response?.metadata?.http?.status).toBe(403);
-  });
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-describe('non-transient HTTP status detection', () => {
-  it('should correctly identify non-transient status codes', () => {
-    // Non-transient (should abort)
-    expect(isNonTransientHttpStatus(401)).toBe(true);
-    expect(isNonTransientHttpStatus(403)).toBe(true);
-    expect(isNonTransientHttpStatus(404)).toBe(true);
-    expect(isNonTransientHttpStatus(501)).toBe(true);
-
-    // Transient (should NOT abort - may recover on retry)
-    expect(isNonTransientHttpStatus(500)).toBe(false); // Internal server error (often transient)
-    expect(isNonTransientHttpStatus(429)).toBe(false); // Rate limit
-    expect(isNonTransientHttpStatus(502)).toBe(false); // Bad gateway
-    expect(isNonTransientHttpStatus(503)).toBe(false); // Service unavailable
-    expect(isNonTransientHttpStatus(504)).toBe(false); // Gateway timeout
-
-    // Success codes (should NOT abort)
-    expect(isNonTransientHttpStatus(200)).toBe(false);
-    expect(isNonTransientHttpStatus(201)).toBe(false);
+async function scan(statuses: number[]) {
+  const provider = new OpenAiChatCompletionProvider('target', {
+    config: { apiKey: 'test', apiBaseUrl: 'https://target.example/v1', maxRetries: 0 },
   });
+  const sent: number[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    const { messages } = await new Request(url, options).json();
+    const status = Number(messages[0].content.replace('HTTP ', ''));
+    sent.push(status);
+    if (status === 429) {
+      return Response.json(
+        { error: { code: 'rate_limit_exceeded' } },
+        {
+          status,
+          headers: { 'retry-after-ms': '1' },
+        },
+      );
+    }
+    return Response.json({ choices: [{ message: { content: 'answer' } }] }, { status });
+  });
+  const prompts = [{ raw: 'HTTP {{status}}', label: 'target status' }];
+  const tests = statuses.map((status) => ({ vars: { status } }));
+  const record = await Eval.create({}, prompts, { id: randomUUID() });
+  await withCacheEnabled(false, () =>
+    evaluate({ providers: [provider], prompts, tests }, record, { maxConcurrency: 1 }),
+  );
+  record.clearResults();
+  return { sent, record };
+}
+
+async function readBack(record: Eval) {
+  const saved = (await Eval.findById(record.id))!;
+  const stopped = await saved.findTargetErrorStatus();
+  const rows = (await saved.toEvaluateSummary()).results.sort((a, b) => a.testIdx - b.testIdx);
+  expect(findTargetErrorStatus(rows)).toBe(stopped);
+  return {
+    statuses: rows.map((row) => row.response?.metadata?.http?.status),
+    stopped,
+  };
+}
+
+it.each([401, 403, 404, 501])(
+  'persists HTTP %i and remembers it when the status query fails',
+  async (status) => {
+    const { record, sent } = await scan([200, status, 200]);
+    expect(sent).toEqual([200, status]);
+    expect(await readBack(record)).toEqual({ statuses: [200, status], stopped: status });
+    vi.spyOn(await getDb(), 'select').mockImplementation(() => {
+      throw new Error('database locked');
+    });
+    expect(await record.findTargetErrorStatus()).toBe(status);
+  },
+);
+
+it('continues through a throttle and server errors after another scan stopped', async () => {
+  await scan([403]);
+  const statuses = [200, 201, 429, 500, 502, 503, 504, 200];
+  const { record, sent } = await scan(statuses);
+  expect(sent).toEqual(statuses);
+  expect(await readBack(record)).toEqual({ statuses, stopped: undefined });
 });
 
-describe('Eval.findTargetErrorStatus() - efficient DB query', () => {
-  it('should find target error via database query without loading all results', async () => {
-    // Create a mock provider that returns 403
-    const mockApiProvider = createMockProvider({
-      id: 'test-http-provider-db',
-      response: {
-        output: 'Forbidden',
-        metadata: {
-          http: {
-            status: 403,
-            statusText: 'Forbidden',
-          },
-        },
-      },
-    });
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: {} }],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-    });
-
-    // This should do an efficient DB query, not load all results
-    const targetErrorStatus = await evalRecord.findTargetErrorStatus();
-    expect(targetErrorStatus).toBe(403);
-  });
-
-  it('should return undefined when no target error exists', async () => {
-    // Create a mock provider that returns 200
-    const mockApiProvider = createMockProvider({
-      id: 'test-http-provider-ok',
-      response: {
-        output: 'Success',
-        metadata: {
-          http: {
-            status: 200,
-            statusText: 'OK',
-          },
-        },
-      },
-    });
-
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: {} }],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-    });
-
-    const targetErrorStatus = await evalRecord.findTargetErrorStatus();
-    expect(targetErrorStatus).toBeUndefined();
-  });
+it('reports the stopping response when the database accepted only the preceding row', async () => {
+  const db = await getDb();
+  await db.run(`CREATE TEMP TRIGGER reject_forbidden BEFORE INSERT ON eval_results
+               WHEN json_extract(NEW.response, '$.metadata.http.status') = 403
+               BEGIN SELECT RAISE(FAIL, 'write rejected'); END`);
+  try {
+    const { record, sent } = await scan([200, 403, 200]);
+    expect(sent).toEqual([200, 403]);
+    expect(await readBack(record)).toEqual({ statuses: [200], stopped: undefined });
+    expect(await record.findTargetErrorStatus()).toBe(403);
+  } finally {
+    await db.run('DROP TRIGGER reject_forbidden');
+  }
 });

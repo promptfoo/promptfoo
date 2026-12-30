@@ -1,11 +1,11 @@
 ---
 title: Nscale
-description: Use Nscale Serverless Inference API with promptfoo for cost-effective AI model evaluation and testing
+description: 'Configure Nscale chat, completion, embedding, or image requests in Promptfoo, select a scoped credential, and check model availability and cost estimates.'
 ---
 
 # Nscale
 
-Use [Nscale's Serverless Inference API](https://docs.nscale.com/) for OpenAI-compatible chat, completion, embedding, and image requests.
+Use [Nscale's Serverless Inference API](https://docs.nscale.com/) for chat. Promptfoo also supports completion, embedding and image selectors if your deployment serves those endpoints.
 
 ## Setup
 
@@ -21,7 +21,7 @@ Alternatively, you can add it to your `.env` file:
 NSCALE_SERVICE_TOKEN=your_service_token_here
 ```
 
-You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. The same credential rules apply when you set a custom `apiBaseUrl`.
+You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. A custom `apiBaseUrl` receives the selected credential and prompt. Use a destination-specific key, verify the origin, and clear the unrelated ambient `OPENAI_ORGANIZATION` value before using a third-party gateway. A missing named selector fails instead of falling back to the default Nscale token.
 
 ### Obtaining Credentials
 
@@ -37,9 +37,7 @@ To use Nscale models in your promptfoo configuration, use the `nscale:` prefix f
 
 ```yaml
 providers:
-  - nscale:openai/gpt-oss-120b
-  - nscale:meta-llama/Llama-3.3-70B-Instruct
-  - nscale:Qwen/Qwen3-235B-A22B-Instruct-2507
+  - nscale:Qwen/Qwen3.8-27B
 ```
 
 Model IDs are the upstream Hugging Face repository IDs and are case-sensitive.
@@ -54,8 +52,8 @@ For chat completion models, you can use either format:
 
 ```yaml
 providers:
-  - nscale:chat:openai/gpt-oss-120b
-  - nscale:openai/gpt-oss-120b # Defaults to chat
+  - nscale:chat:<model-id>
+  - nscale:<model-id> # Defaults to chat
 ```
 
 ### Completion Models
@@ -64,7 +62,7 @@ For text completion models:
 
 ```yaml
 providers:
-  - nscale:completion:openai/gpt-oss-20b
+  - nscale:completion:<model-id>
 ```
 
 ### Embedding Models
@@ -73,8 +71,8 @@ For embedding models:
 
 ```yaml
 providers:
-  - nscale:embedding:Qwen/Qwen3-Embedding-8B
-  - nscale:embeddings:Qwen/Qwen3-Embedding-8B # Alternative format
+  - nscale:embedding:Qwen3-Embedding-8B
+  - nscale:embeddings:Qwen3-Embedding-8B # Alternative format
 ```
 
 ### Text-to-Image Models
@@ -88,60 +86,21 @@ providers:
 
 ## Popular Models
 
-Model IDs are the upstream Hugging Face repository IDs and are case-sensitive
-(`meta-llama/Llama-3.3-70B-Instruct`, not `meta/llama-3.3-70b-instruct`). The
-authoritative list for your account is `GET https://inference.api.nscale.com/v1/models`,
-which also returns pricing and context length:
-
-```bash
-curl https://inference.api.nscale.com/v1/models \
-  -H "Authorization: Bearer $NSCALE_SERVICE_TOKEN"
-```
+Use Nscale’s authenticated [`GET /v1/models` endpoint](https://docs.nscale.com/api-reference/models/list-endpoints) to check exact model IDs, context limits, and prices for your organization before running. A model named in an example is not a guarantee of deployment or entitlement.
 
 ### Text Generation Models
 
-| Model                          | Provider Format                                    | Use Case                            |
-| ------------------------------ | -------------------------------------------------- | ----------------------------------- |
-| GPT OSS 120B                   | `nscale:openai/gpt-oss-120b`                       | General-purpose reasoning and tasks |
-| GPT OSS 20B                    | `nscale:openai/gpt-oss-20b`                        | Lightweight general-purpose model   |
-| Kimi K2.5                      | `nscale:moonshotai/Kimi-K2.5`                      | Large-scale agentic reasoning       |
-| Qwen 3 235B A22B               | `nscale:Qwen/Qwen3-235B-A22B`                      | Large-scale language understanding  |
-| Qwen 3 235B A22B Instruct 2507 | `nscale:Qwen/Qwen3-235B-A22B-Instruct-2507`        | Latest Qwen 3 235B variant          |
-| Qwen 3 4B Instruct 2507        | `nscale:Qwen/Qwen3-4B-Instruct-2507`               | Lightweight instruction following   |
-| Qwen 3 4B Thinking 2507        | `nscale:Qwen/Qwen3-4B-Thinking-2507`               | Reasoning and thinking tasks        |
-| Qwen 3 8B                      | `nscale:Qwen/Qwen3-8B`                             | Mid-size general-purpose model      |
-| Qwen 3 14B                     | `nscale:Qwen/Qwen3-14B`                            | Enhanced reasoning capabilities     |
-| Qwen 3 32B                     | `nscale:Qwen/Qwen3-32B`                            | Large-scale reasoning and analysis  |
-| Qwen 2.5 Coder 3B Instruct     | `nscale:Qwen/Qwen2.5-Coder-3B-Instruct`            | Lightweight code generation         |
-| Qwen 2.5 Coder 7B Instruct     | `nscale:Qwen/Qwen2.5-Coder-7B-Instruct`            | Code generation and programming     |
-| Qwen 2.5 Coder 32B Instruct    | `nscale:Qwen/Qwen2.5-Coder-32B-Instruct`           | Advanced code generation            |
-| Qwen QwQ 32B                   | `nscale:Qwen/QwQ-32B`                              | Specialized reasoning model         |
-| Llama 3.3 70B Instruct         | `nscale:meta-llama/Llama-3.3-70B-Instruct`         | High-quality instruction following  |
-| Llama 3.1 8B Instruct          | `nscale:meta-llama/Llama-3.1-8B-Instruct`          | Efficient instruction following     |
-| Llama 3.2 11B Vision Instruct  | `nscale:meta-llama/Llama-3.2-11B-Vision-Instruct`  | Vision-language tasks               |
-| Llama 4 Scout 17B              | `nscale:meta-llama/Llama-4-Scout-17B-16E-Instruct` | Image-Text-to-Text capabilities     |
-| DeepSeek R1 Distill Llama 70B  | `nscale:deepseek-ai/DeepSeek-R1-Distill-Llama-70B` | Efficient reasoning model           |
-| DeepSeek R1 Distill Llama 8B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Llama-8B`  | Lightweight reasoning model         |
-| DeepSeek R1 Distill Qwen 1.5B  | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` | Ultra-lightweight reasoning         |
-| DeepSeek R1 Distill Qwen 7B    | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-7B`   | Compact reasoning model             |
-| DeepSeek R1 Distill Qwen 14B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-14B`  | Mid-size reasoning model            |
-| DeepSeek R1 Distill Qwen 32B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-32B`  | Large reasoning model               |
-| Devstral Small 2505            | `nscale:mistralai/Devstral-Small-2505`             | Code generation and development     |
-| Mixtral 8x22B Instruct         | `nscale:mistralai/Mixtral-8x22B-Instruct-v0.1`     | Large mixture-of-experts model      |
+Use a returned `id` after the `nscale:` or `nscale:chat:` prefix.
+
+Nscale's [serverless catalog](https://docs.nscale.com/docs/ai-services/models) lists GLM 5.3 and Qwen 3.8 27B. The [chat guide](https://docs.nscale.com/docs/use-cases/chat) uses `Qwen/Qwen3.8-27B`. The public catalog currently lists only chat models. Check your account's model list before using the deployment-specific examples below.
 
 ### Embedding Models
 
-| Model               | Provider Format                            | Use Case                       |
-| ------------------- | ------------------------------------------ | ------------------------------ |
-| Qwen 3 Embedding 8B | `nscale:embedding:Qwen/Qwen3-Embedding-8B` | Text embeddings and similarity |
+Select a catalog model that supports the embedding route; Nscale’s API reference uses `Qwen3-Embedding-8B` as an example.
 
 ### Text-to-Image Models
 
-| Model               | Provider Format                                         | Use Case                      |
-| ------------------- | ------------------------------------------------------- | ----------------------------- |
-| Flux.1 Schnell      | `nscale:image:black-forest-labs/FLUX.1-schnell`         | Fast image generation         |
-| Stable Diffusion XL | `nscale:image:stabilityai/stable-diffusion-xl-base-1.0` | High-quality image generation |
-| SDXL Lightning      | `nscale:image:ByteDance/SDXL-Lightning`                 | Ultra-fast image generation   |
+Select a catalog model that supports image generation. The image route has separate settings and billing from chat or embeddings.
 
 ## Configuration Options
 
@@ -149,7 +108,7 @@ Nscale supports standard OpenAI-compatible parameters:
 
 ```yaml
 providers:
-  - id: nscale:openai/gpt-oss-120b
+  - id: nscale:Qwen/Qwen3.8-27B
     config:
       temperature: 0.7
       max_tokens: 1024
@@ -168,7 +127,7 @@ providers:
 - `frequency_penalty`: Reduces repetition based on frequency
 - `presence_penalty`: Reduces repetition based on presence
 - `stop`: Stop sequences to halt generation
-- `seed`: Deterministic sampling seed
+- `seed`: Sampling seed; reproducibility depends on the model and service
 
 Any other parameter is forwarded to the Nscale API unchanged.
 
@@ -183,20 +142,15 @@ setting `stream: true` produces a response it cannot parse.
 
 Here's a complete example configuration:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: nscale:openai/gpt-oss-120b
+  - id: nscale:Qwen/Qwen3.8-27B
     config:
-      temperature: 0.7
-      max_tokens: 512
-  - id: nscale:meta-llama/Llama-3.3-70B-Instruct
-    config:
-      temperature: 0.5
-      max_tokens: 1024
+      max_tokens: 8192
 
 prompts:
   - 'Explain {{concept}} in simple terms'
-  - 'What are the key benefits of {{concept}}?'
 
 tests:
   - vars:
@@ -204,16 +158,16 @@ tests:
     assert:
       - type: contains
         value: 'quantum'
-      - type: llm-rubric
-        value: 'Explanation should be clear and accurate'
 ```
+
+An uncached run normally makes one Nscale target request and no hosted judge request. The substring check is a connectivity/content check, not a quality or factuality measure. Run with `--no-share` if results should not be shared automatically.
 
 ## Pricing
 
 Nscale prices text generation and embeddings per token, and images per megapixel. Check
 [Nscale's model endpoint API](https://docs.nscale.com/api-reference/models/list-endpoints) for current rates available to your organization.
 
-Promptfoo has no Nscale-specific token price table. For chat, completion, or embedding estimates, set `cost` or `inputCost`/`outputCost` in USD per token. Image estimates use fixed model rates multiplied by the number of images; they do not adjust for resolution or use those token-cost settings.
+Promptfoo has no Nscale-specific token price table. For chat, completion, or embedding estimates, set `cost` or `inputCost`/`outputCost` in USD per token. Image estimates use legacy fixed model rates multiplied by the number of images; they do not adjust for resolution or use those token-cost settings.
 
 ## Key Features
 

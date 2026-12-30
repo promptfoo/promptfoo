@@ -1,45 +1,25 @@
-import type { Prompt } from '../types/index';
+import type { Prompt, TestSuite } from '../types/index';
 
-/**
- * Checks if a prompt reference matches a given prompt by label or ID.
- * Supports exact matching, wildcard matching (e.g., 'Group:*'),
- * and legacy prefix matching (e.g., 'Group' matches 'Group:foo').
- *
- * @param ref - The reference string (label, ID, or pattern)
- * @param prompt - The prompt to check against
- * @returns true if the reference matches the prompt
- */
+/** Returns an own label/ID override without copying its array; undefined means no override. */
+export function getProviderPromptOverride(
+  provider: TestSuite['providers'][number],
+  map: TestSuite['providerPromptMap'],
+): string[] | undefined {
+  const ownSelectors = (key: string) =>
+    map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+  return (provider.label ? ownSelectors(provider.label) : undefined) ?? ownSelectors(provider.id());
+}
+
+/** Match a label or ID exactly, by namespace ("group"), or by wildcard ("group*"). */
+export function createReferenceMatcher(ref: string) {
+  const prefix = ref.endsWith('*') ? ref.slice(0, -1) : `${ref}:`;
+  return (value?: string, exact = ref) =>
+    typeof value === 'string' && (value === exact || value.startsWith(prefix));
+}
+
 export function doesPromptRefMatch(ref: string, prompt: Prompt): boolean {
-  // Exact label match
-  if (prompt.label === ref) {
-    return true;
-  }
-
-  // Exact ID match
-  if (prompt.id && prompt.id === ref) {
-    return true;
-  }
-
-  // Wildcard match: 'Group:*' matches 'Group:foo', 'Group:bar', etc.
-  if (ref.endsWith('*')) {
-    const prefix = ref.slice(0, -1); // Remove the '*'
-    if (prompt.label?.startsWith(prefix)) {
-      return true;
-    }
-    if (prompt.id?.startsWith(prefix)) {
-      return true;
-    }
-  }
-
-  // Legacy prefix match: 'Group' matches 'Group:foo' (backward compat with providerPromptMap)
-  if (prompt.label?.startsWith(`${ref}:`)) {
-    return true;
-  }
-  if (prompt.id?.startsWith(`${ref}:`)) {
-    return true;
-  }
-
-  return false;
+  const matches = createReferenceMatcher(ref);
+  return matches(prompt.label) || matches(prompt.id || undefined);
 }
 
 /**
@@ -52,14 +32,7 @@ export function doesPromptRefMatch(ref: string, prompt: Prompt): boolean {
  * @returns true if the prompt is allowed
  */
 export function isPromptAllowed(prompt: Prompt, allowedPrompts: string[] | undefined): boolean {
-  // If no allowedPrompts specified (undefined), all prompts are allowed
-  if (!Array.isArray(allowedPrompts)) {
-    return true;
-  }
-  // Empty array means no prompts allowed (backward compatible behavior)
-  if (allowedPrompts.length === 0) {
-    return false;
-  }
-
-  return allowedPrompts.some((ref) => doesPromptRefMatch(ref, prompt));
+  return (
+    !Array.isArray(allowedPrompts) || allowedPrompts.some((ref) => doesPromptRefMatch(ref, prompt))
+  );
 }

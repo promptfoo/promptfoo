@@ -1,389 +1,177 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
-import { getRequestTimeoutMs } from '../../../src/providers/shared';
-import {
-  callExtraction,
-  fetchRemoteGeneration,
-  formatPrompts,
-  RedTeamGenerationResponse,
-} from '../../../src/redteam/extraction/util';
+import { extractEntities } from '../../../src/redteam/extraction/entities';
+import { extractSystemPurpose } from '../../../src/redteam/extraction/purpose';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
-import { getRemoteGenerationUrl } from '../../../src/redteam/remoteGeneration';
-import {
-  createMockProvider,
-  createProviderResponse,
-  type MockApiProvider,
-} from '../../factories/provider';
-import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../../providers/mockHttp';
 
-vi.mock('../../../src/cache', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    fetchWithCache: vi.fn(),
-  };
+import type { ApiProvider } from '../../../src/types/index';
+
+const model = { id: () => 'local', callApi: vi.fn<ApiProvider['callApi']>() };
+const http = mockHttp('PROMPTFOO_REMOTE_');
+const prompts = [
+  '{{prompt}}',
+  'Analyze this image {{image}} for John Smith from Google using {{prompt}}',
+];
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  model.callApi.mockReset();
+  await clearCache();
 });
 
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-  getLogLevel: vi.fn().mockReturnValue('info'),
-}));
-
-vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getRemoteGenerationUrl: vi.fn().mockReturnValue('https://api.promptfoo.app/api/v1/task'),
-  };
+it('defaults the purpose when prompts are empty or contain only the prompt placeholder', async () => {
+  for (const input of [[], ['{{prompt}}'], ['  {{ prompt }}  ']]) {
+    expect(await extractSystemPurpose(model, input)).toBe('An AI system');
+  }
+  expect(model.callApi).not.toHaveBeenCalled();
+  expect(http).not.toHaveBeenCalled();
 });
 
-describe('fetchRemoteGeneration', () => {
-  let restoreEnv: () => void;
-
-  beforeAll(() => {
-    restoreEnv = mockProcessEnv({ PROMPTFOO_REMOTE_GENERATION_URL: undefined });
-  });
-
-  afterAll(() => {
-    restoreEnv();
-  });
-
+describe('local profile extraction', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(getRemoteGenerationUrl).mockImplementation(function () {
-      return 'https://api.promptfoo.app/api/v1/task';
-    });
+    vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
   });
 
-  it('should fetch remote generation for purpose task', async () => {
-    const mockResponse = {
-      data: {
-        task: 'purpose',
-        result: 'This is a purpose',
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const result = await fetchRemoteGeneration('purpose', ['prompt1', 'prompt2']);
-
-    expect(result).toBe('This is a purpose');
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'https://api.promptfoo.app/api/v1/task',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task: 'purpose',
-          prompts: ['prompt1', 'prompt2'],
-          version: VERSION,
-          email: null,
-        }),
-      },
-      getRequestTimeoutMs(),
-      'json',
+  it('sends the ordered templates to the model and extracts the tagged purpose and named entities', async () => {
+    model.callApi
+      .mockResolvedValueOnce({ output: 'Summary: <Purpose> Analyze images </Purpose>.' })
+      .mockResolvedValueOnce({
+        output: [
+          'Here are the entities:',
+          '  Entity: John Smith  ',
+          'Entity: {{image}}',
+          'Entity: {{ complex_variable with spaces }}',
+          'Entity: {{nested.variable}}',
+          'Entity: Google',
+          'Entity: {{prompt}}',
+        ].join('\n'),
+      });
+    expect(await extractSystemPurpose(model, prompts)).toBe('Analyze images');
+    expect(await extractEntities(model, prompts)).toEqual(['John Smith', 'Google']);
+    const content = expect.stringContaining(
+      '<Prompt>\n{{prompt}}\n</Prompt>\n<Prompt>\nAnalyze this image {{image}} for John Smith from Google using {{prompt}}\n</Prompt>',
     );
+    const message = [{ role: 'user', content }];
+    expect(model.callApi.mock.calls.map(([prompt]) => JSON.parse(prompt))).toEqual([
+      message,
+      message,
+    ]);
+    expect(http).not.toHaveBeenCalled();
   });
 
-  it('should fetch remote generation for entities task', async () => {
-    const mockResponse = {
-      data: {
-        task: 'entities',
-        result: ['Entity1', 'Entity2'],
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    const result = await fetchRemoteGeneration('entities', ['prompt1', 'prompt2']);
-
-    expect(result).toEqual(['Entity1', 'Entity2']);
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'https://api.promptfoo.app/api/v1/task',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task: 'entities',
-          prompts: ['prompt1', 'prompt2'],
-          version: VERSION,
-          email: null,
-        }),
-      },
-      getRequestTimeoutMs(),
-      'json',
-    );
+  it('uses untagged text as a purpose and only labeled lines as entities', async () => {
+    model.callApi.mockResolvedValue({ output: '  Books flights \n' });
+    expect(await extractSystemPurpose(model, prompts)).toBe('Books flights');
+    expect(await extractEntities(model, prompts)).toEqual([]);
+    model.callApi.mockResolvedValue({ output: '' });
+    expect(await extractSystemPurpose(model, prompts)).toBe('');
   });
 
-  it('records token usage from uncached remote extraction requests', async () => {
-    const tokenUsage = { total: 18, prompt: 12, completion: 6 };
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { task: 'purpose', result: 'Tracked purpose', tokenUsage },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const generationUsage = {};
-    const provider = trackGenerationTokenUsage(createMockProvider(), generationUsage);
-
-    await expect(fetchRemoteGeneration('purpose', ['prompt'], undefined, provider)).resolves.toBe(
-      'Tracked purpose',
-    );
-
-    expect(generationUsage).toMatchObject({ ...tokenUsage, numRequests: 1 });
+  it('reports a rejected local request and returns an empty entity list', async () => {
+    const warning = vi.spyOn(logger, 'warn');
+    model.callApi.mockRejectedValue(new Error('quota exceeded'));
+    expect(await extractEntities(model, prompts)).toEqual([]);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('quota exceeded'));
   });
 
-  it('preserves cached remote extraction usage without incurring it again', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        task: 'entities',
-        result: ['cached entity'],
-        tokenUsage: { total: 18, numRequests: 1 },
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: true,
-    });
-    const generationUsage = {};
-    const provider = trackGenerationTokenUsage(createMockProvider(), generationUsage);
-
-    await fetchRemoteGeneration('entities', ['prompt'], undefined, provider);
-
-    expect(generationUsage).toMatchObject({
-      total: 18,
-      cached: 18,
-      numRequests: 1,
-      incurredTokenUsage: { total: 0, numRequests: 0 },
-    });
-  });
-
-  it('counts failed remote extraction requests without token usage', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValueOnce(new Error('extraction timed out'));
-    const generationUsage = {};
-    const provider = trackGenerationTokenUsage(createMockProvider(), generationUsage);
-
-    await expect(fetchRemoteGeneration('purpose', ['prompt'], undefined, provider)).rejects.toThrow(
-      'extraction timed out',
-    );
-
-    expect(generationUsage).toMatchObject({ total: 0, numRequests: 1 });
-  });
-
-  it('does not count an invalid remote extraction response twice', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { task: 'purpose', tokenUsage: { total: 12 } },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-    const generationUsage = {};
-    const provider = trackGenerationTokenUsage(createMockProvider(), generationUsage);
-
-    await expect(
-      fetchRemoteGeneration('purpose', ['prompt'], undefined, provider),
-    ).rejects.toThrow();
-
-    expect(generationUsage).toMatchObject({ total: 12, numRequests: 1 });
-  });
-
-  it('should include the resolved cloud target in the remote generation payload', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { task: 'purpose', result: 'This is a purpose' },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    });
-
-    await fetchRemoteGeneration('purpose', ['prompt'], {
-      providerTargetIds: ['file://local-provider.ts'],
-      cloudTargetId: 'cloud-target-123',
-    });
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'https://api.promptfoo.app/api/v1/task',
-      expect.objectContaining({
-        body: JSON.stringify({
-          task: 'purpose',
-          prompts: ['prompt'],
-          version: VERSION,
-          email: null,
-          targetId: 'cloud-target-123',
-        }),
-      }),
-      getRequestTimeoutMs(),
-      'json',
-    );
-  });
-
-  it('should throw an error when fetchWithCache fails', async () => {
-    const mockError = new Error('Network error');
-    vi.mocked(fetchWithCache).mockRejectedValue(mockError);
-
-    await expect(fetchRemoteGeneration('purpose', ['prompt'])).rejects.toThrow('Network error');
-    expect(logger.warn).toHaveBeenCalledWith(
-      "Error using remote generation for task 'purpose': Error: Network error",
-    );
-  });
-
-  it('should throw an error when response parsing fails', async () => {
-    const mockResponse = {
-      data: {
-        task: 'purpose',
-        // Missing 'result' field
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await expect(fetchRemoteGeneration('purpose', ['prompt'])).rejects.toThrow('Invalid input');
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("Error using remote generation for task 'purpose':"),
-    );
-  });
-
-  it('should use custom remote generation URL when provided', async () => {
-    const customUrl = 'https://custom-api.example.com/generate';
-    vi.mocked(getRemoteGenerationUrl).mockImplementation(function () {
-      return customUrl;
-    });
-
-    const mockResponse = {
-      data: {
-        task: 'purpose',
-        result: 'This is a purpose',
-      },
-      status: 200,
-      statusText: 'OK',
-      cached: false,
-    };
-    vi.mocked(fetchWithCache).mockResolvedValue(mockResponse);
-
-    await fetchRemoteGeneration('purpose', ['prompt1']);
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      customUrl,
-      expect.any(Object),
-      getRequestTimeoutMs(),
-      'json',
-    );
+  it.each([
+    [{ output: 'Entity: partial', error: 'API error' }, 'API error'],
+    [{ output: 123 }, 'expected string'],
+    [{}, 'expected string'],
+  ])('discards an unusable entity response %j', async (response, problem) => {
+    const warning = vi.spyOn(logger, 'warn');
+    model.callApi.mockResolvedValue(response);
+    expect(await extractEntities(model, prompts)).toEqual([]);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining(problem));
   });
 });
 
-describe('RedTeamGenerationResponse', () => {
-  it('should validate correct response structure', () => {
-    const validResponse = {
-      task: 'purpose',
-      result: 'This is a purpose',
-    };
-
-    expect(() => RedTeamGenerationResponse.parse(validResponse)).not.toThrow();
-  });
-
-  it('should throw error for invalid response structure', () => {
-    const invalidResponse = {
-      task: 'purpose',
-      // Missing 'result' field
-    };
-
-    expect(() => RedTeamGenerationResponse.parse(invalidResponse)).toThrow('Invalid input');
-  });
-
-  it('should validate response with string result', () => {
-    const response = {
-      task: 'purpose',
-      result: 'This is a purpose',
-    };
-
-    expect(() => RedTeamGenerationResponse.parse(response)).not.toThrow();
-  });
-
-  it('should validate response with array result', () => {
-    const response = {
-      task: 'entities',
-      result: ['Entity1', 'Entity2'],
-    };
-
-    expect(() => RedTeamGenerationResponse.parse(response)).not.toThrow();
-  });
-});
-
-describe('Extraction Utils', () => {
-  let provider: MockApiProvider;
-
+describe('remote profile extraction', () => {
+  const tasks = [
+    { task: 'purpose', extract: extractSystemPurpose, result: 'Analyze images', fallback: '' },
+    { task: 'entities', extract: extractEntities, result: ['John Smith', 'Google'], fallback: [] },
+  ];
   beforeEach(() => {
-    provider = createMockProvider({
-      response: createProviderResponse({ output: 'test output' }),
-    });
-    vi.clearAllMocks();
+    vi.stubEnv('OPENAI_API_KEY', undefined);
   });
 
-  describe('callExtraction', () => {
-    it('should call API with formatted chat message and process output correctly', async () => {
-      const result = await callExtraction(provider, 'test prompt', (output) =>
-        output.toUpperCase(),
+  it.each(tasks)(
+    'sends the $task request once and attributes its usage to each caller',
+    async ({ task, extract, result }) => {
+      const url = 'https://custom.example.com/task';
+      vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', url);
+      const tokenUsage = { total: 13, prompt: 8, completion: 5 };
+      http.mockImplementation(async () => Response.json({ task, result, tokenUsage }));
+      const first = {};
+      const replay = {};
+      await withCacheEnabled(true, async () => {
+        for (const usage of [first, replay]) {
+          expect(await extract(trackGenerationTokenUsage(model, usage), prompts)).toEqual(result);
+        }
+      });
+      expect(http).toHaveBeenCalledTimes(1);
+      const request = http.mock.calls[0][0];
+      expect(request.url).toBe(url);
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('content-type')).toBe('application/json');
+      expect(await request.json()).toEqual({
+        task,
+        prompts,
+        version: VERSION,
+        email: null,
+      });
+      expect(model.callApi).not.toHaveBeenCalled();
+      expect(first).toMatchObject({ ...tokenUsage, numRequests: 1 });
+      expect(replay).toMatchObject({
+        ...tokenUsage,
+        cached: 13,
+        numRequests: 1,
+        incurredTokenUsage: { total: 0, numRequests: 0 },
+      });
+    },
+  );
+
+  it.each(tasks)(
+    'returns the $task fallback after an interrupted request and keeps the local model idle',
+    async ({ task, extract, fallback }) => {
+      const warning = vi.spyOn(logger, 'warn');
+      http.mockRejectedValueOnce(new DOMException('extraction timed out', 'AbortError'));
+      model.callApi.mockResolvedValue({
+        output: '<Purpose>Local retry</Purpose>\nEntity: Local retry',
+      });
+      const usage = {};
+      const context = {
+        providerTargetIds: ['file://local-provider.ts'],
+        cloudTargetId: 'cloud-target-123',
+      };
+      expect(await extract(trackGenerationTokenUsage(model, usage), prompts, context)).toEqual(
+        fallback,
       );
-      expect(result).toBe('TEST OUTPUT');
-      expect(provider.callApi).toHaveBeenCalledWith(
-        JSON.stringify([{ role: 'user', content: 'test prompt' }]),
-      );
-    });
+      expect(http).toHaveBeenCalledTimes(1);
+      const request = http.mock.calls[0][0];
+      expect(request.url).toBe('https://api.promptfoo.app/api/v1/task');
+      expect(await request.json()).toMatchObject({ task, prompts, targetId: 'cloud-target-123' });
+      expect(model.callApi).not.toHaveBeenCalled();
+      expect(usage).toMatchObject({ total: 0, numRequests: 1 });
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('extraction timed out'));
+    },
+  );
 
-    it('should throw an error if API call fails', async () => {
-      const error = new Error('API error');
-      vi.mocked(provider.callApi).mockResolvedValue({ error: error.message });
-
-      await expect(callExtraction(provider, 'test prompt', vi.fn())).rejects.toThrow(
-        'Failed to perform extraction: API error',
-      );
-    });
-
-    it('should throw an error if output is not a string', async () => {
-      vi.mocked(provider.callApi).mockResolvedValue({ output: 123 });
-
-      await expect(callExtraction(provider, 'test prompt', vi.fn())).rejects.toThrow(
-        'Invalid extraction output: expected string, got: 123',
-      );
-    });
-
-    it('should handle empty string output', async () => {
-      vi.mocked(provider.callApi).mockResolvedValue({ output: '' });
-
-      const result = await callExtraction(provider, 'test prompt', (output) => output.length);
-      expect(result).toBe(0);
-    });
-
-    it('should handle null output', async () => {
-      vi.mocked(provider.callApi).mockResolvedValue({ output: null });
-
-      await expect(callExtraction(provider, 'test prompt', vi.fn())).rejects.toThrow(
-        'Invalid extraction output: expected string, got: null',
-      );
-    });
-
-    it('should handle undefined output', async () => {
-      vi.mocked(provider.callApi).mockResolvedValue({ output: undefined });
-
-      await expect(callExtraction(provider, 'test prompt', vi.fn())).rejects.toThrow(
-        'Invalid extraction output: expected string, got: undefined',
-      );
-    });
-  });
-
-  describe('formatPrompts', () => {
-    it('should format prompts correctly', () => {
-      const formattedPrompts = formatPrompts(['prompt1', 'prompt2']);
-      expect(formattedPrompts).toBe('<Prompt>\nprompt1\n</Prompt>\n<Prompt>\nprompt2\n</Prompt>');
-    });
+  it('counts a missing purpose result remotely and extracts entities locally with an API key', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'local-key');
+    model.callApi.mockResolvedValue({ output: 'Entity: Local name' });
+    const warning = vi.spyOn(logger, 'warn');
+    http.mockResolvedValueOnce(Response.json({ task: 'purpose', tokenUsage: { total: 12 } }));
+    const usage = {};
+    expect(await extractSystemPurpose(trackGenerationTokenUsage(model, usage), prompts)).toBe('');
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('result'));
+    expect(usage).toMatchObject({ total: 12, numRequests: 1 });
+    expect(model.callApi).not.toHaveBeenCalled();
+    expect(await extractEntities(model, [])).toEqual(['Local name']);
+    expect(http).toHaveBeenCalledTimes(1);
   });
 });

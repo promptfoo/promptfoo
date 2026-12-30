@@ -5,14 +5,15 @@ description: Configure TrueFoundry's enterprise-grade AI Gateway (LLM, MCP, and 
 
 # TrueFoundry
 
-[TrueFoundry](https://www.truefoundry.com/ai-gateway) provides an enterprise-grade AI Gateway that encompasses an LLM Gateway, MCP Gateway, and Agent Gateway. This enables enterprises to connect, observe, and govern agentic AI applications across providers from a single control plane. TrueFoundry's gateway is OpenAI-compatible and integrates seamlessly with promptfoo for testing and evaluation.
+[TrueFoundry](https://www.truefoundry.com/ai-gateway) routes requests to LLM providers and MCP
+servers. Promptfoo uses its OpenAI-compatible API for chat completions and embeddings.
 
 The TrueFoundry provider supports:
 
 - Chat completions from multiple LLM providers (OpenAI, Anthropic, Google Gemini, Groq, Mistral, and more)
 - Embeddings
 - Tool use and function calling
-- MCP (Model Context Protocol) servers for enhanced capabilities
+- MCP (Model Context Protocol) servers
 - Custom metadata and logging configuration
 - Real-time observability and monitoring
 
@@ -31,13 +32,14 @@ Alternatively, you can specify the `apiKey` in the provider configuration (see b
 
 ## Configuration
 
-Configure the TrueFoundry provider in your promptfoo configuration file. The model name should follow the format `provider-account/model-name` (e.g., `openai-main/gpt-5`):
+Configure the TrueFoundry provider in your promptfoo configuration file. The model name should follow the format `provider-account/model-name` (e.g., `openai-main/gpt-6.1-terra`):
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 100
 prompts:
@@ -70,11 +72,11 @@ The TrueFoundry provider supports the following configuration options:
 
 For self-hosted or enterprise deployments, you can specify a custom API base URL:
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       apiBaseUrl: 'https://your-custom-gateway.example.com'
       temperature: 0.7
 ```
@@ -83,14 +85,17 @@ If not specified, the default URL `https://llm-gateway.truefoundry.com` is used.
 
 ### TrueFoundry-Specific Configuration
 
-TrueFoundry provides additional configuration options for metadata tracking and logging:
+TrueFoundry provides additional configuration options for metadata tracking, logging, and local
+OpenAI cost lookup:
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:production-east/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
+      openaiAccountNames:
+        - production-east
       metadata:
         user_id: 'test-user'
         environment: 'production'
@@ -103,19 +108,20 @@ Configuration options:
 
 - `metadata`: Custom metadata to track with each request (object with key-value pairs)
 - `loggingConfig`: Logging configuration for observability (must include `enabled: true`)
+- `openaiAccountNames`: Additional TrueFoundry OpenAI account names to use for local OpenAI cost
+  lookup. `openai-main` is recognized by default. This option does not rewrite the model ID sent to
+  TrueFoundry.
 
 ## Model Support
 
-TrueFoundry supports models from multiple providers. Use the format `provider-account/model-name`:
+Select a `provider-account/model-name` enabled on your TrueFoundry gateway. The account names below are examples.
 
 ### OpenAI Models
 
 ```yaml
 providers:
-  - truefoundry:openai-main/gpt-5
-  - truefoundry:openai-main/gpt-4o
-  - truefoundry:openai-main/gpt-4o-mini
-  - truefoundry:openai-main/o1
+  - truefoundry:openai-main/gpt-6.1-terra
+  - truefoundry:openai-main/gpt-6-luna
 ```
 
 ### Anthropic Models
@@ -132,23 +138,6 @@ providers:
     config:
       omitDefaults: true
   - truefoundry:anthropic-main/claude-haiku-4-5
-```
-
-### Google Gemini Models
-
-```yaml
-providers:
-  - truefoundry:vertex-ai-main/gemini-2.5-pro
-  - truefoundry:vertex-ai-main/gemini-2.5-flash
-  - truefoundry:vertex-ai-main/gemini-1.5-pro
-```
-
-### Other Providers
-
-```yaml
-providers:
-  - truefoundry:groq-main/llama-3.3-70b-versatile
-  - truefoundry:mistral-main/mistral-large-latest
 ```
 
 ## Embeddings
@@ -205,13 +194,14 @@ TrueFoundry's gateway supports [Vertex AI image and video embeddings](https://ww
 
 ## Tool Use and Function Calling
 
-TrueFoundry supports tool use and function calling, compatible with the OpenAI tools format:
+The TrueFoundry adapter uses Chat Completions. For GPT-6 Luna function calls, set `reasoning_effort: none`. GPT-6.1 Terra requires the Responses API for tool calls.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:
@@ -240,13 +230,14 @@ tests:
 
 ## MCP Servers (Model Context Protocol)
 
-TrueFoundry supports MCP servers for enhanced tool capabilities. MCP servers provide access to integrated tools like web search, code execution, and more:
+TrueFoundry supports MCP servers for tool capabilities. MCP servers provide access to integrated tools like web search, code execution, and more:
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6-luna
     config:
+      reasoning_effort: none
       temperature: 0.7
       mcp_servers:
         - integration_fqn: 'common-tools'
@@ -283,16 +274,17 @@ Common integrations include:
 
 ## Complete Example
 
-Here's a comprehensive example demonstrating TrueFoundry's capabilities:
+Here's an example demonstrating TrueFoundry's capabilities:
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: TrueFoundry AI Gateway evaluation
 
 providers:
-  - id: truefoundry:openai-main/gpt-5
-    label: 'GPT-5 via TrueFoundry'
+  - id: truefoundry:openai-main/gpt-6-luna
+    label: 'GPT-6 Luna via TrueFoundry'
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 1000
       metadata:

@@ -1,11 +1,11 @@
 ---
 sidebar_label: Cerebras
-description: Configure Cerebras' Llama 4 Scout and Llama 3 models through their OpenAI-compatible API for enterprise-grade inference with advanced MoE architecture support
+description: Configure Cerebras' high-speed inference models through its OpenAI-compatible API, with support for structured outputs and tool calling
 ---
 
 # Cerebras
 
-The Cerebras provider calls its [Inference API](https://docs.cerebras.ai) using the [OpenAI chat format](/docs/providers/openai/). Available models include Llama and DeepSeek.
+The Cerebras provider calls its [Inference API](https://docs.cerebras.ai) using the [OpenAI chat format](/docs/providers/openai/).
 
 ## Setup
 
@@ -19,7 +19,7 @@ Or in your config:
 
 ```yaml
 providers:
-  - id: cerebras:llama3.1-8b
+  - id: cerebras:gpt-oss-120b
     config:
       apiKey: your_api_key_here
 ```
@@ -32,18 +32,9 @@ The Cerebras provider uses a simple format:
 
 ## Available Models
 
-The Cerebras Inference API officially supports these models:
+Promptfoo estimates [developer-tier prices](https://www.cerebras.ai/pricing) for `gpt-oss-120b`, `qwen-3.8-27b`, and `inkling-2-small`. Check the [model catalog](https://inference-docs.cerebras.ai/models/overview) for account limits and [preview availability](https://inference-docs.cerebras.ai/models/inkling-2-small).
 
-- `llama-4-scout-17b-16e-instruct` - Llama 4 Scout 17B model with 16 expert MoE
-- `llama3.1-8b` - Llama 3.1 8B model
-- `llama-3.3-70b` - Llama 3.3 70B model
-- `deepSeek-r1-distill-llama-70B` (private preview)
-
-To get the current list of available models, use the `/models` endpoint:
-
-```bash
-curl https://api.cerebras.ai/v1/models -H "Authorization: Bearer your_api_key_here"
-```
+For a dedicated deployment, use its exact ID and set `inputCost` and `outputCost` in dollars per token. A [shared model deprecation](https://inference-docs.cerebras.ai/support/deprecation) does not change the ID in a saved configuration.
 
 ## Parameters
 
@@ -55,19 +46,18 @@ The provider accepts standard OpenAI chat parameters:
 - `stop` - Sequences where the API will stop generating further tokens
 - `seed` - Seed for deterministic generation
 - `response_format` - Controls the format of the model response (e.g., for JSON output)
-- `logprobs` - Whether to return log probabilities of the output tokens
 
 ## Advanced Capabilities
 
 ### Structured Outputs
 
-Cerebras models support structured outputs with JSON schema enforcement to ensure your AI-generated responses follow a consistent, predictable format. This makes it easier to build reliable applications that can process AI outputs programmatically.
+Cerebras models support structured outputs with JSON schema enforcement to ensure your AI-generated responses follow a consistent, predictable format. This makes it easier to build applications that can process AI outputs programmatically.
 
 To use structured outputs, set the `response_format` parameter to include a JSON schema:
 
 ```yaml
 providers:
-  - id: cerebras:llama-4-scout-17b-16e-instruct
+  - id: cerebras:gpt-oss-120b
     config:
       response_format:
         type: 'json_schema'
@@ -92,7 +82,7 @@ Cerebras models support tool use (function calling), enabling LLMs to programmat
 
 ```yaml
 providers:
-  - id: cerebras:llama-4-scout-17b-16e-instruct
+  - id: cerebras:gpt-oss-120b
     config:
       tools:
         - type: 'function'
@@ -106,6 +96,7 @@ providers:
                   type: 'string'
                   description: 'The mathematical expression to evaluate'
               required: ['expression']
+              additionalProperties: false
             strict: true
 ```
 
@@ -113,17 +104,17 @@ When using tool calling, you'll need to process the model's response and handle 
 
 ## Example Configuration
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Cerebras model evaluation
 prompts:
   - You are an expert in {{topic}}. Explain {{question}} in simple terms.
 providers:
-  - id: cerebras:llama3.1-8b
+  - id: cerebras:gpt-oss-120b
     config:
       temperature: 0.7
       max_completion_tokens: 1024
-  - id: cerebras:llama-3.3-70b
+  - id: cerebras:qwen-3.8-27b
     config:
       temperature: 0.7
       max_completion_tokens: 1024

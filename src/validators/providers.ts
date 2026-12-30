@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { InputsSchema } from '../redteam/types';
-import { ProviderEnvOverridesSchema } from '../types/env';
-import { StringOrFunctionSchema } from './shared';
+import { ProviderEnvOverridesSchema } from '../contracts/env';
+import { InputsSchema } from '../contracts/shared';
+import { StringOrFunctionSchema } from '../contracts/validators/shared';
 
 import type {
   CallApiFunction,
@@ -22,6 +22,11 @@ export const ProviderOptionsSchema = z.object({
   inputs: InputsSchema.optional(),
 });
 
+// Provider maps use provider IDs as keys, which can be confused with option names.
+export function isProviderOptionKey(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(ProviderOptionsSchema.shape, key);
+}
+
 const CallApiFunctionSchema = z.custom<CallApiFunction & { label?: string }>(
   (v) => typeof v === 'function',
 );
@@ -32,12 +37,14 @@ export const ApiProviderSchema = z.object({
   callEmbeddingApi: z
     .custom<(prompt: string) => Promise<ProviderEmbeddingResponse>>((v) => typeof v === 'function')
     .optional(),
+  supportsEmbeddingCancellation: z.boolean().optional(),
   callClassificationApi: z
     .custom<(prompt: string) => Promise<ProviderClassificationResponse>>(
       (v) => typeof v === 'function',
     )
     .optional(),
   label: z.custom<ProviderLabel>().optional(),
+  prompts: z.array(z.string()).optional(),
   transform: StringOrFunctionSchema.optional(),
   delay: z.number().optional(),
   config: z.any().optional(),

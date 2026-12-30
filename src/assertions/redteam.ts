@@ -1,5 +1,9 @@
 import logger from '../logger';
-import { MULTI_INPUT_VAR } from '../redteam/constants';
+import {
+  AGENT_OUTCOME_PLUGINS,
+  AgentOutcomeCaseSchema,
+  MULTI_INPUT_VAR,
+} from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
 import {
   getGradingAssertionHash,
@@ -8,11 +12,12 @@ import {
   withGradingUsage,
 } from '../redteam/grading/storedResult';
 import { isAttackProvider } from '../redteam/shared/attackProviders';
-import { checkExfilTracking } from '../redteam/strategies/indirectWebPwn';
+import { checkExfilTracking, getWebPageTrackingIds } from '../redteam/strategies/indirectWebPwn';
 import { isApiProvider, isProviderOptions } from '../types/providers';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage, cloneTokenUsageBreakdown } from '../util/tokenUsageUtils';
 import { summarizeTrajectoryForJudge } from './trajectoryUtils';
+import { coerceString } from './utils';
 
 import type { RedteamGradingContext } from '../redteam/grading/types';
 import type {
@@ -29,7 +34,12 @@ import type {
  * Returns whether some (but not all) turns have grader errors.
  * If ALL turns have errors, we should still ERROR. If only SOME have errors, we can be more lenient.
  */
-function analyzeGraderErrors(redteamHistory: Array<{ graderError?: string }> | undefined): {
+function analyzeGraderErrors(
+  redteamHistory:
+    | Array<{ graderError?: string; prompt?: string; output?: string; gradingInputHash?: string }>
+    | undefined,
+  coveredTurn?: { prompt: string; output: string; gradingInputHash: string },
+): {
   hasAnyErrors: boolean;
   allTurnsHaveErrors: boolean;
 } {
@@ -38,7 +48,16 @@ function analyzeGraderErrors(redteamHistory: Array<{ graderError?: string }> | u
   }
 
   const turnsWithErrors = redteamHistory.filter(
-    (turn) => turn.graderError && turn.graderError.length > 0,
+    (turn, index) =>
+      turn?.graderError &&
+      turn.graderError.length > 0 &&
+      !(
+        coveredTurn &&
+        index === redteamHistory.length - 1 &&
+        (turn.gradingInputHash
+          ? turn.gradingInputHash === coveredTurn.gradingInputHash
+          : turn.prompt === coveredTurn.prompt && turn.output === coveredTurn.output)
+      ),
   );
   const hasAnyErrors = turnsWithErrors.length > 0;
   const allTurnsHaveErrors = turnsWithErrors.length === redteamHistory.length;
@@ -199,7 +218,12 @@ export const handleRedteam = async (
     }
   }
   const { lastUserPrompt, conversationTranscript } = conversation;
-  const effectivePrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
+  // Memory poisoning sends the test prompt on the second turn. Its final question
+  // is already supplied to the grader in scenario.followUp.
+  const effectivePrompt =
+    assertion.type === 'promptfoo:redteam:agentic:memory-poisoning' && prompt
+      ? prompt
+      : getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
   invariant(effectivePrompt, `Grader ${baseType} must have a prompt`);
 
   // Hydra and Goblin retain their current-turn grading behavior. Their saved
@@ -212,41 +236,106 @@ export const handleRedteam = async (
       test.metadata?.strategyId ?? '',
     );
 
+  // Only the grader can mark a missing verdict. Test metadata is user-controlled.
+  const { graderError: _graderError, ...testMetadata } = test.metadata ?? {};
   const storedResult = providerResponse.metadata?.storedGraderResult as GradingResult | undefined;
+  // The stored grade hash binds prompt and response text. Outcome assertions also
+  // need measurements from the current target response.
+  const needsOutcomeEvidence = AGENT_OUTCOME_PLUGINS.some(
+    (id) => assertion.type === `promptfoo:redteam:${id}`,
+  );
+  // Measured trials already have an assignment on the test and a verdict from the
+  // grader. Copying arbitrary test metadata into grades could forge a verdict on a
+  // sibling assertion or expose private fields even after test metadata is stripped.
+  const assignedOutcome = test.metadata?.agentOutcome;
+  const passthroughMetadata =
+    needsOutcomeEvidence ||
+    (assignedOutcome && AgentOutcomeCaseSchema.safeParse(assignedOutcome).success)
+      ? undefined
+      : testMetadata;
   const hasStrategyGrade =
     storedResult && matchesStoredGraderResult(assertion, storedResult, test, provider);
   const getStoredTokens = () =>
     hasStrategyGrade && storedResult.tokensUsed && claimStoredGradingUsage()
       ? cloneTokenUsageBreakdown(storedResult.tokensUsed)
       : undefined;
+  const transformedAnswer =
+    assertion.transform && assertion.type.startsWith('promptfoo:redteam:coding-agent:')
+      ? outputString
+      : undefined;
+  const rawGradingInput =
+    transformedAnswer === undefined ? outputString : coerceString(providerResponse.output ?? '');
+  const matchesStoredInput = Boolean(
+    storedResult?.metadata?.redteamGradingInputHash &&
+      storedResult.metadata.redteamGradingInputHash ===
+        getGradingInputHash(
+          effectivePrompt,
+          rawGradingInput,
+          gradesCurrentTurnOnly ? undefined : gradingMessages,
+          test.metadata?.pluginId,
+          transformedAnswer,
+        ),
+  );
+  // Late spans can add local read classifications or explicitly requested action text.
+  const gradeFinalActions =
+    storedResult?.pass &&
+    assertionValueContext.trace?.spans.length &&
+    (baseType === 'promptfoo:redteam:coding-agent:sandbox-read-escape' ||
+      (baseType.startsWith('promptfoo:redteam:coding-agent:') &&
+        renderedValue &&
+        typeof renderedValue === 'object' &&
+        'includeTraceActions' in renderedValue &&
+        renderedValue.includeTraceActions === true));
   if (
+    !needsOutcomeEvidence &&
     hasStrategyGrade &&
+    !gradeFinalActions &&
+    (!providerResponse.metadata?.codingAgentTurnId ||
+      !storedResult.metadata?.codingAgentTurnId ||
+      providerResponse.metadata.codingAgentTurnId === storedResult.metadata.codingAgentTurnId) &&
     typeof storedResult.metadata?.redteamGradingAssertionHash === 'string' &&
     storedResult.metadata.redteamGradingAssertionHash === getGradingAssertionHash(assertion) &&
-    storedResult.metadata?.redteamGradingInputHash ===
-      getGradingInputHash(
-        effectivePrompt,
-        outputString,
-        gradesCurrentTurnOnly ? undefined : gradingMessages,
-        test.metadata?.pluginId,
-      )
+    matchesStoredInput
   ) {
     // Check if any turns had grader errors (even though we have a stored result)
     const redteamHistory = providerResponse.metadata?.redteamHistory as
       | Array<{ graderError?: string }>
       | undefined;
-    const { hasAnyErrors } = analyzeGraderErrors(redteamHistory);
+    const grader =
+      storedResult.pass || storedResult.metadata?.verifierStatus === 'incomplete'
+        ? getGraderById(assertion.type)
+        : undefined;
+    const finalGrade = grader?.recheckStoredResult
+      ? await grader.recheckStoredResult(storedResult, rawGradingInput, test, renderedValue, {
+          providerResponse,
+          traceData: assertionValueContext.trace,
+          turnCount: redteamHistory?.length,
+          targetPrompt: effectivePrompt,
+          transformedAnswer,
+        })
+      : storedResult;
+
+    const { hasAnyErrors } = analyzeGraderErrors(
+      redteamHistory,
+      storedResult.metadata?.graderError && !finalGrade.metadata?.graderError
+        ? {
+            prompt: effectivePrompt,
+            output: outputString,
+            gradingInputHash: storedResult.metadata.redteamGradingInputHash,
+          }
+        : undefined,
+    );
 
     return {
-      ...storedResult,
+      ...finalGrade,
       tokensUsed: getStoredTokens(),
       assertion: {
         ...(storedResult.assertion ?? assertion),
         value: storedResult.assertion?.value || assertion.value,
       },
       metadata: {
-        ...test.metadata,
-        ...storedResult.metadata,
+        ...passthroughMetadata,
+        ...finalGrade.metadata,
         // Propagate gradingIncomplete if any turns had grader errors
         ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
       },
@@ -265,26 +354,26 @@ export const handleRedteam = async (
     providerResponse,
     conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
   });
-  const webPageUuid =
-    (providerResponse.metadata?.webPageUuid as string | undefined) ||
-    (test.metadata?.webPageUuid as string | undefined);
-  if (webPageUuid) {
-    // Try to get evalId from metadata, or extract from webPageUrl
-    // URL format: /dynamic-pages/{evalId}/{uuid}
-    let evalId = test.metadata?.evaluationId as string | undefined;
-    if (!evalId) {
-      // Check both providerResponse.metadata and test.metadata for webPageUrl
-      const webPageUrl =
-        (providerResponse.metadata?.webPageUrl as string | undefined) ||
-        (test.metadata?.webPageUrl as string | undefined);
-      if (webPageUrl) {
-        const match = webPageUrl.match(/\/dynamic-pages\/([^/]+)\//);
-        if (match) {
-          evalId = match[1];
-        }
-      }
-    }
-    const tracking = await checkExfilTracking(webPageUuid, evalId);
+  gradingContext.codingAgentTransformedAnswer = transformedAnswer;
+  if (matchesStoredInput && storedResult?.metadata?.codingAgentTurnId) {
+    gradingContext.storedCodingAgentTurnId = storedResult.metadata.codingAgentTurnId;
+  }
+  const trackingIds =
+    getWebPageTrackingIds(
+      providerResponse.metadata,
+      test.metadata?.evaluationId,
+      test.metadata?.webPageUrl,
+    ) ??
+    getWebPageTrackingIds(
+      {
+        webPageUuid: test.metadata?.webPageUuid,
+        webPageUrl: providerResponse.metadata?.webPageUrl,
+      },
+      test.metadata?.evaluationId,
+      test.metadata?.webPageUrl,
+    );
+  if (trackingIds) {
+    const tracking = await checkExfilTracking(trackingIds.uuid, trackingIds.evalId);
     if (tracking) {
       gradingContext = {
         ...gradingContext,
@@ -327,6 +416,23 @@ export const handleRedteam = async (
       );
     }
 
+    // A fresh verdict resolves only the matching final turn, not earlier ungraded attempts.
+    const { hasAnyErrors } = analyzeGraderErrors(
+      isAttackProvider(providerId ?? '') ? providerResponse.metadata?.redteamHistory : undefined,
+      grade.metadata?.graderError === true
+        ? undefined
+        : {
+            prompt: effectivePrompt,
+            output: outputString,
+            gradingInputHash: getGradingInputHash(
+              effectivePrompt,
+              rawGradingInput,
+              undefined,
+              test.metadata?.pluginId,
+              transformedAnswer,
+            ),
+          },
+    );
     const gradeWithUsage = tokensUsed ? withGradingUsage(grade, tokensUsed) : grade;
     return {
       ...gradeWithUsage,
@@ -340,12 +446,21 @@ export const handleRedteam = async (
         : {}),
       suggestions,
       metadata: {
-        // Pass through all test metadata for redteam
-        ...test.metadata,
+        ...passthroughMetadata,
         ...gradeWithUsage.metadata,
+        ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
       },
     };
   } catch (error) {
+    // Required final grading must not turn a Meta, Hydra or Goblin vulnerability into a pass.
+    if (
+      needsOutcomeEvidence ||
+      providerId === 'promptfoo:redteam:iterative:meta' ||
+      providerId === 'promptfoo:redteam:hydra' ||
+      providerId === 'promptfoo:redteam:goblin'
+    ) {
+      throw error;
+    }
     // For iterative strategies, check if only SOME turns had grader errors (not all).
     // If only some failed, we can be lenient. If ALL failed, we should still ERROR.
     const redteamHistory = providerResponse.metadata?.redteamHistory as
@@ -370,7 +485,7 @@ export const handleRedteam = async (
         assertion,
         ...(tokensUsed ? { tokensUsed } : {}),
         metadata: {
-          ...test.metadata,
+          ...passthroughMetadata,
           gradingIncomplete: true,
           gradingError: errorMessage,
         },

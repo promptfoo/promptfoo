@@ -11,10 +11,16 @@ providers:
         type: adaptive
       effort: high
       max_tokens: 16000 # Shared by thinking and the final answer.
-  - id: openai:o4-mini
+  - id: openai:gpt-5.4-mini
     config:
       max_completion_tokens: 4000
-  # - deepseek:deepseek-reasoner
+  # Requires DEEPSEEK_API_KEY
+  # - id: deepseek:deepseek-flash
+  #   config:
+  #     max_tokens: 8192
+  #     passthrough:
+  #       thinking:
+  #         type: enabled
 
 defaultTest:
   assert:

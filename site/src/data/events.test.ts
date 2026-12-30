@@ -1,119 +1,110 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { events, formatEventDate, getEventBySlug, getEventsByYear, getEventYear } from './events';
+import fs from 'node:fs';
+import path from 'node:path';
 
-const ZONES = ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Asia/Tokyo'];
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  events,
+  formatEventDate,
+  getEventsByYear,
+  getEventYear,
+  getFeaturedEvent,
+  getPastEvents,
+  getUpcomingEvents,
+} from './events';
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
+  vi.resetModules();
 });
 
-describe('formatEventDate', () => {
-  // Regression: the single-day guard was `startDate === endDate`, comparing full ISO
-  // timestamps. Every single-day event starts and ends at different times of day, so
-  // it never matched and the range branch produced "Dec 3-3, 2025".
-  it.each([
-    ['scaleup-ai-2025', 'Dec 3, 2025'],
-    ['telecom-talks-2025', 'Apr 9, 2025'],
-    ['defcon-2025', 'Aug 9, 2025'],
-  ])('renders the single-day event %s as a single date', (slug, expected) => {
-    const event = getEventBySlug(slug);
-    expect(event).toBeDefined();
-    expect(event!.startDate.slice(0, 10)).toBe(event!.endDate.slice(0, 10));
-    expect(formatEventDate(event!.startDate, event!.endDate)).toBe(expected);
-  });
-
-  it('never renders a degenerate same-day range', () => {
-    for (const event of events) {
-      expect(formatEventDate(event.startDate, event.endDate)).not.toMatch(/(\b\d{1,2})-\1,/);
-    }
-  });
-
-  it('still renders genuine multi-day events as ranges', () => {
-    const bh = getEventBySlug('blackhat-2026')!;
-    expect(formatEventDate(bh.startDate, bh.endDate)).toBe('Aug 1-6, 2026');
-  });
-
-  it('is stable across timezones', () => {
-    const render = (zone: string) => {
-      vi.stubEnv('TZ', zone);
-      return events.map((e) => formatEventDate(e.startDate, e.endDate));
-    };
-    const baseline = render(ZONES[0]);
-    for (const zone of ZONES.slice(1)) {
-      expect(render(zone)).toEqual(baseline);
-    }
-  });
+it.each([
+  ['2025-12-03T09:00:00-08:00', '2025-12-03T20:00:00-08:00', 'Dec 3, 2025'],
+  ['2026-08-01T00:01:00+09:00', '2026-08-06T16:00:00+09:00', 'Aug 1-6, 2026'],
+  ['2026-07-31T20:00:00-07:00', '2026-08-01T01:00:00-07:00', 'Jul 31 - Aug 1, 2026'],
+])('displays the venue dates of an event starting %s', (start, end, label) => {
+  for (const zone of ['America/Los_Angeles', 'Pacific/Kiritimati']) {
+    vi.stubEnv('TZ', zone);
+    expect(formatEventDate(start, end), zone).toBe(label);
+  }
 });
 
-describe('getEventYear', () => {
-  // `new Date(iso).getFullYear()` reads in the host zone, so an event timestamped late
-  // on Dec 31 lands in the following year on a UTC build host.
-  it('reads the calendar year off the ISO string, not the host clock', () => {
-    for (const zone of ZONES) {
-      vi.stubEnv('TZ', zone);
-      expect(getEventYear('2026-12-31T20:00:00-08:00')).toBe(2026);
-      expect(getEventYear('2026-01-01T00:30:00+09:00')).toBe(2026);
-    }
-  });
-
-  it('agrees with the ISO prefix for every event', () => {
-    for (const event of events) {
-      expect(getEventYear(event.startDate)).toBe(Number(event.startDate.slice(0, 4)));
-    }
-  });
+it('files New Year events under the local year at either offset', () => {
+  vi.stubEnv('TZ', 'America/Los_Angeles');
+  expect(getEventYear('2026-12-31T20:00:00-08:00')).toBe(2026);
+  expect(getEventYear('2026-01-01T00:30:00+09:00')).toBe(2026);
+  expect(getEventsByYear(2025).map((event) => event.id)).toContain('defcon-2025');
+  expect(getEventsByYear(2026).map((event) => event.id)).not.toContain('defcon-2025');
 });
 
-describe('getEventsByYear', () => {
-  it('buckets every event by its own start year', () => {
-    const years = new Set(events.map((e) => getEventYear(e.startDate)));
-    let total = 0;
-    for (const year of years) {
-      const bucket = getEventsByYear(year);
-      total += bucket.length;
-      for (const event of bucket) {
-        expect(getEventYear(event.startDate)).toBe(year);
-      }
-    }
-    expect(total).toBe(events.length);
-  });
-
-  it('returns identical buckets regardless of host timezone', () => {
-    const ids = (zone: string) => {
-      vi.stubEnv('TZ', zone);
-      return getEventsByYear(2026).map((e) => e.id);
-    };
-    const baseline = ids(ZONES[0]);
-    expect(baseline.length).toBeGreaterThan(0);
-    for (const zone of ZONES.slice(1)) {
-      expect(ids(zone)).toEqual(baseline);
-    }
-  });
+it('sorts by start instant, with upcoming events first to last and past events last to first', () => {
+  const earlier = {
+    ...events[0],
+    startDate: '2026-03-02T01:00:00+09:00',
+    status: 'upcoming' as const,
+  };
+  const later = {
+    ...events[1],
+    startDate: '2026-03-01T16:00:00-08:00',
+    status: 'upcoming' as const,
+  };
+  const old = { ...earlier, status: 'past' as const };
+  const recent = { ...later, status: 'past' as const };
+  const catalog = [old, later, earlier, recent];
+  expect(getUpcomingEvents(catalog)).toEqual([earlier, later]);
+  expect(getPastEvents(catalog)).toEqual([recent, old]);
+  expect(getFeaturedEvent([old, recent])).toBeUndefined();
 });
 
-describe('event copy is not stale', () => {
-  // Every event in this file has already happened or is the Vegas run. Nothing should
-  // read as a live invitation or advertise an offer that no longer stands.
-  const LIVE_INVITE =
+async function atBuildTime(timestamp: string) {
+  vi.stubGlobal('__SITE_BUILD_TIMESTAMP__', timestamp);
+  vi.resetModules();
+  return import('./events');
+}
+
+it('derives each scheduled event’s build status from its own closing time', async () => {
+  for (const { slug, startDate, endDate } of events) {
+    // Some 2025 entries were first published as recaps.
+    if (startDate >= '2026') {
+      const at = await atBuildTime(endDate);
+      expect(at.getEventBySlug(slug)?.status, slug).toBe('upcoming');
+    }
+    const after = await atBuildTime(new Date(Date.parse(endDate) + 1).toISOString());
+    expect(after.getEventBySlug(slug)?.status, slug).toBe('past');
+  }
+});
+
+it('uses the clock when the build timestamp is invalid', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.parse('2026-02-28T18:00:00-08:00'));
+  const { getFeaturedEvent, getEventsAt } = await atBuildTime('invalid');
+  expect(getFeaturedEvent()?.id).toBe('bsides-seattle-2026');
+  expect(getFeaturedEvent(getEventsAt(Date.now() + 1))?.id).toBe('bsides-sf-2026');
+  expect(getFeaturedEvent()?.id).toBe('bsides-seattle-2026');
+});
+
+it('keeps invitations and standing offers out of archived event descriptions', () => {
+  const archived = getPastEvents();
+  expect(archived.length).toBeGreaterThan(0);
+  const invites =
     /\b(meet us at|join us at|stop by|we'll be back|see you at|register now|rsvp|coming (january|february|march|april|may|june))\b/i;
+  const offers = /\b(free drinks|drinks on us|get a complimentary|free scan)\b/i;
+  for (const event of archived) {
+    const prose = `${event.description} ${event.fullDescription ?? ''}`;
+    expect(prose, event.id).not.toMatch(invites);
+    expect(prose, event.id).not.toMatch(offers);
+  }
+});
 
-  // Offers only, and only in prose. A highlight *title* like "Open Bar" is a label for
-  // what the event had, which is fine on a recap — the bug was standing offers written
-  // in the present tense ("Free drinks on us", "Get a complimentary assessment").
-  const STANDING_OFFER = /\b(free drinks|drinks on us|get a complimentary|free scan)\b/i;
-
-  it.each(events.map((e) => [e.id, e] as const))('%s reads as a recap, not an invite', (_id, e) => {
-    if (e.status !== 'past') {
-      return;
-    }
-
-    const prose = [
-      e.description,
-      e.fullDescription ?? '',
-      ...(e.highlights ?? []).map((h) => h.description),
-      ...(e.demos ?? []).flatMap((d) => [d.description, d.schedule ?? '']),
-    ].join(' ');
-
-    expect(prose).not.toMatch(LIVE_INVITE);
-    expect(prose).not.toMatch(STANDING_OFFER);
-  });
+it('references existing artwork for the event cards and featured images', () => {
+  const images = new Set(
+    events
+      .flatMap(({ cardImage, heroImage }) => [cardImage, heroImage])
+      .filter((image) => image !== undefined),
+  );
+  expect(images.size).toBeGreaterThan(0);
+  for (const image of images) {
+    expect(fs.statSync(path.join(__dirname, '../../static', image)).isFile(), image).toBe(true);
+  }
 });

@@ -1,11 +1,11 @@
 ---
 sidebar_label: Ollama
-description: "Run open-source LLMs locally using Ollama's streamlined interface for rapid prototyping and offline model evaluation"
+description: 'Configure Ollama chat, completion, or embedding endpoints in Promptfoo, choose local or remote model routes, and control reasoning output and grading.'
 ---
 
 # Ollama
 
-The `ollama` provider is compatible with [Ollama](https://github.com/ollama/ollama), which enables access to Llama, Mixtral, Mistral, and more.
+The `ollama` provider sends prompts to an Ollama server. A loopback server can perform inference locally, but model pulls, cloud-backed models, remote servers, package installation, telemetry, or Cloud sharing may use the network. `OLLAMA_API_KEY`, when set, is sent as a bearer token to the configured base URL. Verify the endpoint and model route before including sensitive input.
 
 You can use its `/api/generate` endpoint by specifying any of the following providers from the [Ollama library](https://ollama.com/library):
 
@@ -46,7 +46,7 @@ We also support the `/api/embed` endpoint via `ollama:embeddings:<model name>` (
 
 Supported environment variables:
 
-- `OLLAMA_BASE_URL` - protocol, host name, and port (defaults to `http://localhost:11434`)
+- `OLLAMA_BASE_URL` - server base URL (defaults to `http://localhost:11434`). Reverse-proxy path prefixes are preserved, and a trailing slash is optional.
 - `OLLAMA_API_KEY` - (optional) api key that is passed as the Bearer token in the Authorization Header when calling the API
 - `REQUEST_TIMEOUT_MS` - request timeout in milliseconds
 
@@ -54,9 +54,9 @@ To pass configuration options to Ollama, use the `config` key. See Ollama's
 [parameter reference](https://github.com/ollama/ollama/blob/main/docs/modelfile.mdx#parameter)
 for what each one does:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: ollama:chat:llama3.3
+  - id: ollama:chat:llama3.2:3b
     config:
       num_predict: 1024
       temperature: 0.7
@@ -103,7 +103,7 @@ Ollama's `done_reason`, which you can assert on with
 [`finish-reason`](/docs/configuration/expected-outputs/deterministic/#finish-reason).
 
 Config keys promptfoo does not recognize are **silently dropped** before the request is
-sent. Run with `LOG_LEVEL=debug` to see which. The supported `options` keys track
+sent. Debug logs report ignored keys but can also contain full request parameters, prompts, and generated output. Use synthetic data for verbose runs. The supported `options` keys track
 Ollama's current [Options struct](https://github.com/ollama/ollama/blob/main/api/types.go):
 `num_predict`, `num_keep`, `seed`, `top_k`, `top_p`, `min_p`, `typical_p`,
 `repeat_last_n`, `temperature`, `repeat_penalty`, `presence_penalty`,
@@ -178,9 +178,9 @@ You can also pass arbitrary fields directly to the Ollama API using the `passthr
 option. A `passthrough.options` object is merged into the computed options rather than
 replacing them:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
-  - id: ollama:chat:llama3.3
+  - id: ollama:chat:llama3.2:3b
     config:
       passthrough:
         format: 'json'
@@ -192,11 +192,12 @@ providers:
 Ollama chat models that support function calling (like Llama 3.1, Llama 3.3, Qwen, and others) can use tools with the `tools` config:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'What is the weather like in {{city}}?'
 
 providers:
-  - id: ollama:chat:llama3.3
+  - id: ollama:chat:llama3.2:3b
     config:
       tools:
         - type: function
@@ -242,7 +243,7 @@ providers:
 
 Ollama can be used as a local grading provider for assertions that require language model evaluation. When you have tests that use both text-based assertions (like `llm-rubric`, `answer-relevance`) and embedding-based assertions (like `similar`), you can configure different Ollama models for each type:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 defaultTest:
   options:
     provider:
@@ -282,7 +283,7 @@ When running with `--max-concurrency 1`, no per-eval timeout, and no conversatio
 
 Ollama's embedding models can be used with the `similar` assertion to check semantic similarity between outputs and expected values:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - ollama:chat:llama3.2
 
@@ -305,7 +306,7 @@ tests:
 
 You can also set the embedding provider globally for all similarity assertions:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 defaultTest:
   options:
     provider:
@@ -361,23 +362,13 @@ Popular Ollama embedding models include:
 
 ## Using a Remote Ollama Server
 
-To connect to Ollama running on another machine (e.g., a more powerful server on your local network), set `OLLAMA_BASE_URL` to the remote address:
+Use trusted media sources and review destination, authentication, access controls, and retained data before enabling retrieval.
 
 ```bash
-export OLLAMA_BASE_URL="http://192.168.1.100:11434"
+export OLLAMA_BASE_URL=https://ollama.example.invalid
 ```
 
-Or in a `.env` file:
-
-```
-OLLAMA_BASE_URL=http://192.168.1.100:11434
-```
-
-```bash
-promptfoo eval -c promptfooconfig.yaml --env-file .env
-```
-
-Make sure the Ollama server is listening on `0.0.0.0` so it accepts remote connections. For Docker Compose, this is typically the default. If running Ollama directly, set `OLLAMA_HOST=0.0.0.0:11434` before starting the server.
+Replace the reserved hostname only after verifying the actual server. A cwd `.env` file is loaded by the CLI; `--env-file` selects a different file explicitly. Use `--no-share` to prevent automatic Cloud sharing, and configure cache/database persistence separately.
 
 ## `localhost` and IPv4 vs IPv6
 
@@ -400,7 +391,7 @@ To investigate and fix this issue, there's a few possible solutions:
 
 ## Evaluating models serially
 
-By default, promptfoo evaluates all providers concurrently for each prompt. However, you can run evaluations serially using the `-j 1` option:
+By default, promptfoo evaluates all providers concurrently for each prompt. However, you can run evals serially using the `-j 1` option:
 
 ```bash
 promptfoo eval -j 1

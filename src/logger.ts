@@ -8,7 +8,7 @@ import { getEnvBool, getEnvString } from './envars';
 import { getConfigDirectoryPath } from './util/config/manage';
 import { safeJsonStringify } from './util/json';
 import { getLogFiles } from './util/logFiles';
-import { sanitizeObject, sanitizeUrl } from './util/sanitizer';
+import { sanitizeObject, sanitizeUrl, sanitizeUrlEncodedString } from './util/sanitizer';
 
 // Named construction also works when the CommonJS bundle loads Chalk as an ES module.
 const chalk = new Chalk();
@@ -56,7 +56,6 @@ export interface SanitizedLogContext {
 }
 
 // Lazy source map support - only loaded when debug is enabled
-export let sourceMapSupportInitialized = false;
 let sourceMapSupportInitializationPromise: Promise<void> | null = null;
 
 // Shutdown state tracking - prevents writes once logger closure begins
@@ -72,24 +71,18 @@ export function getLoggerShuttingDown(): boolean {
   return isLoggerShuttingDown;
 }
 
-export async function initializeSourceMapSupport(): Promise<void> {
-  if (sourceMapSupportInitialized) {
-    return;
-  }
-
+export function initializeSourceMapSupport(): Promise<void> {
   sourceMapSupportInitializationPromise ??= (async () => {
     try {
       const sourceMapSupport = await import('source-map-support');
       sourceMapSupport.install();
-      sourceMapSupportInitialized = true;
     } catch {
-      // Ignore errors. This happens in the production build, because source-map-support is a dev dependency.
-    } finally {
+      // The optional dev dependency can be unavailable. Allow the next call to retry.
       sourceMapSupportInitializationPromise = null;
     }
   })();
 
-  await sourceMapSupportInitializationPromise;
+  return sourceMapSupportInitializationPromise;
 }
 
 /**
@@ -313,9 +306,9 @@ function createLogMethod(level: keyof typeof LOG_LEVELS): StrictLogMethod {
       void initializeSourceMapSupport();
     }
 
-    // Handle both string and structured object inputs
-    const message = typeof input === 'string' ? input : input.message;
-    return winstonLogger[level]({ message, location });
+    // Preserve sanitized context for transports that consume structured fields.
+    const info = typeof input === 'string' ? { message: input } : input;
+    return winstonLogger[level]({ ...info, location });
   };
 }
 
@@ -363,23 +356,24 @@ export function setLogger(customLogger: Pick<StrictLogger, 'debug' | 'info' | 'w
   internalLogger = customLogger as StrictLogger;
 }
 
-/**
- * Sanitizes context object for logging using generic sanitization
- */
-function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> {
-  // Special handling for URLs to preserve the URL-specific sanitization logic
-  const contextWithSanitizedUrls: Record<string, unknown> = {};
+const URL_ATTRIBUTES = new Set(['url', 'url.full', 'url.original', 'url.path', 'http.target']);
 
-  for (const [key, value] of Object.entries(context)) {
-    if (key === 'url' && typeof value === 'string') {
-      contextWithSanitizedUrls[key] = sanitizeUrl(value);
-    } else {
-      contextWithSanitizedUrls[key] = value;
-    }
+/** Keep non-secret URL components in OpenTelemetry spans and log contexts. */
+export function sanitizeUrlAttribute(key: string, value: string) {
+  if (key === 'url.query' || key === 'url.fragment') {
+    const prefix = /^[?#]/.test(value) ? value[0] : '';
+    return prefix + sanitizeUrlEncodedString(value.slice(prefix.length));
   }
+  return URL_ATTRIBUTES.has(key) || key.endsWith('.url') ? sanitizeUrl(value) : value;
+}
 
-  // Apply generic object sanitization to handle all sensitive fields
-  return sanitizeObject(contextWithSanitizedUrls, { context: 'log context' });
+function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(context)) {
+    fields[key] =
+      typeof value === 'string' ? sanitizeUrlAttribute(key.toLowerCase(), value) : value;
+  }
+  return sanitizeObject(fields, { context: 'log context' });
 }
 
 /**
@@ -387,7 +381,7 @@ function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> 
  * If context is provided, it will be sanitized and formatted.
  *
  * When structured logging is enabled (via setStructuredLogging(true)):
- * - Passes { message, ...context } object to the logger
+ * - Passes { ...context, message } object to the logger
  * - Ideal for cloud logging integrations that expect structured data
  *
  * When structured logging is disabled (default):
@@ -412,7 +406,7 @@ function createLogMethodWithContext(
 
     if (useStructuredLogging) {
       // Structured mode: pass object with message field for cloud logging systems
-      internalLogger[level]({ message, ...sanitized });
+      internalLogger[level]({ ...sanitized, message });
     } else {
       // Default mode: format as string for CLI/console output
       const contextStr = safeJsonStringify(sanitized, true);
@@ -510,41 +504,32 @@ export async function closeLogger(): Promise<void> {
       return;
     }
 
-    // Add temporary error handlers to catch "write after end" errors during shutdown.
-    // This can happen due to a race condition where the pipe from winston's Transform
-    // stream still has data when _final() calls transport.end(). The error handlers
-    // prevent this from becoming an uncaught exception that crashes the process.
-    const errorHandlers = new Map<winston.transport, (err: Error) => void>();
-    for (const transport of fileTransports) {
-      const handler = (err: Error) => {
-        // Silently ignore "write after end" errors during shutdown - this is expected
-        // when the logger has buffered data that races with transport closing
-        if (err?.message?.includes('write after end')) {
-          return;
-        }
-        console.error(`Transport error during shutdown: ${err}`);
-      };
-      errorHandlers.set(transport, handler);
-      transport.on('error', handler);
+    // Winston ends transports in _final() before its readable buffer has drained.
+    // Deliver queued records first so backpressure cannot cause writes after end.
+    if (winstonLogger.readableLength > 0 || winstonLogger.writableLength > 0) {
+      await new Promise<void>((resolve) => {
+        const checkDrained = () => {
+          if (winstonLogger.readableLength === 0 && winstonLogger.writableLength === 0) {
+            winstonLogger.off('data', afterWrite);
+            winstonLogger.off('drain', afterWrite);
+            resolve();
+          }
+        };
+        // The transform's write callback runs after it emits data.
+        const afterWrite = () => queueMicrotask(checkDrained);
+        winstonLogger.on('data', afterWrite);
+        winstonLogger.on('drain', afterWrite);
+        afterWrite();
+      });
     }
 
-    // Use winstonLogger.end() instead of ending transports directly.
-    // This properly triggers winston's _final() method which:
-    // 1. Waits for all piped data to flush through the transform stream
-    // 2. Calls transport.end() on each transport in sequence
-    // 3. Waits for each transport's 'finish' event before proceeding
-    // This significantly reduces "write after end" errors from data still in the pipeline.
+    // File transport finish waits for the underlying file stream to flush.
     await new Promise<void>((resolve) => {
       winstonLogger.once('finish', resolve);
       winstonLogger.end();
     });
 
-    // Remove error handlers and file transports
     for (const transport of fileTransports) {
-      const handler = errorHandlers.get(transport);
-      if (handler) {
-        transport.off('error', handler);
-      }
       winstonLogger.remove(transport);
     }
   } catch (error) {

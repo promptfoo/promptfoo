@@ -1,874 +1,356 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  type Mock,
-  type MockedFunction,
-  type MockInstance,
-  vi,
-} from 'vitest';
-import * as envars from '../src/envars';
-import { getUserAuthInfo, getUserId } from '../src/globalConfig/accounts';
-import { TELEMETRY_EVENTS, Telemetry, TelemetryEventSchema } from '../src/telemetry';
-import { fetchWithProxy, fetchWithTimeout } from '../src/util/fetch/index';
-import { mockProcessEnv } from './util/utils';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import Module, { createRequire } from 'node:module';
+import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
-const { loadPostHog } = vi.hoisted(() => ({ loadPostHog: vi.fn() }));
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createDeferred, createTempDir, removeTempDir } from './util/utils';
 
-vi.mock('node:module', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:module')>();
-  return {
-    ...actual,
-    createRequire: (url: string | URL) => {
-      const require = actual.createRequire(url);
-      return Object.assign(
-        (id: string) => (id === 'posthog-node' ? loadPostHog() : require(id)),
-        require,
-      );
-    },
-  };
-});
+vi.mock('../src/constants/build', () => ({ POSTHOG_KEY: 'fixture-key' }));
 
-vi.mock('../src/util/fetch/index', () => ({
-  fetchWithTimeout: vi.fn().mockResolvedValue({ ok: true }),
-  fetchWithProxy: vi.fn().mockResolvedValue({ ok: true }),
-}));
+const request = vi.fn<typeof fetch>();
+const report = 'https://r.promptfoo.app/';
+const sdk = 'https://a.promptfoo.app/batch/';
+const consent = 'https://api.promptfoo.dev/consent';
+let dir: string;
+let configFile: string;
 
-vi.mock('crypto', () => ({
-  randomUUID: vi.fn().mockReturnValue('test-uuid'),
-}));
+function account(email: string, id = 'stored-id') {
+  fs.writeFileSync(configFile, JSON.stringify({ id, account: { email } }));
+}
 
-vi.mock('../src/globalConfig/globalConfig', () => ({
-  readGlobalConfig: vi
-    .fn()
-    .mockReturnValue({ id: 'test-user-id', account: { email: 'test@example.com' } }),
-  writeGlobalConfig: vi.fn(),
-}));
-
-vi.mock('../src/constants', async () => {
-  const actual = await vi.importActual<typeof import('../src/constants')>('../src/constants');
-  return {
-    ...actual,
-    VERSION: '1.0.0',
-  };
-});
-
-vi.mock('../src/cliState', () => ({
-  __esModule: true,
-  default: {
-    config: undefined,
-  },
-}));
-
-vi.mock('../src/envars', async () => {
-  const actual = await vi.importActual<typeof import('../src/envars')>('../src/envars');
-  return {
-    ...actual,
-    getEnvBool: vi.fn().mockImplementation((key) => {
-      if (key === 'PROMPTFOO_DISABLE_TELEMETRY') {
-        return (process.env as NodeJS.ProcessEnv).PROMPTFOO_DISABLE_TELEMETRY === '1';
-      }
-      if (key === 'IS_TESTING') {
-        return (
-          (process.env as NodeJS.ProcessEnv).IS_TESTING === 'true' ||
-          (process.env as NodeJS.ProcessEnv).IS_TESTING === '1'
-        );
-      }
-      return false;
-    }),
-    getEnvString: vi.fn().mockImplementation((key) => {
-      if (key === 'PROMPTFOO_POSTHOG_KEY') {
-        return process.env.PROMPTFOO_POSTHOG_KEY || 'test-key';
-      }
-      if (key === 'PROMPTFOO_POSTHOG_HOST') {
-        return process.env.PROMPTFOO_POSTHOG_HOST || undefined;
-      }
-      if (key === 'NODE_ENV') {
-        return process.env.NODE_ENV || undefined;
-      }
-      return undefined;
-    }),
-    isCI: vi.fn().mockReturnValue(false),
-  };
-});
-
-vi.mock('../src/logger', () => ({
-  __esModule: true,
-  default: {
-    debug: vi.fn(),
-  },
-}));
-
-vi.mock('../src/globalConfig/accounts', () => ({
-  getUserAuthInfo: vi.fn().mockReturnValue({
-    email: 'test@example.com',
-    isLoggedIntoCloud: false,
-    authMethod: 'none',
-  }),
-  isLoggedIntoCloud: vi.fn().mockReturnValue(false),
-  getAuthMethod: vi.fn().mockReturnValue('none'),
-  getUserEmail: vi.fn().mockReturnValue('test@example.com'),
-  getUserId: vi.fn().mockReturnValue('test-user-id'),
-}));
-
-vi.mock('../src/constants/build', () => ({
-  POSTHOG_KEY: 'test-posthog-key',
-}));
-
-function resetModulesAndMockFetch(
-  fetchMocks: Partial<Record<'fetchWithTimeout' | 'fetchWithProxy', Mock>> = {},
-) {
+beforeEach(() => {
   vi.resetModules();
-  vi.doMock('../src/util/fetch/index', () => ({
-    fetchWithTimeout: fetchMocks.fetchWithTimeout ?? vi.fn().mockResolvedValue({ ok: true }),
-    fetchWithProxy: fetchMocks.fetchWithProxy ?? vi.fn().mockResolvedValue({ ok: true }),
-  }));
-}
+  dir = createTempDir();
+  configFile = path.join(dir, 'promptfoo.yaml');
+  vi.stubEnv('IS_TESTING', undefined);
+  vi.stubEnv('npm_package_version', '1.2.3');
+  vi.stubEnv('PROMPTFOO_CONFIG_DIR', dir);
+  request.mockReset().mockImplementation(async () => Response.json({}));
+  vi.stubGlobal('fetch', request);
+});
 
-function setupTelemetryEnv(baseEnv: NodeJS.ProcessEnv) {
-  mockProcessEnv({ ...baseEnv }, { clear: true });
-  mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-key' });
-}
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  removeTempDir(dir);
+});
 
-function restoreTelemetryEnv(env: NodeJS.ProcessEnv) {
-  mockProcessEnv(env, { clear: true });
-}
-
-describe('Telemetry', () => {
-  let originalEnv: NodeJS.ProcessEnv;
-  let fetchWithProxySpy: MockedFunction<typeof fetchWithProxy>;
-  let sendEventSpy: MockInstance;
-
-  beforeEach(() => {
-    loadPostHog.mockReset();
-    originalEnv = { ...process.env };
-    setupTelemetryEnv(originalEnv);
-
-    // Get the mocked fetchWithProxy function
-    fetchWithProxySpy = fetchWithProxy as MockedFunction<typeof fetchWithProxy>;
-    fetchWithProxySpy.mockClear();
-    fetchWithProxySpy.mockResolvedValue({ ok: true } as any);
-
-    sendEventSpy = vi.spyOn(Telemetry.prototype, 'sendEvent' as any);
-
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    restoreTelemetryEnv(originalEnv);
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-
-    // Reset isCI mock to default value to prevent test pollution
-    vi.mocked(envars.isCI).mockReturnValue(false);
-    vi.mocked(getUserAuthInfo).mockReturnValue({
-      email: 'test@example.com',
-      isLoggedIntoCloud: false,
-      authMethod: 'none',
+function jsonPosts(endpoint: string) {
+  return request.mock.calls
+    .filter(([url]) => url === endpoint)
+    .map(([, options]) => {
+      expect(options?.method).toBe('POST');
+      expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
+      return JSON.parse(String(options?.body));
     });
-  });
+}
 
-  it('should not track events with PostHog when telemetry is disabled', () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '1' });
-    const telemetry = new Telemetry();
-    telemetry.record('eval_ran', { foo: 'bar' });
-    expect(sendEventSpy).not.toHaveBeenCalledWith('eval_ran', expect.anything());
-    expect(loadPostHog).not.toHaveBeenCalled();
-  });
-
-  it('does not load the SDK for testing or deferred initialization', async () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0', IS_TESTING: 'true' });
-    const telemetry = new Telemetry(false);
-    expect(loadPostHog).not.toHaveBeenCalled();
-    telemetry.record('eval_ran', {});
-    await telemetry.shutdown();
-    expect(loadPostHog).not.toHaveBeenCalled();
-  });
-
-  it('does not load an unused SDK during shutdown when telemetry is enabled', async () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0', IS_TESTING: undefined });
-    resetModulesAndMockFetch();
-    const { Telemetry } = await import('../src/telemetry');
-    await new Telemetry(false).shutdown();
-    expect(loadPostHog).not.toHaveBeenCalled();
-  });
-
-  it('should defer identity until explicit initialization when requested', () => {
-    const getUserIdMock = vi.mocked(getUserId);
-    getUserIdMock.mockClear();
-    const telemetry = new Telemetry(false);
-
-    expect(getUserIdMock).not.toHaveBeenCalled();
-    telemetry.initialize();
-    expect(getUserIdMock).toHaveBeenCalledOnce();
-  });
-
-  it('re-exports telemetry DTO helpers for deep import compatibility', () => {
-    expect(TELEMETRY_EVENTS).toContain('webui_api');
-
-    expect(
-      TelemetryEventSchema.parse({
-        event: 'webui_api',
-        properties: { route: '/api/results', ok: true, count: 1, tags: ['api'] },
-      }),
-    ).toEqual({
-      event: 'webui_api',
-      packageVersion: '1.0.0',
-      properties: { route: '/api/results', ok: true, count: 1, tags: ['api'] },
-    });
-  });
-
-  it('should include version in telemetry events', () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-    const telemetry = new Telemetry();
-    telemetry.record('eval_ran', { foo: 'bar' });
-
-    expect(sendEventSpy).toHaveBeenCalledWith('eval_ran', { foo: 'bar' });
-    expect(fetchWithProxySpy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        method: 'POST',
-      }),
-    );
-
-    const fetchCalls = fetchWithProxySpy.mock.calls;
-    let foundVersion = false;
-
-    for (const call of fetchCalls) {
-      if (
-        call[1] &&
-        call[1].body &&
-        typeof call[1].body === 'string' &&
-        call[1].body.includes('packageVersion')
-      ) {
-        foundVersion = true;
-        break;
-      }
+async function batches() {
+  const result = [];
+  for (const [url, opts] of request.mock.calls) {
+    if (url === sdk) {
+      const body = opts!.body;
+      const data =
+        typeof body === 'string'
+          ? body
+          : gunzipSync(await new Response(body).arrayBuffer()).toString();
+      result.push(...JSON.parse(data).batch);
     }
+  }
+  return result;
+}
 
-    expect(foundVersion).toBe(true);
-  });
+const posthog = () =>
+  createRequire(import.meta.url)('posthog-node') as typeof import('posthog-node');
 
-  it('should include version and CI status in telemetry events', async () => {
-    vi.useRealTimers(); // Temporarily use real timers for this test
-
-    const isCIMock = vi.mocked(envars.isCI);
-
-    try {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined }); // Clear IS_TESTING to allow fetch calls
-
-      isCIMock.mockReturnValue(true);
-      fetchWithProxySpy.mockClear();
-
-      const telemetry = new Telemetry();
-      telemetry.record('feature_used', { test: 'value' });
-
-      await vi.waitFor(() => {
-        expect(fetchWithProxySpy.mock.calls.length).toBeGreaterThan(0);
-      });
-
-      const fetchCalls = fetchWithProxySpy.mock.calls;
-
-      let foundExpectedProperties = false;
-
-      for (const call of fetchCalls) {
-        if (call[1] && call[1].body && typeof call[1].body === 'string') {
-          try {
-            const data = JSON.parse(call[1].body);
-
-            // Check for the structure sent to R_ENDPOINT
-            if (data.meta) {
-              // Verify that isRunningInCi property is present (value can be true or false depending on test order)
-              if (
-                data.meta.test === 'value' &&
-                data.meta.packageVersion === '1.0.0' &&
-                typeof data.meta.isRunningInCi === 'boolean' &&
-                data.meta.nodeVersion === process.version &&
-                data.meta.nodeMajor === Number.parseInt(process.versions.node, 10) &&
-                data.meta.platform === process.platform &&
-                data.meta.arch === process.arch
-              ) {
-                foundExpectedProperties = true;
-                break;
-              }
-            }
-          } catch {
-            // Skip JSON parse errors
-          }
-        }
-      }
-
-      expect(foundExpectedProperties).toBe(true);
-    } finally {
-      isCIMock.mockReturnValue(false);
-      mockProcessEnv({ IS_TESTING: 'true' }); // Reset IS_TESTING
-      vi.useFakeTimers(); // Restore fake timers
-    }
-  });
-
-  it('should save consent successfully', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValue({ ok: true } as any);
-    const telemetry = new Telemetry();
-
-    await telemetry.saveConsent('test@example.com', { source: 'test' });
-
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://api.promptfoo.dev/consent',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email: 'test@example.com', metadata: { source: 'test' } }),
-      },
-      1000,
-    );
-  });
-
-  it('should handle failed consent save', async () => {
-    vi.mocked(fetchWithTimeout).mockResolvedValue({ ok: false, statusText: 'Not Found' } as any);
-    const telemetry = new Telemetry();
-
-    await telemetry.saveConsent('test@example.com', { source: 'test' });
-
-    expect(fetchWithTimeout).toHaveBeenCalledWith(
-      'https://api.promptfoo.dev/consent',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({
-          email: 'test@example.com',
-          metadata: { source: 'test' },
-        }),
-      }),
-      1000,
-    );
-  });
-
-  it('should not send user events when telemetry is disabled', async () => {
-    mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '1' });
-
-    resetModulesAndMockFetch();
-
-    const telemetryModule = await import('../src/telemetry');
-    const { Telemetry: TelemetryClass, default: telemetryInstance } = telemetryModule;
-
-    // Create spy on the dynamically imported class (not the statically imported one)
-    const localSendEventSpy = vi.spyOn(TelemetryClass.prototype as any, 'sendEvent');
-
-    telemetryInstance.record('eval_ran', { foo: 'bar' });
-
-    // When telemetry is disabled, sendEvent is called with the "telemetry disabled" event
-    // but NOT with the user's event ('eval_ran')
-    expect(localSendEventSpy).toHaveBeenCalledWith('feature_used', {
-      feature: 'telemetry disabled',
-    });
-    expect(localSendEventSpy).not.toHaveBeenCalledWith('eval_ran', expect.anything());
-    localSendEventSpy.mockRestore();
-  });
-
-  describe('PostHog client initialization', () => {
-    it('should initialize PostHog client when telemetry is enabled and POSTHOG_KEY is present', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      const mockPostHog = vi.fn().mockImplementation(() => ({
-        identify: vi.fn(),
-        capture: vi.fn(),
-        flush: vi.fn().mockResolvedValue(undefined),
-      }));
-
-      resetModulesAndMockFetch();
-
-      loadPostHog.mockReturnValue({ PostHog: mockPostHog });
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await telemetry.identify();
-
-      expect(mockPostHog).toHaveBeenCalledWith('test-posthog-key', {
-        host: 'https://a.promptfoo.app',
-        fetch: expect.any(Function),
-        flushInterval: 0,
-      });
-    });
-
-    it('should handle PostHog initialization errors gracefully', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      const mockPostHog = vi.fn().mockImplementation(() => {
-        throw new Error('PostHog initialization failed');
-      });
-
-      resetModulesAndMockFetch();
-
-      loadPostHog.mockReturnValue({ PostHog: mockPostHog });
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await expect(telemetry.identify()).resolves.not.toThrow();
-    });
-  });
-
-  describe('PostHog operations', () => {
-    type PostHogMockInstance = {
-      identify: ReturnType<typeof vi.fn>;
-      capture: ReturnType<typeof vi.fn>;
-      flush: ReturnType<typeof vi.fn>;
-      on: ReturnType<typeof vi.fn>;
-      shutdown?: ReturnType<typeof vi.fn>;
-    };
-
-    let mockPostHogInstance: PostHogMockInstance;
-    let mockPostHog: Mock;
-
-    beforeEach(async () => {
-      mockPostHogInstance = {
-        identify: vi.fn(),
-        capture: vi.fn(),
-        flush: vi.fn().mockResolvedValue(undefined),
-        on: vi.fn(), // Add the 'on' method for error handling
-      };
-      // Return an explicit instance object so constructor behavior stays stable.
-      mockPostHog = vi.fn(function (): PostHogMockInstance {
-        return { ...mockPostHogInstance };
-      });
-
-      resetModulesAndMockFetch();
-      vi.clearAllMocks();
-
-      loadPostHog.mockReturnValue({ PostHog: mockPostHog });
-
-      vi.doMock('../src/constants', async () => {
-        const actual = await vi.importActual('../src/constants');
-        return { ...actual, VERSION: '1.0.0' };
-      });
-
-      vi.doMock('../src/cliState', () => ({
-        __esModule: true,
-        default: { config: undefined },
-      }));
-
-      vi.doMock('../src/envars', async () => {
-        const actual = await vi.importActual('../src/envars');
-        return {
-          ...actual,
-          getEnvBool: vi.fn().mockImplementation((key: string) => {
-            if (key === 'PROMPTFOO_DISABLE_TELEMETRY') {
-              return (process.env as NodeJS.ProcessEnv).PROMPTFOO_DISABLE_TELEMETRY === '1';
-            }
-            if (key === 'IS_TESTING') {
-              return (
-                (process.env as NodeJS.ProcessEnv).IS_TESTING === 'true' ||
-                (process.env as NodeJS.ProcessEnv).IS_TESTING === '1'
-              );
-            }
-            return false;
-          }),
-          getEnvString: vi.fn().mockImplementation((key: string) => {
-            if (key === 'PROMPTFOO_POSTHOG_KEY') {
-              return process.env.PROMPTFOO_POSTHOG_KEY || 'test-key';
-            }
-            if (key === 'PROMPTFOO_POSTHOG_HOST') {
-              return process.env.PROMPTFOO_POSTHOG_HOST || undefined;
-            }
-            if (key === 'NODE_ENV') {
-              return process.env.NODE_ENV || undefined;
-            }
-            return undefined;
-          }),
-          isCI: vi.fn().mockReturnValue(false),
-        };
-      });
-
-      vi.doMock('../src/logger', () => ({
-        __esModule: true,
-        default: { debug: vi.fn() },
-      }));
-
-      vi.doMock('../src/globalConfig/accounts', () => ({
-        getUserAuthInfo: vi.fn().mockReturnValue({
-          email: 'test@example.com',
+it('uses the account selected at initialization and refreshes its properties in both reporting channels', async () => {
+  const ci = vi.spyOn(await import('../src/envars'), 'isCI').mockReturnValue(false);
+  const sdkClient = vi.spyOn(posthog(), 'PostHog');
+  const { default: telemetry } = await import('../src/telemetry');
+  expect(fs.existsSync(configFile)).toBe(false);
+  account('first@example.test');
+  telemetry.initialize();
+  telemetry.initialize();
+  await vi.waitFor(async () => expect(await batches()).toHaveLength(1));
+  account('second@example.test');
+  vi.stubEnv('PROMPTFOO_API_KEY', 'private-marker');
+  vi.stubEnv('NODE_ENV', 'production');
+  ci.mockReturnValue(true);
+  telemetry.record('eval_ran', { count: 0 });
+  await telemetry.shutdown();
+  expect(sdkClient).toHaveBeenCalledExactlyOnceWith(
+    'fixture-key',
+    expect.objectContaining({ flushInterval: 0 }),
+  );
+  const meta = {
+    count: 0,
+    packageVersion: '1.2.3',
+    isRunningInCi: true,
+    nodeVersion: process.version,
+    nodeMajor: Number(process.version.split('.')[0].slice(1)),
+    platform: process.platform,
+    arch: process.arch,
+  };
+  const events = await batches();
+  expect(events).toMatchObject([
+    {
+      event: '$identify',
+      distinct_id: 'stored-id',
+      properties: {
+        $set: {
+          email: 'first@example.test',
           isLoggedIntoCloud: false,
-          authMethod: 'none',
-        }),
-        isLoggedIntoCloud: vi.fn().mockReturnValue(false),
-        getAuthMethod: vi.fn().mockReturnValue('none'),
-        getUserEmail: vi.fn().mockReturnValue('test@example.com'),
-        getUserId: vi.fn().mockReturnValue('test-user-id'),
-      }));
-
-      vi.doMock('../src/constants/build', () => ({
-        POSTHOG_KEY: 'test-posthog-key',
-      }));
-
-      vi.doMock('../src/globalConfig/globalConfig', () => ({
-        readGlobalConfig: vi
-          .fn()
-          .mockReturnValue({ id: 'test-user-id', account: { email: 'test@example.com' } }),
-        writeGlobalConfig: vi.fn(),
-      }));
-
-      vi.doMock('crypto', () => ({
-        randomUUID: vi.fn().mockReturnValue('test-uuid'),
-      }));
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
-    it('should call PostHog identify via constructor when telemetry is enabled', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      const telemetryModule = await import('../src/telemetry');
-      mockPostHogInstance.identify.mockClear();
-      mockPostHogInstance.flush.mockClear();
-
-      const telemetry = new telemetryModule.Telemetry();
-      expect(telemetry).toBeInstanceOf(telemetryModule.Telemetry);
-
-      await vi.waitFor(() => {
-        expect(mockPostHogInstance.identify).toHaveBeenCalledWith({
-          distinctId: 'test-user-id',
-          properties: {
-            email: 'test@example.com',
-            isLoggedIntoCloud: false,
-            authMethod: 'none',
-            isRunningInCi: false,
-          },
-        });
-      });
-      await vi.waitFor(() => {
-        expect(mockPostHogInstance.flush).toHaveBeenCalledWith();
-      });
-    });
-
-    it('should handle PostHog identify errors gracefully', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      mockPostHogInstance.identify.mockImplementation(() => {
-        throw new Error('Identify failed');
-      });
-
-      const { default: logger } = await import('../src/logger');
-      const loggerSpy = vi.spyOn(logger, 'debug');
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await expect(telemetry.identify()).resolves.not.toThrow();
-      expect(loggerSpy).toHaveBeenCalledWith('PostHog identify error: Error: Identify failed');
-    });
-
-    it('should call PostHog capture when sending events', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      telemetry.record('eval_ran', { test: 'value' });
-
-      expect(mockPostHogInstance.capture).toHaveBeenCalledWith({
-        distinctId: 'test-user-id',
-        event: 'eval_ran',
-        properties: {
-          test: 'value',
-          packageVersion: '1.0.0',
+          authMethod: 'email',
           isRunningInCi: false,
-          nodeVersion: process.version,
-          nodeMajor: Number.parseInt(process.versions.node, 10),
-          platform: process.platform,
-          arch: process.arch,
-          $set: {
-            email: 'test@example.com',
-            isLoggedIntoCloud: false,
-            authMethod: 'none',
-            isRunningInCi: false,
-          },
         },
-      });
-      expect(mockPostHogInstance.flush).toHaveBeenCalledWith();
-    });
-
-    it('should refresh mirrored person properties when sending events', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      const accounts = await import('../src/globalConfig/accounts');
-      const getUserAuthInfoMock = vi.mocked(accounts.getUserAuthInfo);
-      getUserAuthInfoMock.mockReturnValue({
-        email: 'old@example.com',
-        isLoggedIntoCloud: false,
-        authMethod: 'email',
-      });
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await vi.waitFor(() => {
-        expect(mockPostHogInstance.identify).toHaveBeenCalledWith({
-          distinctId: 'test-user-id',
-          properties: {
-            email: 'old@example.com',
-            isLoggedIntoCloud: false,
-            authMethod: 'email',
-            isRunningInCi: false,
-          },
-        });
-      });
-
-      getUserAuthInfoMock.mockClear();
-      mockPostHogInstance.identify.mockClear();
-      mockPostHogInstance.capture.mockClear();
-      mockPostHogInstance.flush.mockClear();
-      getUserAuthInfoMock.mockReturnValue({
-        email: 'new@example.com',
-        isLoggedIntoCloud: true,
-        authMethod: 'api-key',
-      });
-
-      telemetry.record('eval_ran', { test: 'value' });
-
-      expect(getUserAuthInfoMock).toHaveBeenCalledTimes(1);
-      expect(mockPostHogInstance.capture).toHaveBeenCalledWith({
-        distinctId: 'test-user-id',
-        event: 'eval_ran',
-        properties: {
-          test: 'value',
-          packageVersion: '1.0.0',
-          isRunningInCi: false,
-          nodeVersion: process.version,
-          nodeMajor: Number.parseInt(process.versions.node, 10),
-          platform: process.platform,
-          arch: process.arch,
-          $set: {
-            email: 'new@example.com',
-            isLoggedIntoCloud: true,
-            authMethod: 'api-key',
-            isRunningInCi: false,
-          },
+      },
+    },
+    {
+      event: 'eval_ran',
+      distinct_id: 'stored-id',
+      properties: {
+        ...meta,
+        $set: {
+          email: 'second@example.test',
+          isLoggedIntoCloud: true,
+          authMethod: 'api-key',
+          isRunningInCi: true,
         },
-      });
+      },
+    },
+  ]);
+  expect(JSON.stringify(events)).not.toContain('private-marker');
+  expect(jsonPosts(report)).toEqual([
+    {
+      event: 'eval_ran',
+      environment: 'production',
+      email: 'second@example.test',
+      meta: { user_id: 'stored-id', ...meta },
+    },
+  ]);
+});
 
-      const { fetchWithProxy: mockedFetchWithProxy } = await import('../src/util/fetch/index');
-      const reportingCall = vi
-        .mocked(mockedFetchWithProxy)
-        .mock.calls.find(([url]) => url === 'https://r.promptfoo.app/');
-      expect(reportingCall).toBeDefined();
-      expect(JSON.parse((reportingCall?.[1]?.body as string) ?? '{}')).toMatchObject({
-        event: 'eval_ran',
-        email: 'new@example.com',
-      });
-    });
+it('initializes direct instances eagerly and supports a deferred identity', async () => {
+  const { Telemetry } = await import('../src/telemetry');
+  account('first@example.test', 'first-id');
+  const eager = new Telemetry();
+  const deferred = new Telemetry(false);
+  account('second@example.test', 'second-id');
+  deferred.record('eval_ran', {});
+  await eager.shutdown();
+  expect(await batches()).toMatchObject([
+    { event: '$identify', distinct_id: 'first-id' },
+    { event: '$identify', distinct_id: 'second-id' },
+    { event: 'eval_ran', distinct_id: 'second-id' },
+  ]);
+});
 
-    it('should handle PostHog capture errors gracefully', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
+it('sends only the one-time disabled notification on opt-out', async () => {
+  const load = vi.spyOn(Module.prototype, 'require');
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', '1');
+  const { default: telemetry } = await import('../src/telemetry');
+  telemetry.record('eval_ran', { value: 'private-marker' });
+  telemetry.record('command_used', { name: 'private-marker' });
+  await telemetry.shutdown();
+  expect(load).not.toHaveBeenCalledWith('posthog-node');
+  expect(request).toHaveBeenCalledOnce();
+  const payloads = jsonPosts(report);
+  expect(payloads).toMatchObject([
+    { event: 'feature_used', meta: { feature: 'telemetry disabled' } },
+  ]);
+  expect(JSON.stringify(payloads)).not.toContain('private-marker');
+});
 
-      mockPostHogInstance.capture.mockImplementation(() => {
-        throw new Error('Capture failed');
-      });
+it('keeps the SDK unloaded during testing and unused shutdown, allowing later use', async () => {
+  const load = vi.spyOn(Module.prototype, 'require');
+  const { default: telemetry } = await import('../src/telemetry');
+  await telemetry.shutdown();
+  vi.stubEnv('IS_TESTING', '1');
+  telemetry.record('eval_ran', {});
+  await telemetry.shutdown();
+  expect(load).not.toHaveBeenCalledWith('posthog-node');
+  vi.stubEnv('IS_TESTING', undefined);
+  const delivery = createDeferred<Response>();
+  request.mockImplementation((url) =>
+    url === sdk ? delivery.promise : Promise.resolve(Response.json({})),
+  );
+  telemetry.record('command_used', {});
+  expect(load).toHaveBeenCalledWith('posthog-node');
+  const done = vi.fn();
+  const closing = telemetry.shutdown().then(done);
+  try {
+    await vi.waitFor(async () =>
+      expect(await batches()).toMatchObject([{ event: 'command_used' }]),
+    );
+    expect(done).not.toHaveBeenCalled();
+  } finally {
+    delivery.resolve(Response.json({}));
+    await closing;
+  }
+});
 
-      const { default: logger } = await import('../src/logger');
-      const loggerSpy = vi.spyOn(logger, 'debug');
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      expect(() => telemetry.record('eval_ran', { test: 'value' })).not.toThrow();
-      expect(loggerSpy).toHaveBeenCalledWith('PostHog capture error: Error: Capture failed');
-    });
-
-    it('should handle PostHog flush errors silently', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      mockPostHogInstance.flush.mockRejectedValue(new Error('Flush failed'));
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await expect(telemetry.identify()).resolves.not.toThrow();
-    });
-
-    it('should call PostHog shutdown when telemetry shutdown is called', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      mockPostHogInstance.shutdown = vi.fn().mockResolvedValue(undefined);
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await telemetry.shutdown();
-
-      expect(mockPostHogInstance.shutdown).toHaveBeenCalled();
-    });
-
-    it('should handle PostHog shutdown errors gracefully', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '0' });
-      mockProcessEnv({ IS_TESTING: undefined });
-      mockProcessEnv({ PROMPTFOO_POSTHOG_KEY: 'test-posthog-key' });
-
-      mockPostHogInstance.shutdown = vi.fn().mockRejectedValue(new Error('Shutdown failed'));
-
-      const { default: logger } = await import('../src/logger');
-      const loggerSpy = vi.spyOn(logger, 'debug');
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await expect(telemetry.shutdown()).resolves.not.toThrow();
-      expect(loggerSpy).toHaveBeenCalledWith('PostHog shutdown error: Error: Shutdown failed');
-    });
-
-    it('should handle shutdown when PostHog client is not initialized', async () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '1' });
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetry = new telemetryModule.Telemetry();
-
-      await expect(telemetry.shutdown()).resolves.not.toThrow();
-    });
+it('reports independently when SDK initialization fails', async () => {
+  const make = vi.spyOn(posthog(), 'PostHog').mockImplementation(function () {
+    throw new Error('unavailable');
   });
+  const { default: telemetry } = await import('../src/telemetry');
+  telemetry.record('eval_ran', { count: 4 });
+  expect(make).toHaveBeenCalled();
+  expect(jsonPosts(report)).toMatchObject([{ event: 'eval_ran', meta: { count: 4 } }]);
+});
 
-  describe('telemetry disabled recording', () => {
-    it('should record telemetry disabled event only once', () => {
-      mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: '1' });
-      const telemetry = new Telemetry();
+it('continues reporting through SDK errors and attempts shutdown only once', async () => {
+  const proto = posthog().PostHog.prototype;
+  const fail = () => {
+    throw new Error('unavailable');
+  };
+  const identify = vi.spyOn(proto, 'identify').mockImplementation(fail);
+  const capture = vi.spyOn(proto, 'capture').mockImplementation(fail);
+  const shutdown = vi.spyOn(proto, 'shutdown').mockRejectedValue(new Error('cannot close'));
+  const { default: telemetry } = await import('../src/telemetry');
+  telemetry.record('eval_ran', {});
+  await Promise.all([telemetry.shutdown(), telemetry.shutdown()]);
+  expect(identify).toHaveBeenCalled();
+  expect(capture).toHaveBeenCalled();
+  expect(shutdown).toHaveBeenCalledOnce();
+  expect(jsonPosts(report)).toMatchObject([{ event: 'eval_ran' }]);
+});
 
-      telemetry.record('eval_ran', { foo: 'bar' });
-      expect(sendEventSpy).toHaveBeenCalledWith('feature_used', { feature: 'telemetry disabled' });
-      expect(sendEventSpy).toHaveBeenCalledTimes(1);
+it('keeps a failed SDK flush from rejecting the command', async () => {
+  const flush = vi
+    .spyOn(posthog().PostHog.prototype, 'flush')
+    .mockRejectedValue(new Error('cannot send'));
+  const { default: telemetry } = await import('../src/telemetry');
+  telemetry.record('eval_ran', {});
+  expect(flush).toHaveBeenCalled();
+  expect(jsonPosts(report)).toMatchObject([{ event: 'eval_ran' }]);
+  flush.mockRestore();
+  await telemetry.shutdown();
+});
 
-      sendEventSpy.mockClear();
-      telemetry.record('command_used', { name: 'test' });
-      expect(sendEventSpy).not.toHaveBeenCalled();
-    });
+it('completes shutdown of the latest singleton once when the host exits after a reload', () => {
+  const script = `
+    import { setImmediate } from 'node:timers/promises';
+    let receipt;
+    for (const revision of ['old', 'current']) {
+      const { default: telemetry } = await import('./src/telemetry.ts?' + revision);
+      telemetry.shutdown = async () => {
+        receipt ??= setImmediate();
+        await receipt;
+        console.log(revision);
+      };
+    }
+  `;
+  const stdout = execFileSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', script],
+    {
+      cwd: new URL('../', import.meta.url),
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  );
+  expect(stdout.trim()).toBe('current');
+});
+
+async function startReport() {
+  vi.stubEnv('IS_TESTING', '1');
+  const { default: telemetry } = await import('../src/telemetry');
+  vi.useFakeTimers();
+  telemetry.record('eval_ran', {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledOnce();
+  return request.mock.calls[0][1]!.signal!;
+}
+
+function waitForAbort(signal: AbortSignal) {
+  return new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
+}
 
-  describe('consent save error handling', () => {
-    it('should handle network errors when saving consent', async () => {
-      const mockError = new Error('Network error');
+async function expectOneSecondDeadline(signal: AbortSignal) {
+  await vi.advanceTimersByTimeAsync(999);
+  expect(signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(signal.aborted).toBe(true);
+}
 
-      resetModulesAndMockFetch({
-        fetchWithTimeout: vi.fn().mockRejectedValue(mockError),
-      });
+it('aborts a report when the server stalls before sending headers', async () => {
+  request.mockImplementation((_, options) => waitForAbort(options!.signal!));
+  await expectOneSecondDeadline(await startReport());
+  expect(request).toHaveBeenCalledOnce();
+});
 
-      // Re-mock logger to capture debug calls
-      vi.doMock('../src/logger', () => ({
-        __esModule: true,
-        default: {
-          debug: vi.fn(),
-        },
-      }));
+it('keeps the deadline active after headers arrive until the body is disposed', async () => {
+  const cancel = vi.fn(() => waitForAbort(request.mock.calls[0][1]!.signal!));
+  request.mockResolvedValue(new Response(new ReadableStream({ cancel })));
+  const signal = await startReport();
+  expect(cancel).toHaveBeenCalledOnce();
+  await expectOneSecondDeadline(signal);
+});
 
-      const { default: logger } = await import('../src/logger');
-      const { Telemetry: TelemetryClass } = await import('../src/telemetry');
+it('disarms the deadline if the reporting request fails', async () => {
+  request.mockRejectedValue(new Error('offline'));
+  const signal = await startReport();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(signal.aborted).toBe(false);
+});
 
-      const telemetry = new TelemetryClass();
-      await telemetry.saveConsent('test@example.com');
+it.each(['resolves', 'rejects'])(
+  'disposes a transient 503 without retrying and disarms the deadline when cancellation %s',
+  async (outcome) => {
+    const cancel = vi.fn();
+    if (outcome === 'rejects') {
+      cancel.mockRejectedValue(new Error('stream disconnected'));
+    }
+    const body = new ReadableStream({ cancel });
+    request.mockResolvedValue(
+      new Response(body, { status: 503, statusText: 'Service Unavailable' }),
+    );
+    const signal = await startReport();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(signal.aborted).toBe(false);
+  },
+);
 
-      expect(logger.debug).toHaveBeenCalledWith('Failed to save consent: Network error');
-    });
+it('sends consent and its source during opt-out with a one-second request deadline', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', '1');
+  const { default: telemetry } = await import('../src/telemetry');
+  const email = 'person@example.test';
+  vi.useFakeTimers();
+  request.mockImplementation((_, options) => waitForAbort(options!.signal!));
+  const start = Date.now();
+  const pending = telemetry.saveConsent(email, { source: 'cli' }).then(() => Date.now() - start);
+  await expectOneSecondDeadline(request.mock.calls[0][1]!.signal!);
+  expect(await pending).toBe(1000);
+  expect(request).toHaveBeenCalledOnce();
+  expect(jsonPosts(consent)).toEqual([{ email, metadata: { source: 'cli' } }]);
+});
 
-    it('should save consent without metadata', async () => {
-      vi.mocked(fetchWithTimeout).mockResolvedValue({ ok: true } as any);
-      const telemetry = new Telemetry();
+it('surfaces failed consent in debug logs without interrupting the caller', async () => {
+  const { default: telemetry } = await import('../src/telemetry');
+  const { default: logger } = await import('../src/logger');
+  const log = vi.spyOn(logger, 'debug');
+  const email = 'person@example.test';
+  request
+    .mockResolvedValueOnce(new Response(null, { status: 503, statusText: 'Busy' }))
+    .mockRejectedValueOnce(new Error('offline'));
+  await telemetry.saveConsent(email);
+  expect(jsonPosts(consent)).toEqual([{ email }]);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('Busy'));
+  await telemetry.saveConsent(email);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('offline'));
+});
 
-      await telemetry.saveConsent('test@example.com');
-
-      expect(fetchWithTimeout).toHaveBeenCalledWith(
-        'https://api.promptfoo.dev/consent',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ email: 'test@example.com', metadata: undefined }),
-        },
-        1000,
-      );
-    });
-  });
-
-  describe('beforeExit handler registration', () => {
-    const SHUTDOWN_HANDLER_KEY = Symbol.for('promptfoo.telemetry.shutdownHandler');
-    const TELEMETRY_INSTANCE_KEY = Symbol.for('promptfoo.telemetry.instance');
-
-    beforeEach(() => {
-      // Clear the process-level flags before each test
-      delete (process as unknown as Record<symbol, unknown>)[SHUTDOWN_HANDLER_KEY];
-      delete (process as unknown as Record<symbol, unknown>)[TELEMETRY_INSTANCE_KEY];
-    });
-
-    it('should register beforeExit handler only once across multiple module loads', async () => {
-      const beforeExitListenersBefore = process.listenerCount('beforeExit');
-
-      resetModulesAndMockFetch();
-
-      // First import
-      await import('../src/telemetry');
-      const listenersAfterFirst = process.listenerCount('beforeExit');
-
-      resetModulesAndMockFetch();
-
-      // Second import
-      await import('../src/telemetry');
-      const listenersAfterSecond = process.listenerCount('beforeExit');
-
-      // Should have added exactly one listener total
-      expect(listenersAfterFirst).toBe(beforeExitListenersBefore + 1);
-      expect(listenersAfterSecond).toBe(listenersAfterFirst);
-    });
-
-    it('should store telemetry instance on process for beforeExit handler', async () => {
-      resetModulesAndMockFetch();
-
-      const telemetryModule = await import('../src/telemetry');
-      const telemetryInstance = telemetryModule.default;
-
-      const storedInstance = (process as unknown as Record<symbol, unknown>)[
-        TELEMETRY_INSTANCE_KEY
-      ];
-      expect(storedInstance).toBe(telemetryInstance);
-    });
-
-    it('should update stored instance when module is reloaded', async () => {
-      resetModulesAndMockFetch();
-
-      const firstModule = await import('../src/telemetry');
-      const firstInstance = firstModule.default;
-
-      resetModulesAndMockFetch();
-
-      const secondModule = await import('../src/telemetry');
-      const secondInstance = secondModule.default;
-
-      // Instances should be different (new module load)
-      expect(firstInstance).not.toBe(secondInstance);
-
-      // Stored instance should be the most recent one
-      const storedInstance = (process as unknown as Record<symbol, unknown>)[
-        TELEMETRY_INSTANCE_KEY
-      ];
-      expect(storedInstance).toBe(secondInstance);
-    });
-  });
+it('exposes telemetry event validation and version defaults to deep imports', async () => {
+  const { TELEMETRY_EVENTS, TelemetryEventSchema } = await import('../src/telemetry');
+  const event = { event: 'webui_api', properties: { ok: true, count: 0, tags: ['api'] } };
+  expect(TELEMETRY_EVENTS).toContain('webui_api');
+  expect(TelemetryEventSchema.parse(event)).toEqual({ ...event, packageVersion: '1.2.3' });
 });

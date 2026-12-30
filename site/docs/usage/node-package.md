@@ -16,8 +16,7 @@ npm install promptfoo
 
 :::note
 
-promptfoo requires Node.js `22.22.0` or newer. Node.js 24 LTS is recommended. See the
-[runtime support guide](/docs/installation#nodejs-runtime-support).
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). We recommend the latest Node.js 24 LTS release.
 
 :::
 
@@ -56,18 +55,23 @@ You can load providers using the `loadApiProvider` function:
 import { loadApiProvider } from 'promptfoo';
 
 // Load a provider with default options
-const provider = await loadApiProvider('openai:o3-mini');
+const provider = await loadApiProvider('openai:gpt-5.4-mini');
 
-// Load a provider with custom options
-const providerWithOptions = await loadApiProvider('azure:chat:test', {
+// Set AZURE_OPENAI_API_KEY and use your Azure resource and deployment names.
+const providerWithOptions = await loadApiProvider('azure:responses:my-deployment', {
   options: {
-    apiHost: 'test-host',
-    apiKey: 'test-key',
+    config: {
+      apiBaseUrl: 'https://my-resource.openai.azure.com/openai/v1',
+      store: false,
+      omitDefaults: true,
+    },
   },
 });
 ```
 
-During `loadApiProvider` and `loadApiProviders`, an omitted or `undefined` `env` inherits the active environment. An object replaces it, including `{}`. Environment variables in a provider file override suite environment variables, and explicit provider `env` options override the file. Providers that read environment variables later use the environment active at that call.
+During `loadApiProvider` and `loadApiProviders`, an omitted or `undefined` `env` inherits the active environment. An object replaces it, including `{}`. For `loadApiProvider('file://provider.yaml', { env })`, precedence from lowest to highest is inherited environment, file `env`, explicit caller `env`, then provider `options.env`. Providers that read environment variables later use the environment active at that call.
+
+`loadApiProviders('file://provider.yaml', { env })` expands the file into provider options, so the file's `env` overrides caller `env`. File references supplied as provider objects, such as `loadApiProviders([{ id: 'file://provider.yaml' }], { env })`, follow the direct-loader precedence instead. These distinctions preserve existing loader behavior.
 
 Environment files loaded by reusable Node/MCP eval calls stay within that call. The values remain available to provider configuration templates and subprocesses, subject to each provider's environment inheritance controls, without changing the host's `process.env`. Custom JavaScript providers should use templated provider config for values supplied by those files.
 
@@ -151,7 +155,7 @@ import promptfoo from 'promptfoo';
 
 const evalRecord = await promptfoo.evaluate({
   prompts: ['What tools did you use to answer: {{question}}'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [
     {
       vars: { question: 'What is 2+2?' },
@@ -201,7 +205,7 @@ import promptfoo from 'promptfoo';
 const evalRecord = await promptfoo.evaluate(
   {
     prompts: ['Rephrase this in French: {{body}}', 'Rephrase this like a pirate: {{body}}'],
-    providers: ['openai:gpt-5-mini'],
+    providers: ['openai:gpt-5.4-mini'],
     tests: [
       {
         vars: {
@@ -241,7 +245,7 @@ import promptfoo from 'promptfoo';
       },
     ],
     providers: [
-      'openai:gpt-5-mini',
+      'openai:gpt-5.4-mini',
       (prompt, context) => {
         // Call LLM here...
         console.log(`Prompt: ${prompt}, vars: ${JSON.stringify(context.vars)}`);
@@ -337,7 +341,7 @@ To get a shareable URL, set `sharing: true` along with `writeLatestResults: true
 ```js
 const evalRecord = await promptfoo.evaluate({
   prompts: ['Your prompt here'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [{ vars: { input: 'test' } }],
   writeLatestResults: true,
   sharing: true,

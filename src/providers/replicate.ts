@@ -10,11 +10,18 @@ import {
 import { getEnvFloat, getEnvInt, getEnvString } from '../envars';
 import logger from '../logger';
 import { getRequestTimeoutMs } from '../providers/shared';
-import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
+import { getAbortError, isAbortError } from '../util/fetch/errors';
 import { safeJsonStringify } from '../util/json';
-import { ellipsize } from '../util/text';
 import { sleep, sleepWithAbort } from '../util/time';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { resolveProviderApiKey } from './credentials';
+import { formatImageOutput } from './mediaOutput';
 import { parseChatPrompt } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -79,21 +86,10 @@ const pendingPredictions = new Map<
   }
 >();
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || error.name === 'AbortException');
-}
-
 function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) {
-    return;
+  if (signal?.aborted) {
+    throw getAbortError(signal);
   }
-  const reason = signal.reason;
-  if (reason instanceof Error && reason.name === 'AbortError') {
-    throw reason;
-  }
-  const error = new Error(reason instanceof Error ? reason.message : 'Request was aborted');
-  error.name = 'AbortError';
-  throw error;
 }
 
 function awaitPrediction<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -248,14 +244,14 @@ export class ReplicateProvider implements ApiProvider {
     options: { config?: ReplicateCompletionOptions; id?: string; env?: EnvOverrides } = {},
   ) {
     const { config, id, env } = options;
-    const { apiKey, ...restConfig } = config ?? {};
+    const { apiKey, basePath: _basePath, ...restConfig } = config ?? {};
     this.modelName = modelName;
-    this.apiKey =
-      apiKey ||
-      env?.REPLICATE_API_KEY ||
-      env?.REPLICATE_API_TOKEN ||
-      getEnvString('REPLICATE_API_TOKEN') ||
-      getEnvString('REPLICATE_API_KEY');
+    this.apiKey = resolveProviderApiKey(
+      { apiKey },
+      env,
+      ['REPLICATE_API_KEY', 'REPLICATE_API_TOKEN'],
+      ['REPLICATE_API_TOKEN', 'REPLICATE_API_KEY'],
+    );
     this.config = restConfig;
     this.id = id ? () => id : this.id;
   }
@@ -291,30 +287,14 @@ export class ReplicateProvider implements ApiProvider {
       temperature: this.config.temperature,
       topP: this.config.top_p,
       maxTokens: this.config.max_tokens ?? this.config.max_length ?? this.config.max_new_tokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
-    // Result extractor to set response attributes on the span
-    const resultExtractor = (response: ProviderResponse): GenAISpanResult => {
-      const result: GenAISpanResult = {};
-      if (response.tokenUsage) {
-        result.tokenUsage = {
-          prompt: response.tokenUsage.prompt,
-          completion: response.tokenUsage.completion,
-          total: response.tokenUsage.total,
-        };
-      }
-      return result;
+      ...getSpanTestContext(context),
     };
 
     return withPredictionLease((retain) =>
       withGenAISpan(
         spanContext,
         () => this.callApiInternal(prompt, options, retain),
-        resultExtractor,
+        extractGenAIResponse,
       ),
     );
   }
@@ -342,7 +322,14 @@ export class ReplicateProvider implements ApiProvider {
       messages.find((message) => message.role === 'system')?.content ||
       this.config.system_prompt ||
       getEnvString('REPLICATE_SYSTEM_PROMPT');
-    const userPrompt = messages.find((message) => message.role === 'user')?.content || prompt;
+    const turns = messages.filter(
+      (message) => message?.role === 'user' || message?.role === 'assistant',
+    );
+    // Replicate takes one prompt string, so a conversation is sent as JSON text.
+    const userPrompt =
+      turns.length > 1
+        ? JSON.stringify(turns)
+        : turns.find((message) => message.role === 'user')?.content || prompt;
 
     const inputOptions = {
       max_length: this.config.max_length ?? getEnvInt('REPLICATE_MAX_LENGTH'),
@@ -612,14 +599,6 @@ export class ReplicateModerationProvider
   }
 }
 
-// LlamaGuard 4 is the preferred default on Replicate
-// LlamaGuard 4 adds S14: Code Interpreter Abuse category for enhanced safety
-export const LLAMAGUARD_4_MODEL_ID = 'meta/llama-guard-4-12b';
-
-export const DefaultModerationProvider = new ReplicateModerationProvider(
-  LLAMAGUARD_4_MODEL_ID, // Using LlamaGuard 4 as the default
-);
-
 export class ReplicateImageProvider extends ReplicateProvider {
   constructor(
     modelName: string,
@@ -765,13 +744,8 @@ export class ReplicateImageProvider extends ReplicateProvider {
       }
     }
 
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')');
-    const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
     return {
-      output: `![${ellipsizedPrompt}](${url})`,
+      output: formatImageOutput(prompt, url),
       cached,
     };
   }

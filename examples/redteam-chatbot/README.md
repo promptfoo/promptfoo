@@ -15,6 +15,8 @@ The example includes session ID generation using `transformVars` to ensure each 
 
 ## Setup
 
+Requires a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support).
+
 ### Installation
 
 1. Install dependencies:

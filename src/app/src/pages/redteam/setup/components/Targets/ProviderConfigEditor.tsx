@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
+import { useStore as useEvalConfig } from '@app/stores/evalConfig';
+import { isPlainObject } from '@app/utils/isPlainObject';
 import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { getTargetCredentialError } from '../../utils/wizardDraft';
 import A2AEndpointConfiguration from './A2AEndpointConfiguration';
 import AgentFrameworkConfiguration from './AgentFrameworkConfiguration';
 import BrowserAutomationConfiguration from './BrowserAutomationConfiguration';
@@ -17,7 +20,23 @@ import CommonConfigurationOptions from './CommonConfigurationOptions';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
-import { getProviderEditorKind } from './providerCatalog';
+import {
+  getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
+  getVertexHostFromBaseUrl,
+  getVertexTokenLimit,
+  getVertexTokenRoute,
+  isBedrockAgentProviderId,
+  isLocalOpenAiProviderType,
+  isOpenAiChatProviderId,
+  isVertexResponsesId,
+  isVertexTextTarget,
+  usesNativeGoogleTokenLimit,
+  usesResponsesTokenLimit,
+  withLocalProviderType,
+} from './helpers';
+import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
+import VertexConfiguration, { VertexTokenLimitField } from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -29,23 +48,11 @@ export interface ProviderConfigEditorProps {
   onExtensionsChange?: (extensions: string[]) => void;
   setError?: (error: string | null) => void;
   validateAll?: boolean;
-  onValidate?: (isValid: boolean) => void;
   onValidationRequest?: (validator: () => boolean) => void;
   providerType?: string;
-  onTargetTested?: (success: boolean) => void;
-  onSessionTested?: (success: boolean) => void;
   /** Set to 'eval' to hide red-team-specific options like Test Generation */
   mode?: 'eval' | 'redteam';
 }
-
-const shouldRemoveMcpConfig = (
-  previousTargetId: string,
-  nextTargetId: string,
-  currentProviderType?: string,
-): boolean =>
-  currentProviderType === 'bedrock' &&
-  previousTargetId.startsWith('bedrock:converse:') &&
-  !nextTargetId.startsWith('bedrock:converse:');
 
 const containsNunjucksTemplate = (value: string): boolean =>
   /{{[\s\S]*}}|{%[\s\S]*%}|{#[\s\S]*#}/.test(value);
@@ -64,14 +71,6 @@ const isRestoredTargetConfigDraft = (
   }
 };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
-
 const getStructuredProvider = (provider: ProviderOptions): ProviderOptions =>
   isPlainObject(provider.config) ? provider : { ...provider, config: {} };
 
@@ -82,11 +81,8 @@ function ProviderConfigEditor({
   onExtensionsChange,
   setError,
   validateAll = false,
-  onValidate,
   onValidationRequest,
   providerType,
-  onTargetTested,
-  onSessionTested,
   mode = 'redteam',
 }: ProviderConfigEditorProps) {
   const { config, updateConfig } = useRedTeamConfig();
@@ -100,8 +96,13 @@ function ProviderConfigEditor({
   const isRedTeam = mode === 'redteam';
   const editorKind = getProviderEditorKind(providerType);
   const isTargetConfigInvalid = useCallback(
-    () => isRedTeam && Boolean(useRedTeamTargetConfigValidation.getState().targetConfigError),
-    [isRedTeam],
+    () =>
+      isRedTeam &&
+      Boolean(
+        useRedTeamTargetConfigValidation.getState().targetConfigError ??
+          getTargetCredentialError({ ...config, target: provider }),
+      ),
+    [isRedTeam, provider, config],
   );
   const structuredProvider = useMemo(() => getStructuredProvider(provider), [provider]);
   const preserveConfigErrorOnUnchangedConfig =
@@ -113,7 +114,7 @@ function ProviderConfigEditor({
   const [rawConfigJson, setRawConfigJson] = useState<string>(() =>
     isRedTeam && targetConfigDraft !== null
       ? targetConfigDraft
-      : JSON.stringify(provider.config, null, 2),
+      : (JSON.stringify(provider.config, null, 2) ?? '{}'),
   );
   const [extensionErrors, setExtensionErrors] = useState(false);
   const [a2aAdvancedConfigError, setA2AAdvancedConfigError] = useState<string | null>(null);
@@ -172,7 +173,7 @@ function ProviderConfigEditor({
   useEffect(() => {
     if (previousProviderType.current !== providerType) {
       previousProviderType.current = providerType;
-      setRawConfigJson(JSON.stringify(provider.config, null, 2));
+      setRawConfigJson(JSON.stringify(provider.config, null, 2) ?? '{}');
       if (isRedTeam) {
         let cleared = false;
         try {
@@ -230,12 +231,27 @@ function ProviderConfigEditor({
 
     if (field === 'id') {
       updatedTarget.id = value as string;
+      const { apiBaseUrl, apiHost } = updatedTarget.config;
+      if (
+        apiBaseUrl &&
+        !apiHost &&
+        getVertexEndpointField(updatedTarget.id, updatedTarget.config) === 'host' &&
+        getVertexTokenRoute(updatedTarget.id, updatedTarget.config) !== 'other'
+      ) {
+        const host = getVertexHostFromBaseUrl(apiBaseUrl);
+        if (host) {
+          updatedTarget.config.apiHost = host;
+          delete updatedTarget.config.apiBaseUrl;
+        }
+      }
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
       }
-      if (shouldRemoveMcpConfig(currentProvider.id, updatedTarget.id, providerType)) {
-        delete updatedTarget.config.mcp;
-      }
+    } else if (
+      value === undefined &&
+      ['url', 'method', 'body', 'headers', 'request'].includes(field)
+    ) {
+      delete updatedTarget.config[field];
     } else if (field === 'url') {
       updatedTarget.config.url = value as string;
       if (validateUrl(value as string)) {
@@ -305,9 +321,20 @@ function ProviderConfigEditor({
         }
       }
     } else {
+      if (
+        field === 'apiBaseUrl' &&
+        (usesNativeGoogleTokenLimit(updatedTarget.id) || isVertexTextTarget(updatedTarget.id))
+      ) {
+        delete updatedTarget.config.apiHost;
+      }
       updatedTarget.config[field] = value;
     }
 
+    updatedTarget.config = withLocalProviderType(
+      updatedTarget.id,
+      updatedTarget.config,
+      providerType,
+    );
     providerRef.current = updatedTarget;
     setProvider(updatedTarget);
   };
@@ -434,10 +461,13 @@ function ProviderConfigEditor({
       if (provider.config.max_cost_usd !== undefined && provider.config.max_cost_usd <= 0) {
         errors.push('Maximum scan cost must be greater than 0');
       }
-    } else if (editorKind === 'foundation') {
+    } else if (editorKind === 'foundation' || editorKind === 'vertex') {
       // Foundation model providers validation
-      if (!provider.id || provider.id.trim() === '') {
-        errors.push('Model ID is required');
+      const modelError = provider.id?.trim()
+        ? getVertexResponsesModelIdError(provider)
+        : 'Model ID is required';
+      if (modelError) {
+        errors.push(modelError);
       }
       // Validate that temperature is within reasonable bounds if provided
       if (
@@ -446,9 +476,54 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      // Validate that max_tokens is positive if provided
-      if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
-        errors.push('Max tokens must be greater than 0');
+      const endpointField = getVertexEndpointField(provider.id, structuredProvider.config);
+      const { apiHost, apiBaseUrl } = structuredProvider.config;
+      if (endpointField === 'fixed' && (apiHost || apiBaseUrl)) {
+        errors.push(
+          'This Vertex model does not support custom endpoints. Remove the endpoint under Advanced Configuration or choose a different model.',
+        );
+      } else if (endpointField === 'host' && apiBaseUrl) {
+        errors.push(
+          'This Vertex model requires an API Host. Set the destination under Advanced Configuration before continuing.',
+        );
+      }
+      const responsesLimit = usesResponsesTokenLimit(provider.id);
+      const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);
+      if (
+        isVertexResponsesId(provider.id) ||
+        (editorKind === 'vertex' &&
+          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined)) ||
+        (editorKind === 'foundation' &&
+          (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id)))
+      ) {
+        const limit = getVertexTokenLimit(structuredProvider);
+        if (limit != null) {
+          if (responsesLimit) {
+            if (!Number.isSafeInteger(limit) || Number(limit) < 16) {
+              errors.push('Max output tokens must be an integer of at least 16');
+            }
+          } else if (
+            !(typeof limit === 'string' && containsNunjucksTemplate(limit)) &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') ||
+              !Number.isSafeInteger(Number(limit)) ||
+              Number(limit) <= 0)
+          ) {
+            errors.push('Max tokens must be greater than 0 and a whole number');
+          }
+        }
+      } else {
+        // Use the normal cap shown by Foundation, including its legacy fallback.
+        const { config } = structuredProvider;
+        const field = getFoundationOpenAiTokenLimitField(tokenRoute);
+        const normalLimit = field === undefined ? undefined : config[field];
+        const limit = normalLimit === undefined ? config.max_tokens : normalLimit;
+        if (
+          (field === undefined && limit === null) ||
+          (limit != null &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0))
+        ) {
+          errors.push('Max tokens must be greater than 0');
+        }
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
@@ -464,23 +539,47 @@ function ProviderConfigEditor({
       } else if (!provider.id.startsWith('file://')) {
         errors.push('Provider ID must start with file:// for Python agent files');
       }
-    } else if (
-      [
-        'a2a',
-        'javascript',
-        'python',
-        'go',
-        'custom',
-        'mcp',
-        'exec',
-        'openinterpreter',
-        'bedrock-agent',
-        'claude-agent-sdk',
-      ].includes(providerType || '')
-    ) {
+    } else if (editorKind === 'custom' || editorKind === 'a2a') {
       // Custom providers validation
       if (!provider.id || provider.id.trim() === '') {
         errors.push('Provider ID is required');
+      }
+      if (isLocalOpenAiProviderType(providerType)) {
+        if (isOpenAiChatProviderId(provider.id)) {
+          const servedModel = provider.id.slice('openai:chat:'.length);
+          if (
+            (servedModel && !servedModel.trim()) ||
+            (!servedModel &&
+              (typeof provider.config?.model !== 'string' || !provider.config.model.trim()))
+          ) {
+            errors.push('A served model is required in the provider ID or config.model');
+          }
+        } else {
+          errors.push(
+            'Local provider ID must be openai:chat:<model> or openai:chat with config.model',
+          );
+        }
+      }
+      if (providerType === 'bedrock-agent') {
+        if (isBedrockAgentProviderId(provider.id)) {
+          const pathAgentId = provider.id
+            .split(':')
+            .slice(provider.id.startsWith('bedrock:') ? 2 : 1)
+            .join(':');
+          // Match the constructor: an explicit configured ID takes precedence.
+          const agentId = provider.config?.agentId || pathAgentId;
+          if (typeof agentId !== 'string' || !agentId.trim()) {
+            errors.push('Agent ID is required in the provider path or config.agentId');
+          }
+        } else {
+          errors.push('Bedrock agent ID must use bedrock:agents or bedrock-agent:');
+        }
+        if (
+          typeof provider.config?.agentAliasId !== 'string' ||
+          !provider.config.agentAliasId.trim()
+        ) {
+          errors.push('Agent Alias ID is required');
+        }
       }
       if (
         providerType === 'openinterpreter' &&
@@ -545,9 +644,6 @@ function ProviderConfigEditor({
       const stringErrors = errors.filter((e): e is string => typeof e === 'string');
       setError(hasErrors ? stringErrors.join(', ') || 'Validation failed' : null);
     }
-    if (onValidate) {
-      onValidate(!hasErrors);
-    }
     return !hasErrors;
   }, [
     providerType,
@@ -559,7 +655,6 @@ function ProviderConfigEditor({
     a2aAdvancedConfigError,
     customConfigError,
     setError,
-    onValidate,
     validateUrl,
     getA2AShorthandUrl,
   ]);
@@ -594,14 +689,13 @@ function ProviderConfigEditor({
 
       {editorKind === 'http' && (
         <HttpEndpointConfiguration
+          getParentConfig={() => (isRedTeam ? config : useEvalConfig.getState().config)}
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           bodyError={bodyError}
           setBodyError={setBodyError}
           urlError={urlError}
           setUrlError={setUrlError}
-          onTargetTested={onTargetTested}
-          onSessionTested={onSessionTested}
           isTargetConfigInvalid={isTargetConfigInvalid}
         />
       )}
@@ -639,8 +733,23 @@ function ProviderConfigEditor({
         />
       )}
 
+      {editorKind === 'vertex' && (
+        <VertexConfiguration
+          selectedTarget={structuredProvider}
+          updateCustomTarget={updateCustomTarget}
+        />
+      )}
+
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
+          tokenLimitField={(target) =>
+            isVertexTextTarget(target.id) || usesNativeGoogleTokenLimit(target.id) ? (
+              <VertexTokenLimitField
+                selectedTarget={target}
+                updateCustomTarget={updateCustomTarget}
+              />
+            ) : undefined
+          }
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           providerType={providerType || ''}

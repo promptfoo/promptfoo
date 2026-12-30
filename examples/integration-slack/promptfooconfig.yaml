@@ -2,7 +2,7 @@
 description: Human feedback via Slack
 
 # Prerequisites:
-# 1. Install the Slack Web API: npm install @slack/web-api@^8
+# 1. Co-install dependencies here: npm install promptfoo @slack/web-api@^8.1.1
 # 2. Set SLACK_BOT_TOKEN environment variable
 # 3. Replace C_YOUR_CHANNEL_ID with your actual Slack channel ID
 
@@ -12,7 +12,7 @@ prompts:
 
 providers:
   # AI model for comparison
-  - openai:chat:gpt-5.4-nano
+  - openai:gpt-6-luna
 
   # Human feedback via Slack
   - slack:C_YOUR_CHANNEL_ID # Replace with your channel ID

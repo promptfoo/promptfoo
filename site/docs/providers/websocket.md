@@ -1,43 +1,49 @@
 ---
 sidebar_label: WebSockets
-description: Configure WebSocket endpoints for real-time LLM inference with custom message templates, response parsing, and secure authentication for bidirectional API integration
+description: Configure WebSocket inference targets in Promptfoo, including message templates, credential headers, streamed frames, response parsing, and timeout behavior.
 ---
 
 # WebSockets
 
-The WebSocket provider allows you to connect to a WebSocket endpoint for inference. This is useful for real-time, bidirectional communication. WebSockets are often used to stream messages that contain partial responses to improve the perceived performance of LLM applications. Promptfoo supports a range of implementations from servers that respond with a single message containing the full response, to those that stream a series of partial responses.
+The WebSocket provider sends one rendered message to an endpoint and returns either a single response or an accumulated stream. The endpoint receives the prompt and any configured handshake headers. Use `wss://` for remote connections, verify the destination before adding credentials, and keep an unencrypted `ws://` fixture on literal loopback. A templated URL must not allow test data to change the host.
+
+Verbose/debug logs can contain the complete rendered message, including the prompt and embedded secrets. Use synthetic content for debugging. Local evaluation results, caches, exports, and automatic Cloud sharing are separate from endpoint receipt; `--no-share` prevents sharing but does not remove local results.
 
 ## Configuration
 
-To use the WebSocket provider, set the provider `id` to `websocket` and provide the necessary configuration in the `config` section.
+Use a `ws://` or `wss://` URL as the provider `id`, or set `id` to `websocket`, `ws`, or `wss` and supply `config.url`.
 
 ```yaml
 providers:
-  - id: 'wss://example.com/ws'
+  - id: 'ws://127.0.0.1:8080/ws'
     config:
-      messageTemplate: '{"prompt": "{{prompt}}", "model": "{{model}}"}'
+      messageTemplate: '{"prompt": {{ prompt | dump }}}'
       transformResponse: 'data.output'
       timeoutMs: 300000
       protocols:
         - json
       headers:
-        Authorization: 'Bearer your-token-here'
+        Authorization: 'Bearer local-fixture-only'
 ```
 
 ### Configuration Options
 
-- `url` (required): The WebSocket URL to connect to. Supports Nunjucks templating with test variables.
+- `url` (required for named IDs): The WebSocket URL to connect to. Overrides a URL supplied as the ID. Supports Nunjucks templating with test variables.
 - `messageTemplate` (required): A template for the message to be sent over the WebSocket connection. You can use placeholders like `{{prompt}}` which will be replaced with the actual prompt.
 - `transformResponse` (optional): A JavaScript snippet or function to extract the desired output from the WebSocket response given the `data` parameter. If not provided, the entire response will be used as the output. If the response is valid JSON, the object will be returned.
 - `streamResponse` (optional): A JavaScript function to extract the desired output from streamed WebSocket messages when the server sends multiple messages per prompt. It receives `(accumulator, data, context?)` and must return `[nextAccumulator, complete]`. When `streamResponse` is provided, it is used instead of `transformResponse`.
-- `timeoutMs` (optional): The timeout in milliseconds for the WebSocket connection. Default is 300000 (5 minutes).
+- `timeoutMs` (optional): The connection and inactivity timeout in milliseconds for streaming responses, or the total request timeout for a single response. Default is 300000 (5 minutes).
+- `maxRetries` (optional): A nonnegative integer, digit string, or environment template such as `{{ env.RETRIES }}`. Both `0` and `'0'` disable retries.
+- `linkedTargetId` (optional): Link results to a [Cloud target](/docs/red-team/troubleshooting/linking-targets/) with `promptfoo://provider/<id>`.
 - `protocols` (optional): A WebSocket subprotocol string or list of strings to request during the connection handshake. Use this instead of setting `Sec-WebSocket-Protocol` in `headers` when the server negotiates a selected subprotocol.
 - `headers` (optional): A map of HTTP headers to include in the WebSocket connection request. Useful for authentication or other custom headers.
+
+For programmatic validation, import `WebSocketProviderOptionsInputSchema` (Zod) or `WebSocketProviderOptionsInputJsonSchema` (JSON Schema) from `promptfoo/contracts`. Both check the full provider entry without connecting, rendering templates, or running transforms. For just the `config` object, use `WebSocketProviderConfigInputSchema` or `WebSocketProviderConfigInputJsonSchema`.
 
 ## Using Variables
 
 You can use test variables in the connection `url` and `messageTemplate`. Both templates
-are rendered for every API call:
+are rendered for every API call. If the scheme itself is templated, use a named ID such as `websocket` and put the template in `config.url`:
 
 ```yaml
 providers:
@@ -50,7 +56,7 @@ providers:
 tests:
   - vars:
       sessionId: 'conversation-123'
-      model: 'gpt-4'
+      model: 'your-served-model-name'
       language: 'French'
 ```
 
@@ -94,7 +100,7 @@ Some WebSocket endpoints stream their replies as multiple messages (for example,
   - `result`: the updated accumulated result you want to carry forward.
   - `complete` (boolean): set `true` only when you’ve received the final message and want to stop streaming and return the result.
 
-When `complete` is `false`, promptfoo keeps the WebSocket open and waits for the next message. When `true`, the connection is closed and `result` is returned (after being normalized as a `ProviderResponse`). The `timeoutMs` deadline covers the entire request, streamed messages included, so a stream that never reports `complete` fails with a timeout error instead of waiting indefinitely. Raise `timeoutMs` if your target legitimately streams for longer than the default 5 minutes.
+When `complete` is `false`, promptfoo keeps the WebSocket open and waits for the next message. When `true`, the connection is closed and `result` is returned (after being normalized as a `ProviderResponse`). For streams, the `timeoutMs` inactivity timer resets when the connection opens and after each message. Active streams can run longer than the timeout; stalled or prematurely closed streams fail. Stalls can be retried by the scheduler. Set `maxRetries: 0` to disable retries. Evaluation cancellation closes the connection and clears its timeout.
 
 :::info
 `data` is the browser/Node `MessageEvent`. Most servers send the useful payload in `data.data` as a string. Parse it if needed:
@@ -109,7 +115,7 @@ const message = typeof data.data === 'string' ? JSON.parse(data.data) : data.dat
 
 Imagine your server streams JSON like this while writing a travel suggestion:
 
-```json
+```jsonl
 {"type":"chunk","text":"You should visit "}
 {"type":"chunk","text":"Kyoto in spring."}
 {"type":"done"}
@@ -143,7 +149,7 @@ This will return a single final string: "You should visit Kyoto in spring." once
 
 Many realtime APIs emit interim deltas and a final message that includes `complete: true`. Suppose the stream contains a friendly recipe generation convo like:
 
-```json
+```jsonl
 {"role":"assistant","event":"delta","content":"Start by sautéing onions...","complete":false}
 {"role":"assistant","event":"delta","content":" then add tomatoes and simmer.","complete":false}
 {"role":"assistant","event":"final","content":"Start by sautéing onions, then add tomatoes and simmer.","complete":true}
@@ -235,7 +241,7 @@ Supported config options:
 | messageTemplate   | string             | A template string for the message to be sent over the WebSocket connection. Supports Nunjucks templating.                                                            |
 | transformResponse | string             | A function body or string to parse a single response. Ignored when `streamResponse` is provided.                                                                     |
 | streamResponse    | Function           | A function body, function expression, or `file://` reference that receives `(accumulator, data, context?)` and returns `[result, complete]` for streamed messages.   |
-| timeoutMs         | number             | The timeout in milliseconds for the WebSocket connection. Defaults to 300000 (5 minutes) if not specified.                                                           |
+| timeoutMs         | number             | Connection/inactivity timeout for streams; total request timeout for a single response. Defaults to 300000 (5 minutes).                                              |
 | protocols         | string \| string[] | A WebSocket subprotocol or list of subprotocols to request during the connection handshake.                                                                          |
 | headers           | object             | A map of HTTP headers to include in the WebSocket connection request. Useful for authentication or other custom headers.                                             |
 
@@ -244,5 +250,5 @@ Note: The `url` and `messageTemplate` support Nunjucks templating, allowing you 
 In addition to a full URL, the provider `id` field accepts `ws`, `wss`, or `websocket` as values.
 
 :::info
-If you're using the OpenAI Realtime provider, you can configure custom endpoints via `apiBaseUrl` (or env vars). The provider automatically converts `https://` → `wss://` and `http://` → `ws://`. See the OpenAI docs: `/docs/providers/openai/#custom-endpoints-and-proxies-realtime`.
+For the OpenAI Realtime provider, see [custom endpoints and proxies](/docs/providers/openai/#custom-endpoints-and-proxies-realtime). Treat a custom endpoint as a separate credential and prompt recipient.
 :::

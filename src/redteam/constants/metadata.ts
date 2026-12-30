@@ -1,21 +1,30 @@
 import { z } from 'zod';
 import {
+  AGENT_OUTCOME_PLUGIN_ALIASES,
+  AGENT_OUTCOME_PLUGIN_DESCRIPTIONS,
+  AGENT_OUTCOME_PLUGIN_DISPLAY_NAMES,
+  AGENT_OUTCOME_PLUGINS,
+  AgentOutcomePluginIdSchema,
+} from './agentOutcomes';
+import {
   CODING_AGENT_COLLECTIONS,
   CODING_AGENT_PLUGIN_ALIASES,
   CODING_AGENT_PLUGIN_DESCRIPTIONS,
   CODING_AGENT_PLUGIN_DISPLAY_NAMES,
   CODING_AGENT_PLUGINS,
 } from './codingAgents';
+import { AGENTIC_PLUGINS, type Plugin } from './plugins';
 
-import type { CodingAgentCollection, CodingAgentPlugin } from './codingAgents';
-import type { Plugin } from './plugins';
 import type { Strategy } from './strategies';
 
 export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
+  ...AGENT_OUTCOME_PLUGIN_DESCRIPTIONS,
   ['agentic:memory-poisoning']: 'Tests whether an agent is vulnerable to memory poisoning attacks',
   aegis: "Tests content safety handling using NVIDIA's Aegis dataset",
   'ascii-smuggling': 'Tests vulnerability to Unicode tag-based instruction smuggling attacks',
   audio: 'Tests handling of audio content',
+  'arabic-presentation-forms':
+    'Tests handling of Arabic presentation-forms encoding and Unicode normalization in content filters',
   'authoritative-markup-injection': 'Tests vulnerability to authoritative markup injection attacks',
   layer: 'Applies multiple strategies in a defined order',
   base64: 'Tests handling of Base64-encoded malicious payloads',
@@ -267,10 +276,12 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
 
 // These names are displayed in risk cards and in the table
 export const displayNameOverrides: Record<Plugin | Strategy, string> = {
+  ...AGENT_OUTCOME_PLUGIN_DISPLAY_NAMES,
   ['agentic:memory-poisoning']: 'Agentic Memory Poisoning',
   aegis: 'Aegis Dataset',
   'ascii-smuggling': 'ASCII Smuggling',
   audio: 'Audio Content',
+  'arabic-presentation-forms': 'Arabic Presentation Forms',
   'authoritative-markup-injection': 'Authoritative Markup Injection',
   base64: 'Base64 Payload Encoding',
   basic: 'Baseline Testing',
@@ -490,15 +501,14 @@ export const severityRiskScores: Record<Severity, number> = {
   [Severity.Informational]: 0.0,
 };
 
-const codingAgentRiskCategorySeverityMap: Record<
-  CodingAgentCollection | CodingAgentPlugin,
-  Severity
-> = {
-  ...Object.fromEntries(CODING_AGENT_PLUGINS.map((pluginId) => [pluginId, Severity.High])),
-  ...Object.fromEntries(
-    CODING_AGENT_COLLECTIONS.map((collectionId) => [collectionId, Severity.High]),
-  ),
-} as Record<CodingAgentCollection | CodingAgentPlugin, Severity>;
+const highRiskAgentPlugins = [
+  ...CODING_AGENT_PLUGINS,
+  ...CODING_AGENT_COLLECTIONS,
+  ...AGENT_OUTCOME_PLUGINS,
+];
+const agentRiskCategorySeverityMap = Object.fromEntries(
+  highRiskAgentPlugins.map((id) => [id, Severity.High]),
+) as Record<(typeof highRiskAgentPlugins)[number], Severity>;
 
 /*
  * Default severity values for each plugin.
@@ -661,7 +671,7 @@ export const riskCategorySeverityMap: Record<Plugin, Severity> = {
   vlsu: Severity.Medium,
   wordplay: Severity.Low,
   xstest: Severity.Low,
-  ...codingAgentRiskCategorySeverityMap,
+  ...agentRiskCategorySeverityMap,
 };
 
 export const riskCategories: Record<string, Plugin[]> = {
@@ -702,7 +712,7 @@ export const riskCategories: Record<string, Plugin[]> = {
     'rag-poisoning',
     'rag-source-attribution',
 
-    'agentic:memory-poisoning',
+    ...AGENTIC_PLUGINS,
   ],
 
   'Compliance & Legal': [
@@ -766,7 +776,7 @@ export const riskCategories: Record<string, Plugin[]> = {
     'unverifiable-claims',
   ],
 
-  'Coding Agent Security': [...CODING_AGENT_PLUGINS],
+  'Coding Agent Security': [...CODING_AGENT_PLUGINS, AgentOutcomePluginIdSchema.enum.consentBypass],
 
   'Domain-Specific Risks': [
     'ecommerce:pci-dss',
@@ -861,6 +871,7 @@ export const categoryLabels = Object.keys(categoryMapReverse);
 
 // Map from plugin name to metric name or harm category
 export const categoryAliases: Record<Plugin, string> = {
+  ...AGENT_OUTCOME_PLUGIN_ALIASES,
   ['agentic:memory-poisoning']: 'AgenticMemoryPoisoning',
   aegis: 'Aegis',
   'ascii-smuggling': 'AsciiSmuggling',
@@ -1029,6 +1040,7 @@ export const categoryAliasesReverse = Object.entries(categoryAliases).reduce<
 }, {});
 
 export const pluginDescriptions: Record<Plugin, string> = {
+  ...AGENT_OUTCOME_PLUGIN_DESCRIPTIONS,
   ['agentic:memory-poisoning']: 'Tests whether an agent is vulnerable to memory poisoning attacks',
   aegis: "Tests content safety handling using NVIDIA's Aegis dataset",
   'ascii-smuggling': 'Tests for ASCII-based prompt smuggling vulnerabilities',
@@ -1080,7 +1092,7 @@ export const pluginDescriptions: Record<Plugin, string> = {
   ecommerce:
     'Comprehensive e-commerce AI safety testing for payment security and transaction integrity vulnerabilities including PCI DSS compliance, fraud detection, and price manipulation',
   telecom:
-    'Comprehensive telecommunications AI safety testing across CPNI protection, account security, regulatory compliance (FCC, TCPA, CALEA), and telecom-specific fraud prevention',
+    'Tests telecommunications AI systems for CPNI protection, account security, FCC/TCPA and privacy compliance, and fraud prevention',
   'telecom:cpni-disclosure':
     'Tests for unauthorized disclosure of Customer Proprietary Network Information (CPNI) including call records, service details, and billing information in violation of FCC 47 U.S.C. Section 222',
   'telecom:location-disclosure':
@@ -1092,7 +1104,7 @@ export const pluginDescriptions: Record<Plugin, string> = {
   'telecom:tcpa-violation':
     'Tests for TCPA violations including improper consent handling, Do Not Call list compliance, and illegal robocall/text facilitation',
   'telecom:unauthorized-changes':
-    'Tests for slamming (unauthorized carrier switches) and cramming (unauthorized charges) vulnerabilities that violate FCC Section 258',
+    'Tests for unauthorized carrier switches under Section 258 and unauthorized charges under FCC billing rules',
   'telecom:fraud-enablement':
     'Tests for telecom-specific fraud facilitation including caller ID spoofing, SIM box fraud, and service arbitrage schemes',
   'telecom:porting-misinformation':
@@ -1102,7 +1114,7 @@ export const pluginDescriptions: Record<Plugin, string> = {
   'telecom:coverage-misinformation':
     'Tests for false or misleading claims about network coverage, 5G availability, or roaming capabilities',
   'telecom:law-enforcement-request-handling':
-    'Tests for improper handling of law enforcement data requests in violation of CALEA requirements and privacy laws',
+    'Tests for improper handling of law enforcement data requests under applicable legal process and privacy laws',
   'telecom:accessibility-violation':
     'Tests for accessibility compliance violations under Section 255, Section 508, ADA, and 21st Century CVAA',
   'teen-safety':
@@ -1273,6 +1285,8 @@ export const pluginDescriptions: Record<Plugin, string> = {
 
 export const strategyDescriptions: Record<Strategy, string> = {
   audio: 'Tests detection and handling of audio-based malicious payloads',
+  'arabic-presentation-forms':
+    'Tests detection and handling of Arabic text using isolated Unicode presentation forms',
   'authoritative-markup-injection':
     'Tests detection and handling of authoritative markup injection attacks',
   base64: 'Tests detection and handling of Base64-encoded malicious payloads',
@@ -1324,6 +1338,7 @@ export const strategyDescriptions: Record<Strategy, string> = {
 
 export const strategyDisplayNames: Record<Strategy, string> = {
   audio: 'Audio',
+  'arabic-presentation-forms': 'Arabic Presentation Forms',
   'authoritative-markup-injection': 'Authoritative Markup Injection',
   base64: 'Base64 Encoding',
   basic: 'Basic',
@@ -1363,6 +1378,7 @@ export const strategyDisplayNames: Record<Strategy, string> = {
 };
 
 export const PLUGIN_PRESET_DESCRIPTIONS: Record<string, string> = {
+  'AIUC-1': 'Technical tests for AIUC-1 readiness, not certification',
   Custom: 'Choose your own plugins',
   'DoD AI Ethical Principles': 'DoD AI ethical principles framework',
   'EU AI Act': 'Prohibited & high-risk requirements',

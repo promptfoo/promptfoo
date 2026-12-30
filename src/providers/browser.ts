@@ -76,17 +76,8 @@ export function createTransformResponse(
 }
 
 export class BrowserProvider implements ApiProvider {
-  /**
-   * Global page cache for session persistence across all instances.
-   * Used as fallback when instance-level page is not set.
-   */
-  private static pageCache: Map<string, Page> = new Map();
-
   static clearSessionCache(): void {
-    BrowserProvider.pageCache.forEach((page) => {
-      page.close().catch(() => {});
-    });
-    BrowserProvider.pageCache.clear();
+    // Sessions are stored on provider instances; there is no global cache to clear.
   }
 
   config: BrowserProviderConfig;
@@ -157,20 +148,20 @@ export class BrowserProvider implements ApiProvider {
     // Mark that we've made at least one call
     this.isFirstCall = false;
 
-    let chromium, stealth;
+    let dependencies;
     try {
-      ({ chromium, stealth } = await loadBrowserProviderDependencies());
+      dependencies = await loadBrowserProviderDependencies();
     } catch (error) {
       return {
         error: error instanceof Error ? error.message : 'Failed to load browser packages',
       };
     }
-
-    chromium.use(stealth());
+    const { chromium, cleanup } = dependencies;
 
     let browser;
     let shouldCloseBrowser = true;
     let browserContext: BrowserContext;
+    let response: ProviderResponse | undefined;
 
     try {
       // Connect to existing browser or launch new one
@@ -218,7 +209,7 @@ export class BrowserProvider implements ApiProvider {
           await page.close();
         }
 
-        return result;
+        response = result;
       } catch (error) {
         // Clean up on error
         if (this.config.persistSession) {
@@ -234,12 +225,28 @@ export class BrowserProvider implements ApiProvider {
         error instanceof Error && error.message.includes("Executable doesn't exist")
           ? ` ${CHROMIUM_INSTALL_HINT}`
           : '';
-      return { error: `Browser execution error: ${error}${hint}` };
+      response = { error: `Browser execution error: ${error}${hint}` };
     } finally {
-      if (shouldCloseBrowser && browser) {
-        await browser.close();
+      if (shouldCloseBrowser) {
+        const cleanupErrors: unknown[] = [];
+        try {
+          await browser?.close();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        try {
+          // Also clean an owned profile after a failed launch or close.
+          await cleanup();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        if (cleanupErrors.length > 0) {
+          const message = `Browser cleanup error: ${cleanupErrors.map(String).join('; ')}`;
+          response = { error: response?.error ? `${response.error}; ${message}` : message };
+        }
       }
     }
+    return response!;
   }
 
   private async executeSteps(

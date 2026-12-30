@@ -1,10 +1,11 @@
 import { loadCallbackFromFileUrl } from '../../util/functions/loadFunction';
 import { providerRegistry } from '../providerRegistry';
 import { getRequestTimeoutMs } from '../shared';
-import { hasHeaderOverride, OpenAiGenericProvider } from './index';
+import { decodeUrlComponent } from '../urlEncoding';
+import { hasHeaderOverride, OpenAiGenericProvider, resolveOpenAiApiUrl } from './index';
 import { getLiveBytesPerSecond, LIVE_MAX_CAPTURE_MS, prepareLiveInput } from './liveInput';
 import { isLiveCredentialHeader, LIVE_FRAME_MS, LiveSession } from './liveSession';
-import { appendOpenAiApiPath, assertOpenAiApiModel } from './util';
+import { appendOpenAiApiPath, assertOpenAiApiModel, isOpenAiFirstPartyApiUrl } from './util';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -34,13 +35,8 @@ function positiveTimeout(value: number, name: string): number {
   return value;
 }
 
-/** Decode URL userinfo as Node's HTTP client does, keeping a malformed escape as written. */
-function decodeUserinfo(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+function defaultLiveModel(apiUrl: string): string {
+  return isOpenAiFirstPartyApiUrl(apiUrl) ? 'gpt-live-1.2' : 'gpt-live-1';
 }
 
 /** One independent, finite capture per eval. Live has no authoritative voice-turn-done event. */
@@ -49,9 +45,11 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
   private activeSessions = new Set<AbortController>();
 
   constructor(
-    modelName: string,
+    private readonly pinnedModel: string | undefined,
     options: { config?: OpenAiLiveOptions; id?: string; env?: EnvOverrides } = {},
   ) {
+    const modelName =
+      pinnedModel ?? defaultLiveModel(resolveOpenAiApiUrl(options.config, options.env));
     if (modelName === 'gpt-live-transcribe' || modelName.startsWith('gpt-live-transcribe-')) {
       assertOpenAiApiModel(modelName);
     }
@@ -98,16 +96,20 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
     if (url.hash) {
       throw new Error('GPT-Live session URLs do not accept fragments.');
     }
-    if (url.hostname === 'api.openai.com' && !this.modelName.startsWith('gpt-live-')) {
+    if (isOpenAiFirstPartyApiUrl(url.href) && !this.modelName.startsWith('gpt-live-')) {
       throw new Error(
         'The OpenAI Live API requires a gpt-live-* model. Use the matching provider or configure a compatible apiBaseUrl.',
       );
     }
+    if (config.delegation?.type === 'responses') {
+      assertOpenAiApiModel(config.delegation.responses?.model, url.href);
+    }
     // Send URL userinfo as an explicit Basic credential, which diagnostics redact, instead of
     // leaving it in the socket URL.
+    // Decode URL userinfo as Node's HTTP client does, keeping a malformed escape as written.
     const userinfo =
       url.username || url.password
-        ? `${decodeUserinfo(url.username)}:${decodeUserinfo(url.password)}`
+        ? `${decodeUrlComponent(url.username)}:${decodeUrlComponent(url.password)}`
         : undefined;
     url.username = '';
     url.password = '';
@@ -234,9 +236,10 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
       const delegationHandler = await resolveHandler(config.delegationHandler);
       const functionCallHandler = await resolveHandler(config.functionCallHandler);
       controller.signal.throwIfAborted();
+      const connection = this.getConnection(config);
       const session = new LiveSession({
-        ...this.getConnection(config),
-        model: this.modelName,
+        ...connection,
+        model: this.pinnedModel ?? defaultLiveModel(connection.url),
         config,
         format,
         ...input,

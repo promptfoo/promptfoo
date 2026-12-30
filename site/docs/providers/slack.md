@@ -1,30 +1,27 @@
 ---
 title: Slack Provider
 sidebar_label: Slack
-description: Enable human-in-the-loop evaluations with the Slack provider for collecting expert feedback, comparing human vs AI responses, and building golden datasets through Slack channels or direct messages
+description: 'Post eval prompts to Slack, collect top-level human or bot replies, and configure channel permissions, polling, timeouts, and selection of the response.'
 ---
 
 # Slack Provider
 
-The Slack provider enables human-in-the-loop evaluations by sending prompts to Slack channels or users and collecting responses. This is useful for:
+The Slack provider posts each prompt to a Slack conversation and polls its top-level history for a response. Slack and the channel members receive the prompt; the collected reply becomes the provider output. A parallel model provider answers independently: it does not automatically send its answer to Slack for review.
 
-- Collecting human feedback on AI outputs
-- Comparing human responses with AI responses
-- Building golden datasets from expert feedback
-- Running evaluations with domain experts
+Use a dedicated conversation with participant consent. Polling runs once per second until a match or timeout, so one evaluation row can make many Slack API requests. Run sequentially with `-j 1` to reduce response mix-ups, and use `--no-share` to prevent automatic Cloud sharing. Slack message history and local evaluation storage remain separate retention paths.
 
 ## Prerequisites
 
 ### Install Dependencies
 
-The Slack provider requires the `@slack/web-api` package to be installed separately:
+The Slack provider requires `@slack/web-api@^8.1.1`, installed alongside promptfoo:
 
 ```bash
-npm install @slack/web-api@^8
+npm install promptfoo @slack/web-api@^8.1.1
 ```
 
 :::note
-This optional dependency only needs to be installed if you want to use the Slack provider.
+The SDK is not installed by default. For a global promptfoo installation, use `npm install -g promptfoo @slack/web-api@^8.1.1` instead.
 :::
 
 ### Slack App Setup
@@ -36,16 +33,7 @@ This optional dependency only needs to be installed if you want to use the Slack
 
 2. **Configure Bot Token Scopes**
    - Navigate to "OAuth & Permissions" in your app settings
-   - Under "Scopes" → "Bot Token Scopes", add these REQUIRED scopes:
-     - `chat:write` - to send messages
-     - `channels:history` - to read public channel messages
-     - `groups:history` - to read private channel messages
-     - `im:history` - to read direct messages
-     - `channels:read` - to access public channel information
-     - `groups:read` - to access private channel information
-     - `im:read` - to access direct message information
-
-   **Note**: All scopes are required for the provider to work properly across different channel types.
+   - Add `chat:write` plus the history scope for the conversation type you will use: `channels:history` for a public channel, `groups:history` for a private channel, or `im:history` for a direct message. Invite the bot or otherwise grant it access to that conversation. Do not grant scopes for unused conversation types.
 
 3. **Install App to Workspace**
    - Go to "Install App" in your app settings
@@ -61,7 +49,7 @@ This optional dependency only needs to be installed if you want to use the Slack
 ### Environment Variables
 
 ```bash
-export SLACK_BOT_TOKEN="xoxb-your-bot-token"
+export SLACK_BOT_TOKEN="<scoped-bot-token>"
 ```
 
 Slack requests respect the `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables on all supported Node.js versions.
@@ -77,28 +65,16 @@ providers:
 
 ### Provider Formats
 
-The Slack provider supports multiple formats:
+Choose one provider format:
 
 ```yaml
-# Basic format with channel in config
 providers:
-  - id: slack # Uses SLACK_BOT_TOKEN env var
+  - id: slack
     config:
-      # token: "{{ env.SLACK_BOT_TOKEN }}"  # optional, auto-detected
-      channel: 'C0123456789'
-
-# Short format - channel ID directly in provider string
-providers:
-  - slack:C0123456789
-
-# Explicit channel format
-providers:
-  - slack:channel:C0123456789
-
-# Direct message to a user
-providers:
-  - slack:user:U0123456789
+      channel: C0123456789
 ```
+
+The equivalent shorthand is `slack:C0123456789` or `slack:channel:C0123456789`. Use `slack:user:U0123456789` to address a user. `SLACK_BOT_TOKEN` is read from the environment; avoid copying a resolved token into configuration.
 
 ## Configuration Options
 
@@ -188,31 +164,26 @@ providers:
 
 ### Basic Human Feedback Collection
 
-```yaml
-description: Collect human feedback on AI responses
-
+```yaml title="promptfooconfig.yaml"
+description: Collect one independent answer from Slack
 providers:
-  - id: openai:gpt-5
   - id: slack:C0123456789
     config:
-      timeout: 300000 # 5 minutes
-
+      timeout: 30000
 prompts:
-  - 'Explain {{topic}} in simple terms'
-
+  - 'Reply with exactly: received'
 tests:
-  - vars:
-      topic: 'quantum computing'
-  - vars:
-      topic: 'machine learning'
-  - vars:
-      topic: 'blockchain technology'
-# Run with: promptfoo eval -j 1
+  - assert:
+      - type: equals
+        value: received
 ```
+
+Run `npx promptfoo eval -j 1 --no-share`, then post the top-level reply in the dedicated conversation. This makes one Slack post plus history polls; it uses no hosted model or grader.
 
 ### Expert Review with Specific User
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Get expert feedback from specific team member
 
 providers:
@@ -224,7 +195,10 @@ providers:
       timeout: 600000 # 10 minutes
 
 prompts:
-  - file://prompts/technical-review.txt
+  - |
+    Review the following code for correctness, security, and maintainability:
+
+    {{code}}
 
 tests:
   - vars:
@@ -240,6 +214,7 @@ tests:
 `threadTs` controls where the prompt is posted. Response collection currently reads conversation history, so replies that remain only in the thread are not collected.
 
 ```yaml
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Continue conversation in thread
 
 providers:
@@ -301,7 +276,7 @@ module.exports = {
 
 ## Testing Other Slack Bots
 
-The Slack provider is excellent for testing other Slack bots in their native environment. This allows you to:
+The Slack provider supports testing other Slack bots in their native environment. This allows you to:
 
 - Evaluate bot responses to various prompts
 - Compare different bot implementations
@@ -348,7 +323,8 @@ The Slack provider is excellent for testing other Slack bots in their native env
 
 ### Example: Testing a Customer Support Bot
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Test our customer support bot
 
 providers:
@@ -361,14 +337,11 @@ providers:
       waitForUser: U_SUPPORT_BOT_ID
 
 prompts:
-  - '<@U_SUPPORT_BOT_ID> How do I reset my password?'
-  - '<@U_SUPPORT_BOT_ID> What are your business hours?'
-  - '<@U_SUPPORT_BOT_ID> I need to speak to a human'
-  - "<@U_SUPPORT_BOT_ID> My order hasn't arrived yet, order #12345"
+  - '{{message}}'
 
 tests:
   - vars:
-      expected_intent: password_reset
+      message: '<@U_SUPPORT_BOT_ID> How do I reset my password?'
     assert:
       - type: contains
         value: 'reset'
@@ -376,19 +349,19 @@ tests:
         value: 'password'
 
   - vars:
-      expected_intent: business_hours
+      message: '<@U_SUPPORT_BOT_ID> What are your business hours?'
     assert:
       - type: contains-any
         value: ['hours', 'open', 'closed', 'Monday', 'schedule']
 
   - vars:
-      expected_intent: human_handoff
+      message: '<@U_SUPPORT_BOT_ID> I need to speak to a human'
     assert:
       - type: contains-any
         value: ['agent', 'representative', 'transfer', 'human']
 
   - vars:
-      expected_intent: order_status
+      message: "<@U_SUPPORT_BOT_ID> My order hasn't arrived yet, order #12345"
     assert:
       - type: contains
         value: '12345'
@@ -402,7 +375,7 @@ tests:
 
 #### 1. Multi-turn Conversations
 
-Test conversation flows by chaining prompts:
+Multiple entries in `prompts` are separate evaluation prompts. They do not create a scoped multi-turn conversation:
 
 ```yaml
 prompts:
@@ -435,7 +408,8 @@ promptfoo eval -c bot-test-config.yaml -j 1
 
 Compare multiple bot implementations:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
   - id: slack
     label: bot-v1
@@ -454,9 +428,12 @@ providers:
 prompts:
   - "What's your return policy?"
 
-assert:
-  - type: llm-rubric
-    value: 'Response should be helpful, accurate, and mention the 30-day return window'
+defaultTest:
+  assert:
+    - type: regex
+      value: '30[- ]day'
+    - type: icontains
+      value: 'return'
 ```
 
 ### Best Practices for Bot Testing
@@ -470,26 +447,7 @@ assert:
 
 ### Finding Bot User IDs
 
-To find a bot's user ID:
-
-```javascript
-// Run this in your test channel
-const { WebClient } = require('@slack/web-api');
-const client = new WebClient(process.env.SLACK_BOT_TOKEN);
-
-async function findBotId() {
-  const members = await client.conversations.members({
-    channel: 'C_YOUR_CHANNEL',
-  });
-
-  for (const userId of members.members) {
-    const user = await client.users.info({ user: userId });
-    if (user.user.is_bot) {
-      console.log(`Bot: ${user.user.name} - ID: ${userId}`);
-    }
-  }
-}
-```
+Use Slack's profile menu to copy the bot's member ID (`U...`). Listing conversation members and calling `users.info` requires additional scopes; those calls are not part of the provider's normal polling path.
 
 ## Troubleshooting
 
@@ -507,6 +465,8 @@ async function findBotId() {
 
 ### Missing messages
 
+If Promptfoo reports that Slack may have posted your message, check the destination channel or DM before rerunning the eval. Slack returned HTTP 200, but Promptfoo could not read a valid acknowledgement.
+
 - Ensure bot has `channels:history` permission
 - Check if messages are in threads
 - Verify channel ID is correct
@@ -514,56 +474,15 @@ async function findBotId() {
 ## Security Considerations
 
 - Store tokens as environment variables, not in config files
-- Use private channels for sensitive data
+- Use a dedicated conversation and review its membership, retention, integrations, and exports before sending sensitive data
+- Avoid verbose logs with private messages or credentials; SDK exception text may be logged or returned
 - Regularly rotate bot tokens
 - Limit bot permissions to minimum required
 - Remove bot from channels when not in use
 
 ## Complete Example
 
-```yaml
-# Human evaluation of customer service responses
-description: Compare AI and human customer service responses
-
-providers:
-  - id: openai:gpt-5
-    config:
-      temperature: 0.7
-
-  - id: anthropic:messages:claude-sonnet-5
-
-  - id: slack:C0123456789
-    config:
-      responseStrategy: 'first'
-      timeout: 180000 # 3 minutes
-
-prompts:
-  - |
-    Customer message: "{{message}}"
-
-    Please provide a helpful and empathetic response.
-
-tests:
-  - vars:
-      message: "I've been waiting for my order for 2 weeks and no one is responding to my emails!"
-    assert:
-      - type: llm-rubric
-        value: Response acknowledges delay and provides concrete next steps
-
-  - vars:
-      message: 'The product I received is damaged and I need a replacement'
-    assert:
-      - type: llm-rubric
-        value: Response offers immediate solution and apologizes for inconvenience
-
-  - vars:
-      message: 'How do I upgrade my subscription plan?'
-    assert:
-      - type: contains
-        value: upgrade
-# Run evaluation
-# promptfoo eval -j 1 --no-progress-bar
-```
+The [basic configuration above](#basic-human-feedback-collection) is a complete one-row example. To compare it with a hosted model, add a model provider deliberately; both receive the prompt independently. A model-graded assertion adds a separate grader recipient and request.
 
 ## Testing Your Setup
 
@@ -573,7 +492,8 @@ tests:
 2. Invite your bot to the channel: `/invite @YourBotName`
 3. Create a simple test config:
 
-   ```yaml
+   ```yaml title="promptfooconfig.yaml"
+   # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
    providers:
      - id: slack:YOUR_CHANNEL_ID
        config:
@@ -588,13 +508,13 @@ tests:
            value: success
    ```
 
-4. Run: `npx promptfoo eval -j 1`
-5. Reply in Slack within 30 seconds
+4. Run: `npx promptfoo eval -j 1 --no-share`
+5. Reply at the top level in Slack within 30 seconds
 
 ### Common Issues
 
 - **Bot not in channel**: Always invite the bot first with `/invite @YourBotName`
-- **No response captured**: Check the bot has all required scopes
+- **No response captured**: Check the bot has the scope for that conversation type
 - **Rate limits**: The provider polls every second. Increasing the timeout does not reduce the polling rate; check whether your app is subject to stricter conversation history limits.
 
 ## See Also

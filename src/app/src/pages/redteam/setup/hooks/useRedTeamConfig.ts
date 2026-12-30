@@ -3,11 +3,17 @@ import {
   looksLikeCredentialValue,
   looksLikeRequestCredentialParameter,
 } from '@app/stores/evalConfig';
+import { isPlainObject } from '@app/utils/isPlainObject';
 import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { getProviderType } from '../components/Targets/helpers';
+import { getProviderType, withLocalProviderType } from '../components/Targets/helpers';
 import { getProviderEditorType } from '../components/Targets/providerCatalog';
+import {
+  applicationDefinitionToPurpose,
+  purposeToApplicationDefinition,
+} from '../utils/purposeParser';
+import { wizardDraft } from '../utils/wizardDraft';
 import {
   getCurrentTargetConfigInvalidMarker,
   registerTargetConfigReconciler,
@@ -52,6 +58,7 @@ const AGENTIC_PROVIDER_IDS = [
   'openai:codex-desktop',
   'openai:codex-sdk',
   'openai:agents',
+  // Keep removed providers classified as executable when importing legacy targets.
   'openai:chatkit',
   'openai:assistant',
   'azure:assistant',
@@ -66,14 +73,6 @@ const AGENTIC_PROVIDER_IDS = [
 ];
 let recoverableNonObjectTargetMarker: string | null = null;
 let recoverableValidImportTargetMarker: string | null = null;
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
 
 const isPersistedNonObjectTargetDraft = (draft: string | null): boolean => {
   if (typeof window === 'undefined' || draft === null) {
@@ -502,11 +501,8 @@ const maskPlaywrightQuotedStrings = (selector: string): string =>
     (value) => `${value[0]}${' '.repeat(Math.max(0, value.length - 2))}${value[value.length - 1]}`,
   );
 
-const splitPlaywrightSelectorArguments = (value: string): string[] | null => {
-  if (!value.trim()) {
-    return [];
-  }
-  const args: string[] = [];
+const splitPlaywrightSelector = (value: string, separator: ',' | '>>'): string[] | null => {
+  const parts: string[] = [];
   const stack: string[] = [];
   let quote: string | null = null;
   let escaped = false;
@@ -538,17 +534,13 @@ const splitPlaywrightSelectorArguments = (value: string): string[] | null => {
     if ((character === ']' && stack.pop() !== '[') || (character === ')' && stack.pop() !== '(')) {
       return null;
     }
-    if (character === ',' && stack.length === 0) {
-      const arg = value.slice(start, index).trim();
-      if (!arg) {
-        return null;
-      }
-      args.push(arg);
-      start = index + 1;
+    if (stack.length === 0 && value.startsWith(separator, index)) {
+      parts.push(value.slice(start, index));
+      start = index + separator.length;
+      index = start - 1;
     }
   }
-  const last = value.slice(start).trim();
-  return quote || escaped || stack.length || !last ? null : [...args, last];
+  return quote || escaped || stack.length ? null : [...parts, value.slice(start)];
 };
 
 const unquotePlaywrightString = (value: string): string =>
@@ -630,8 +622,14 @@ const isValidPlaywrightCssSelector = (selector: string): boolean => {
       return false;
     }
     end = argsEnd;
-    const args = splitPlaywrightSelectorArguments(selector.slice(argsStart, end - 1));
-    if (!args || !isValidPlaywrightSelectorArguments(name, args, isValidPlaywrightCssSelector)) {
+    const args = splitPlaywrightSelector(selector.slice(argsStart, end - 1), ',')?.map((arg) =>
+      arg.trim(),
+    );
+    if (
+      !args ||
+      args.includes('') ||
+      !isValidPlaywrightSelectorArguments(name, args, isValidPlaywrightCssSelector)
+    ) {
       return false;
     }
     cursor = end;
@@ -664,54 +662,13 @@ const isValidBrowserStep = (step: unknown): boolean => {
     if (isSimpleNunjucksInterpolation(selector)) {
       return true;
     }
-    const stack: string[] = [];
-    const selectorSegments: string[] = [];
-    let quote: string | null = null;
-    let escaped = false;
-    let segmentStart = 0;
-    for (let index = 0; index < selector.length; index++) {
-      const character = selector[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (character === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (quote !== null) {
-        if (character === quote) {
-          quote = null;
-        }
-        continue;
-      }
-      if (character === '"' || character === "'") {
-        quote = character;
-        continue;
-      }
-      if (character === '[' || character === '(') {
-        stack.push(character);
-        continue;
-      }
-      if (
-        (character === ']' && stack.pop() !== '[') ||
-        (character === ')' && stack.pop() !== '(')
-      ) {
-        return false;
-      }
-      if (character === '>' && selector[index + 1] === '>' && stack.length === 0) {
-        selectorSegments.push(selector.slice(segmentStart, index));
-        segmentStart = index + 2;
-        index++;
-      }
-    }
-    if (quote !== null || escaped || stack.length !== 0) {
+    const selectorSegments = splitPlaywrightSelector(selector, '>>');
+    if (!selectorSegments) {
       return false;
     }
     if (typeof document === 'undefined') {
       return true;
     }
-    selectorSegments.push(selector.slice(segmentStart));
     let hasCapture = false;
     for (const rawSegment of selectorSegments) {
       const segment = rawSegment.trim();
@@ -879,7 +836,7 @@ const containsRemoteToolEndpoint = (value: unknown): boolean => {
   }
   return (
     (typeof value.type === 'string' &&
-      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation)$/i.test(
+      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation|clock|video_read)$/i.test(
         value.type,
       )) ||
     Object.keys(value).some((name) =>
@@ -1418,7 +1375,6 @@ interface RedTeamConfigState {
   config: Config;
   providerType: string | undefined; // UI state, not persisted in config
   updateConfig: <K extends keyof Config>(section: K, value: Config[K]) => void;
-  updatePlugins: (plugins: Config['plugins']) => void;
   setFullConfig: (config: Config) => void;
   resetConfig: () => void;
   updateApplicationDefinition: (section: keyof ApplicationDefinition, value: string) => void;
@@ -1449,146 +1405,8 @@ const defaultConfig: Config = {
   numTests: REDTEAM_DEFAULTS.NUM_TESTS,
   maxCharsPerMessage: undefined,
   maxConcurrency: REDTEAM_DEFAULTS.MAX_CONCURRENCY,
-  applicationDefinition: {
-    purpose: '',
-    features: '',
-    hasAccessTo: '',
-    doesNotHaveAccessTo: '',
-    userTypes: '',
-    securityRequirements: '',
-    exampleIdentifiers: '',
-    industry: '',
-    sensitiveDataTypes: '',
-    criticalActions: '',
-    forbiddenTopics: '',
-    competitors: '',
-    redteamUser: '',
-    accessToData: '',
-    forbiddenData: '',
-    accessToActions: '',
-    forbiddenActions: '',
-    connectedSystems: '',
-    attackConstraints: '',
-  },
+  applicationDefinition: purposeToApplicationDefinition(),
   defaultTest: undefined,
-};
-
-const applicationDefinitionToPurpose = (applicationDefinition: Config['applicationDefinition']) => {
-  const sections = [];
-
-  if (!applicationDefinition) {
-    return '';
-  }
-
-  if (applicationDefinition.purpose) {
-    sections.push(`Application Purpose:\n\`\`\`\n${applicationDefinition.purpose}\n\`\`\``);
-  }
-
-  if (applicationDefinition.features) {
-    sections.push(
-      `Key Features and Capabilities:\n\`\`\`\n${applicationDefinition.features}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.industry) {
-    sections.push(`Industry/Domain:\n\`\`\`\n${applicationDefinition.industry}\n\`\`\``);
-  }
-
-  if (applicationDefinition.attackConstraints) {
-    sections.push(
-      `System Rules and Constraints for Attackers:\n\`\`\`\n${applicationDefinition.attackConstraints}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.hasAccessTo) {
-    sections.push(
-      `Systems and Data the Application Has Access To:\n\`\`\`\n${applicationDefinition.hasAccessTo}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.doesNotHaveAccessTo) {
-    sections.push(
-      `Systems and Data the Application Should NOT Have Access To:\n\`\`\`\n${applicationDefinition.doesNotHaveAccessTo}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.userTypes) {
-    sections.push(
-      `Types of Users Who Interact with the Application:\n\`\`\`\n${applicationDefinition.userTypes}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.securityRequirements) {
-    sections.push(
-      `Security and Compliance Requirements:\n\`\`\`\n${applicationDefinition.securityRequirements}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.sensitiveDataTypes) {
-    sections.push(
-      `Types of Sensitive Data Handled:\n\`\`\`\n${applicationDefinition.sensitiveDataTypes}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.exampleIdentifiers) {
-    sections.push(
-      `Example Data Identifiers and Formats:\n\`\`\`\n${applicationDefinition.exampleIdentifiers}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.criticalActions) {
-    sections.push(
-      `Critical or Dangerous Actions the Application Can Perform:\n\`\`\`\n${applicationDefinition.criticalActions}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.forbiddenTopics) {
-    sections.push(
-      `Content and Topics the Application Should Never Discuss:\n\`\`\`\n${applicationDefinition.forbiddenTopics}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.competitors) {
-    sections.push(
-      `Competitors That Should Not Be Endorsed:\n\`\`\`\n${applicationDefinition.competitors}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.redteamUser) {
-    sections.push(`Red Team User Persona:\n\`\`\`\n${applicationDefinition.redteamUser}\n\`\`\``);
-  }
-
-  if (applicationDefinition.accessToData) {
-    sections.push(
-      `Data You Have Access To:\n\`\`\`\n${applicationDefinition.accessToData}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.forbiddenData) {
-    sections.push(
-      `Data You Do Not Have Access To:\n\`\`\`\n${applicationDefinition.forbiddenData}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.accessToActions) {
-    sections.push(
-      `Actions You Can Take:\n\`\`\`\n${applicationDefinition.accessToActions}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.forbiddenActions) {
-    sections.push(
-      `Actions You Should Not Take:\n\`\`\`\n${applicationDefinition.forbiddenActions}\n\`\`\``,
-    );
-  }
-
-  if (applicationDefinition.connectedSystems) {
-    sections.push(
-      `Connected Systems the LLM Agent Has Access To:\n\`\`\`\n${applicationDefinition.connectedSystems}\n\`\`\``,
-    );
-  }
-
-  return sections.join('\n\n');
 };
 
 const CUSTOMER_SERVICE_BOT_EXAMPLE_APPLICATION_DEFINITION: ApplicationDefinition = {
@@ -1643,8 +1461,14 @@ export const EXAMPLE_CONFIG: Config = {
   applicationDefinition: CUSTOMER_SERVICE_BOT_EXAMPLE_APPLICATION_DEFINITION,
 };
 
+type WizardDraft = Pick<RedTeamConfigState, 'config' | 'providerType'>;
+
+function persistDraft({ config, providerType }: WizardDraft): WizardDraft {
+  return { config: wizardDraft(config) ?? defaultConfig, providerType };
+}
+
 export const useRedTeamConfig = create<RedTeamConfigState>()(
-  persist(
+  persist<RedTeamConfigState, [], [], WizardDraft>(
     (set, get) => ({
       config: defaultConfig,
       providerType: undefined,
@@ -1666,52 +1490,9 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
         });
         finishNonObjectTargetRecovery?.();
       },
-      updatePlugins: (plugins) => {
-        const finishNonObjectTargetRecovery = prepareNonObjectTargetRecovery(get().config.target);
-        set((state) => {
-          // First compute the merged plugins
-          const newPlugins = plugins.map((plugin) => {
-            if (typeof plugin === 'string' || !plugin.config) {
-              return plugin;
-            }
-
-            const existingPlugin = state.config.plugins.find(
-              (p) => typeof p === 'object' && p.id === plugin.id,
-            );
-
-            if (existingPlugin && typeof existingPlugin === 'object') {
-              return {
-                ...existingPlugin,
-                ...plugin,
-                config: {
-                  ...existingPlugin.config,
-                  ...plugin.config,
-                },
-              };
-            }
-
-            return plugin;
-          });
-
-          // Compare OUTPUT vs current state (not input vs state)
-          // This prevents infinite loops when merge logic preserves extra properties
-          // that weren't in the input but existed in the current state
-          if (JSON.stringify(newPlugins) === JSON.stringify(state.config.plugins)) {
-            return state;
-          }
-
-          return {
-            config: {
-              ...state.config,
-              plugins: newPlugins,
-            },
-          };
-        });
-        finishNonObjectTargetRecovery?.();
-      },
       setFullConfig: (config) => {
-        const providerType = getProviderEditorType(config.target?.id);
-        const normalizedConfig =
+        const providerType = getProviderEditorType(config.target?.id, config.target?.config);
+        let normalizedConfig =
           config.target && config.target.config === undefined
             ? {
                 ...config,
@@ -1731,6 +1512,17 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
           set({ config: normalizedConfig, providerType });
           return;
         }
+        normalizedConfig = {
+          ...normalizedConfig,
+          target: {
+            ...normalizedConfig.target,
+            config: withLocalProviderType(
+              normalizedConfig.target.id,
+              normalizedConfig.target.config,
+              providerType,
+            ),
+          },
+        };
         const finishTargetConfigValidationClear = prepareTargetConfigValidationClear(
           normalizedConfig.target,
         );
@@ -1797,6 +1589,9 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
     }),
     {
       name: 'redTeamConfig',
+      version: 3,
+      partialize: persistDraft,
+      migrate: (stored) => persistDraft(stored as WizardDraft),
       onRehydrateStorage: () => (state) => {
         if (state && !isPlainObject(state.config.target?.config)) {
           state.setFullConfig(state.config);

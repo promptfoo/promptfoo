@@ -1,19 +1,15 @@
-/// <reference types="vitest/config" />
-
-import { fileURLToPath } from 'node:url';
 import os from 'os';
 import path from 'path';
 
 import react from '@vitejs/plugin-react';
-import { configDefaults } from 'vitest/config';
+import { configDefaults, type ViteUserConfig } from 'vitest/config';
 import packageJson from '../../package.json' with { type: 'json' };
+import { browserInventoryPlugin } from './vite.browser-inventory.ts';
 import {
   browserModulesPlugin,
   reactCompilerPlugin,
   vendorCodeSplittingGroups,
-} from './vite.shared';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+} from './vite.shared.ts';
 
 // Calculate max forks for test parallelization
 const cpuCount = os.cpus().length;
@@ -67,18 +63,21 @@ const remoteApiBaseUrl =
   (process.env.NODE_ENV === 'development' ? `http://localhost:${API_PORT}` : '');
 Object.assign(process.env, { VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL: remoteApiBaseUrl });
 
-// https://vitejs.dev/config/
-// Export a plain object here to avoid CI-only type conflicts from multiple Vite installs in the monorepo.
 export default {
   server: {
     port: 3000,
   },
   base: process.env.VITE_PUBLIC_BASENAME || '/',
-  plugins: [browserModulesPlugin(), reactCompilerPlugin(), ...react()],
+  plugins: [
+    browserModulesPlugin(),
+    reactCompilerPlugin(),
+    ...react(),
+    browserInventoryPlugin({ posthogKeyPresent: Boolean(process.env.PROMPTFOO_POSTHOG_KEY) }),
+  ],
   resolve: {
     alias: {
-      '@app': path.resolve(__dirname, './src'),
-      '@promptfoo': path.resolve(__dirname, '../'),
+      '@app': path.resolve(import.meta.dirname, './src'),
+      '@promptfoo': path.resolve(import.meta.dirname, '../'),
     },
   },
   optimizeDeps: {
@@ -165,7 +164,6 @@ export default {
         'src/setupTests.ts',
         'src/**/*.stories.tsx',
       ],
-      all: true,
     },
   },
   define: {
@@ -179,4 +177,4 @@ export default {
     ),
     'import.meta.env.VITE_PUBLIC_BASENAME': JSON.stringify(process.env.VITE_PUBLIC_BASENAME || ''),
   },
-};
+} satisfies ViteUserConfig;

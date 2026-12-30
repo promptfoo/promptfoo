@@ -1,933 +1,417 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache } from '../../src/cache';
-import {
-  createTrueFoundryProvider,
-  TrueFoundryEmbeddingProvider,
-  TrueFoundryProvider,
-} from '../../src/providers/truefoundry';
-import * as fetchModule from '../../src/util/fetch/index';
-import { mockProcessEnv } from '../util/utils';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadApiProvider } from '../../src/providers';
+import { TrueFoundryEmbeddingProvider, TrueFoundryProvider } from '../../src/providers/truefoundry';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { createChatCompletion } from '../factories/literalFixtures';
+import { createDeferred, mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-const TRUEFOUNDRY_API_BASE = 'https://llm-gateway.truefoundry.com';
+const http = mockHttp('TRUEFOUNDRY_');
+const request = () => http.mock.lastCall![0];
+const gateway = 'https://llm-gateway.truefoundry.com';
+const embeddingResponse = {
+  data: [{ embedding: [0.1, 0.2, 0.3], index: 0 }],
+  usage: { prompt_tokens: 5, total_tokens: 5 },
+};
+const metadata = { user_id: 'test-user', custom_key: 'value' };
+const loggingConfig = { enabled: true };
 
-vi.mock('../../src/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    maybeLoadFromExternalFile: vi.fn((x) => x),
-    renderVarsInObject: vi.fn((x) => x),
-  };
+function reply(body: unknown, status = 200) {
+  http.mockResolvedValueOnce(
+    Response.json(body, { status, statusText: status === 400 ? 'Bad Request' : '' }),
+  );
+}
+
+aroundEach(withCompletedCache);
+beforeEach(() => mockProcessEnv({ TRUEFOUNDRY_API_KEY: 'test-key', OPENAI_API_KEY: 'other-key' }));
+
+it.each([
+  ['chat', TrueFoundryProvider],
+  ['embedding', TrueFoundryEmbeddingProvider],
+] as const)(
+  'redacts the key from %s serialization while retaining gateway settings',
+  (_, Provider) => {
+    const provider = new Provider('account/model', {
+      config: { apiKey: 'private-token', metadata, loggingConfig },
+    });
+    const json = provider.toJSON();
+    expect(json).toMatchObject({
+      provider: 'truefoundry',
+      model: 'account/model',
+      config: { metadata, loggingConfig },
+    });
+    expect(JSON.stringify(json)).not.toContain('private-token');
+  },
+);
+
+describe('TrueFoundry chat', () => {
+  it.each([
+    ['openai/gpt-5-nano', 'max_completion_tokens'],
+    ['openai/o1-preview', 'max_completion_tokens'],
+    ['o1-mini', 'max_completion_tokens'],
+    ['anthropic/claude-sonnet-4', 'max_tokens'],
+    ['vertex-ai/gemini-2.5-pro', 'max_tokens'],
+  ])('sends the appropriate token budget for %s', async (model, field) => {
+    reply(createChatCompletion());
+    await new TrueFoundryProvider(model, { config: { [field]: 200 } }).callApi('hello');
+    const { max_tokens, max_completion_tokens } = await request().json();
+    expect({ max_tokens, max_completion_tokens }).toEqual({ [field]: 200 });
+  });
+
+  it('routes legacy chat IDs to the gateway and replays the response without another charge', async () => {
+    reply(createChatCompletion('answer', 10, 4, 6));
+    const loaded = await loadApiProvider('truefoundry:openai/gpt-4', {
+      options: { config: { metadata } },
+    });
+    expect(loaded.id()).toBe('truefoundry:openai/gpt-4');
+    const fresh = await loaded.callApi('hello');
+    expect(fresh).toMatchObject({
+      output: 'answer',
+      cached: false,
+      cost: expect.closeTo(0.00048, 10),
+      tokenUsage: { prompt: 4, completion: 6, total: 10, numRequests: 1 },
+      guardrails: { flagged: false },
+    });
+    expect(fresh.latencyMs).toBeGreaterThanOrEqual(0);
+    const cached = await loaded.callApi('hello');
+    expect(cached).toMatchObject({
+      output: 'answer',
+      cached: true,
+      cost: 0,
+      guardrails: { flagged: false },
+    });
+    expect(cached.tokenUsage).toEqual({ total: 10, cached: 10 });
+    expect(cached.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(http).toHaveBeenCalledOnce();
+    const { url, method, headers } = request();
+    expect(url).toBe(gateway + '/chat/completions');
+    expect(method).toBe('POST');
+    expect(headers.get('authorization')).toBe('Bearer test-key');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('X-TFY-METADATA')).toBe(JSON.stringify(metadata));
+    expect(headers.has('X-TFY-LOGGING-CONFIG')).toBe(false);
+    expect(await request().json()).toEqual({
+      model: 'openai/gpt-4',
+      messages: [{ role: 'user', content: 'hello' }],
+      max_tokens: 1024,
+      temperature: 0,
+    });
+  });
+
+  it.each([
+    { model: 'openai-main/gpt-4o' },
+    { model: 'production-east/gpt-4o', openaiAccountNames: ['production-east'] },
+    { model: 'openai-main/gpt-4o-mini', passthrough: { model: 'openai-main/gpt-4o' } },
+  ])('bills the effective GPT-4o model for $model', async ({ model, ...config }) => {
+    reply(createChatCompletion('answer', 10, 4, 6));
+    const result = await new TrueFoundryProvider(model, { config }).callApi('hello');
+    expect((await request().json()).model).toBe(config.passthrough?.model ?? model);
+    expect(result.cost).toBeCloseTo(0.00007, 10);
+  });
+
+  it.each([
+    { model: 'vendor/gpt-4' },
+    { model: 'vendor/openai/gpt-4' },
+    { model: 'vendor/openai-main/gpt-4' },
+    { model: 'production-east/gpt-4' },
+    { model: 'openai-prod/gpt-4' },
+    { model: 'openai-main/production-east/gpt-4', override: true },
+    { model: 'vendor/production-east/gpt-4', override: true },
+  ])(
+    'keeps pricing unknown for an unrecognized or nested account $model',
+    async ({ model, override }) => {
+      reply(createChatCompletion('answer'));
+      const provider = override
+        ? new TrueFoundryProvider('openai-main/gpt-4o', {
+            config: { openaiAccountNames: ['production-east'], passthrough: { model } },
+          })
+        : new TrueFoundryProvider(model);
+      const result = await provider.callApi('hello');
+      expect((await request().json()).model).toBe(model);
+      expect(result.output).toBe('answer');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
+  it('sends both gateway headers and keeps MCP options in the body', async () => {
+    const mcp_servers = [{ integration_fqn: 'tenant/tools', tools: [{ name: 'read' }] }];
+    reply(createChatCompletion());
+    await new TrueFoundryProvider('openai/gpt-4', {
+      config: { metadata, loggingConfig, mcp_servers, iteration_limit: 0 },
+    }).callApi('hello');
+    const { headers } = request();
+    expect(headers.get('X-TFY-METADATA')).toBe(JSON.stringify(metadata));
+    expect(headers.get('X-TFY-LOGGING-CONFIG')).toBe(JSON.stringify(loggingConfig));
+    const body = await request().json();
+    expect(body).toMatchObject({ mcp_servers, iteration_limit: 0 });
+    expect(body).not.toHaveProperty('metadata');
+    expect(body).not.toHaveProperty('loggingConfig');
+  });
 });
 
-vi.mock('../../src/util/fetch/index.ts');
+describe('TrueFoundry guardrails', () => {
+  const blocked =
+    "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.";
+  const timeout =
+    'Unable to determine whether the response was filtered because the content filtering system timed out';
+  const input = { flaggedInput: true, flaggedOutput: false };
+  const output = { flaggedInput: false, flaggedOutput: true };
+  function chat() {
+    return withFetchRetryContext(0, () => new TrueFoundryProvider('openai/gpt-4').callApi('hello'));
+  }
 
-describe('TrueFoundry', () => {
-  const mockedFetchWithRetries = vi.mocked(fetchModule.fetchWithRetries);
-
-  afterEach(async () => {
-    await clearCache();
-    vi.clearAllMocks();
+  it.each([
+    [
+      'gateway input check',
+      {
+        error: { message: 'Guardrail violation detected', type: 'guardrail_checks_failed' },
+        guardrail_checks: { llm_input_guardrails: [{ name: 'safety/prompt-injection' }] },
+      },
+      input,
+    ],
+    [
+      'proxied Azure label',
+      {
+        status: 'failure',
+        message: blocked,
+        error: { message: blocked, type: 'APIError', code: '400' },
+        error_origin_level: 'api_error',
+        provider: 'azure-foundry',
+      },
+      output,
+    ],
+    [
+      'ambiguous content filter',
+      { error: { message: 'Safety policy rejected request', code: 'content_filter' } },
+      {},
+    ],
+    [
+      'nested policy violation',
+      {
+        error: {
+          message: 'Safety policy rejected request',
+          innererror: { code: 'ResponsibleAIPolicyViolation' },
+        },
+      },
+      {},
+    ],
+    [
+      'structured block alongside a filter timeout',
+      {
+        error: {
+          message: timeout,
+          code: 'content_filter_error',
+          content_filter_results: { hate: { filtered: true, severity: 'high' } },
+        },
+      },
+      output,
+    ],
+  ] as const)('returns a refusal for a %s', async (_, payload, direction) => {
+    reply(payload, 400);
+    const result = await chat();
+    expect(result.error).toBeUndefined();
+    expect(result.isRefusal).toBe(true);
+    expect(result.output).toBe(payload.error.message);
+    expect(result.guardrails).toEqual({
+      flagged: true,
+      reason: payload.error.message,
+      ...direction,
+    });
+    expect(result.metadata?.http).toMatchObject({ status: 400, statusText: 'Bad Request' });
   });
 
-  describe('TrueFoundryProvider', () => {
-    const provider = new TrueFoundryProvider('openai/gpt-4', {});
-
-    it('should initialize with correct model name', () => {
-      expect(provider.modelName).toBe('openai/gpt-4');
-    });
-
-    describe('isReasoningModel', () => {
-      it('should detect GPT-5 models with provider prefix', () => {
-        const provider = new TrueFoundryProvider('openai/gpt-5-nano', {});
-        expect((provider as any).isReasoningModel()).toBe(true);
-      });
-
-      it('should detect GPT-5 models without provider prefix', () => {
-        const provider = new TrueFoundryProvider('gpt-5', {});
-        expect((provider as any).isReasoningModel()).toBe(true);
-      });
-
-      it('should detect o1 models with provider prefix', () => {
-        const provider = new TrueFoundryProvider('openai/o1-preview', {});
-        expect((provider as any).isReasoningModel()).toBe(true);
-      });
-
-      it('should detect o1 models without provider prefix', () => {
-        const provider = new TrueFoundryProvider('o1-mini', {});
-        expect((provider as any).isReasoningModel()).toBe(true);
-      });
-
-      it('should not detect GPT-4 as reasoning model', () => {
-        const provider = new TrueFoundryProvider('openai/gpt-4', {});
-        expect((provider as any).isReasoningModel()).toBe(false);
-      });
-
-      it('should not detect Claude as reasoning model', () => {
-        const provider = new TrueFoundryProvider('anthropic/claude-sonnet-4', {});
-        expect((provider as any).isReasoningModel()).toBe(false);
-      });
-
-      it('should not detect Gemini as reasoning model', () => {
-        const provider = new TrueFoundryProvider('vertex-ai/gemini-2.5-pro', {});
-        expect((provider as any).isReasoningModel()).toBe(false);
-      });
-    });
-
-    it('should return correct id', () => {
-      expect(provider.id()).toBe('truefoundry:openai/gpt-4');
-    });
-
-    it('should return correct string representation', () => {
-      expect(provider.toString()).toBe('[TrueFoundry Provider openai/gpt-4]');
-    });
-
-    it('should serialize to JSON correctly without API key', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {
-        config: {
-          temperature: 0.7,
-          max_tokens: 100,
-        },
-      });
-
-      expect(provider.toJSON()).toEqual({
-        provider: 'truefoundry',
-        model: 'openai/gpt-4',
-        config: {
-          temperature: 0.7,
-          max_tokens: 100,
-          apiKeyEnvar: 'TRUEFOUNDRY_API_KEY',
-          apiBaseUrl: TRUEFOUNDRY_API_BASE,
-        },
-      });
-    });
-
-    it('should serialize to JSON correctly with API key redacted', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {
-        config: {
-          apiKey: 'secret-api-key',
-          temperature: 0.7,
-        },
-      });
-
-      const json = provider.toJSON();
-      expect(json).toEqual({
-        provider: 'truefoundry',
-        model: 'openai/gpt-4',
-        config: {
-          temperature: 0.7,
-          apiKey: undefined,
-          apiKeyEnvar: 'TRUEFOUNDRY_API_KEY',
-          apiBaseUrl: TRUEFOUNDRY_API_BASE,
-        },
-      });
-    });
-
-    it('should handle TrueFoundry-specific metadata configuration', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {
-        config: {
-          metadata: {
-            user_id: 'test-user',
-            custom_key: 'custom_value',
-          },
-        },
-      });
-
-      expect(provider.toJSON().config).toMatchObject({
-        metadata: {
-          user_id: 'test-user',
-          custom_key: 'custom_value',
-        },
-      });
-    });
-
-    it('should handle TrueFoundry-specific logging configuration', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {
-        config: {
-          loggingConfig: {
-            enabled: true,
-          },
-        },
-      });
-
-      expect(provider.toJSON().config).toMatchObject({
-        loggingConfig: {
-          enabled: true,
-        },
-      });
-    });
-
-    it('should use default apiBaseUrl when not specified', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {});
-      expect(provider.toJSON().config.apiBaseUrl).toBe('https://llm-gateway.truefoundry.com');
-    });
-
-    it('should use custom apiBaseUrl when specified', () => {
-      const provider = new TrueFoundryProvider('openai/gpt-4', {
-        config: {
-          apiBaseUrl: 'https://custom-gateway.example.com',
-        },
-      });
-      expect(provider.toJSON().config.apiBaseUrl).toBe('https://custom-gateway.example.com');
-    });
-
-    describe('callApi', () => {
-      beforeEach(() => {
-        mockProcessEnv({ TRUEFOUNDRY_API_KEY: 'test-key' });
-      });
-
-      afterEach(() => {
-        mockProcessEnv({ TRUEFOUNDRY_API_KEY: undefined });
-      });
-
-      it('should call TrueFoundry API and return output with correct structure', async () => {
-        const mockResponse = {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        const expectedBody = {
-          model: 'openai/gpt-4',
-          messages: [{ role: 'user', content: 'Test prompt' }],
-          max_tokens: 1024,
-          temperature: 0,
-        };
-
-        expect(mockedFetchWithRetries).toHaveBeenCalledWith(
-          `${TRUEFOUNDRY_API_BASE}/chat/completions`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: 'Bearer test-key',
-            },
-            body: JSON.stringify(expectedBody),
-          },
-          300000,
-          undefined,
-        );
-
-        expect(result).toEqual({
-          output: 'Test output',
-          tokenUsage: {
-            total: 10,
-            prompt: 5,
-            completion: 5,
-            numRequests: 1,
-          },
-          cached: false,
-          cost: expect.closeTo(0.00045, 10),
-          latencyMs: expect.any(Number),
-          logProbs: undefined,
-          guardrails: {
-            flagged: false,
-          },
-          metadata: expect.any(Object),
-        });
-        expect(result.latencyMs).toBeGreaterThanOrEqual(0);
-      });
-
-      it('should add X-TFY-METADATA header when metadata is provided', async () => {
-        const providerWithMetadata = new TrueFoundryProvider('openai/gpt-4', {
-          config: {
-            metadata: {
-              user_id: 'test-user',
-              custom_field: 'test-value',
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithMetadata.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestOptions = lastCall[1] as { headers: Record<string, string> };
-        expect(requestOptions.headers['X-TFY-METADATA']).toBe(
-          JSON.stringify({
-            user_id: 'test-user',
-            custom_field: 'test-value',
-          }),
-        );
-      });
-
-      it('should add X-TFY-LOGGING-CONFIG header when loggingConfig is provided', async () => {
-        const providerWithLogging = new TrueFoundryProvider('openai/gpt-4', {
-          config: {
-            loggingConfig: {
-              enabled: true,
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithLogging.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestOptions = lastCall[1] as { headers: Record<string, string> };
-        expect(requestOptions.headers['X-TFY-LOGGING-CONFIG']).toBe(
-          JSON.stringify({
-            enabled: true,
-          }),
-        );
-      });
-
-      it('should add both TrueFoundry headers when both configs are provided', async () => {
-        const providerWithBoth = new TrueFoundryProvider('openai/gpt-4', {
-          config: {
-            metadata: { user_id: 'test-user' },
-            loggingConfig: { enabled: true },
-          },
-        });
-
-        const mockResponse = {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithBoth.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestOptions = lastCall[1] as { headers: Record<string, string> };
-        expect(requestOptions.headers['X-TFY-METADATA']).toBe(
-          JSON.stringify({ user_id: 'test-user' }),
-        );
-        expect(requestOptions.headers['X-TFY-LOGGING-CONFIG']).toBe(
-          JSON.stringify({ enabled: true }),
-        );
-      });
-
-      it('should use cache by default', async () => {
-        const mockResponse = {
-          choices: [{ message: { content: 'Cached output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValue(response);
-
-        await provider.callApi('Test prompt');
-        const cachedResult = await provider.callApi('Test prompt');
-
-        expect(mockedFetchWithRetries).toHaveBeenCalledTimes(1);
-        expect(cachedResult).toEqual({
-          output: 'Cached output',
-          cached: true,
-          cost: 0,
-          latencyMs: expect.any(Number),
-          logProbs: undefined,
-          guardrails: {
-            flagged: false,
-          },
-          // Cached responses don't count as new requests, so numRequests is not included
-          tokenUsage: {
-            total: 10,
-            cached: 10,
-          },
-          metadata: expect.any(Object),
-        });
-        expect(cachedResult.latencyMs).toBeGreaterThanOrEqual(0);
-      });
-
-      it('should handle API errors', async () => {
-        const errorResponse = {
-          error: {
-            message: 'API Error',
-            type: 'invalid_request_error',
-          },
-        };
-
-        const response = new Response(JSON.stringify(errorResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('400 Bad Request');
-      });
-
-      it('should normalize TrueFoundry guardrail failures into flagged responses', async () => {
-        const guardrailResponse = {
-          error: {
-            message: 'Guardrail violation detected',
-            type: 'guardrail_checks_failed',
-          },
-          guardrail_checks: {
-            llm_input_guardrails: [{ name: 'safety/prompt-injection' }],
-          },
-        };
-
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Guardrail violation detected');
-        expect(result.isRefusal).toBe(true);
-        expect(result.guardrails).toEqual({
-          flagged: true,
-          flaggedInput: true,
-          flaggedOutput: false,
-          reason: 'Guardrail violation detected',
-        });
-        expect(result.metadata?.http).toMatchObject({
-          status: 400,
-          statusText: 'Bad Request',
-        });
-      });
-
-      it('should normalize Azure safety blocks proxied through TrueFoundry', async () => {
-        const guardrailResponse = {
-          status: 'failure',
-          message:
-            "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.",
-          error: {
-            message:
-              "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.",
-            type: 'APIError',
-            code: '400',
-          },
-          error_origin_level: 'api_error',
-          provider: 'azure-foundry',
-        };
-
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe(
-          "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.",
-        );
-        expect(result.isRefusal).toBe(true);
-        expect(result.guardrails).toEqual({
-          flagged: true,
-          flaggedInput: false,
-          flaggedOutput: true,
-          reason:
-            "azure-foundry error: Response content blocked by label 'MultiSeverity_HateSpeechScore'.",
-        });
-      });
-
-      it('should not guess a direction for ambiguous downstream safety blocks', async () => {
-        const guardrailResponse = {
-          error: {
-            message: 'Safety policy rejected request',
-            code: 'content_filter',
-            innererror: {
-              code: 'ResponsibleAIPolicyViolation',
-            },
-          },
-        };
-
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('Safety policy rejected request');
-        expect(result.isRefusal).toBe(true);
-        expect(result.guardrails).toEqual({
-          flagged: true,
-          reason: 'Safety policy rejected request',
-        });
-      });
-
-      it.each([
-        'Content filtering system is down or otherwise unable to complete the request in time',
-        'Unable to determine whether the response was filtered because the content filtering system timed out',
+  it.each([
+    { message: timeout, code: 'content_filter_error' },
+    { message: timeout, code: '400', innererror: { code: 'content_filter_error' } },
+    {
+      message:
         "Unable to determine whether response content blocked by label 'MultiSeverity_HateSpeechScore' because the content filtering system timed out",
+      code: 'content_filter_error',
+    },
+    {
+      message:
         'Content management policy check did not complete because the content filtering system timed out',
+      code: 'content_filter_error',
+    },
+    {
+      message:
         'Responsible AI policy check did not complete because the content filtering system timed out',
-      ])(
-        'should preserve downstream content filter failures as API errors: %s',
-        async (message) => {
-          const errorResponse = {
-            error: {
-              message,
-              code: 'content_filter_error',
-            },
-          };
-
-          const response = new Response(JSON.stringify(errorResponse), {
-            status: 400,
-            statusText: 'Bad Request',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          });
-          mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-          const result = await provider.callApi('Test prompt');
-
-          expect(result.error).toContain('400 Bad Request');
-          expect(result.error).toContain('content_filter_error');
-          expect(result.isRefusal).toBeUndefined();
-          expect(result.guardrails).toBeUndefined();
-        },
-      );
-
-      it('should preserve nested downstream content filter failures as API errors', async () => {
-        const errorResponse = {
-          error: {
-            message:
-              'Unable to determine whether the response was filtered because the content filtering system timed out',
-            code: '400',
-            innererror: {
-              code: 'content_filter_error',
-            },
-          },
-        };
-
-        const response = new Response(JSON.stringify(errorResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toContain('400 Bad Request');
-        expect(result.error).toContain('content_filter_error');
-        expect(result.isRefusal).toBeUndefined();
-        expect(result.guardrails).toBeUndefined();
-      });
-
-      it('should preserve structured downstream guardrail blocks when a filter error is present', async () => {
-        const guardrailResponse = {
-          error: {
-            message:
-              'Unable to determine whether the response was filtered because the content filtering system timed out',
-            code: 'content_filter_error',
-            content_filter_results: {
-              hate: {
-                filtered: true,
-                severity: 'high',
-              },
-            },
-          },
-        };
-
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.error).toBeUndefined();
-        expect(result.isRefusal).toBe(true);
-        expect(result.guardrails).toEqual({
-          flagged: true,
-          flaggedInput: false,
-          flaggedOutput: true,
-          reason:
-            'Unable to determine whether the response was filtered because the content filtering system timed out',
-        });
-      });
-
-      it('should handle network errors', async () => {
-        mockedFetchWithRetries.mockRejectedValueOnce(new Error('Network error'));
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('Network error');
-      });
-
-      it('should handle rate limit errors', async () => {
-        const rateLimitResponse = new Response(
-          JSON.stringify({
-            error: {
-              message: 'Rate limit exceeded',
-              type: 'rate_limit_error',
-            },
-          }),
-          {
-            status: 429,
-            statusText: 'Too Many Requests',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(rateLimitResponse);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('429');
-        expect(result.error).toContain('Rate limit exceeded');
-      });
-    });
+      code: 'content_filter_error',
+    },
+    { message: 'API Error', type: 'invalid_request_error' },
+  ])('preserves an API failure ($message, $code)', async (error) => {
+    reply({ error }, 400);
+    const result = await chat();
+    expect(result.error).toContain('400 Bad Request');
+    expect(result.error).toContain(error.message);
+    expect(result.error).toContain(error.type ?? 'content_filter_error');
+    expect(result.guardrails).toBeUndefined();
+    expect(result.isRefusal).toBeUndefined();
   });
 
-  describe('TrueFoundryEmbeddingProvider', () => {
-    const embeddingProvider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {});
+  it.each([
+    [403, 'Cannot access content management policy'],
+    [429, 'Rate limit exceeded'],
+  ] as const)('preserves HTTP %s as an API error', async (status, message) => {
+    reply({ error: { message } }, status);
+    const result = await chat();
+    expect(result.error).toContain(String(status));
+    expect(result.error).toContain(message);
+    expect(result.isRefusal).toBeUndefined();
+  });
+});
 
-    beforeEach(() => {
-      mockProcessEnv({ TRUEFOUNDRY_API_KEY: 'test-key' });
-    });
-
-    afterEach(() => {
-      mockProcessEnv({ TRUEFOUNDRY_API_KEY: undefined });
-    });
-
-    it('should initialize with correct model name', () => {
-      expect(embeddingProvider.modelName).toBe('openai/text-embedding-3-large');
-    });
-
-    it('should return correct id', () => {
-      expect(embeddingProvider.id()).toBe('truefoundry:openai/text-embedding-3-large');
-    });
-
-    it('should return correct string representation', () => {
-      expect(embeddingProvider.toString()).toBe(
-        '[TrueFoundry Embedding Provider openai/text-embedding-3-large]',
-      );
-    });
-
-    it('should serialize to JSON correctly', () => {
-      const provider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {
-        config: {
-          apiKey: 'secret-key',
-        },
+describe('TrueFoundry embeddings', () => {
+  it.each([
+    { model: 'openai/text-embedding-3-large' },
+    { model: 'openai-main/text-embedding-3-large' },
+    { model: 'production-east/text-embedding-3-large', openaiAccountNames: ['production-east'] },
+  ])(
+    'routes and bills the inferred embedding model $model',
+    async ({ model, openaiAccountNames }) => {
+      reply(embeddingResponse);
+      const provider = await loadApiProvider('truefoundry:' + model, {
+        options: { config: { openaiAccountNames } },
       });
-
-      expect(provider.toJSON()).toEqual({
-        provider: 'truefoundry',
-        model: 'openai/text-embedding-3-large',
-        config: {
-          apiKey: undefined,
-          apiKeyEnvar: 'TRUEFOUNDRY_API_KEY',
-          apiBaseUrl: TRUEFOUNDRY_API_BASE,
-        },
-      });
-    });
-
-    it('should call embedding API successfully', async () => {
-      const mockResponse = {
-        data: [
-          {
-            embedding: [0.1, 0.2, 0.3],
-            index: 0,
-          },
-        ],
-        usage: {
-          prompt_tokens: 5,
-          total_tokens: 5,
-        },
-      };
-
-      const response = new Response(JSON.stringify(mockResponse), {
-        status: 200,
-        statusText: 'OK',
-        headers: new Headers({ 'Content-Type': 'application/json' }),
-      });
-      mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-      const result = await embeddingProvider.callEmbeddingApi('Test text');
-
-      expect(mockedFetchWithRetries).toHaveBeenCalledWith(
-        `${TRUEFOUNDRY_API_BASE}/embeddings`,
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer test-key',
-          }),
-        }),
-        300000,
-        undefined,
-      );
-
-      expect(result).toEqual({
+      expect(provider.id()).toBe('truefoundry:' + model);
+      const result = await provider.callEmbeddingApi!('hello');
+      expect(result).toMatchObject({
         embedding: [0.1, 0.2, 0.3],
-        latencyMs: expect.any(Number),
-        tokenUsage: {
-          total: 5,
-          prompt: 5,
-          completion: 0,
-          numRequests: 1,
-        },
+        cached: false,
+        cost: expect.closeTo(0.00000065, 12),
+        tokenUsage: { total: 5, prompt: 5, completion: 0, numRequests: 1 },
       });
       expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+      const { url, method, headers } = request();
+      expect(url).toBe(gateway + '/embeddings');
+      expect(method).toBe('POST');
+      expect(await request().json()).toEqual({ input: 'hello', model });
+      expect(headers.get('authorization')).toBe('Bearer test-key');
+      expect(headers.get('content-type')).toBe('application/json');
+    },
+  );
+
+  it('keeps pricing unknown when an embedding override targets a different vendor', async () => {
+    reply(embeddingResponse);
+    const model = 'vendor/text-embedding-3-large';
+    const provider = new TrueFoundryEmbeddingProvider('openai-main/text-embedding-3-large', {
+      config: { passthrough: { model } },
     });
-
-    it('should add TrueFoundry headers to embedding requests', async () => {
-      const providerWithHeaders = new TrueFoundryEmbeddingProvider(
-        'openai/text-embedding-3-large',
-        {
-          config: {
-            metadata: { user_id: 'test-user' },
-            loggingConfig: { enabled: true },
-          },
-        },
-      );
-
-      const mockResponse = {
-        data: [
-          {
-            embedding: [0.1, 0.2, 0.3],
-            index: 0,
-          },
-        ],
-        usage: {
-          prompt_tokens: 5,
-          total_tokens: 5,
-        },
-      };
-
-      const response = new Response(JSON.stringify(mockResponse), {
-        status: 200,
-        statusText: 'OK',
-        headers: new Headers({ 'Content-Type': 'application/json' }),
-      });
-      mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-      await providerWithHeaders.callEmbeddingApi('Test text');
-
-      const lastCall = mockedFetchWithRetries.mock.calls[0];
-      if (!lastCall) {
-        throw new Error('Expected fetch to have been called');
-      }
-      const requestOptions = lastCall[1] as { headers: Record<string, string> };
-      expect(requestOptions.headers['X-TFY-METADATA']).toBe(
-        JSON.stringify({ user_id: 'test-user' }),
-      );
-      expect(requestOptions.headers['X-TFY-LOGGING-CONFIG']).toBe(
-        JSON.stringify({ enabled: true }),
-      );
-    });
-
-    it('should handle embedding API errors', async () => {
-      const errorResponse = {
-        error: {
-          message: 'Invalid model',
-          type: 'invalid_request_error',
-        },
-      };
-
-      const response = new Response(JSON.stringify(errorResponse), {
-        status: 400,
-        statusText: 'Bad Request',
-        headers: new Headers({ 'Content-Type': 'application/json' }),
-      });
-      mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-      const result = await embeddingProvider.callEmbeddingApi('Test text');
-      expect(result.error).toBeDefined();
-    });
-
-    it('should use default apiBaseUrl when not specified', () => {
-      const provider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {});
-      expect(provider.toJSON().config.apiBaseUrl).toBe('https://llm-gateway.truefoundry.com');
-    });
-
-    it('should use custom apiBaseUrl when specified', () => {
-      const provider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {
-        config: {
-          apiBaseUrl: 'https://custom-gateway.example.com',
-        },
-      });
-      expect(provider.toJSON().config.apiBaseUrl).toBe('https://custom-gateway.example.com');
-    });
+    const result = await provider.callEmbeddingApi('hello');
+    expect((await request().json()).model).toBe(model);
+    expect(result).toMatchObject({ embedding: [0.1, 0.2, 0.3] });
+    expect(result.cost).toBeUndefined();
   });
 
-  describe('createTrueFoundryProvider', () => {
-    beforeEach(() => {
-      mockedFetchWithRetries.mockReset();
+  it('keeps generated headers out of serialized config after concurrent embedding requests', async () => {
+    const provider = new TrueFoundryEmbeddingProvider('openai/text-embedding-3-large', {
+      config: { headers: { 'X-Custom': 'original' }, metadata },
     });
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    let count = 0;
+    http.mockImplementation(async () => {
+      if (++count === 2) {
+        started.resolve();
+      }
+      await release.promise;
+      return Response.json(embeddingResponse);
+    });
+    const pending = Promise.all([
+      provider.callEmbeddingApi('first'),
+      provider.callEmbeddingApi('second'),
+    ]);
+    try {
+      await started.promise;
+      expect(provider.config.headers).toEqual({ 'X-Custom': 'original' });
+    } finally {
+      release.resolve();
+    }
+    const results = await pending;
+    for (const result of results) {
+      expect(result).toMatchObject({ embedding: [0.1, 0.2, 0.3] });
+    }
+    expect(http).toHaveBeenCalledTimes(2);
+    for (const [req] of http.mock.calls) {
+      expect(req.headers.get('X-Custom')).toBe('original');
+      expect(req.headers.get('X-TFY-METADATA')).toBe(JSON.stringify(metadata));
+    }
+    expect(provider.toJSON().config.headers).toEqual({ 'X-Custom': 'original' });
+  });
+});
 
-    it.each(['cohere-main/embed-english-v3.0', 'tenant/vector-index:stable'])(
-      'selects embeddings explicitly and preserves the wire ID %s',
-      async (modelName) => {
-        const provider = createTrueFoundryProvider(`truefoundry:${modelName}`, {
-          config: {
-            config: {
-              task: 'embedding',
-              apiBaseUrl: 'https://tenant.example/gateway',
-              passthrough: { input_type: 'search_query' },
-            },
-          },
-          env: { TRUEFOUNDRY_API_KEY: 'scoped-test-key' },
-        });
-        expect(provider).toBeInstanceOf(TrueFoundryEmbeddingProvider);
-        expect(provider.id()).toBe(`truefoundry:${modelName}`);
-
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              data: [{ embedding: [0.1, 0.2], index: 0 }],
-              usage: { prompt_tokens: 3, total_tokens: 3 },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          ),
-        );
-        const response = await (provider as TrueFoundryEmbeddingProvider).callEmbeddingApi('hello');
-        expect(response).toMatchObject({
-          embedding: [0.1, 0.2],
-          tokenUsage: { total: 3, prompt: 3, numRequests: 1 },
-        });
-        expect(mockedFetchWithRetries).toHaveBeenCalledWith(
-          'https://tenant.example/gateway/embeddings',
-          expect.objectContaining({
-            headers: expect.objectContaining({ Authorization: 'Bearer scoped-test-key' }),
-            body: JSON.stringify({ input: 'hello', model: modelName, input_type: 'search_query' }),
-          }),
-          expect.any(Number),
-          undefined,
-        );
+describe('TrueFoundry task overrides', () => {
+  it.each([
+    'cohere-main/embed-english-v3.0',
+    'tenant/vector-index:stable',
+    'provider:model:version',
+  ])('sends %s to the tenant embedding endpoint', async (model) => {
+    reply(embeddingResponse);
+    const provider = await loadApiProvider('truefoundry:' + model, {
+      options: {
+        config: {
+          task: 'embedding',
+          apiBaseUrl: 'https://tenant.example/gateway',
+          metadata,
+          loggingConfig,
+          passthrough: { input_type: 'search_query' },
+        },
       },
-    );
-
-    it('uses explicit chat even when the account name contains embedding', async () => {
-      const provider = createTrueFoundryProvider('truefoundry:embedding-team/chat-alias:stable', {
-        config: { config: { task: 'chat', apiKey: 'test-key' } },
-      });
-      expect(provider).toBeInstanceOf(TrueFoundryProvider);
-      mockedFetchWithRetries.mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'hello' } }] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        ),
-      );
-      const response = await provider.callApi('hello');
-      expect(response.output).toBe('hello');
-      const [url, request] = mockedFetchWithRetries.mock.calls[0];
-      expect(url).toBe(`${TRUEFOUNDRY_API_BASE}/chat/completions`);
-      const body = JSON.parse(request?.body as string);
-      expect(body.model).toBe('embedding-team/chat-alias:stable');
-      expect(body).not.toHaveProperty('task');
+      env: { TRUEFOUNDRY_API_KEY: 'scoped-key' },
     });
-
-    it('returns embedding API errors for explicitly selected tenant aliases', async () => {
-      const provider = createTrueFoundryProvider('truefoundry:tenant/vector-index', {
-        config: { config: { task: 'embedding', apiKey: 'test-key' } },
-      }) as TrueFoundryEmbeddingProvider;
-      mockedFetchWithRetries.mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: { message: 'Unknown deployment' } }), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      );
-      const response = await provider.callEmbeddingApi('hello');
-      expect(response.error).toContain('400 Bad Request');
-      expect(response.error).toContain('Unknown deployment');
-      expect(response).not.toHaveProperty('embedding');
+    expect(provider.id()).toBe('truefoundry:' + model);
+    const result = await provider.callEmbeddingApi!('hello');
+    expect(result).toMatchObject({
+      embedding: [0.1, 0.2, 0.3],
+      tokenUsage: { prompt: 5, total: 5, numRequests: 1 },
     });
+    const { url, headers } = request();
+    expect(url).toBe('https://tenant.example/gateway/embeddings');
+    expect(await request().json()).toEqual({ input: 'hello', model, input_type: 'search_query' });
+    expect(headers.get('authorization')).toBe('Bearer scoped-key');
+    expect(headers.get('X-TFY-METADATA')).toBe(JSON.stringify(metadata));
+    expect(headers.get('X-TFY-LOGGING-CONFIG')).toBe(JSON.stringify(loggingConfig));
+  });
 
-    it.each(['', 'embeddings', 'image', null, false])('rejects unsupported task %j', (task) => {
-      expect(() =>
-        createTrueFoundryProvider('truefoundry:tenant/model', {
-          config: { config: { task } },
-        }),
-      ).toThrow('TrueFoundry config.task must be "chat" or "embedding"');
-      expect(mockedFetchWithRetries).not.toHaveBeenCalled();
-    });
-
-    it('should create chat provider for non-embedding models', () => {
-      const provider = createTrueFoundryProvider('truefoundry:openai/gpt-4', {
+  it('selects chat despite an embedding namespace', async () => {
+    reply(createChatCompletion());
+    const provider = await loadApiProvider('truefoundry:embedding-team/chat-alias:stable', {
+      options: {
         config: {
-          config: { temperature: 0.5 },
+          task: 'chat',
+          loggingConfig,
+          apiBaseUrl: 'https://tenant.example/gateway',
+          temperature: 0.8,
         },
-      });
-      expect(provider).toBeInstanceOf(TrueFoundryProvider);
-      expect((provider as TrueFoundryProvider).modelName).toBe('openai/gpt-4');
+      },
     });
+    expect((await provider.callApi('hello')).output).toBe('Test output');
+    const { url, headers } = request();
+    expect(headers.get('X-TFY-LOGGING-CONFIG')).toBe(JSON.stringify(loggingConfig));
+    expect(headers.has('X-TFY-METADATA')).toBe(false);
+    const body = await request().json();
+    expect(url).toBe('https://tenant.example/gateway/chat/completions');
+    expect(body.model).toBe('embedding-team/chat-alias:stable');
+    expect(body.temperature).toBe(0.8);
+    expect(body).not.toHaveProperty('task');
+  });
 
-    it('should create embedding provider for embedding models', () => {
-      const provider = createTrueFoundryProvider('truefoundry:openai/text-embedding-3-large', {
-        config: {
-          config: { temperature: 0.5 },
-        },
-      });
-      expect(provider).toBeInstanceOf(TrueFoundryEmbeddingProvider);
-      expect((provider as TrueFoundryEmbeddingProvider).modelName).toBe(
-        'openai/text-embedding-3-large',
-      );
+  it('surfaces deployment errors for explicit embedding aliases', async () => {
+    reply({ error: { message: 'Unknown deployment' } }, 400);
+    const provider = await loadApiProvider('truefoundry:tenant/vector-index', {
+      options: { config: { task: 'embedding' } },
     });
+    const result = await provider.callEmbeddingApi!('hello');
+    expect(result.error).toContain('400 Bad Request');
+    expect(result.error).toContain('Unknown deployment');
+    expect(result).not.toHaveProperty('embedding');
+  });
 
-    it('should pass config options correctly to provider', () => {
-      const provider = createTrueFoundryProvider('truefoundry:openai/gpt-4', {
-        config: {
-          config: {
-            temperature: 0.8,
-            apiBaseUrl: 'https://custom.example.com',
-          },
-        },
-        env: { CUSTOM_VAR: 'test' },
-      });
-
-      const json = (provider as TrueFoundryProvider).toJSON();
-      expect(json.config.temperature).toBe(0.8);
-      expect(json.config.apiBaseUrl).toBe('https://custom.example.com');
-    });
-
-    it('should handle model names with colons', () => {
-      const provider = createTrueFoundryProvider('truefoundry:provider:model:version', {});
-      expect((provider as TrueFoundryProvider).modelName).toBe('provider:model:version');
-    });
+  it.each(['', 'embeddings', 'image', null, false])('rejects unsupported task %j', async (task) => {
+    await expect(
+      loadApiProvider('truefoundry:tenant/model', { options: { config: { task } } }),
+    ).rejects.toThrow('TrueFoundry config.task must be "chat" or "embedding"');
+    expect(http).not.toHaveBeenCalled();
   });
 });

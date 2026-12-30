@@ -5,7 +5,7 @@ description: Configure Fireworks AI's serverless chat and embedding models throu
 
 # Fireworks AI
 
-[Fireworks AI](https://fireworks.ai) serves a broad catalogue of open models — Llama, Qwen, DeepSeek, Kimi, GLM, GPT-OSS, and more — through an API that is fully compatible with the OpenAI interface.
+[Fireworks AI](https://fireworks.ai) serves a broad catalogue of open models — Llama, Qwen, DeepSeek, Kimi, GLM, GPT-OSS, and more — through OpenAI-compatible chat and embedding endpoints.
 
 The Fireworks AI provider supports all options available in the [OpenAI provider](/docs/providers/openai/).
 
@@ -21,31 +21,21 @@ The provider keeps Fireworks credentials isolated from OpenAI's: it reads `FIREW
 
 ## Provider format
 
-- `fireworks:<model>` — chat completions, e.g. `fireworks:accounts/fireworks/models/gpt-oss-120b`
+- `fireworks:<model>` — chat completions, e.g. `fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214`
 - `fireworks:embedding:<model>` — embeddings, e.g. `fireworks:embedding:fireworks/qwen3-embedding-8b`
 
 Copy the exact identifier from the model's documentation. Chat models commonly use `accounts/fireworks/models/<model>`; embedding models can use a different namespace, and dedicated deployments use `accounts/<account>/deployments/<deployment>`. Check the [serverless catalogue](https://fireworks.ai/models?deployment=serverless) and your deployment configuration for availability.
 
-Current Chinese model releases use these Fireworks IDs (prefix each with `fireworks:`):
-
-| Model                                                                              | Model ID                                         |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------ |
-| [DeepSeek V4.1 Flash](https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash) | `accounts/fireworks/models/deepseek-v4p1-flash`  |
-| [DeepSeek V4 Pro](https://fireworks.ai/models/deepseek-ai/deepseek-v4-pro-0813)    | `accounts/fireworks/models/deepseek-v4-pro-0813` |
-| [GLM-5.3](https://fireworks.ai/models/fireworks/glm-5p3)                           | `accounts/fireworks/models/glm-5p3`              |
-| [GLM-5.3 Flash](https://fireworks.ai/models/fireworks/glm-5p3-flash)               | `accounts/fireworks/models/glm-5p3-flash`        |
-| [Kimi K3](https://fireworks.ai/models/fireworks/kimi-k3)                           | `accounts/fireworks/models/kimi-k3`              |
-| [Qwen3.8 Max](https://fireworks.ai/models/fireworks/qwen3p8-max)                   | `accounts/fireworks/models/qwen3p8-max`          |
-| [MiniMax M3](https://fireworks.ai/models/fireworks/minimax-m3)                     | `accounts/fireworks/models/minimax-m3`           |
+Check [serverless pricing](https://docs.fireworks.ai/serverless/pricing) and the [changelog](https://docs.fireworks.ai/updates/changelog) for differences between global, US-only, and dedicated routes.
 
 ## Example Usage
 
 ```yaml
 providers:
-  - id: fireworks:accounts/fireworks/models/gpt-oss-120b
+  - id: fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214
     config:
       temperature: 0.2
-      max_tokens: 1024
+      max_tokens: 8192
       apiKey: ... # optional; overrides FIREWORKS_API_KEY
 ```
 
@@ -97,17 +87,7 @@ Because the provider extends the OpenAI provider, all [OpenAI configuration para
 
 ### Cost tracking
 
-Fireworks prices each model differently, so promptfoo can't infer a per-token rate. Supply `inputCost` and `outputCost` to surface spend estimates in your eval results:
-
-```yaml
-providers:
-  - id: fireworks:accounts/fireworks/models/gpt-oss-120b
-    config:
-      inputCost: 0.00000015 # $0.15 / 1M input tokens
-      outputCost: 0.0000006 # $0.60 / 1M output tokens
-```
-
-If you rely on Fireworks's server-side prompt caching, set `cacheReadInputCost` to the discounted cached-input rate; otherwise cached prompt tokens are billed at the full `inputCost`.
+To track spending, set `inputCost` and `outputCost` in USD per token for each Fireworks model. Set `cacheReadInputCost` for server-side cache hits. Otherwise, Promptfoo uses `inputCost` for cached input.
 
 ## API Details
 

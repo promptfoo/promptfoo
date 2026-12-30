@@ -81,7 +81,6 @@ export async function handleStreamingTTS(
   return new Promise((resolve, reject) => {
     let completionTimeout: NodeJS.Timeout | undefined;
     let settled = false;
-    const audioChunks: Buffer[] = [];
     let totalChunks = 0;
 
     const settle = (error?: Error) => {
@@ -112,7 +111,6 @@ export async function handleStreamingTTS(
       switch (message.type) {
         case 'audio': {
           const audioBuffer = Buffer.from(message.data, 'base64');
-          audioChunks.push(audioBuffer);
           totalChunks++;
 
           const chunk: StreamingChunk = {
@@ -153,6 +151,17 @@ export async function handleStreamingTTS(
           settle();
           break;
         }
+      }
+    });
+
+    // The server closes the socket after the final output, or with an error code if it
+    // rejects the stream.
+    client.onClose((code, reason) => {
+      if (code === 1000) {
+        logger.debug('[ElevenLabs Streaming] Stream complete (socket closed)');
+        settle();
+      } else {
+        settle(new Error(`WebSocket closed with code ${code}${reason ? `: ${reason}` : ''}`));
       }
     });
 

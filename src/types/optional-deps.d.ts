@@ -1,17 +1,13 @@
-// istextorbinary has types but exports field doesn't support bundler resolution
-declare module 'istextorbinary' {
-  export function isText(filename?: string | null, buffer?: Buffer | null): boolean | null;
-  export function isBinary(filename?: string | null, buffer?: Buffer | null): boolean | null;
-  export function getEncoding(
-    buffer: Buffer,
-    opts?: { chunkLength?: number; chunkBegin?: number },
-  ): 'utf8' | 'binary' | null;
-}
-
 declare module '@ibm-cloud/watsonx-ai' {
   export interface WatsonXAI {
     newInstance(config: any): any;
     generateText(params: any): Promise<any>;
+    textChat(params: Record<string, unknown>): Promise<{
+      result: {
+        choices?: { message?: { content?: string; tool_calls?: unknown[] } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      };
+    }>;
     listFoundationModelSpecs(params?: { filters?: string; signal?: AbortSignal }): Promise<{
       result: {
         resources?: Array<{
@@ -38,3 +34,7 @@ declare module 'ibm-cloud-sdk-core' {
 
 // Optional dependency used by transformers providers through dynamic imports.
 declare module '@huggingface/transformers';
+
+// Optional peer dependency, imported lazily by the HTTP provider only when JKS
+// signature auth or mTLS is configured, and cast at the use site.
+declare module 'jks-js';

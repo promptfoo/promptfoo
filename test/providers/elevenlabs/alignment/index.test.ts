@@ -1,387 +1,94 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+
+import { describe, expect, it } from 'vitest';
 import { ElevenLabsAlignmentProvider } from '../../../../src/providers/elevenlabs/alignment';
-import { mockProcessEnv } from '../../../util/utils';
+import { mockHttp } from '../../mockHttp';
+import { audioFile, context } from '../fixtures';
 
-import type { CallApiContextParams } from '../../../../src/types/providers';
+const http = mockHttp('ELEVENLABS_');
+const id = 'elevenlabs:alignment';
+const provider = () =>
+  new ElevenLabsAlignmentProvider(id, {
+    config: { apiKeyEnvar: 'VOICE_KEY' },
+    env: { VOICE_KEY: 'align' },
+  });
+const words = [
+  { text: 'Hi', start: 0, end: 0.5 },
+  { text: 'again', start: 1, end: 1.5 },
+  { text: 'later', start: 3665.75, end: 3666.125 },
+];
+const alignment = {
+  words,
+  characters: [{ text: 'H', start: 0, end: 0.125 }],
+  duration_seconds: 3666.125,
+};
 
-// Mock dependencies
-vi.mock('../../../../src/providers/elevenlabs/client');
-
-// Create hoisted mock for fs.promises.readFile
-const mockReadFile = vi.hoisted(() => vi.fn());
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    promises: {
-      ...actual.promises,
-      readFile: mockReadFile,
-    },
-  };
-});
-
-describe('ElevenLabsAlignmentProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockReadFile.mockReset();
-    mockProcessEnv({ ELEVENLABS_API_KEY: 'test-api-key' });
+describe('forced alignment', () => {
+  it('uploads the audio and requested transcript and exposes word and character alignments', async () => {
+    http.mockResolvedValueOnce(Response.json(alignment));
+    const file = audioFile().split(path.sep).join('/');
+    const p = provider();
+    expect(p.id()).toBe(id);
+    const result = await p.callApi(
+      'unused',
+      context({ audioFile: file, transcript: 'Hi again later', includeCharacterAlignments: true }),
+    );
+    expect(JSON.parse(String(result.output))).toEqual(alignment);
+    expect(result.metadata).toMatchObject({
+      sourceFile: file,
+      wordCount: 3,
+      characterCount: 1,
+      durationSeconds: 3666.125,
+    });
+    const [request] = http.mock.calls[0];
+    expect(request.url).toBe('https://api.elevenlabs.io/v1/forced-alignment');
+    expect(request.headers.get('xi-api-key')).toBe('align');
+    const data = await request.formData();
+    expect(data.get('text')).toBe('Hi again later');
+    expect(data.get('include_character_alignments')).toBe('true');
+    const upload = data.get('file') as File;
+    expect(upload.name).toBe('voice.mp3');
+    expect(await upload.text()).toBe('speech');
   });
 
-  afterEach(() => {
-    mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
+  it('groups words into numbered SRT cues and uses the prompt as the default transcript', async () => {
+    http.mockResolvedValueOnce(Response.json({ words }));
+    const result = await provider().callApi(
+      'Hi again later',
+      context({ audioFile: audioFile(), format: 'srt' }),
+    );
+    const data = await http.mock.calls[0][0].formData();
+    expect(data.get('text')).toBe('Hi again later');
+    expect(data.get('include_character_alignments')).toBe('false');
+    expect(result.output).toMatch(/^1\n00:00:00,000 --> /);
+    expect(result.output).toContain('\nHi again\n\n2\n01:01:05,750 --> 01:01:06,125\nlater');
+    expect(result.metadata?.characterCount).toBe(0);
   });
 
-  describe('constructor', () => {
-    it('should create provider with default configuration', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      expect(provider).toBeDefined();
-      expect(provider.id()).toBe('elevenlabs:alignment');
-    });
-
-    it('should throw error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsAlignmentProvider('elevenlabs:alignment')).toThrow(
-        'ELEVENLABS_API_KEY environment variable is not set',
-      );
-    });
-
-    it('should use custom configuration', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        config: {
-          timeout: 180000,
-        },
-      });
-
-      expect(provider.config.timeout).toBe(180000);
-    });
-
-    it('should use custom label if provided', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        label: 'Custom Alignment Label',
-      });
-
-      expect(provider.id()).toBe('Custom Alignment Label');
-    });
+  it('emits a WebVTT header and decimal timestamps', async () => {
+    http.mockResolvedValueOnce(Response.json({ words: [words[2]] }));
+    const result = await provider().callApi(
+      'later',
+      context({ audioFile: audioFile(), format: 'vtt' }),
+    );
+    expect(String(result.output).trim()).toBe('WEBVTT\n\n01:01:05.750 --> 01:01:06.125\nlater');
   });
 
-  describe('id()', () => {
-    it('should return correct provider ID', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      expect(provider.id()).toBe('elevenlabs:alignment');
-    });
+  it('requires audio and transcript before uploading', async () => {
+    const p = provider();
+    expect((await p.callApi('hi')).error).toContain('audioFile');
+    expect((await p.callApi(' ', context({ audioFile: audioFile() }))).error).toContain(
+      'Transcript',
+    );
+    expect(
+      (await p.callApi('hi', context({ audioFile: audioFile() + '.missing' }))).error,
+    ).toContain('ENOENT');
+    expect(http).not.toHaveBeenCalled();
   });
 
-  describe('toString()', () => {
-    it('should return human-readable string', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-      const str = provider.toString();
-
-      expect(str).toBe('[ElevenLabs Forced Alignment Provider]');
-    });
-  });
-
-  describe('API key resolution', () => {
-    it('should use config API key over environment variable', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        config: { apiKey: 'config-key' },
-      });
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should use environment variable when config key not provided', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      expect(provider).toBeDefined();
-    });
-
-    it('should support custom API key environment variable', () => {
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: 'custom-key' });
-
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        config: { apiKeyEnvar: 'CUSTOM_ELEVENLABS_KEY' },
-      });
-
-      expect(provider).toBeDefined();
-
-      mockProcessEnv({ CUSTOM_ELEVENLABS_KEY: undefined });
-    });
-  });
-
-  describe('callApi', () => {
-    it('should require audio file path', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const response = await provider.callApi('transcript text');
-
-      expect(response.error).toContain('Audio file path is required');
-    });
-
-    it('should require transcript text', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const response = await provider.callApi('', {
-        vars: { audioFile: '/path/to/audio.mp3' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toContain('Transcript is required');
-    });
-
-    it('should process alignment with JSON output by default', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [
-          { text: 'Hello', start: 0.0, end: 0.5 },
-          { text: 'world', start: 0.6, end: 1.0 },
-        ],
-        duration_seconds: 1.0,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('Hello world', {
-        vars: { audioFile: '/path/to/audio.mp3' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toContain('"words"');
-      expect(response.metadata).toMatchObject({
-        sourceFile: '/path/to/audio.mp3',
-        wordCount: 2,
-        characterCount: 0,
-        durationSeconds: 1.0,
-        latency: expect.any(Number),
-      });
-    });
-
-    it('should process alignment with SRT output format', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [
-          { text: 'Hello', start: 0.0, end: 0.5 },
-          { text: 'world', start: 0.6, end: 1.0 },
-        ],
-        duration_seconds: 1.0,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('Hello world', {
-        vars: { audioFile: '/path/to/audio.mp3', format: 'srt' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toContain('-->');
-      expect(response.output).toContain('00:00:00,');
-    });
-
-    it('should process alignment with VTT output format', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [
-          { text: 'Hello', start: 0.0, end: 0.5 },
-          { text: 'world', start: 0.6, end: 1.1 },
-        ],
-        alignment: [
-          { char: 'H', start: 0.0, end: 0.1, start_char: 0, end_char: 0 },
-          { char: 'e', start: 0.1, end: 0.2, start_char: 1, end_char: 1 },
-          { char: 'l', start: 0.2, end: 0.3, start_char: 2, end_char: 2 },
-          { char: 'l', start: 0.3, end: 0.4, start_char: 3, end_char: 3 },
-          { char: 'o', start: 0.4, end: 0.5, start_char: 4, end_char: 4 },
-          { char: ' ', start: 0.5, end: 0.6, start_char: 5, end_char: 5 },
-          { char: 'w', start: 0.6, end: 0.7, start_char: 6, end_char: 6 },
-          { char: 'o', start: 0.7, end: 0.8, start_char: 7, end_char: 7 },
-          { char: 'r', start: 0.8, end: 0.9, start_char: 8, end_char: 8 },
-          { char: 'l', start: 0.9, end: 1.0, start_char: 9, end_char: 9 },
-          { char: 'd', start: 1.0, end: 1.1, start_char: 10, end_char: 10 },
-        ],
-        characters: 'Hello world',
-        duration_seconds: 1.1,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('Hello world', {
-        vars: { audioFile: '/path/to/audio.mp3', format: 'vtt' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.output).toContain('WEBVTT');
-      expect(response.output).toContain('-->');
-    });
-
-    it('should support character alignments', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [{ text: 'Hello', start: 0.0, end: 0.5 }],
-        characters: [
-          { text: 'H', start: 0.0, end: 0.1 },
-          { text: 'e', start: 0.1, end: 0.2 },
-        ],
-        duration_seconds: 0.5,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('Hello', {
-        vars: {
-          audioFile: '/path/to/audio.mp3',
-          includeCharacterAlignments: true,
-        } as unknown as Record<string, string | object>,
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect(response.metadata?.characterCount).toBe(2);
-      expect((provider as any).client.upload).toHaveBeenCalledWith(
-        '/forced-alignment',
-        expect.any(Buffer),
-        expect.any(String),
-        expect.objectContaining({
-          include_character_alignments: true,
-        }),
-      );
-    });
-
-    it('should get transcript from prompt when not in vars', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [{ text: 'Test', start: 0.0, end: 0.5 }],
-        duration_seconds: 0.5,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('Test transcript', {
-        vars: { audioFile: '/path/to/audio.mp3' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toBeUndefined();
-      expect((provider as any).client.upload).toHaveBeenCalledWith(
-        '/forced-alignment',
-        expect.any(Buffer),
-        expect.any(String),
-        expect.objectContaining({
-          text: 'Test transcript',
-        }),
-      );
-    });
-
-    it('should handle file read errors', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      mockReadFile.mockRejectedValue(new Error('File not found'));
-
-      const response = await provider.callApi('transcript', {
-        vars: { audioFile: '/path/to/missing.mp3' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toContain('Failed to align audio');
-    });
-
-    it('should handle API errors', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockRejectedValue(new Error('API Error'));
-
-      const response = await provider.callApi('transcript', {
-        vars: { audioFile: '/path/to/audio.mp3' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.error).toContain('Failed to align audio');
-    });
-  });
-
-  describe('subtitle formatting', () => {
-    it('should format SRT timestamps correctly', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      // Test various timestamps
-      expect((provider as any).formatSRTTimestamp(0)).toBe('00:00:00,000');
-      expect((provider as any).formatSRTTimestamp(1.5)).toBe('00:00:01,500');
-      expect((provider as any).formatSRTTimestamp(65.123)).toBe('00:01:05,123');
-      expect((provider as any).formatSRTTimestamp(3665.789)).toBe('01:01:05,789');
-    });
-
-    it('should group words into subtitle chunks', async () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      const mockAudioBuffer = Buffer.from('audio-data');
-      const mockAlignmentResponse = {
-        words: [
-          { text: 'This', start: 0.0, end: 0.2 },
-          { text: 'is', start: 0.3, end: 0.4 },
-          { text: 'a', start: 0.5, end: 0.6 },
-          { text: 'test', start: 0.7, end: 1.0 },
-        ],
-        duration_seconds: 1.0,
-      };
-
-      mockReadFile.mockResolvedValue(mockAudioBuffer);
-      (provider as any).client.upload = vi.fn().mockResolvedValue(mockAlignmentResponse);
-
-      const response = await provider.callApi('This is a test', {
-        vars: { audioFile: '/path/to/audio.mp3', format: 'srt' },
-      } as unknown as CallApiContextParams);
-
-      expect(response.output).toContain('This is a test');
-      expect(response.output).toMatch(/\d+\n\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}\n/);
-    });
-  });
-
-  describe('error handling', () => {
-    it('should throw meaningful error when API key is missing', () => {
-      mockProcessEnv({ ELEVENLABS_API_KEY: undefined });
-
-      expect(() => new ElevenLabsAlignmentProvider('elevenlabs:alignment')).toThrow(
-        /ELEVENLABS_API_KEY/i,
-      );
-    });
-
-    it('should handle invalid configuration gracefully', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        config: {
-          timeout: -1, // Invalid timeout
-        },
-      });
-
-      expect(provider).toBeDefined();
-    });
-  });
-
-  describe('configuration', () => {
-    it('should use default timeout if not specified', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment');
-
-      expect(provider.config.timeout).toBe(120000);
-    });
-
-    it('should use custom timeout if specified', () => {
-      const provider = new ElevenLabsAlignmentProvider('elevenlabs:alignment', {
-        config: { timeout: 180000 },
-      });
-
-      expect(provider.config.timeout).toBe(180000);
-    });
+  it('reports alignment diagnostics', async () => {
+    http.mockResolvedValueOnce(Response.json({ message: 'unreadable audio' }, { status: 400 }));
+    const result = await provider().callApi('hi', context({ audioFile: audioFile() }));
+    expect(result.error).toMatch(/align audio.*unreadable audio/);
   });
 });

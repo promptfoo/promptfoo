@@ -1,8 +1,8 @@
-import { type EnvVarKey, getEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import { renderVarsInObject } from '../util';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { serializeProvider } from './serialization';
 
-import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -33,8 +33,6 @@ import type {
  *    would also drop `max_tokens`, which Anthropic / DeepSeek do accept.
  *  - Attribution headers (`HTTP-Referer`, `X-Title`) are injected via
  *    `config.headers` so the base class still owns the request.
- *  - OrcaRouter-specific routing fields (`models`, `route`) are forwarded via
- *    `config.passthrough` so they appear at the top level of the request body.
  */
 export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
   constructor(modelName: string, providerOptions: ProviderOptions) {
@@ -50,11 +48,6 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
           'X-Title': 'promptfoo',
           ...providerOptions.config?.headers,
         },
-        passthrough: {
-          ...(providerOptions.config?.models && { models: providerOptions.config.models }),
-          ...(providerOptions.config?.route && { route: providerOptions.config.route }),
-          ...(providerOptions.config?.passthrough || {}),
-        },
       },
     });
   }
@@ -68,14 +61,7 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
   }
 
   toJSON() {
-    return {
-      provider: 'orcarouter',
-      model: this.modelName,
-      config: {
-        ...this.config,
-        ...(this.config.apiKey && { apiKey: undefined }),
-      },
-    };
+    return serializeProvider(this, 'orcarouter');
   }
 
   /**
@@ -84,15 +70,7 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
    */
   getApiKey(): string | undefined {
     const envar = this.config?.apiKeyEnvar || 'ORCAROUTER_API_KEY';
-    return (
-      this.config.apiKey ||
-      this.env?.[envar as keyof EnvOverrides] ||
-      getEnvString(envar as EnvVarKey)
-    );
-  }
-
-  getOrganization(): undefined {
-    return undefined;
+    return this.config.apiKey || getProviderEnvString(this.env, envar) || getEnvString(envar);
   }
 
   protected getMissingApiKeyErrorMessage(): string {
@@ -120,37 +98,8 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    const promptConfig = context?.prompt?.config as
-      | {
-          models?: unknown;
-          route?: unknown;
-        }
-      | undefined;
-    const config = result.config as typeof result.config & {
-      models?: unknown;
-      passthrough?: { models?: unknown; route?: unknown };
-      reasoning_effort?: unknown;
-      route?: unknown;
-    };
-    const body = result.body as typeof result.body & {
-      models?: unknown;
-      reasoning_effort?: unknown;
-      route?: unknown;
-    };
+    const { body, config } = result;
 
-    // Resolve routing fields with precedence: per-test prompt.config wins over
-    // provider-level config, with config.passthrough as the final fallback so
-    // users who put `models` / `route` only in `passthrough` still get them
-    // rendered (otherwise the base `...(config.passthrough || {})` spread would
-    // ship the raw template values onto the wire).
-    const models = promptConfig?.models ?? config.models ?? config.passthrough?.models;
-    if (models !== undefined) {
-      body.models = renderVarsInObject(models, context?.vars);
-    }
-    const route = promptConfig?.route ?? config.route ?? config.passthrough?.route;
-    if (route !== undefined) {
-      body.route = renderVarsInObject(route, context?.vars);
-    }
     // Always render reasoning_effort when set — for OpenAI-family OrcaRouter
     // upstreams (e.g. orcarouter:openai/gpt-5.5), the base getOpenAiBody
     // unconditionally overwrites `body.reasoning_effort` with the RAW config

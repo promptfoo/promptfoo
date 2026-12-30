@@ -2,12 +2,16 @@
 title: OpenClaw
 sidebar_label: OpenClaw
 sidebar_position: 42
-description: 'Use OpenClaw, a personal AI assistant framework, as an eval target with auto-detected gateway and auth'
+description: 'Connect Promptfoo to an OpenClaw gateway, choose chat or agent routes, and understand automatic credential discovery, session state, tools, and eval results.'
 ---
 
 # OpenClaw
 
-OpenClaw is a personal AI assistant framework that enables agentic evaluations with configurable reasoning and session management.
+Promptfoo sends prompts to an OpenClaw gateway, which may call a configured model backend or execute tools on its host. The gateway and upstream backend are separate recipients.
+
+:::warning[Gateway override and recovered credentials]
+Gateway URL and authentication are resolved independently. A configured `gateway_url` or `OPENCLAW_GATEWAY_URL` can receive a token or password automatically recovered from your environment or `~/.openclaw/openclaw.json`. Do not change the destination while a real recovered credential is available unless you have verified that it belongs to that exact gateway. Keep a local gateway on loopback, restrict its enabled endpoints and tools, and use a dedicated disposable account or profile. WebSocket device tokens can also be saved locally. Use `--no-share` for evaluations that should not be uploaded; this does not remove local results, gateway history, or backend retention.
+:::
 
 ## Prerequisites
 
@@ -23,8 +27,7 @@ npm install -g openclaw@latest
 openclaw onboard
 ```
 
-3. Enable the HTTP API in `~/.openclaw/openclaw.json` if you want Chat or Responses.
-   These HTTP endpoints are disabled by default upstream:
+3. Enable only the HTTP endpoint you need in `~/.openclaw/openclaw.json`. For the default Chat provider:
 
 ```json
 {
@@ -32,9 +35,6 @@ openclaw onboard
     "http": {
       "endpoints": {
         "chatCompletions": {
-          "enabled": true
-        },
-        "responses": {
           "enabled": true
         }
       }
@@ -146,6 +146,8 @@ gateway reports an `AUTH_TOKEN_MISMATCH`.
 Invokes a specific tool directly via `POST /tools/invoke`. Useful for testing stable built-in tools
 in isolation. The prompt is parsed as JSON for tool arguments.
 
+`timeoutMs` covers the whole request, including the response body. Cancelling a request stops the local wait. The gateway may still complete a tool operation it has already accepted.
+
 :::note
 If the tool isn't allowlisted by OpenClaw policy, the gateway returns a 404 error. Start with a
 stable built-in tool such as `sessions_list` or `session_status`. Tools like `bash` may be renamed,
@@ -174,7 +176,7 @@ includes:
 - `gateway.tls.enabled` for `https://` / `wss://`
 - `gateway.mode=remote` via `gateway.remote.url`
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - openclaw
 ```
@@ -183,14 +185,12 @@ providers:
 
 Override auto-detection with explicit config:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: openclaw:main
     config:
       gateway_url: http://127.0.0.1:18789
-      auth_token: your-token-here
-      # Use auth_password instead when gateway.auth.mode=password
-      session_key: custom-session
+      # Authentication is resolved separately from the gateway URL.
       # Optional backend model override, sent as x-openclaw-model:
       backend_model: openai/gpt-5.6-terra
 ```
@@ -209,7 +209,7 @@ export OPENCLAW_GATEWAY_TOKEN=your-token-here
 # export OPENCLAW_GATEWAY_PASSWORD=your-password-here
 ```
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - openclaw
 ```
@@ -246,6 +246,7 @@ providers:
 ### Basic Usage
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'What is the capital of {{country}}?'
 
@@ -267,13 +268,13 @@ tests:
 the upstream provider/model combination.
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Analyze the pros and cons of {{topic}}'
 
 providers:
   - id: openclaw:agent:main
     config:
-      session_key: promptfoo-eval
       thinking_level: adaptive
       timeoutMs: 60000
 
@@ -285,6 +286,7 @@ tests:
 ### Using Responses API
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Summarize: {{text}}'
 
@@ -299,17 +301,22 @@ tests:
 ### Using Embeddings
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
-  - '{{text}}'
+  - 'Promptfoo routes this through OpenClaw.'
 
 providers:
-  - id: openclaw:embedding:main
-    config:
-      backend_model: openai/text-embedding-3-small
+  - echo
 
 tests:
-  - vars:
-      text: Promptfoo routes this through OpenClaw.
+  - assert:
+      - type: similar
+        value: 'Promptfoo routes this through OpenClaw.'
+        threshold: 0.9
+        provider:
+          id: openclaw:embedding:main
+          config:
+            backend_model: openai/text-embedding-3-small
 ```
 
 ### Backend Model Override
@@ -317,7 +324,7 @@ tests:
 Use `backend_model` when you want the selected OpenClaw agent to run a specific provider/model for
 this eval without changing the agent's normal default model.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: openclaw
     config:
@@ -342,13 +349,14 @@ For WS, `unknown` requires an explicit agent and becomes `agent:<agent-id>:unkno
 With bare `openclaw:agent`, use another key or omit `session_key` instead of using `unknown`.
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{{task}}'
 
 providers:
   - id: openclaw:agent:main
     config:
-      session_key: promptfoo-eval
+      # Omit session_key for an isolated per-call WS session.
       timeoutMs: 60000
 
 tests:
@@ -358,7 +366,10 @@ tests:
 
 ### Tool Invoke
 
-```yaml title="promptfooconfig.yaml"
+Direct tool calls can expose gateway state or perform host actions. Use only a deliberately authorized read-only fixture tool; `sessions_list` can disclose session inventory. The example below is illustrative and should not be run against a personal gateway without review.
+
+```yaml
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{}'
 
@@ -374,6 +385,7 @@ tests:
 If a tool exposes sub-actions, add `config.action`:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{}'
 

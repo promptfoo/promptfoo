@@ -1,53 +1,23 @@
 import { execFileSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(scriptDir, '..');
-const rootOwnedPrefixes = ['src/', 'test/', 'scripts/'];
-const externalProjectPrefixes = ['src/app/', 'test/code-scan-action/'];
+const repoRoot = path.resolve(import.meta.dirname, '..');
+// Match root files and root-owned trees, excluding projects with independent typechecks.
+const paths = [':(glob)*', 'src/', 'test/', 'scripts/', ':!src/app/', ':!test/code-scan-action/'];
 
-function normalizePath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
-}
-
-function isTypeScriptFile(filePath: string): boolean {
-  return (
-    filePath.endsWith('.ts') ||
-    filePath.endsWith('.tsx') ||
-    filePath.endsWith('.mts') ||
-    filePath.endsWith('.cts')
-  );
-}
-
-function hasPrefix(filePath: string, prefixes: string[]): boolean {
-  return prefixes.some((prefix) => filePath.startsWith(prefix));
-}
-
-function isRootOwnedTypeScriptFile(filePath: string): boolean {
-  return !filePath.includes('/') || hasPrefix(filePath, rootOwnedPrefixes);
-}
-
-export function getTrackedTypeScriptFiles(): string[] {
-  return execFileSync('git', ['ls-files'], {
+function getRootTypeScriptFiles(): string[] {
+  return execFileSync('git', ['ls-files', '-z', '--', ...paths], {
     cwd: repoRoot,
     encoding: 'utf8',
   })
-    .split('\n')
-    .map((filePath) => filePath.trim())
-    .filter(Boolean)
-    .map(normalizePath)
-    .filter(
-      (filePath) =>
-        isTypeScriptFile(filePath) &&
-        isRootOwnedTypeScriptFile(filePath) &&
-        !hasPrefix(filePath, externalProjectPrefixes),
-    )
-    .sort();
+    .split('\0')
+    .filter((file) => /\.(?:[cm]?ts|tsx)$/.test(file));
 }
 
-export function getRootProjectFiles(): Set<string> {
+function getRootProjectFiles(): Set<string> {
   const compilerPath = fileURLToPath(
     new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
   );
@@ -59,14 +29,18 @@ export function getRootProjectFiles(): Set<string> {
 
   return new Set(
     config.files.map((filePath) =>
-      normalizePath(path.relative(repoRoot, path.resolve(repoRoot, filePath))),
+      path.relative(repoRoot, path.resolve(repoRoot, filePath)).split(path.sep).join('/'),
     ),
   );
 }
 
 export function findMissingRootTypeScriptFiles(): string[] {
   const projectFiles = getRootProjectFiles();
-  return getTrackedTypeScriptFiles().filter((filePath) => !projectFiles.has(filePath));
+  // Unstaged deletions still appear in the index.
+  return getRootTypeScriptFiles().filter(
+    (file) =>
+      !projectFiles.has(file) && lstatSync(path.join(repoRoot, file), { throwIfNoEntry: false }),
+  );
 }
 
 export function runTypeScriptCoverageCheck(): number {
@@ -81,7 +55,7 @@ export function runTypeScriptCoverageCheck(): number {
     console.error(`- ${filePath}`);
   }
   console.error(
-    'Add them to the root project, or add the owning subtree to externalProjectPrefixes with a separate typecheck.',
+    'Add them to the root project, or exclude the owning subtree in paths with a separate typecheck.',
   );
   return 1;
 }

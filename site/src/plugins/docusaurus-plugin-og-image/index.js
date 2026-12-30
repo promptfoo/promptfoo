@@ -143,10 +143,7 @@ async function getImageAsBase64(imagePath, maxWidth = 400, maxHeight = 390) {
         withoutEnlargement: true,
         kernel: sharp.kernel.lanczos3, // High-quality resampling
       })
-      .png({
-        quality: 95,
-        compressionLevel: 6,
-      })
+      .png({ quality: 95, compressionLevel: 6 })
       .toBuffer();
 
     return `data:image/png;base64,${resizedBuffer.toString('base64')}`;
@@ -193,549 +190,151 @@ try {
 }
 const SITE_STATS = { ...siteStats, ...generatedStats };
 
+// Keep decorative elements childless in the Satori tree.
+function div(style, children) {
+  return { type: 'div', props: children === undefined ? { style } : { style, children } };
+}
+
+function createLogo(src, size = 56, marginRight = 16) {
+  return src
+    ? { type: 'img', props: { src, width: size, height: size, style: { marginRight } } }
+    : null;
+}
+
+function createBrandHeader(logoBase64, marginBottom = 50) {
+  return div(
+    { display: 'flex', alignItems: 'center', marginBottom },
+    [
+      createLogo(logoBase64),
+      div({ fontSize: 28, fontWeight: 600, color: '#ff7a7a' }, 'promptfoo'),
+    ].filter(Boolean),
+  );
+}
+
+function createTrustFooter({ compact } = { compact: false }) {
+  const labelStyle = { fontSize: compact ? 18 : 20, color: 'rgba(255, 255, 255, 0.6)' };
+  const companyLabel = compact ? 'Fortune 500' : 'Fortune 500 companies';
+  return div(
+    {
+      ...(compact ? {} : { marginTop: 'auto' }),
+      display: 'flex',
+      alignItems: 'baseline',
+      gap: 8,
+    },
+    [
+      div({ ...labelStyle }, 'Trusted by'),
+      div(
+        { fontSize: compact ? 22 : 24, fontWeight: 600, color: 'white' },
+        `${SITE_STATS.FORTUNE_500_COUNT} ${companyLabel}`,
+      ),
+      div({ ...labelStyle }, `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`),
+    ],
+  );
+}
+
+function createMarketingCard(logoBase64, headline, content, options) {
+  const { background, headlineGap } = {
+    background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
+    headlineGap: 30,
+    ...options,
+  };
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      boxSizing: 'border-box',
+      display: 'flex',
+      flexDirection: 'column',
+      background,
+      fontFamily: 'Inter',
+      padding: 60,
+    },
+    [
+      createBrandHeader(logoBase64),
+      div(
+        {
+          fontSize: 56,
+          fontWeight: 600,
+          color: 'white',
+          lineHeight: 1.15,
+          marginBottom: headlineGap,
+        },
+        headline,
+      ),
+      ...content,
+    ],
+  );
+}
+
 // Generate Satori JSX template for Pricing page OG image
 async function generatePricingTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
+  return createMarketingCard(
+    logoBase64,
+    'LLM Security for Every Team',
+    [
+      // Simple plan line
+      div(
         {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              marginBottom: 50,
-            },
-            children: [
-              logoBase64
-                ? {
-                    type: 'img',
-                    props: {
-                      src: logoBase64,
-                      width: 56,
-                      height: 56,
-                      style: { marginRight: 16 },
-                    },
-                  }
-                : null,
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 28,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                  },
-                  children: 'promptfoo',
-                },
-              },
-            ].filter(Boolean),
-          },
+          display: 'flex',
+          alignItems: 'center',
+          gap: 16,
+          marginBottom: 50,
         },
-        // Main headline - big and bold
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 40,
-            },
-            children: 'LLM Security for Every Team',
-          },
-        },
-        // Simple plan line
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 16,
-              marginBottom: 50,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: '#4ade80',
-                    fontWeight: 600,
-                  },
-                  children: 'Free Open Source',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: 'rgba(255, 255, 255, 0.4)',
-                  },
-                  children: '•',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    color: 'rgba(255, 255, 255, 0.8)',
-                  },
-                  children: 'Cloud & On-Prem Plans',
-                },
-              },
-            ],
-          },
-        },
-        // Trust signal - pushed to bottom
-        {
-          type: 'div',
-          props: {
-            style: {
-              marginTop: 'auto',
-              display: 'flex',
-              alignItems: 'baseline',
-              gap: 8,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: 'Trusted by',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    fontWeight: 600,
-                    color: 'white',
-                  },
-                  children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  };
+        [
+          div({ fontSize: 24, color: '#4ade80', fontWeight: 600 }, 'Free Open Source'),
+          div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.4)' }, '•'),
+          div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.8)' }, 'Cloud & On-Prem Plans'),
+        ],
+      ),
+      // Trust signal - pushed to bottom
+      createTrustFooter(),
+    ],
+    { headlineGap: 40 },
+  );
+}
+
+function createCompanyPageTemplate(logoBase64, headline, subtitle) {
+  return createMarketingCard(logoBase64, headline, [
+    // Subtitle
+    div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 50 }, subtitle),
+    // Trust signal - consistent with other pages
+    createTrustFooter(),
+  ]);
 }
 
 // Generate Satori JSX template for About page OG image
 async function generateAboutTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              marginBottom: 50,
-            },
-            children: [
-              logoBase64
-                ? {
-                    type: 'img',
-                    props: {
-                      src: logoBase64,
-                      width: 56,
-                      height: 56,
-                      style: { marginRight: 16 },
-                    },
-                  }
-                : null,
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 28,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                  },
-                  children: 'promptfoo',
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
-        // Main headline
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: 'Securing the Future of AI',
-          },
-        },
-        // Subtitle
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 50,
-            },
-            children: 'Helping developers and enterprises build secure AI applications',
-          },
-        },
-        // Trust signal - consistent with other pages
-        {
-          type: 'div',
-          props: {
-            style: {
-              marginTop: 'auto',
-              display: 'flex',
-              alignItems: 'baseline',
-              gap: 8,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: 'Trusted by',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    fontWeight: 600,
-                    color: 'white',
-                  },
-                  children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  };
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Securing the Future of AI',
+    'Helping developers and enterprises build secure AI applications',
+  );
 }
 
 // Generate Satori JSX template for Contact page OG image
 async function generateContactTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              marginBottom: 50,
-            },
-            children: [
-              logoBase64
-                ? {
-                    type: 'img',
-                    props: {
-                      src: logoBase64,
-                      width: 56,
-                      height: 56,
-                      style: { marginRight: 16 },
-                    },
-                  }
-                : null,
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 28,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                  },
-                  children: 'promptfoo',
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
-        // Main headline
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: 'Book a Demo',
-          },
-        },
-        // Subtitle
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 50,
-            },
-            children: 'See how Promptfoo can secure your AI infrastructure',
-          },
-        },
-        // Trust signal
-        {
-          type: 'div',
-          props: {
-            style: {
-              marginTop: 'auto',
-              display: 'flex',
-              alignItems: 'baseline',
-              gap: 8,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: 'Trusted by',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    fontWeight: 600,
-                    color: 'white',
-                  },
-                  children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  };
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Book a Demo',
+    'See how Promptfoo can secure your AI infrastructure',
+  );
 }
 
 // Generate Satori JSX template for Press page OG image
 async function generatePressTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              marginBottom: 50,
-            },
-            children: [
-              logoBase64
-                ? {
-                    type: 'img',
-                    props: {
-                      src: logoBase64,
-                      width: 56,
-                      height: 56,
-                      style: { marginRight: 16 },
-                    },
-                  }
-                : null,
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 28,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                  },
-                  children: 'promptfoo',
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
-        // Main headline
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: 'Press Center',
-          },
-        },
-        // Subtitle
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 50,
-            },
-            children: 'News, resources, and media information',
-          },
-        },
-        // Trust signal - consistent with other pages
-        {
-          type: 'div',
-          props: {
-            style: {
-              marginTop: 'auto',
-              display: 'flex',
-              alignItems: 'baseline',
-              gap: 8,
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: 'Trusted by',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 24,
-                    fontWeight: 600,
-                    color: 'white',
-                  },
-                  children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.6)',
-                  },
-                  children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    },
-  };
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Press Center',
+    'News, resources, and media information',
+  );
 }
 
 // Generate Satori JSX template for Store page OG image
@@ -743,367 +342,180 @@ async function generateStoreTemplate() {
   const logoBase64 = await getLogoAsBase64();
   const tshirtImage = await getImageAsBase64('/img/store-tshirt.webp', 320, 400);
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
-        fontFamily: 'Inter',
-      },
-      children: [
-        // Top accent bar with gradient
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
-            },
-          },
-        },
-        // Main content
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flex: 1,
-              padding: 60,
-            },
-            children: [
-              // Left side - text content
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    flex: 1,
-                  },
-                  children: [
-                    // Header (logo + brand)
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          alignItems: 'center',
-                          marginBottom: 40,
-                        },
-                        children: [
-                          logoBase64
-                            ? {
-                                type: 'img',
-                                props: {
-                                  src: logoBase64,
-                                  width: 56,
-                                  height: 56,
-                                  style: { marginRight: 16 },
-                                },
-                              }
-                            : null,
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 28,
-                                fontWeight: 600,
-                                color: '#ff7a7a',
-                              },
-                              children: 'promptfoo',
-                            },
-                          },
-                        ].filter(Boolean),
-                      },
-                    },
-                    // Main headline
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 64,
-                          fontWeight: 600,
-                          color: 'white',
-                          lineHeight: 1.1,
-                          marginBottom: 16,
-                        },
-                        children: 'The Prompt',
-                      },
-                    },
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 64,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          lineHeight: 1.1,
-                          marginBottom: 30,
-                        },
-                        children: 'Shop',
-                      },
-                    },
-                    // Subtitle
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 24,
-                          color: 'rgba(255, 255, 255, 0.7)',
-                          marginBottom: 40,
-                        },
-                        children: 'Official Promptfoo Merchandise',
-                      },
-                    },
-                    // Tags row
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          gap: 12,
-                          marginTop: 'auto',
-                        },
-                        children: [
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                padding: '10px 20px',
-                                borderRadius: 20,
-                                backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                                border: '1px solid rgba(255, 122, 122, 0.3)',
-                                fontSize: 16,
-                                fontWeight: 600,
-                                color: '#ff7a7a',
-                              },
-                              children: 'Apparel',
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                padding: '10px 20px',
-                                borderRadius: 20,
-                                backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                                border: '1px solid rgba(255, 122, 122, 0.3)',
-                                fontSize: 16,
-                                fontWeight: 600,
-                                color: '#ff7a7a',
-                              },
-                              children: 'Accessories',
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                padding: '10px 20px',
-                                borderRadius: 20,
-                                backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                                border: '1px solid rgba(255, 122, 122, 0.3)',
-                                fontSize: 16,
-                                fontWeight: 600,
-                                color: '#ff7a7a',
-                              },
-                              children: 'Swag',
-                            },
-                          },
-                        ],
-                      },
-                    },
-                  ],
-                },
-              },
-              // Right side - t-shirt product image
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 350,
-                  },
-                  children: [
-                    tshirtImage
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: tshirtImage,
-                            width: 320,
-                            height: 400,
-                            style: {
-                              objectFit: 'contain',
-                            },
-                          },
-                        }
-                      : null,
-                  ].filter(Boolean),
-                },
-              },
-            ],
-          },
-        },
-      ],
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      display: 'flex',
+      flexDirection: 'column',
+      background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
+      fontFamily: 'Inter',
     },
-  };
+    [
+      // Top accent bar with gradient
+      div({
+        width: '100%',
+        height: 4,
+        background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
+      }),
+      // Main content
+      div({ display: 'flex', flex: 1, padding: 60 }, [
+        // Left side - text content
+        div({ display: 'flex', flexDirection: 'column', flex: 1 }, [
+          // Header (logo + brand)
+          createBrandHeader(logoBase64, 40),
+          // Main headline
+          div(
+            { fontSize: 64, fontWeight: 600, color: 'white', lineHeight: 1.1, marginBottom: 16 },
+            'The Prompt',
+          ),
+          div(
+            { fontSize: 64, fontWeight: 600, color: '#ff7a7a', lineHeight: 1.1, marginBottom: 30 },
+            'Shop',
+          ),
+          // Subtitle
+          div(
+            { fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 40 },
+            'Official Promptfoo Merchandise',
+          ),
+          // Tags row
+          div(
+            { display: 'flex', gap: 12, marginTop: 'auto' },
+            ['Apparel', 'Accessories', 'Swag'].map((label) =>
+              div(
+                {
+                  padding: '10px 20px',
+                  borderRadius: 20,
+                  backgroundColor: 'rgba(255, 122, 122, 0.15)',
+                  border: '1px solid rgba(255, 122, 122, 0.3)',
+                  fontSize: 16,
+                  fontWeight: 600,
+                  color: '#ff7a7a',
+                },
+                label,
+              ),
+            ),
+          ),
+        ]),
+        // Right side - t-shirt product image
+        div(
+          { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 350 },
+          [
+            tshirtImage
+              ? {
+                  type: 'img',
+                  props: {
+                    src: tshirtImage,
+                    width: 320,
+                    height: 400,
+                    style: { objectFit: 'contain' },
+                  },
+                }
+              : null,
+          ].filter(Boolean),
+        ),
+      ]),
+    ],
+  );
 }
 
 // Generate Satori JSX template for Events page OG image
 async function generateEventsTemplate() {
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
-        fontFamily: 'Inter',
-        padding: 60,
-      },
-      children: [
-        // Header row (logo + brand)
-        {
-          type: 'div',
-          props: {
-            style: {
+  return createMarketingCard(
+    logoBase64,
+    'Events & Conferences',
+    [
+      // Subtitle
+      div(
+        { fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 40 },
+        'Meet our team and see live AI security demos',
+      ),
+      // Event type badges
+      div(
+        { display: 'flex', gap: 16, marginTop: 'auto' },
+        ['🎪 Conferences', '🛠️ Workshops', '🤝 Networking'].map((label) =>
+          div(
+            {
+              padding: '12px 24px',
+              borderRadius: 24,
+              backgroundColor: 'rgba(255, 122, 122, 0.15)',
+              border: '1px solid rgba(255, 122, 122, 0.3)',
+              fontSize: 18,
+              fontWeight: 600,
+              color: '#ff7a7a',
               display: 'flex',
               alignItems: 'center',
-              marginBottom: 50,
+              gap: 8,
             },
-            children: [
-              logoBase64
-                ? {
-                    type: 'img',
-                    props: {
-                      src: logoBase64,
-                      width: 56,
-                      height: 56,
-                      style: { marginRight: 16 },
-                    },
-                  }
-                : null,
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 28,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                  },
-                  children: 'promptfoo',
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
-        // Main headline
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 56,
-              fontWeight: 600,
-              color: 'white',
-              lineHeight: 1.15,
-              marginBottom: 30,
-            },
-            children: 'Events & Conferences',
-          },
-        },
-        // Subtitle
-        {
-          type: 'div',
-          props: {
-            style: {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.7)',
-              marginBottom: 40,
-            },
-            children: 'Meet our team and see live AI security demos',
-          },
-        },
-        // Event type badges
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              gap: 16,
-              marginTop: 'auto',
-            },
-            children: [
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    padding: '12px 24px',
-                    borderRadius: 24,
-                    backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                    border: '1px solid rgba(255, 122, 122, 0.3)',
-                    fontSize: 18,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                  },
-                  children: '🎪 Conferences',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    padding: '12px 24px',
-                    borderRadius: 24,
-                    backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                    border: '1px solid rgba(255, 122, 122, 0.3)',
-                    fontSize: 18,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                  },
-                  children: '🛠️ Workshops',
-                },
-              },
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    padding: '12px 24px',
-                    borderRadius: 24,
-                    backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                    border: '1px solid rgba(255, 122, 122, 0.3)',
-                    fontSize: 18,
-                    fontWeight: 600,
-                    color: '#ff7a7a',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                  },
-                  children: '🤝 Networking',
-                },
-              },
-            ],
-          },
-        },
-      ],
+            label,
+          ),
+        ),
+      ),
+    ],
+    { background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)' },
+  );
+}
+
+function createContentCard(children) {
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      display: 'flex',
+      flexDirection: 'column',
+      background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
+      fontFamily: 'Inter',
     },
-  };
+    [
+      // Top accent bar
+      div({
+        width: '100%',
+        height: 4,
+        background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
+      }),
+      // Main content card
+      div(
+        {
+          display: 'flex',
+          flexDirection: 'column',
+          margin: 40,
+          padding: 40,
+          borderRadius: 12,
+          backgroundColor: 'rgba(23, 37, 43, 0.4)',
+          borderLeft: '6px solid #e53a3a',
+          flex: 1,
+        },
+        children.filter(Boolean),
+      ),
+    ],
+  );
+}
+
+function createBadgeHeader(logoBase64, label, { compact } = { compact: false }) {
+  return div(
+    { display: 'flex', alignItems: 'center', marginBottom: compact ? 30 : 40 },
+    [
+      compact ? createLogo(logoBase64) : createLogo(logoBase64, 64, 20),
+      div(
+        { fontSize: compact ? 24 : 28, fontWeight: 600, color: '#ff7a7a', marginRight: 'auto' },
+        'promptfoo',
+      ),
+      div(
+        {
+          padding: '8px 20px',
+          borderRadius: 16,
+          backgroundColor: 'rgba(229, 58, 58, 0.15)',
+          border: '1px solid #e53a3a',
+          fontSize: 14,
+          fontWeight: 600,
+          color: '#ff7a7a',
+        },
+        label,
+      ),
+    ].filter(Boolean),
+  );
 }
 
 // Generate Satori JSX template for Solutions pages OG image
@@ -1112,214 +524,54 @@ async function generateSolutionTemplate(options) {
 
   const logoBase64 = await getLogoAsBase64();
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
+  return createContentCard([
+    createBadgeHeader(logoBase64, vertical, { compact: true }),
+    // Main headline
+    div(
+      { fontSize: 48, fontWeight: 600, color: 'white', lineHeight: 1.2, marginBottom: 20 },
+      headline,
+    ),
+    // Subtitle
+    div(
+      {
+        fontSize: 22,
+        color: 'rgba(255, 255, 255, 0.7)',
+        marginBottom: 30,
+        lineHeight: 1.4,
+      },
+      subtitle,
+    ),
+    // Bottom section (badges + trust signal)
+    div(
+      {
+        marginTop: 'auto',
         display: 'flex',
         flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
+        gap: 20,
       },
-      children: [
-        // Top accent bar
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
-            },
-          },
-        },
-        // Main content card
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flexDirection: 'column',
-              margin: 40,
-              padding: 40,
-              borderRadius: 12,
-              backgroundColor: 'rgba(23, 37, 43, 0.4)',
-              borderLeft: '6px solid #e53a3a',
-              flex: 1,
-            },
-            children: [
-              // Header section (logo + brand + vertical badge)
+      [
+        // Compliance badges row
+        div(
+          { display: 'flex', gap: 12 },
+          badges.map((badge) =>
+            div(
               {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    marginBottom: 30,
-                  },
-                  children: [
-                    // Logo
-                    logoBase64
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: logoBase64,
-                            width: 56,
-                            height: 56,
-                            style: { marginRight: 16 },
-                          },
-                        }
-                      : null,
-                    // Brand name
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 24,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          marginRight: 'auto',
-                        },
-                        children: 'promptfoo',
-                      },
-                    },
-                    // Vertical badge
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          padding: '8px 20px',
-                          borderRadius: 16,
-                          backgroundColor: 'rgba(229, 58, 58, 0.15)',
-                          border: '1px solid #e53a3a',
-                          fontSize: 14,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                        },
-                        children: vertical,
-                      },
-                    },
-                  ].filter(Boolean),
-                },
+                padding: '10px 18px',
+                borderRadius: 8,
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                fontSize: 14,
+                fontWeight: 600,
+                color: 'rgba(255, 255, 255, 0.9)',
               },
-              // Main headline
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 48,
-                    fontWeight: 600,
-                    color: 'white',
-                    lineHeight: 1.2,
-                    marginBottom: 20,
-                  },
-                  children: headline,
-                },
-              },
-              // Subtitle
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 22,
-                    color: 'rgba(255, 255, 255, 0.7)',
-                    marginBottom: 30,
-                    lineHeight: 1.4,
-                  },
-                  children: subtitle,
-                },
-              },
-              // Bottom section (badges + trust signal)
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    marginTop: 'auto',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 20,
-                  },
-                  children: [
-                    // Compliance badges row
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          gap: 12,
-                        },
-                        children: badges.map((badge) => ({
-                          type: 'div',
-                          props: {
-                            style: {
-                              padding: '10px 18px',
-                              borderRadius: 8,
-                              backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                              border: '1px solid rgba(255, 255, 255, 0.15)',
-                              fontSize: 14,
-                              fontWeight: 600,
-                              color: 'rgba(255, 255, 255, 0.9)',
-                            },
-                            children: badge,
-                          },
-                        })),
-                      },
-                    },
-                    // Trust signal
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          display: 'flex',
-                          alignItems: 'baseline',
-                          gap: 8,
-                        },
-                        children: [
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 18,
-                                color: 'rgba(255, 255, 255, 0.6)',
-                              },
-                              children: 'Trusted by',
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 22,
-                                fontWeight: 600,
-                                color: 'white',
-                              },
-                              children: `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500`,
-                            },
-                          },
-                          {
-                            type: 'div',
-                            props: {
-                              style: {
-                                fontSize: 18,
-                                color: 'rgba(255, 255, 255, 0.6)',
-                              },
-                              children: `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-                            },
-                          },
-                        ],
-                      },
-                    },
-                  ],
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
+              badge,
+            ),
+          ),
+        ),
+        createTrustFooter({ compact: true }),
       ],
-    },
-  };
+    ),
+  ]);
 }
 
 // Finance solutions page template
@@ -1353,61 +605,21 @@ async function generateTelecomTemplate() {
   });
 }
 
+function specialPage(label, route, templateFactory) {
+  const slug = route.slice(1, -1).replaceAll('/', '-');
+  return { label, route, filename: `${slug}-og.png`, templateFactory };
+}
+
 const SPECIAL_PAGES = [
-  {
-    label: 'Pricing',
-    route: '/pricing/',
-    filename: 'pricing-og.png',
-    templateFactory: generatePricingTemplate,
-  },
-  {
-    label: 'About',
-    route: '/about/',
-    filename: 'about-og.png',
-    templateFactory: generateAboutTemplate,
-  },
-  {
-    label: 'Contact',
-    route: '/contact/',
-    filename: 'contact-og.png',
-    templateFactory: generateContactTemplate,
-  },
-  {
-    label: 'Press',
-    route: '/press/',
-    filename: 'press-og.png',
-    templateFactory: generatePressTemplate,
-  },
-  {
-    label: 'Store',
-    route: '/store/',
-    filename: 'store-og.png',
-    templateFactory: generateStoreTemplate,
-  },
-  {
-    label: 'Events',
-    route: '/events/',
-    filename: 'events-og.png',
-    templateFactory: generateEventsTemplate,
-  },
-  {
-    label: 'Finance solutions',
-    route: '/solutions/finance/',
-    filename: 'solutions-finance-og.png',
-    templateFactory: generateFinanceTemplate,
-  },
-  {
-    label: 'Insurance solutions',
-    route: '/solutions/insurance/',
-    filename: 'solutions-insurance-og.png',
-    templateFactory: generateInsuranceTemplate,
-  },
-  {
-    label: 'Telecom solutions',
-    route: '/solutions/telecom/',
-    filename: 'solutions-telecom-og.png',
-    templateFactory: generateTelecomTemplate,
-  },
+  specialPage('Pricing', '/pricing/', generatePricingTemplate),
+  specialPage('About', '/about/', generateAboutTemplate),
+  specialPage('Contact', '/contact/', generateContactTemplate),
+  specialPage('Press', '/press/', generatePressTemplate),
+  specialPage('Store', '/store/', generateStoreTemplate),
+  specialPage('Events', '/events/', generateEventsTemplate),
+  specialPage('Finance solutions', '/solutions/finance/', generateFinanceTemplate),
+  specialPage('Insurance solutions', '/solutions/insurance/', generateInsuranceTemplate),
+  specialPage('Telecom solutions', '/solutions/telecom/', generateTelecomTemplate),
 ];
 
 // Generate Satori JSX template for OG image
@@ -1443,185 +655,77 @@ async function generateSatoriTemplate(metadata = {}) {
   // Adjust font size based on title length
   const fontSize = truncatedTitle.length > 40 ? 40 : 56;
 
-  return {
-    type: 'div',
-    props: {
-      style: {
-        width: WIDTH,
-        height: HEIGHT,
+  return createContentCard([
+    createBadgeHeader(logoBase64, pageType),
+    // Breadcrumbs
+    div({ fontSize: 20, color: 'rgba(255, 255, 255, 0.5)', marginBottom: 30 }, breadcrumbText),
+    // Title
+    div(
+      {
+        fontSize,
+        fontWeight: 600,
+        color: 'white',
+        lineHeight: 1.2,
+        marginBottom: 'auto',
+        maxWidth: hasValidImage ? 600 : '100%',
+      },
+      truncatedTitle,
+    ),
+    // Hero image (if available)
+    hasValidImage
+      ? {
+          type: 'img',
+          props: {
+            src: imageBase64,
+            style: {
+              position: 'absolute',
+              right: 80,
+              top: 140,
+              width: 400,
+              height: 390,
+              borderRadius: 12,
+              opacity: 0.9,
+              objectFit: 'cover',
+              objectPosition: 'center',
+            },
+          },
+        }
+      : null,
+    // Footer section
+    div(
+      {
         display: 'flex',
         flexDirection: 'column',
-        background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-        fontFamily: 'Inter',
+        gap: 10,
+        marginTop: 40,
       },
-      children: [
-        // Top accent bar
-        {
-          type: 'div',
-          props: {
-            style: {
-              width: '100%',
-              height: 4,
-              background: 'linear-gradient(90deg, #e53a3a 0%, #cb3434 100%)',
-            },
-          },
-        },
-        // Main content card
-        {
-          type: 'div',
-          props: {
-            style: {
-              display: 'flex',
-              flexDirection: 'column',
-              margin: 40,
-              padding: 40,
-              borderRadius: 12,
-              backgroundColor: 'rgba(23, 37, 43, 0.4)',
-              borderLeft: '6px solid #e53a3a',
-              flex: 1,
-            },
-            children: [
-              // Header section (logo + brand + badge)
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    marginBottom: 40,
-                  },
-                  children: [
-                    // Logo
-                    logoBase64
-                      ? {
-                          type: 'img',
-                          props: {
-                            src: logoBase64,
-                            width: 64,
-                            height: 64,
-                            style: { marginRight: 20 },
-                          },
-                        }
-                      : null,
-                    // Brand name
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 28,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                          marginRight: 'auto',
-                        },
-                        children: 'promptfoo',
-                      },
-                    },
-                    // Page type badge
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          padding: '8px 20px',
-                          borderRadius: 16,
-                          backgroundColor: 'rgba(229, 58, 58, 0.15)',
-                          border: '1px solid #e53a3a',
-                          fontSize: 14,
-                          fontWeight: 600,
-                          color: '#ff7a7a',
-                        },
-                        children: pageType,
-                      },
-                    },
-                  ].filter(Boolean),
-                },
-              },
-              // Breadcrumbs
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize: 20,
-                    color: 'rgba(255, 255, 255, 0.5)',
-                    marginBottom: 30,
-                  },
-                  children: breadcrumbText,
-                },
-              },
-              // Title
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    fontSize,
-                    fontWeight: 600,
-                    color: 'white',
-                    lineHeight: 1.2,
-                    marginBottom: 'auto',
-                    maxWidth: hasValidImage ? 600 : '100%',
-                  },
-                  children: truncatedTitle,
-                },
-              },
-              // Hero image (if available)
-              hasValidImage
-                ? {
-                    type: 'img',
-                    props: {
-                      src: imageBase64,
-                      style: {
-                        position: 'absolute',
-                        right: 80,
-                        top: 140,
-                        width: 400,
-                        height: 390,
-                        borderRadius: 12,
-                        opacity: 0.9,
-                        objectFit: 'cover',
-                        objectPosition: 'center',
-                      },
-                    },
-                  }
-                : null,
-              // Footer section
-              {
-                type: 'div',
-                props: {
-                  style: {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 10,
-                    marginTop: 40,
-                  },
-                  children: [
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 18,
-                          color: 'rgba(255, 255, 255, 0.6)',
-                        },
-                        children: 'Secure and reliable LLM applications',
-                      },
-                    },
-                    {
-                      type: 'div',
-                      props: {
-                        style: {
-                          fontSize: 16,
-                          color: 'rgba(255, 122, 122, 0.8)',
-                        },
-                        children: 'promptfoo.dev',
-                      },
-                    },
-                  ],
-                },
-              },
-            ].filter(Boolean),
-          },
-        },
+      [
+        div(
+          { fontSize: 18, color: 'rgba(255, 255, 255, 0.6)' },
+          'Secure and reliable LLM applications',
+        ),
+        div({ fontSize: 16, color: 'rgba(255, 122, 122, 0.8)' }, 'promptfoo.dev'),
       ],
-    },
-  };
+    ),
+  ]);
+}
+
+async function writeOgImage(template, fonts, outputPath) {
+  // Generate SVG using Satori
+  const svg = await satori(template, { width: WIDTH, height: HEIGHT, fonts });
+
+  // Convert SVG to PNG using Sharp
+  const sharp = getSharp();
+  const pngBuffer = await sharp(Buffer.from(svg))
+    .ensureAlpha()
+    .png({ quality: 100, compressionLevel: 6, palette: false })
+    .toBuffer();
+
+  // Ensure directory exists
+  await fs.mkdir(path.dirname(outputPath), { recursive: true });
+
+  // Write PNG file
+  await fs.writeFile(outputPath, pngBuffer);
 }
 
 // Generate OG image using Satori
@@ -1630,25 +734,7 @@ async function generateOgImage(metadata, outputPath) {
     const fonts = await getSatoriFonts();
     const template = await generateSatoriTemplate(metadata);
 
-    // Generate SVG using Satori
-    const svg = await satori(template, { width: WIDTH, height: HEIGHT, fonts });
-
-    // Convert SVG to PNG using Sharp
-    const sharp = getSharp();
-    const pngBuffer = await sharp(Buffer.from(svg))
-      .ensureAlpha()
-      .png({
-        quality: 100,
-        compressionLevel: 6,
-        palette: false,
-      })
-      .toBuffer();
-
-    // Ensure directory exists
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-
-    // Write PNG file
-    await fs.writeFile(outputPath, pngBuffer);
+    await writeOgImage(template, fonts, outputPath);
 
     return true;
   } catch (error) {
@@ -1666,25 +752,7 @@ async function generateSpecialPageOgImage(specialPage, outputPath) {
     const fonts = await getSatoriFonts();
     const template = await specialPage.templateFactory();
 
-    // Generate SVG using Satori
-    const svg = await satori(template, { width: WIDTH, height: HEIGHT, fonts });
-
-    // Convert SVG to PNG using Sharp
-    const sharp = getSharp();
-    const pngBuffer = await sharp(Buffer.from(svg))
-      .ensureAlpha()
-      .png({
-        quality: 100,
-        compressionLevel: 6,
-        palette: false,
-      })
-      .toBuffer();
-
-    // Ensure directory exists
-    await fs.mkdir(path.dirname(outputPath), { recursive: true });
-
-    // Write PNG file
-    await fs.writeFile(outputPath, pngBuffer);
+    await writeOgImage(template, fonts, outputPath);
 
     return true;
   } catch (error) {
@@ -1694,7 +762,7 @@ async function generateSpecialPageOgImage(specialPage, outputPath) {
 }
 
 // Extract breadcrumbs from the doc path and sidebar structure
-function extractBreadcrumbs(docPath, sidebarItems) {
+function extractBreadcrumbs(docPath) {
   const breadcrumbs = [];
   const pathParts = docPath.split('/').filter((part) => part && part !== 'docs');
 
@@ -1713,7 +781,7 @@ function extractBreadcrumbs(docPath, sidebarItems) {
 }
 
 // Try to read the actual markdown file and extract metadata
-async function extractMetadataFromMarkdown(routePath, outDir) {
+async function extractMetadataFromMarkdown(routePath) {
   try {
     // Try different possible paths for the markdown file
     const possiblePaths = [
@@ -1772,22 +840,11 @@ async function extractMetadataFromMarkdown(routePath, outDir) {
         const content = await fs.readFile(filePath, 'utf8');
         const { data, content: markdownContent } = matter(content);
 
-        // Extract all metadata
+        // Extract metadata used by the image template
         const metadata = {
           title: data.title || null,
-          description: data.description || null,
-          author:
-            data.author ||
-            (data.authors && Array.isArray(data.authors)
-              ? data.authors.map((a) => (typeof a === 'object' ? a.name : a)).join(' & ')
-              : data.authors) ||
-            null,
-          date: data.date || null,
           image: data.image || null,
-          tags: data.tags || [],
-          keywords: data.keywords || [],
           ogTitle: data.og_title || data.ogTitle || null,
-          ogDescription: data.og_description || data.ogDescription || null,
         };
 
         // If no frontmatter title, try to extract H1 from markdown
@@ -1858,20 +915,35 @@ if (require.main === module) {
   runStandaloneTest().catch(console.error);
 }
 
-module.exports = function (context, options) {
+async function injectOgImageMetaTags(outDir, routePath, imageUrl, siteConfig) {
+  const htmlPath = path.join(outDir, routePath.slice(1), 'index.html');
+  try {
+    if (
+      await fs
+        .stat(htmlPath)
+        .then((stat) => stat.isFile())
+        .catch(() => false)
+    ) {
+      let html = await fs.readFile(htmlPath, 'utf8');
+      const newOgImageUrl = `${siteConfig.url}${imageUrl}`;
+      const defaultThumbnailUrl = 'https://www.promptfoo.dev/img/thumbnail.png';
+
+      // Replace all default thumbnails with the generated OG image.
+      if (html.includes(defaultThumbnailUrl)) {
+        html = html.replaceAll(defaultThumbnailUrl, newOgImageUrl);
+        await fs.writeFile(htmlPath, html);
+      }
+    }
+  } catch (error) {
+    console.warn(`Could not inject meta tags for ${routePath}:`, error.message);
+  }
+}
+
+module.exports = function () {
   return {
     name: 'docusaurus-plugin-og-image',
 
-    async contentLoaded({ content, actions }) {
-      const { setGlobalData } = actions;
-
-      // Store plugin data globally so it can be accessed by theme components
-      setGlobalData({
-        ogImagePlugin: true,
-      });
-    },
-
-    async postBuild({ siteConfig, routesPaths, outDir, plugins, content, routes }) {
+    async postBuild({ siteConfig, routesPaths, outDir }) {
       // Skip OG image generation if disabled via environment variable
       if (process.env.SKIP_OG_GENERATION === 'true') {
         console.log('⏭️  Skipping OG image generation (SKIP_OG_GENERATION=true)');
@@ -1883,76 +955,6 @@ module.exports = function (context, options) {
       const generatedImages = new Map();
       let successCount = 0;
       let failureCount = 0;
-
-      // Create a map of routes to their metadata
-      const routeMetadata = new Map();
-
-      // Process routes to extract metadata
-      if (routes) {
-        for (const route of routes) {
-          if (route.path && route.modules && Array.isArray(route.modules)) {
-            // Look for metadata in route modules
-            const metadataModule = route.modules.find(
-              (m) => m && (m.metadata || m.__metadata || (typeof m === 'object' && m.title)),
-            );
-
-            if (metadataModule) {
-              const metadata =
-                metadataModule.metadata || metadataModule.__metadata || metadataModule;
-              routeMetadata.set(route.path, {
-                title: metadata.title || metadata.frontMatter?.title,
-                description: metadata.description || metadata.frontMatter?.description,
-                breadcrumbs: metadata.breadcrumbs || [],
-              });
-            }
-          }
-        }
-      }
-
-      // Also try to get metadata from docs plugin
-      const docsPlugin = plugins.find(
-        (plugin) => plugin.name === '@docusaurus/plugin-content-docs',
-      );
-      if (docsPlugin && docsPlugin.content) {
-        const { loadedVersions } = docsPlugin.content;
-        if (loadedVersions && loadedVersions.length > 0) {
-          const version = loadedVersions[0];
-          version.docs.forEach((doc) => {
-            routeMetadata.set(doc.permalink, {
-              title: doc.title || doc.frontMatter?.title || doc.label,
-              description: doc.description || doc.frontMatter?.description,
-              breadcrumbs: doc.sidebar?.breadcrumbs || [],
-            });
-          });
-        }
-      }
-
-      // Get blog plugin metadata
-      const blogPlugin = plugins.find(
-        (plugin) => plugin.name === '@docusaurus/plugin-content-blog',
-      );
-      if (blogPlugin && blogPlugin.content) {
-        const { blogPosts } = blogPlugin.content;
-        if (blogPosts) {
-          blogPosts.forEach((post) => {
-            // Extract author information
-            const authors = post.metadata.authors || [];
-            const authorNames = authors
-              .map((a) => (typeof a === 'object' ? a.name || a.key : a))
-              .filter(Boolean)
-              .join(' & ');
-
-            routeMetadata.set(post.metadata.permalink, {
-              title: post.metadata.title,
-              description: post.metadata.description,
-              author: authorNames || null,
-              date: post.metadata.date || post.metadata.formattedDate || null,
-              image: post.metadata.frontMatter?.image || post.metadata.image || null,
-              breadcrumbs: ['Blog'],
-            });
-          });
-        }
-      }
 
       // Process all documentation routes with improved parallel processing
       // Satori is faster and has no system font bottleneck, so we can increase batch size
@@ -1974,31 +976,7 @@ module.exports = function (context, options) {
         await Promise.all(
           batch.map(async (routePath) => {
             try {
-              // Get metadata for this route
-              const metadata = routeMetadata.get(routePath) || {};
-
-              // Try to get metadata from multiple sources
-              let fileMetadata = { title: metadata.title };
-
-              // For blog posts, always try to read the markdown file to get the image
-              // Blog plugin doesn't expose custom frontmatter fields like image
-              if (routePath.startsWith('/blog/')) {
-                fileMetadata = await extractMetadataFromMarkdown(routePath, outDir);
-              } else if (!fileMetadata.title) {
-                // For docs, only read if we don't have a title
-                fileMetadata = await extractMetadataFromMarkdown(routePath, outDir);
-              }
-
-              // Merge route metadata with file metadata
-              const fullMetadata = {
-                ...fileMetadata,
-                ...metadata,
-                title: metadata.title || fileMetadata.title,
-                description: metadata.description || fileMetadata.description,
-                author: fileMetadata.author || metadata.author,
-                date: fileMetadata.date || metadata.date,
-                image: fileMetadata.image || metadata.image,
-              };
+              const fullMetadata = await extractMetadataFromMarkdown(routePath);
 
               // Only log if there are image processing issues
               if (
@@ -2024,15 +1002,9 @@ module.exports = function (context, options) {
                   .join(' ');
               }
 
-              // Extract breadcrumbs from metadata or path
-              const breadcrumbs =
-                metadata.breadcrumbs && metadata.breadcrumbs.length > 0
-                  ? metadata.breadcrumbs.map((b) => b.label || b)
-                  : extractBreadcrumbs(routePath, []);
-
-              // Add route path to metadata
+              // Add route path and breadcrumbs to metadata
               fullMetadata.routePath = routePath;
-              fullMetadata.breadcrumbs = breadcrumbs;
+              fullMetadata.breadcrumbs = extractBreadcrumbs(routePath);
 
               // Generate unique filename for this route
               const imageFileName =
@@ -2052,28 +1024,7 @@ module.exports = function (context, options) {
                 successCount++;
 
                 // Inject meta tags into the HTML for this route
-                const htmlPath = path.join(outDir, routePath.slice(1), 'index.html');
-                try {
-                  if (
-                    await fs
-                      .stat(htmlPath)
-                      .then((stat) => stat.isFile())
-                      .catch(() => false)
-                  ) {
-                    let html = await fs.readFile(htmlPath, 'utf8');
-
-                    const newOgImageUrl = `${siteConfig.url}${imageUrl}`;
-                    const defaultThumbnailUrl = 'https://www.promptfoo.dev/img/thumbnail.png';
-
-                    // If HTML contains the default thumbnail URL, replace all instances
-                    if (html.includes(defaultThumbnailUrl)) {
-                      html = html.replaceAll(defaultThumbnailUrl, newOgImageUrl);
-                      await fs.writeFile(htmlPath, html);
-                    }
-                  }
-                } catch (error) {
-                  console.warn(`Could not inject meta tags for ${routePath}:`, error.message);
-                }
+                await injectOgImageMetaTags(outDir, routePath, imageUrl, siteConfig);
               } else {
                 failureCount++;
               }
@@ -2101,30 +1052,10 @@ module.exports = function (context, options) {
 
       // Inject meta tags for special pages (pricing, about, contact, press, store, events, solutions)
       console.log('🔄 Injecting OG image meta tags for special pages...');
-      const defaultThumbnailUrl = 'https://www.promptfoo.dev/img/thumbnail.png';
       for (const { route: routePath } of SPECIAL_PAGES) {
         const imageUrl = generatedImages.get(routePath);
         if (imageUrl) {
-          const htmlPath = path.join(outDir, routePath.slice(1), 'index.html');
-          try {
-            if (
-              await fs
-                .stat(htmlPath)
-                .then((stat) => stat.isFile())
-                .catch(() => false)
-            ) {
-              let html = await fs.readFile(htmlPath, 'utf8');
-              const newOgImageUrl = `${siteConfig.url}${imageUrl}`;
-
-              // Replace default thumbnail with custom OG image
-              if (html.includes(defaultThumbnailUrl)) {
-                html = html.replaceAll(defaultThumbnailUrl, newOgImageUrl);
-                await fs.writeFile(htmlPath, html);
-              }
-            }
-          } catch (error) {
-            console.warn(`Could not inject meta tags for ${routePath}:`, error.message);
-          }
+          await injectOgImageMetaTags(outDir, routePath, imageUrl, siteConfig);
         }
       }
 

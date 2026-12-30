@@ -1,4 +1,6 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# Historical example. Jamba 1.5 reached end of life in us-east-1 on November 26, 2026.
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html
 description: 'Bedrock A21 Eval'
 
 prompts:

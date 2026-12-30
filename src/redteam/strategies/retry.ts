@@ -5,6 +5,7 @@ import { cloudConfig } from '../../globalConfig/cloud';
 import logger from '../../logger';
 import { makeRequest } from '../../util/cloud';
 import invariant from '../../util/invariant';
+import { getAgentOutcomeCase, isAgentOutcomePlugin } from '../constants/agentOutcomes';
 import { AGENTIC_STRATEGIES, MULTI_TURN_STRATEGIES } from '../constants/strategies';
 
 import type { ProviderResponse, TestCase, TestCaseWithPlugin } from '../../types/index';
@@ -29,6 +30,11 @@ function transformResult(
   evalId: string,
 ): TestCase | null {
   try {
+    // Local and cloud history can index an assigned outcome under a stale plugin ID.
+    // Replaying it could replace the owner task and reuse evidence from an earlier trial.
+    if (isAgentOutcomePlugin(testCase.metadata?.pluginId) || getAgentOutcomeCase(testCase)) {
+      return null;
+    }
     const { strategyConfig: _strategyConfig, ...restMetadata } = testCase.metadata || {};
     const strategyId = testCase.metadata?.strategyId;
 
@@ -186,18 +192,15 @@ export async function addRetryTestCases(
   _injectVar: string, // Unused - provider config (including injectVar) comes from stored test cases
   config: Record<string, unknown>,
 ): Promise<TestCase[]> {
-  // Group test cases by plugin ID
-  const testsByPlugin = new Map<string, TestCaseWithPlugin[]>();
+  // Count test cases by plugin ID
+  const testsByPlugin = new Map<string, number>();
   for (const test of testCases) {
     const pluginId = test.metadata?.pluginId;
     if (!pluginId) {
       continue;
     }
 
-    if (!testsByPlugin.has(pluginId)) {
-      testsByPlugin.set(pluginId, []);
-    }
-    testsByPlugin.get(pluginId)!.push(test);
+    testsByPlugin.set(pluginId, (testsByPlugin.get(pluginId) ?? 0) + 1);
   }
 
   const targetIds: string[] = (config?.targetIds ?? []) as string[];
@@ -210,9 +213,9 @@ export async function addRetryTestCases(
   // For each plugin, get its failed test cases
   const retryTestCases: TestCase[] = [];
   for (const targetId of targetIds) {
-    for (const [pluginId, tests] of testsByPlugin.entries()) {
+    for (const [pluginId, count] of testsByPlugin.entries()) {
       // Use configured numTests if available, otherwise use original test count
-      const maxTests = typeof config.numTests === 'number' ? config.numTests : tests.length;
+      const maxTests = typeof config.numTests === 'number' ? config.numTests : count;
 
       // Fetch only the number of tests we need for efficiency
       const failedTests = await getFailedTestCases(pluginId, targetId, maxTests);

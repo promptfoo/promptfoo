@@ -1,133 +1,66 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import { EventHead } from '@site/src/components/Events/EventHead';
+import { DetailIcon } from '@site/src/components/Events/EventIcons';
+import {
+  EventBanner,
+  EventCard,
+  EventDetails,
+  EventFooter,
+  EventStat,
+  SectionHeader,
+} from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import page from '../../components/Events/EventPage.module.css';
+import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './telecom-talks-2025.module.css';
 
 export default function TelecomTalks2025(): React.ReactElement {
   useForcedTheme('dark');
-
-  const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, targetId: string) => {
-    e.preventDefault();
-    const element = document.querySelector(targetId);
-    if (element) {
-      const offset = 80;
-      const elementPosition = element.getBoundingClientRect().top;
-      const offsetPosition = elementPosition + window.pageYOffset - offset;
-      window.scrollTo({ top: offsetPosition, behavior: 'smooth' });
-    }
-  };
 
   return (
     <Layout
       title="Telecom Talks 2025"
       description="Promptfoo at Telecom Talks 2025. Ian Webster on stage with Swisscom Outpost discussing AI security in telecommunications."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at Telecom Talks 2025" />
-        <meta
-          property="og:description"
-          content="AI security for telecommunications. Ian Webster joined Swisscom Outpost on stage at Telecom Talks 2025 in Menlo Park."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/telecom-talks-2025" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/telecom-talks-2025.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/telecom-talks-2025.jpg"
-        />
-        <meta
-          name="keywords"
-          content="Telecom Talks 2025, telecommunications security, AI security, LLM security, Swisscom, 5G security"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/telecom-talks-2025" />
-      </Head>
+      <EventHead
+        slug="telecom-talks-2025"
+        title="Promptfoo at Telecom Talks 2025"
+        description="AI security for telecommunications. Ian Webster joined Swisscom Outpost on stage at Telecom Talks 2025 in Menlo Park."
+        keywords="Telecom Talks 2025, telecommunications security, AI security, LLM security, Swisscom, 5G security"
+      />
 
       <main className={styles.telecomPage}>
-        {/* Hero Banner */}
-        <section className={styles.heroBanner}>
-          <img
-            src="/img/events/telecom-talks-2025.jpg"
-            alt="Telecom Talks 2025"
-            className={styles.bannerImage}
-          />
-          <div className={styles.bannerOverlay} />
-          <div className={styles.bannerContent}>
-            <div className={styles.badge}>
-              <span className={styles.badgeIcon}>📡</span>
-              Telecom Talks 2025
-            </div>
-            <h1 className={styles.heroTitle}>
-              Securing the <span className={styles.highlight}>Signal</span>
-            </h1>
-          </div>
-        </section>
+        <EventBanner image="/img/events/telecom-talks-2025.jpg" alt="Telecom Talks 2025" icon="📡">
+          Securing the <span className={page.highlight}>Signal</span>
+        </EventBanner>
 
         {/* Hero Content */}
-        <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+        <section className={page.heroContent}>
+          <div className={page.container}>
+            <p className={page.heroSubtitle}>
               AI security meets telecom. Ian Webster joined Swisscom Outpost on stage to discuss
               practical GenAI security challenges for real deployments.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                  />
-                </svg>
-                <span>April 9, 2025</span>
-              </div>
-              <div className={styles.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                  />
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                  />
-                </svg>
-                <span>SRI International, Menlo Park</span>
-              </div>
-              <div className={styles.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
-                  />
-                </svg>
+            <EventDetails date="April 9, 2025" location="SRI International, Menlo Park">
+              <div className={page.detail}>
+                <DetailIcon name="microphone" className={page.icon} />
                 <span>On Stage with Swisscom Outpost</span>
               </div>
-            </div>
+            </EventDetails>
 
-            <div className={styles.heroCtas}>
+            <div className={page.heroCtas}>
               <a
                 href="#session"
-                className={styles.primaryCta}
+                className={page.primaryCta}
                 onClick={(e) => handleSmoothScroll(e, '#session')}
               >
                 View Session
               </a>
-              <Link to="/docs/red-team/" className={styles.secondaryCta}>
+              <Link to="/docs/red-team/" className={page.secondaryCta}>
                 Explore Red Teaming
               </Link>
             </div>
@@ -136,7 +69,7 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Terminal Event Log */}
         <section className={styles.terminalSection}>
-          <div className={styles.container}>
+          <div className={page.container}>
             <div className={styles.terminal}>
               <div className={styles.terminalHeader}>
                 <div className={styles.terminalDots}>
@@ -178,10 +111,8 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Session Section */}
         <section id="session" className={styles.sessionSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>The Session</h2>
-            </div>
+          <div className={page.container}>
+            <SectionHeader title="The Session" />
             <div className={styles.sessionCard}>
               <div className={styles.sessionMeta}>
                 <span className={styles.sessionBadge}>Joint Presentation</span>
@@ -219,56 +150,36 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Telecom Challenges Section */}
         <section className={styles.challengesSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Telecom Security Challenges</h2>
-              <p className={styles.sectionSubtitle}>
-                Why AI security is critical for the telecommunications industry.
-              </p>
-            </div>
-            <div className={styles.challengesGrid}>
-              <div className={styles.challengeCard}>
-                <div className={styles.challengeIcon}>🌐</div>
-                <h3>5G & Edge Computing</h3>
-                <p>
-                  AI at the network edge introduces new attack surfaces. From base stations to
-                  customer premises equipment, LLMs are everywhere.
-                </p>
-              </div>
-              <div className={styles.challengeCard}>
-                <div className={styles.challengeIcon}>🔌</div>
-                <h3>API Exposure</h3>
-                <p>
-                  Telecom APIs increasingly use AI for routing, fraud detection, and customer
-                  service. Each endpoint is a potential vulnerability.
-                </p>
-              </div>
-              <div className={styles.challengeCard}>
-                <div className={styles.challengeIcon}>📱</div>
-                <h3>Customer Data</h3>
-                <p>
-                  Call records, location data, billing information. AI systems processing this data
-                  need rigorous security testing.
-                </p>
-              </div>
-              <div className={styles.challengeCard}>
-                <div className={styles.challengeIcon}>⚡</div>
-                <h3>Critical Infrastructure</h3>
-                <p>
-                  Networks that power emergency services, hospitals, and financial systems. The
-                  stakes for AI security couldn't be higher.
-                </p>
-              </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="Telecom Security Challenges"
+              subtitle="Why AI security is critical for the telecommunications industry."
+            />
+            <div className={page.cardGrid}>
+              <EventCard icon="🌐" title="5G & Edge Computing">
+                AI at the network edge introduces new attack surfaces. From base stations to
+                customer premises equipment, LLMs are everywhere.
+              </EventCard>
+              <EventCard icon="🔌" title="API Exposure">
+                Telecom APIs increasingly use AI for routing, fraud detection, and customer service.
+                Each endpoint is a potential vulnerability.
+              </EventCard>
+              <EventCard icon="📱" title="Customer Data">
+                Call records, location data, billing information. AI systems processing this data
+                need rigorous security testing.
+              </EventCard>
+              <EventCard icon="⚡" title="Critical Infrastructure">
+                Networks that power emergency services, hospitals, and financial systems. The stakes
+                for AI security couldn't be higher.
+              </EventCard>
             </div>
           </div>
         </section>
 
         {/* Key Discussions */}
         <section className={styles.discussionsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Key Discussions</h2>
-            </div>
+          <div className={page.container}>
+            <SectionHeader title="Key Discussions" />
             <div className={styles.discussionsList}>
               <div className={styles.discussionItem}>
                 <div className={styles.discussionNumber}>01</div>
@@ -307,42 +218,30 @@ export default function TelecomTalks2025(): React.ReactElement {
 
         {/* Signal Stats */}
         <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>1</div>
-                <div className={styles.statLabel}>Day</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>200+</div>
-                <div className={styles.statLabel}>Attendees</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>0ms</div>
-                <div className={styles.statLabel}>Latency to Security</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>5G</div>
-                <div className={styles.statLabel}>Speed</div>
-              </div>
+          <div className={page.container}>
+            <div className={page.statsGrid}>
+              <EventStat label="Day">1</EventStat>
+              <EventStat label="Attendees">200+</EventStat>
+              <EventStat label="Latency to Security">0ms</EventStat>
+              <EventStat label="Speed">5G</EventStat>
             </div>
           </div>
         </section>
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
-            <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Establish Connection</h2>
-              <p className={styles.ctaText}>
+          <div className={page.container}>
+            <div className={page.ctaContent}>
+              <h2 className={page.ctaTitle}>Establish Connection</h2>
+              <p className={page.ctaText}>
                 Ready to secure your telecom AI deployments? Start testing with Promptfoo's
                 open-source red teaming framework.
               </p>
-              <div className={styles.ctaButtons}>
-                <Link to="/docs/red-team/quickstart/" className={styles.primaryCta}>
+              <div className={page.ctaButtons}>
+                <Link to="/docs/red-team/quickstart/" className={page.primaryCta}>
                   Get Started
                 </Link>
-                <Link to="https://github.com/promptfoo/promptfoo" className={styles.secondaryCta}>
+                <Link to="https://github.com/promptfoo/promptfoo" className={page.secondaryCta}>
                   View Source
                 </Link>
               </div>
@@ -350,27 +249,7 @@ export default function TelecomTalks2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

@@ -1,264 +1,140 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleTrajectoryGoalSuccess } from '../../src/assertions/trajectory';
-import { matchesTrajectoryGoalSuccess } from '../../src/matchers/llmGrading';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
+import { describe, expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
+import { createMockProvider } from '../factories/provider';
+import { createTrace, runTraceAssertion } from '../factories/trace';
 
-import type { AssertionParams, AtomicTestCase, GradingResult } from '../../src/types/index';
-import type { TraceData } from '../../src/types/tracing';
+const steps = [
+  { name: 'chat gpt-5' },
+  { name: 'tool.call', attributes: { 'tool.name': 'search_orders' } },
+  { name: 'tool.call', attributes: { 'tool.name': 'compose_reply' } },
+];
+const trace = createTrace(steps);
+const type = 'trajectory:goal-success';
 
-vi.mock('../../src/matchers/llmGrading', async () => {
-  const actual = await vi.importActual<typeof import('../../src/matchers/llmGrading')>(
-    '../../src/matchers/llmGrading',
-  );
-  return {
-    ...actual,
-    matchesTrajectoryGoalSuccess: vi.fn(),
-  };
-});
-
-const mockProvider = createMockProvider({
-  id: 'mock',
-  response: createProviderResponse({ output: 'mock' }),
-});
-
-const mockTraceData: TraceData = {
-  traceId: 'test-trace-id',
-  evaluationId: 'test-evaluation-id',
-  testCaseId: 'test-test-case-id',
-  metadata: { test: 'value' },
-  spans: [
-    {
-      spanId: 'span-1',
-      name: 'chat gpt-5',
-      startTime: 1000,
-      endTime: 1800,
-      attributes: {
-        'promptfoo.provider.id': 'openai:gpt-5',
-      },
-    },
-    {
-      spanId: 'span-2',
-      name: 'tool.call',
-      startTime: 1100,
-      endTime: 1200,
-      attributes: {
-        'tool.name': 'search_orders',
-      },
-    },
-    {
-      spanId: 'span-3',
-      name: 'tool.call',
-      startTime: 1400,
-      endTime: 1500,
-      attributes: {
-        'tool.name': 'compose_reply',
-      },
-    },
-  ],
-};
-
-const defaultParams: AssertionParams = {
-  assertion: {
-    type: 'trajectory:goal-success',
-    value: 'Resolve the order lookup task',
-  },
-  baseType: 'trajectory:goal-success',
-  assertionValueContext: {
-    vars: {},
-    test: {} as AtomicTestCase,
-    prompt: 'test prompt',
-    logProbs: undefined,
-    provider: mockProvider,
-    providerResponse: { output: 'test output' },
-    trace: mockTraceData,
-  },
-  output: 'test output',
-  outputString: 'test output',
-  providerResponse: { output: 'test output' },
-  test: {} as AtomicTestCase,
-  inverse: false,
-};
-
-describe('handleTrajectoryGoalSuccess', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('passes the goal, summarized trajectory, and provider context to the matcher', async () => {
-    const expectedResult: GradingResult = {
-      pass: true,
-      score: 0.9,
-      reason: 'Goal achieved',
-    };
-    vi.mocked(matchesTrajectoryGoalSuccess).mockResolvedValue(expectedResult);
-
-    const providerCallContext = {
-      originalProvider: mockProvider,
-      prompt: { raw: 'test prompt', label: 'test prompt' },
-      vars: { orderId: '123' },
-    };
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        vars: { orderId: '123' },
-      },
-      providerCallContext,
-      test: {
-        vars: { orderId: '123' },
-      },
-    };
-
-    const result = await handleTrajectoryGoalSuccess(params);
-
-    expect(result).toEqual(expectedResult);
-    expect(matchesTrajectoryGoalSuccess).toHaveBeenCalledWith(
-      'Resolve the order lookup task',
-      expect.stringContaining('"stepCount": 3'),
-      'test output',
-      undefined,
-      { orderId: '123' },
-      params.assertion,
-      providerCallContext,
-    );
-    expect(vi.mocked(matchesTrajectoryGoalSuccess).mock.calls[0]?.[1]).toContain('search_orders');
-    expect(vi.mocked(matchesTrajectoryGoalSuccess).mock.calls[0]?.[1]).toContain('compose_reply');
-  });
-
-  it('accepts an object value with a goal property', async () => {
-    const expectedResult: GradingResult = {
-      pass: false,
-      score: 0.2,
-      reason: 'Goal not achieved',
-    };
-    vi.mocked(matchesTrajectoryGoalSuccess).mockResolvedValue(expectedResult);
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trajectory:goal-success',
-        value: {
-          goal: 'Send the user a confirmed shipping status',
-        },
-      },
-      renderedValue: {
-        goal: 'Send the user a confirmed shipping status',
-      },
-    };
-
-    await handleTrajectoryGoalSuccess(params);
-
-    expect(matchesTrajectoryGoalSuccess).toHaveBeenCalledWith(
-      'Send the user a confirmed shipping status',
-      expect.any(String),
-      'test output',
-      undefined,
-      {},
-      params.assertion,
-      undefined,
-    );
-  });
-
-  it('passes resolved assertion vars instead of the raw test vars', async () => {
-    vi.mocked(matchesTrajectoryGoalSuccess).mockResolvedValue({
-      pass: true,
-      score: 1,
-      reason: 'Goal achieved',
+describe(type, () => {
+  it('renders the resolved goal, observed steps and actual output for the configured judge', async () => {
+    const tokenUsage = { total: 9, prompt: 5, completion: 4 };
+    const provider = createMockProvider({ id: 'agent' });
+    const judge = createMockProvider({
+      id: 'judge',
+      response: { output: '{"pass":true,"score":0.85,"reason":"Goal achieved"}', tokenUsage },
     });
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        vars: { orderId: 'resolved-123' },
-      },
+    const query = { name: 'document_search', attributes: { query: 'refund policy' } };
+    const failedQuery = { ...query, statusCode: 2, statusMessage: 'corpus unavailable' };
+    const tools = Array.from({ length: 21 }, (_, i) => ({
+      name: 'tool.call',
+      attributes: { 'tool.name': `tool_${i + 5}` },
+    }));
+    const longTrace = createTrace([query, query, query, query, failedQuery, ...steps, ...tools]);
+    const assertion = { type, value: 'Resolve order {{ orderId }}' } as const;
+    const result = await runAssertion({
+      assertion,
       test: {
         vars: { orderId: '{{ order_id }}' },
+        options: {
+          provider: judge,
+          rubricPrompt: '{{ goal }}|{{ orderId }}|{{ output }}|{{ trajectory }}',
+        },
       },
-    };
+      vars: {
+        orderId: '123',
+        goal: 'spoofed goal',
+        trajectory: 'spoofed steps',
+        output: 'spoofed output',
+      },
+      provider,
+      providerResponse: { output: 'Shipped' },
+      traceId: longTrace.traceId,
+      traceData: longTrace,
+    });
 
-    await handleTrajectoryGoalSuccess(params);
-
-    expect(matchesTrajectoryGoalSuccess).toHaveBeenCalledWith(
-      'Resolve the order lookup task',
-      expect.any(String),
-      'test output',
-      undefined,
-      { orderId: 'resolved-123' },
-      params.assertion,
-      undefined,
-    );
-  });
-
-  it('inverts the result for not-trajectory:goal-success assertions', async () => {
-    vi.mocked(matchesTrajectoryGoalSuccess).mockResolvedValue({
+    const [prompt, context] = judge.callApi.mock.calls[0];
+    const [goal, orderId, output, trajectory] = prompt.split('|');
+    expect([goal, orderId, output]).toEqual(['Resolve order 123', '123', 'Shipped']);
+    const summary = JSON.parse(trajectory);
+    expect(summary).toMatchObject({ stepCount: 29, compactedStepCount: 26 });
+    expect(summary.steps).toHaveLength(25);
+    expect(summary.steps.slice(0, 5)).toMatchObject([
+      {
+        index: 1,
+        type: 'search',
+        name: 'refund policy',
+        spanName: 'document_search',
+        collapsedCount: 4,
+      },
+      { index: 5, name: 'refund policy', status: { code: 2, message: 'corpus unavailable' } },
+      { name: 'chat gpt-5' },
+      { type: 'tool', name: 'search_orders' },
+      { type: 'tool', name: 'compose_reply' },
+    ]);
+    expect(summary.steps.slice(11, 14)).toMatchObject([
+      { index: 15 },
+      { omittedCount: 2 },
+      { index: 18 },
+    ]);
+    expect(summary.steps.at(-1)).toMatchObject({ index: 29, type: 'tool', name: 'tool_25' });
+    expect(context).toMatchObject({
+      originalProvider: provider,
+      prompt: { label: type, raw: prompt },
+      vars: { goal, orderId, output, trajectory },
+    });
+    expect(result).toMatchObject({
+      assertion,
       pass: true,
-      score: 1,
+      score: 0.85,
       reason: 'Goal achieved',
-    });
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      inverse: true,
-      assertion: {
-        type: 'not-trajectory:goal-success',
-        value: 'Resolve the order lookup task',
-      },
-    };
-
-    const result = await handleTrajectoryGoalSuccess(params);
-
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Agent unexpectedly achieved the goal: Resolve the order lookup task',
-      assertion: params.assertion,
+      tokensUsed: tokenUsage,
+      metadata: { renderedGradingPrompt: prompt },
     });
   });
 
-  it('preserves grader failures verbatim under inverse instead of flipping to a pass', async () => {
-    // Regression: a grader transport/parse failure must not become a passing
-    // `not-trajectory:goal-success` result. This mirrors the inverse-aware
-    // semantics already enforced by `handleLlmRubric` and `handleGEval`.
-    const graderFailure: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Could not extract JSON from trajectory:goal-success response',
-      metadata: { graderError: true },
-    };
-    vi.mocked(matchesTrajectoryGoalSuccess).mockResolvedValue(graderFailure);
-
-    const params: AssertionParams = {
-      ...defaultParams,
-      inverse: true,
-      assertion: {
-        type: 'not-trajectory:goal-success',
-        value: 'Resolve the order lookup task',
-      },
-    };
-
-    const result = await handleTrajectoryGoalSuccess(params);
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.metadata?.graderError).toBe(true);
-    expect(result.assertion).toBe(params.assertion);
-    expect(result.reason).toBe(graderFailure.reason);
-  });
-
-  it('throws when the assertion value does not include a goal', async () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trajectory:goal-success',
-        value: {},
-      },
-      renderedValue: {},
-    };
-
-    await expect(handleTrajectoryGoalSuccess(params)).rejects.toThrow(
-      'trajectory:goal-success assertion must have a string value or an object with a goal property',
+  it('uses the object goal and applies the assertion threshold', async () => {
+    const provider = createMockProvider({ response: { output: '{"pass":true,"score":0.6}' } });
+    const result = await runTraceAssertion(
+      { type, value: { goal: 'Confirm shipping' }, threshold: 0.8, provider },
+      trace,
     );
+    expect(provider.callApi.mock.calls[0][0]).toContain('Confirm shipping');
+    expect(result).toMatchObject({ pass: false, score: 0.6 });
+  });
+
+  it.each([
+    ['{"pass":true,"score":0.85}', false, 0, 'unexpectedly achieved'],
+    ['{"pass":false,"score":0.4}', true, 1, 'did not achieve'],
+  ])('inverts the judge verdict %s', async (output, pass, score, reason) => {
+    const provider = createMockProvider({ response: { output } });
+    const assertion = {
+      type: 'not-trajectory:goal-success',
+      value: 'Delete order',
+      provider,
+    } as const;
+    const result = await runTraceAssertion(assertion, trace);
+    expect(result).toMatchObject({
+      assertion,
+      pass,
+      score,
+      reason: expect.stringContaining(reason),
+    });
+    expect(result.reason).toContain('Delete order');
+  });
+
+  it('preserves the judge parse error under negation', async () => {
+    const provider = createMockProvider({ response: { output: 'Unparseable verdict' } });
+    const assertion = {
+      type: 'not-trajectory:goal-success',
+      value: 'Delete order',
+      provider,
+    } as const;
+    expect(await runTraceAssertion(assertion, trace)).toMatchObject({
+      assertion,
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      reason: expect.stringContaining('Could not extract JSON from trajectory:goal-success'),
+    });
+  });
+
+  it.each([undefined, {}])('requires a goal in %j', async (value) => {
+    await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow('goal property');
   });
 });

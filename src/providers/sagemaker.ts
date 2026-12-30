@@ -1,11 +1,13 @@
+import { setTimeout as delayWithSignal } from 'node:timers/promises';
 import crypto from 'crypto';
 
 import { z } from 'zod';
-import { getEnvFloat, getEnvInt, getEnvString } from '../envars';
+import { getEnvString } from '../envars';
 import logger from '../logger';
 import telemetry from '../telemetry';
 import { getTransformErrorMessage, TransformInputType, transform } from '../util/transform';
 import { StringOrFunctionSchema } from '../validators/shared';
+import { resolveProviderEnv } from './env';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -91,6 +93,12 @@ interface SageMakerOptions extends ProviderOptions {
  */
 abstract class SageMakerGenericProvider {
   env?: EnvOverrides;
+
+  protected getNumericEnv(key: string, integer: boolean, defaultValue: number): number {
+    const value = this.env?.[key] ?? getEnvString(key);
+    const parsed = integer ? Number.parseInt(value ?? '', 10) : Number.parseFloat(value ?? '');
+    return Number.isNaN(parsed) ? defaultValue : parsed;
+  }
   sagemakerRuntime?: any; // SageMaker runtime client
   private initializedRuntime?: { client: any; region: string };
   config: SageMakerConfig;
@@ -106,13 +114,14 @@ abstract class SageMakerGenericProvider {
     this.env = env;
     this.endpointName = endpointName;
 
-    // Validate the config
     try {
-      SageMakerConfigSchema.parse(config);
-    } catch (error) {
-      logger.warn(
-        `Error validating SageMaker config\nConfig: ${JSON.stringify(config)}\n${error instanceof z.ZodError ? z.prettifyError(error) : error}`,
-      );
+      const { error } = SageMakerConfigSchema.safeParse(config);
+      if (error) {
+        logger.warn(`Error validating SageMaker config\n${z.prettifyError(error)}`);
+      }
+    } catch {
+      // Reading a config property can throw an exception containing credentials.
+      logger.warn('Error validating SageMaker config');
     }
 
     this.config = config ?? {};
@@ -182,7 +191,7 @@ abstract class SageMakerGenericProvider {
         const runtimeRegion = region ?? this.getRegion();
         const runtime = new SageMakerRuntimeClient({
           region: runtimeRegion,
-          maxAttempts: getEnvInt('AWS_SAGEMAKER_MAX_RETRIES', 3),
+          maxAttempts: this.getNumericEnv('AWS_SAGEMAKER_MAX_RETRIES', true, 3),
           retryMode: 'adaptive',
           ...(credentials ? { credentials } : {}),
         });
@@ -206,9 +215,7 @@ abstract class SageMakerGenericProvider {
   getRegion(): string {
     return (
       this.config?.region ||
-      this.env?.AWS_REGION ||
-      getEnvString('AWS_REGION') ||
-      getEnvString('AWS_DEFAULT_REGION') ||
+      resolveProviderEnv(this.env, ['AWS_REGION', 'AWS_DEFAULT_REGION'])?.value ||
       'us-east-1'
     );
   }
@@ -453,93 +460,58 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
    * Format the request payload based on model type
    */
   formatPayload(prompt: string): string {
-    const maxTokens = this.config.maxTokens ?? getEnvInt('AWS_SAGEMAKER_MAX_TOKENS') ?? 1024;
+    const maxTokens =
+      this.config.maxTokens ?? this.getNumericEnv('AWS_SAGEMAKER_MAX_TOKENS', true, 1024);
     const temperature =
       typeof this.config.temperature === 'number'
         ? this.config.temperature
-        : (getEnvFloat('AWS_SAGEMAKER_TEMPERATURE') ?? 0.7);
+        : this.getNumericEnv('AWS_SAGEMAKER_TEMPERATURE', false, 0.7);
     const topP =
       typeof this.config.topP === 'number'
         ? this.config.topP
-        : (getEnvFloat('AWS_SAGEMAKER_TOP_P') ?? 1.0);
+        : this.getNumericEnv('AWS_SAGEMAKER_TOP_P', false, 1.0);
     const stopSequences = this.config.stopSequences || [];
-
-    let payload: any;
 
     logger.debug(`Formatting payload for model type: ${this.modelType}`);
 
-    switch (this.modelType) {
+    const modelType = this.modelType;
+    let payload: unknown;
+    switch (modelType) {
       case 'openai':
-        try {
-          // Try to parse as JSON array of messages
-          const messages = JSON.parse(prompt);
-          if (Array.isArray(messages)) {
-            payload = {
-              messages,
-              max_tokens: maxTokens,
-              temperature,
-              top_p: topP,
-              stop: stopSequences.length > 0 ? stopSequences : undefined,
-            };
-          } else {
-            throw new Error('Not valid messages format');
-          }
-        } catch {
-          // Fall back to text completion format
-          payload = {
-            prompt,
-            max_tokens: maxTokens,
+      case 'llama': {
+        const format = (messages?: unknown[]) => {
+          const parameters = {
             temperature,
             top_p: topP,
             stop: stopSequences.length > 0 ? stopSequences : undefined,
           };
-        }
-        break;
+          if (modelType === 'openai') {
+            return {
+              ...(messages ? { messages } : { prompt }),
+              max_tokens: maxTokens,
+              ...parameters,
+            };
+          }
+          return {
+            inputs: messages ?? prompt,
+            parameters: { max_new_tokens: maxTokens, ...parameters },
+          };
+        };
 
-      case 'llama':
-        // TODO(Will): Can these be consolidated?
         try {
           const messages = JSON.parse(prompt);
           if (Array.isArray(messages)) {
-            payload = {
-              inputs: messages,
-              parameters: {
-                max_new_tokens: maxTokens,
-                temperature,
-                top_p: topP,
-                stop: stopSequences.length > 0 ? stopSequences : undefined,
-              },
-            };
-          } else {
-            throw new Error('Not valid messages format');
+            payload = format(messages);
+            break;
           }
         } catch {
-          // Simple text completion for Llama
-          payload = {
-            inputs: prompt,
-            parameters: {
-              max_new_tokens: maxTokens,
-              temperature,
-              top_p: topP,
-              stop: stopSequences.length > 0 ? stopSequences : undefined,
-            },
-          };
+          // Fall back to text if parsing or preparing the chat request fails.
         }
+        payload = format();
         break;
+      }
 
       case 'jumpstart':
-        // Format specifically for JumpStart models which require this format
-        payload = {
-          inputs: prompt,
-          parameters: {
-            max_new_tokens: maxTokens,
-            temperature,
-            top_p: topP,
-            do_sample: temperature > 0,
-          },
-        };
-        break;
-
       case 'huggingface':
         payload = {
           inputs: prompt,
@@ -548,20 +520,16 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
             temperature,
             top_p: topP,
             do_sample: temperature > 0,
-            return_full_text: false,
+            ...(modelType === 'huggingface' && { return_full_text: false }),
           },
         };
         break;
 
       case 'custom':
       default:
-        // For custom, we just pass through the raw prompt data
         try {
-          // Try to parse as JSON
-          const parsedPrompt = JSON.parse(prompt);
-          payload = parsedPrompt;
+          payload = JSON.parse(prompt);
         } catch {
-          // If not valid JSON, wrap in a simple object
           payload = { prompt };
         }
         break;
@@ -704,7 +672,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
     };
     const bustCache = context?.bustCache ?? context?.debug === true; // If debug mode is on, bust the cache
     if (isCacheEnabled() && !bustCache) {
-      const cache = getCache ? getCache() : await import('../cache').then((m) => m.getCache());
+      const cache = getCache();
 
       // Try to get from cache
       const cachedResult = await cache.get<string>(getCacheKey());
@@ -816,7 +784,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
 
       // Save result to cache if successful and caching enabled
       if (isCacheEnabled() && !bustCache && result.output && !result.error) {
-        const cache = getCache ? getCache() : await import('../cache').then((m) => m.getCache());
+        const cache = getCache();
         const resultToCache = JSON.stringify(result);
 
         try {
@@ -846,6 +814,8 @@ export class SageMakerEmbeddingProvider
   extends SageMakerGenericProvider
   implements ApiEmbeddingProvider
 {
+  readonly supportsEmbeddingCancellation = true;
+
   async callApi(): Promise<ProviderResponse> {
     throw new Error(
       'callApi is not implemented for embedding provider. Use callEmbeddingApi instead.',
@@ -882,7 +852,9 @@ export class SageMakerEmbeddingProvider
   async callEmbeddingApi(
     text: string,
     context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
+    const signal = options?.abortSignal;
     // Import cache functions dynamically to avoid circular dependencies
     const { isCacheEnabled, getCache } = await import('../cache');
 
@@ -943,7 +915,12 @@ export class SageMakerEmbeddingProvider
       logger.debug(
         `Applying delay of ${delayMs}ms before calling SageMaker embedding endpoint ${this.getEndpointName()}`,
       );
-      await sleep(delayMs);
+      await (signal
+        ? delayWithSignal(delayMs, undefined, { signal }).catch((error) => {
+            signal.throwIfAborted();
+            throw error;
+          })
+        : sleep(delayMs));
     }
 
     // Not in cache or cache disabled, make the actual API call
@@ -992,10 +969,9 @@ export class SageMakerEmbeddingProvider
         Body: payload,
       });
 
-      const startTime = Date.now();
-      const response = await runtime.send(command);
-      const endTime = Date.now();
-      const _latency = endTime - startTime;
+      const response = signal
+        ? await runtime.send(command, { abortSignal: signal })
+        : await runtime.send(command);
 
       if (!response.Body) {
         logger.error('No response body returned from SageMaker embedding endpoint');
@@ -1023,6 +999,19 @@ export class SageMakerEmbeddingProvider
         responseJson.data?.[0]?.embedding ||
         (Array.isArray(responseJson) ? responseJson[0] : responseJson);
 
+      const embeddingResult = (vector: number[]): ProviderEmbeddingResponse => ({
+        embedding: vector,
+        tokenUsage: {
+          prompt: Math.ceil(text.length / 4),
+          cached: 0,
+          numRequests: 1,
+        },
+        metadata: {
+          transformed: isTransformed,
+          originalText: isTransformed ? text : undefined,
+        },
+      });
+
       // If response format specifies a path, extract it using JavaScript expression evaluation
       if (this.config.responseFormat?.path) {
         try {
@@ -1033,28 +1022,8 @@ export class SageMakerEmbeddingProvider
 
           // Validate that the extracted data is an array of numbers (embedding)
           if (Array.isArray(extracted) && extracted.every((val) => typeof val === 'number')) {
-            const result = {
-              embedding: extracted,
-              tokenUsage: {
-                prompt: Math.ceil(text.length / 4), // Approximate token count
-                cached: 0,
-                numRequests: 1,
-              },
-              metadata: {
-                transformed: isTransformed,
-                originalText: isTransformed ? text : undefined,
-              },
-            };
-
-            // Cache the result if caching is enabled
-            await this.cacheEmbeddingResult(
-              result,
-              transformedText,
-              context,
-              isTransformed,
-              isTransformed ? text : undefined,
-            );
-
+            const result = embeddingResult(extracted);
+            await this.cacheEmbeddingResult(result, transformedText, context);
             return result;
           } else {
             logger.warn(
@@ -1078,30 +1047,11 @@ export class SageMakerEmbeddingProvider
         };
       }
 
-      const result = {
-        embedding,
-        tokenUsage: {
-          prompt: Math.ceil(text.length / 4), // Approximate token count
-          cached: 0,
-          numRequests: 1,
-        },
-        metadata: {
-          transformed: isTransformed,
-          originalText: isTransformed ? text : undefined,
-        },
-      };
-
-      // Cache the result if caching is enabled
-      await this.cacheEmbeddingResult(
-        result,
-        transformedText,
-        context,
-        isTransformed,
-        isTransformed ? text : undefined,
-      );
-
+      const result = embeddingResult(embedding);
+      await this.cacheEmbeddingResult(result, transformedText, context);
       return result;
     } catch (error: any) {
+      signal?.throwIfAborted();
       logger.error(`SageMaker embedding API error: ${error}`);
       return {
         error: `SageMaker embedding API error: ${error.message || String(error)}`,
@@ -1109,36 +1059,20 @@ export class SageMakerEmbeddingProvider
     }
   }
 
-  /**
-   * Helper method to cache embedding results
-   */
   private async cacheEmbeddingResult(
     result: ProviderEmbeddingResponse,
-    text: string, // This is the transformed text
+    transformedText: string,
     context?: CallApiContextParams,
-    isTransformed: boolean = false,
-    originalText?: string,
   ): Promise<void> {
     const { isCacheEnabled, getCache } = await import('../cache');
     const bustCache = context?.debug === true;
 
     // Save result to cache if successful and caching enabled
     if (isCacheEnabled() && !bustCache && result.embedding && !result.error) {
-      const cacheKey = this.getCacheKey(text);
+      const cacheKey = this.getCacheKey(transformedText);
       const cache = (await getCache)
         ? await getCache()
         : await import('../cache').then((m) => m.getCache());
-
-      // Add metadata about transformation
-      if (isTransformed && originalText && !result.metadata) {
-        result.metadata = {
-          transformed: true,
-          originalText,
-        };
-      } else if (isTransformed && originalText && result.metadata) {
-        result.metadata.transformed = true;
-        result.metadata.originalText = originalText;
-      }
 
       const resultToCache = JSON.stringify(result);
 

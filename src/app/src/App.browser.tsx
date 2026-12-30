@@ -1,171 +1,239 @@
 /// <reference types="@vitest/browser/matchers" />
 
-import { flushSync } from 'react-dom';
-import { createRoot, type Root } from 'react-dom/client';
+import './index.css';
 
-import { createBrowserRouter, Link, Outlet, useParams, useSearchParams } from 'react-router';
-import { RouterProvider } from 'react-router/dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { EVAL_ROUTES, ROUTES } from './constants/routes';
+import App from './App';
+import { useFilterMode } from './pages/eval/components/FilterModeProvider';
+import { useSetupState } from './pages/redteam/setup/hooks/useSetupState';
 import { createAppRoutes } from './routes';
+import useApiConfig from './stores/apiConfig';
+import { useUserStore } from './stores/userStore';
+import { savedScan } from './tests/modelAudit';
+import { renderWithProviders } from './utils/testutils';
 
-// Use production routes and the real login redirect; stub unrelated page data/UI.
-vi.mock('./components/PageShell', () => ({ default: () => <NavigationProbe /> }));
-vi.mock('./hooks/useTelemetry', () => ({
-  useTelemetry: () => ({ recordEvent: vi.fn() }),
-}));
-vi.mock('./stores/userStore', () => ({
-  useUserStore: () => ({
-    email: 'router-test@example.com',
-    isLoading: false,
-    fetchEmail: vi.fn(),
-    setEmail: vi.fn(),
-  }),
-}));
-vi.mock('./pages/datasets/page', () => ({ default: () => <div>DatasetsPage</div> }));
-vi.mock('./pages/eval/page', () => ({ default: () => <div>EvalPage</div> }));
-vi.mock('./pages/eval-creator/page', () => ({ default: () => <div>EvalCreatorPage</div> }));
-vi.mock('./pages/evals/page', () => ({ default: () => <div>EvalsIndexPage</div> }));
-vi.mock('./pages/history/page', () => ({ default: () => <div>HistoryPage</div> }));
-vi.mock('./pages/launcher/page', () => ({ default: () => <div>LauncherPage</div> }));
-vi.mock('./pages/media/page', () => ({ default: () => <div>MediaPage</div> }));
-vi.mock('./pages/model-audit-latest/page', () => ({
-  default: () => <div>ModelAuditLatestPage</div>,
-}));
-vi.mock('./pages/model-audit-setup/page', () => ({
-  default: () => <div>ModelAuditSetupPage</div>,
-}));
-vi.mock('./pages/model-audit-history/page', () => ({
-  default: () => <div>ModelAuditHistoryPage</div>,
-}));
-vi.mock('./pages/model-audit-result/page', () => ({
-  default: () => <div>ModelAuditResultPage</div>,
-}));
-vi.mock('./pages/NotFoundPage', () => ({ default: () => <div>NotFoundPage</div> }));
-vi.mock('./pages/prompts/page', () => ({ default: () => <div>PromptsPage</div> }));
-vi.mock('./pages/redteam/report/page', () => ({ default: () => <div>ReportPage</div> }));
-vi.mock('./pages/redteam/setup/page', () => ({ default: () => <div>RedteamSetupPage</div> }));
+const capture = vi.hoisted(() => {
+  vi.stubEnv('VITE_PUBLIC_BASENAME', '/promptfoo');
+  vi.stubEnv('VITE_PROMPTFOO_LAUNCHER', '');
+  vi.stubEnv('VITE_PROMPTFOO_DISABLE_TELEMETRY', 'false');
+  vi.stubEnv('VITE_POSTHOG_KEY', 'test');
+  return vi.fn();
+});
 
-function NavigationProbe() {
-  const [params, setParams] = useSearchParams();
-  const routeParams = useParams();
-  return (
-    <>
-      <Link to={EVAL_ROUTES.DETAIL('example')}>Open eval</Link>
-      <Link to={ROUTES.HISTORY}>Open history</Link>
-      <button
-        type="button"
-        onClick={() =>
-          setParams(
-            (previous) => {
-              previous.set('type', 'audio');
-              return previous;
-            },
-            { replace: true },
-          )
-        }
-      >
-        Filter audio
-      </button>
-      <output data-testid="search">{params.toString()}</output>
-      <output data-testid="route-params">{JSON.stringify(routeParams)}</output>
-      <Outlet />
-    </>
-  );
-}
+vi.mock('./components/telemetryClient', () => ({
+  default: {
+    init: (_key: string, config: { loaded: () => void }) => config.loaded(),
+    identify: vi.fn(),
+    set_config: vi.fn(),
+    capture,
+  },
+}));
+vi.mock('./pages/eval/components/Eval', () => ({
+  default: function Eval({ fetchId }: { fetchId: string | null }) {
+    const { filterMode } = useFilterMode();
+    const label = fetchId === null ? 'Latest eval' : `Eval ${fetchId}`;
+    return <h1>{`${label} (${filterMode})`}</h1>;
+  },
+}));
 
-const originalHref = window.location.href;
-const originalHistoryState = window.history.state;
-let root: Root | undefined;
-let container: HTMLDivElement | undefined;
-let router: ReturnType<typeof createBrowserRouter> | undefined;
+const original = { state: history.state, href: location.href };
+const requests: URL[] = [];
+const library = '/promptfoo/api/blobs/library';
+const report = '/promptfoo/api/results/example';
+const responses: Record<string, unknown> = {
+  [library]: { success: true, data: { items: [], total: 0, hasMore: false } },
+  [report]: {
+    data: {
+      version: 4,
+      config: { redteam: {} },
+      prompts: [{ provider: 'Staging assistant', raw: '{{prompt}}', metrics: {} }],
+      results: { results: [] },
+    },
+  },
+  '/promptfoo/api/model-audit/scans': { scans: [], total: 0 },
+  '/promptfoo/api/model-audit/scans/123': savedScan({ id: '123', name: 'Weight scan' }),
+  '/promptfoo/api/user/email': { email: null, telemetryEnabled: true },
+};
+const heading = (name: string) => page.getByRole('heading', { name, exact: true });
+const url = () => location.pathname + location.search + location.hash;
 
-function renderRoute(path: string, basename: string) {
-  window.history.replaceState(null, '', basename + path);
-  router = createBrowserRouter(createAppRoutes(), { basename });
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
-  const activeRouter = router;
-  flushSync(() => root?.render(<RouterProvider router={activeRouter} />));
+function visit(path: string, previous = '/history') {
+  history.replaceState(null, '', '/promptfoo' + previous);
+  history.pushState(null, '', '/promptfoo' + path);
+  // App creates its browser router on import. Notify it of the starting URL before mounting.
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  render(<App />);
 }
 
 beforeEach(() => {
-  vi.stubEnv('VITE_PROMPTFOO_LAUNCHER', '');
+  capture.mockClear();
+  requests.length = 0;
+  useUserStore.setState({
+    email: 'reader@example.com',
+    userId: 'reader',
+    telemetryEnabled: true,
+    isLoading: false,
+  });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const request = new URL(input instanceof Request ? input.url : String(input), location.href);
+    requests.push(request);
+    const response = Response.json(
+      responses[request.pathname] ?? { success: true, status: 'DISABLED', data: [] },
+    );
+    Object.defineProperty(response, 'url', { value: request.href });
+    return response;
+  });
 });
 
 afterEach(() => {
-  flushSync(() => root?.unmount());
-  router?.dispose();
-  container?.remove();
-  root = undefined;
-  router = undefined;
-  container = undefined;
-  window.history.replaceState(originalHistoryState, '', originalHref);
-  vi.unstubAllEnvs();
+  cleanup();
+  history.replaceState(original.state, '', original.href);
+  useApiConfig.setState(useApiConfig.getInitialState());
+  useUserStore.setState(useUserStore.getInitialState());
+  vi.restoreAllMocks();
 });
 
-describe.each(['', '/promptfoo'])('browser routing with basename "%s"', (basename) => {
-  it('opens an encoded deep link and prefixes navigation links', async () => {
-    renderRoute('/eval/encoded%2Fid?view=table#results', basename);
-    await expect.element(page.getByText('EvalPage', { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByTestId('route-params'))
-      .toHaveTextContent(JSON.stringify({ evalId: 'encoded/id' }));
-    await expect
-      .element(page.getByRole('link', { name: 'Open history' }))
-      .toHaveAttribute('href', basename + '/history');
-    expect(window.location.pathname).toBe(basename + '/eval/encoded%2Fid');
-    expect(window.location.search).toBe('?view=table');
-    expect(window.location.hash).toBe('#results');
-  });
+afterAll(() => vi.unstubAllEnvs());
 
-  it('preserves filters across replace, link navigation, and browser Back/Forward', async () => {
-    renderRoute('/media?type=image&evalId=example', basename);
-    await expect.element(page.getByText('MediaPage', { exact: true })).toBeVisible();
-    const historyLength = window.history.length;
-    await page.getByRole('button', { name: 'Filter audio' }).click();
-    await expect.element(page.getByTestId('search')).toHaveTextContent('type=audio&evalId=example');
-    expect(window.location.search).toBe('?type=audio&evalId=example');
-    expect(window.history.length).toBe(historyLength);
-
-    await page.getByRole('link', { name: 'Open eval' }).click();
-    await expect.element(page.getByText('EvalPage', { exact: true })).toBeVisible();
-    expect(window.location.pathname).toBe(basename + '/eval/example');
-
-    window.history.back();
-    await expect.element(page.getByText('MediaPage', { exact: true })).toBeVisible();
-    await expect.element(page.getByTestId('search')).toHaveTextContent('type=audio&evalId=example');
-    expect(window.location.pathname).toBe(basename + '/media');
-
-    window.history.forward();
-    await expect.element(page.getByText('EvalPage', { exact: true })).toBeVisible();
-    expect(window.location.pathname).toBe(basename + '/eval/example');
-  });
-
-  it('replaces a legacy redirect without adding a browser history entry', async () => {
-    const historyLength = window.history.length;
-    renderRoute('/report', basename);
-    await expect.element(page.getByText('ReportPage', { exact: true })).toBeVisible();
-    expect(window.location.pathname).toBe(basename + '/reports');
-    expect(window.history.length).toBe(historyLength);
-  });
-
-  it('uses the real login page to redirect to a report with query parameters', async () => {
-    renderRoute('/login?redirect=%2Freports%3FevalId%3Dexample%26view%3Dtable', basename);
-    await expect.element(page.getByText('ReportPage', { exact: true })).toBeVisible();
-    expect(window.location.pathname).toBe(basename + '/reports');
-    expect(window.location.search).toBe('?evalId=example&view=table');
-  });
-
-  it.each(['https://example.invalid/', '//example.invalid/', '%'])(
-    'keeps rejected login redirect %s within the app',
-    async (redirect) => {
-      renderRoute('/login?redirect=' + encodeURIComponent(redirect), basename);
-      await expect.element(page.getByText('EvalPage', { exact: true })).toBeVisible();
-      expect(window.location.origin).toBe(new URL(originalHref).origin);
-      expect(window.location.pathname).toBe(basename + '/eval');
-    },
-  );
+it('loads the decoded path ID ahead of the query ID on a prefixed eval deep link', async () => {
+  const path = '/eval/eval-08:00%2F%E2%9C%93%20%25%24%23%40!/?evalId=other&mode=failures#results';
+  visit(path);
+  await expectPage(path, 'Eval eval-08:00/✓ %$#@! (failures)');
 });
+
+it('replaces media filters and restores them with Back and Forward', async () => {
+  visit('/media?type=image&evalId=example', '/eval/example');
+  await expectPage('/media?type=image&evalId=example', 'Media Library');
+  const filters = { type: 'audio', evalId: 'example' };
+  const currentFilters = () => Object.fromEntries(new URLSearchParams(location.search));
+  const audio = page.getByRole('tab', { name: 'Audio' });
+  await expect
+    .element(page.getByRole('tab', { name: 'Images' }))
+    .toHaveAttribute('aria-selected', 'true');
+  await audio.click();
+  await expect.poll(currentFilters).toEqual(filters);
+  await expect
+    .poll(() =>
+      Object.fromEntries(
+        requests.filter((url) => url.pathname === library).pop()?.searchParams ?? [],
+      ),
+    )
+    .toMatchObject(filters);
+  const link = page.getByRole('link', { name: 'History', exact: true });
+  await expect.element(link).toHaveAttribute('href', '/promptfoo/history');
+  await link.click();
+  await expect.element(heading('Evaluation History')).toBeVisible();
+
+  history.back();
+  await expect.element(audio).toHaveAttribute('aria-selected', 'true');
+  expect(location.pathname).toBe('/promptfoo/media');
+  expect(currentFilters()).toEqual(filters);
+  history.back();
+  await expect.element(heading('Eval example (all)')).toBeVisible();
+  history.forward();
+  await expect.element(audio).toHaveAttribute('aria-selected', 'true');
+});
+
+async function expectPage(path: string, name: string) {
+  await expect.element(heading(name)).toBeVisible();
+  await expect.element(page.getByRole('main', { includeHidden: true })).toBeInTheDocument();
+  expect(url()).toBe('/promptfoo' + path);
+  await expect
+    .poll(() => capture)
+    .toHaveBeenCalledWith('webui_page_view', { path: path.split('?')[0] });
+}
+
+it.each([
+  ['/eval?evalId=from-query', 'Eval from-query (all)'],
+  ['/prompts', 'Prompts'],
+  ['/model-audit', 'No Model Scans Yet'],
+  ['/model-audit/setup', 'Model Audit Setup'],
+  ['/model-audit/123', 'Weight scan'],
+  ['/setup', 'Create Evaluation'],
+  ['/launcher', 'Page Not Found'],
+])('opens the %s bookmark', async (path, name) => {
+  visit(path);
+  await expectPage(path, name);
+});
+
+it('returns a missing page to the list of evaluations', async () => {
+  visit('/eval/example/extra');
+  await expectPage('/eval/example/extra', 'Page Not Found');
+  await page.getByRole('button', { name: 'See Evals' }).click();
+  await expectPage('/evals', 'Evaluations');
+});
+
+it.each([
+  ['/', '/eval', 'Latest eval (all)'],
+  ['/dashboard/', '/eval', 'Latest eval (all)'],
+  ['/report', '/reports', 'Red Team Reports'],
+  ['/progress', '/history', 'Evaluation History'],
+  ['/model-audit/history', '/model-audits', 'Scan History'],
+  ['/redteam', '/redteam/setup', 'LLM Red Team Configuration Setup'],
+])('lets Back leave a redirected %s bookmark', async (path, target, name) => {
+  if (path === '/redteam') {
+    const previous = useSetupState.getState();
+    onTestFinished(() => {
+      useSetupState.setState(previous);
+    });
+    useSetupState.setState({ hasSeenSetup: false });
+  }
+  visit(path, '/datasets');
+  await expectPage(target, name);
+  history.back();
+  await expectPage('/datasets', 'Datasets');
+});
+
+it('opens the enabled launcher outside the shell while stale dashboard links still open the latest eval', async () => {
+  // App's router was created on import with the launcher disabled.
+  vi.stubEnv('VITE_PROMPTFOO_LAUNCHER', 'true');
+  const router = createMemoryRouter(createAppRoutes(), {
+    basename: '/tools',
+    initialEntries: ['/tools/history', '/tools/dashboard', '/tools/'],
+  });
+  vi.stubEnv('VITE_PROMPTFOO_LAUNCHER', '');
+  renderWithProviders(<RouterProvider router={router} />);
+  await expect.element(heading('Welcome to Promptfoo')).toBeVisible();
+  await expect.element(page.getByRole('main')).not.toBeInTheDocument();
+  expect(router.state.location.pathname).toBe('/tools/launcher');
+  await act(() => router.navigate(-1));
+  await expect.element(heading('Latest eval (all)')).toBeVisible();
+  expect(router.state.location.pathname).toBe('/tools/eval');
+  await act(() => router.navigate(-1));
+  await expect.element(heading('Evaluation History')).toBeVisible();
+  router.dispose();
+});
+
+it.each([
+  ['/reports?evalId=example', report],
+  ['/reports', '/promptfoo/api/results'],
+])('asks a signed-out visitor to log in before requesting %s', async (path, blockedRequest) => {
+  useUserStore.setState(useUserStore.getInitialState());
+  const fetchEmail = vi.spyOn(useUserStore.getState(), 'fetchEmail');
+  visit(path);
+  await expect.element(heading('View Report')).toBeVisible();
+  // Login fetches the visitor again on mount. Let it finish writing the user
+  // store before the next visit starts with a signed-in reader.
+  await Promise.all(fetchEmail.mock.results.map(({ value }) => value));
+  expect(location.pathname).toBe('/promptfoo/login');
+  expect(requests.map(({ pathname }) => pathname)).not.toContain(blockedRequest);
+  await expect.poll(() => capture).toHaveBeenCalledWith('webui_page_view', { path: '/login' });
+});
+
+it('opens the requested report for a signed-in visitor', async () => {
+  visit('/login?redirect=%2Freports%3FevalId%3Dexample%26view%3Dtable');
+  await expect.element(page.getByText('Target: Staging assistant', { exact: true })).toBeVisible();
+  expect(url()).toBe('/promptfoo/reports?evalId=example&view=table');
+});
+
+it.each(['https://example.invalid/', '//example.invalid/', '%'])(
+  'rejects login redirect %s',
+  async (redirect) => {
+    visit('/login?redirect=' + encodeURIComponent(redirect));
+    await expect.element(heading('Latest eval (all)')).toBeVisible();
+    expect(location.href).toBe(new URL('/promptfoo/eval', original.href).href);
+  },
+);

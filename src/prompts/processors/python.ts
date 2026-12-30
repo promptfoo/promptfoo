@@ -4,15 +4,15 @@ import { PythonShell } from 'python-shell';
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
-import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
+import { type ScriptPromptInput, toScriptContext } from '../utils';
 import type { Options as PythonShellOptions } from 'python-shell';
 
-import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../../types/index';
+import type { Prompt } from '../../types/index';
 
 /**
  * Python prompt function. Runs a specific function from the python file.
- * @param promptPath - Path to the Python file.
+ * @param filePath - Path to the Python file.
  * @param functionName - Function name to execute.
  * @param context - Context for the prompt.
  * @returns The prompts
@@ -20,25 +20,8 @@ import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../..
 export const pythonPromptFunction = async (
   filePath: string,
   functionName: string,
-  context: {
-    vars: Record<string, VarValue>;
-    provider?: ApiProvider;
-    config?: unknown;
-  },
-) => {
-  invariant(context.provider?.id, 'provider.id is required');
-  const transformedContext: PromptFunctionContext = {
-    vars: context.vars,
-    provider: {
-      id:
-        typeof context.provider?.id === 'function' ? context.provider?.id() : context.provider?.id,
-      label: context.provider?.label,
-    },
-    config: context.config ?? {},
-  };
-
-  return runPython(filePath, functionName, [transformedContext]);
-};
+  context: ScriptPromptInput,
+) => runPython(filePath, functionName, [toScriptContext(context)]);
 
 /**
  * Legacy Python prompt function. Runs the whole python file.
@@ -48,24 +31,14 @@ export const pythonPromptFunction = async (
  */
 export const pythonPromptFunctionLegacy = async (
   filePath: string,
-  context: {
-    vars: Record<string, VarValue>;
-    provider?: ApiProvider;
-    config?: Record<string, unknown>;
-  },
+  context: ScriptPromptInput<Record<string, unknown>>,
 ): Promise<string> => {
-  invariant(context?.provider?.id, 'provider.id is required');
-  const transformedContext: PromptFunctionContext = {
-    vars: context.vars,
-    provider: {
-      id:
-        typeof context.provider?.id === 'function' ? context.provider?.id() : context.provider?.id,
-      label: context.provider?.label,
-    },
-    config: context.config ?? {},
-  };
+  const transformedContext = toScriptContext(context);
+  const env = PythonShell.defaultOptions.env ?? process.env;
   const options: PythonShellOptions = {
     mode: 'text',
+    // PythonShell decodes redirected output as UTF-8, even when Python's locale differs.
+    env: { ...env, PYTHONIOENCODING: env.PYTHONIOENCODING || 'utf-8' },
     pythonPath: getEnvString('PROMPTFOO_PYTHON', 'python'),
     args: [safeJsonStringify(transformedContext) as string],
   };
@@ -86,10 +59,12 @@ export function processPythonFile(
   filePath: string,
   prompt: Partial<Prompt>,
   functionName: string | undefined,
+  labelPath: string = filePath,
 ): Prompt[] {
   const fileContent = fs.readFileSync(filePath, 'utf-8');
   const label =
-    prompt.label ?? (functionName ? `${filePath}:${functionName}` : `${filePath}: ${fileContent}`);
+    prompt.label ??
+    (functionName ? `${labelPath}:${functionName}` : `${labelPath}: ${fileContent}`);
   return [
     {
       raw: fileContent,

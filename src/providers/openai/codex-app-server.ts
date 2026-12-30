@@ -8,37 +8,42 @@ import { type Attributes, type Span, SpanKind, SpanStatusCode, trace } from '@op
 import dedent from 'dedent';
 import { z } from 'zod';
 import cliState from '../../cliState';
-import { getEnvString, getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
   GenAIAttributes,
-  type GenAISpanContext,
   type GenAISpanResult,
   getTraceparent,
   openTurnSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { createDeferred, type Deferred } from '../../util/deferred';
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
 import { resolveAgenticWorkingDir } from '../agentic-utils';
+import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { clearRepositoryEnv, isAgentWorkspace } from '../agentWorkspace';
+import { resolveProviderApiKey } from '../credentials';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
+  buildCodexSpanContext,
   getCodexTraceEndpoint,
   getCodexTraceProtocol,
   getCodexTraceShutdownGraceMs,
   withCodexTraceExporter,
 } from './codex-tracing';
-import { applyApiKeyToCliEnv, shouldInjectApiKey } from './codexApiKeyGating';
+import { shouldInjectApiKey } from './codexApiKeyGating';
 import {
-  buildCodexSkillMetadata,
-  getCodexSkillMetadataFields,
-  getCodexSkillRootPrefixes,
-} from './codexSkillMetadata';
+  assertCodexWorkingDirectory,
+  buildCodexCliEnv,
+  findGitRepositoryRoot,
+  getIgnoredProviderEnvKeys,
+  getOmittedOptionalProcessEnvKeys,
+} from './codexProcess';
+import { buildCodexSkillMetadata, getCodexSkillRootPrefixes } from './codexSkillMetadata';
 import type { Usage as CodexSdkUsage } from '@openai/codex-sdk';
 
 import type { EnvOverrides } from '../../types/env';
@@ -60,20 +65,9 @@ export interface CodexAppServerGranularApprovalPolicy {
   };
 }
 export type CodexAppServerApprovalPolicy =
-  | 'never'
-  | 'on-request'
-  | 'on-failure'
-  | 'untrusted'
-  | CodexAppServerGranularApprovalPolicy;
+  'never' | 'on-request' | 'on-failure' | 'untrusted' | CodexAppServerGranularApprovalPolicy;
 export type CodexAppServerReasoningEffort =
-  | 'none'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh'
-  | 'max'
-  | 'ultra';
+  'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 export type CodexAppServerReasoningSummary = 'auto' | 'concise' | 'detailed' | 'none';
 export type CodexAppServerServiceTier = 'fast' | 'flex';
 export type CodexAppServerPersonality = 'none' | 'friendly' | 'pragmatic';
@@ -129,10 +123,7 @@ type CodexAppServerCommandExecutionApprovalDecision =
       };
     };
 type CodexAppServerFileChangeApprovalDecision =
-  | 'accept'
-  | 'acceptForSession'
-  | 'decline'
-  | 'cancel';
+  'accept' | 'acceptForSession' | 'decline' | 'cancel';
 type CodexAppServerMcpElicitationPolicy =
   | 'accept'
   | 'decline'
@@ -313,12 +304,6 @@ interface CodexTraceExporterSettings {
   protocolConfigKey: string;
 }
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
-}
-
 interface ServerRequestRecord {
   id: JsonRpcId;
   method: string;
@@ -330,14 +315,11 @@ interface ServerRequestRecord {
 interface CodexAppServerTurnState {
   connection: CodexAppServerConnection;
   connectionKey: string;
-  connectionInstanceId: string;
   threadId: string;
   turnId?: string;
   config: CodexAppServerConfig;
   appServerEnv: Record<string, string>;
-  promptInput: CodexAppServerUserInput[];
   items: any[];
-  itemStarts: any[];
   notifications: JsonRpcMessage[];
   notificationCount: number;
   bufferedEventChars: number;
@@ -370,45 +352,13 @@ interface ThreadHandle {
   connectionKey: string;
   threadId: string;
   response: any;
+  /** Only threads retained for reuse have a cache key. */
   cacheKey?: string;
-  persistent: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
-
-const MINIMAL_CLI_ENV_KEYS = [
-  'PATH',
-  'Path',
-  'HOME',
-  'USER',
-  'USERNAME',
-  'USERPROFILE',
-  'TMPDIR',
-  'TMP',
-  'TEMP',
-  'SHELL',
-  'COMSPEC',
-  'SystemRoot',
-  'PATHEXT',
-  'LANG',
-  'LC_ALL',
-  'TERM',
-] as const;
-
-const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [
-  'CODEX_HOME',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'REQUESTS_CA_BUNDLE',
-  'NODE_EXTRA_CA_CERTS',
-  'SSH_AUTH_SOCK',
-  'GIT_SSH_COMMAND',
-] as const;
+const THREAD_WAIT_ABORT_MESSAGE = 'Codex app-server thread wait aborted';
 
 const CodexCliEnvValueSchema = z.union([z.string(), z.number(), z.boolean()]).transform(String);
 
@@ -581,16 +531,6 @@ const CodexAppServerConfigShape = {
 export const CodexAppServerConfigSchema = z.object(CodexAppServerConfigShape).strict();
 const CodexAppServerMergedPromptConfigSchema = z.object(CodexAppServerConfigShape).strip();
 
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
-}
-
 function parseCodexAppServerConfig(
   config: CodexAppServerConfig | undefined,
   options: { stripUnknownKeys?: boolean } = {},
@@ -676,18 +616,6 @@ function mergeCodexAppServerConfig(
       override.server_request_policy,
     ),
   };
-}
-
-function getMinimalProcessEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  const processEnv = getProcessEnv();
-  for (const key of MINIMAL_CLI_ENV_KEYS) {
-    const value = processEnv[key];
-    if (typeof value === 'string' && value.length > 0) {
-      env[key] = value;
-    }
-  }
-  return env;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -822,10 +750,48 @@ function isMethodNotFoundError(error: unknown): boolean {
   return error instanceof JsonRpcError && error.code === -32601;
 }
 
-function createAbortError(message: string): Error {
-  const error = new Error(message);
-  error.name = 'AbortError';
-  return error;
+/** Find npm's entrypoint only when Windows cannot launch a native Codex binary. */
+function getCodexNpmEntrypoint(env: Record<string, string>): string | undefined {
+  // Match Node's first, case-insensitive PATH key after sorting environment keys.
+  const pathKey = Object.keys(env)
+    .sort()
+    .find((key) => key.toUpperCase() === 'PATH');
+  const searchPath = pathKey
+    ? env[pathKey]
+    : (Object.entries(process.env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '');
+  // libuv skips quoted delimiters, then consumes the rest of the PATH component.
+  const directories = (
+    searchPath.match(
+      new RegExp(`(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^${path.delimiter}]+)[^${path.delimiter}]*`, 'g'),
+    ) ?? []
+  ).map((directory) => directory.replace(/^["']|["']$/g, ''));
+  // libuv checks the parent process environment when deciding whether to search cwd.
+  const searchCwd = !Object.keys(process.env).some(
+    (key) => key.toUpperCase() === 'NODEFAULTCURRENTDIRECTORYINEXEPATH',
+  );
+  const nativeDirectories = searchCwd ? [process.cwd(), ...directories] : directories;
+  if (
+    nativeDirectories.some((directory) =>
+      ['codex.com', 'codex.exe'].some((file) =>
+        fs.existsSync(path.resolve(process.cwd(), directory, file)),
+      ),
+    )
+  ) {
+    return undefined;
+  }
+  // Only discover npm installations on absolute PATH entries, never in the workspace.
+  const binDirectory = directories.find(
+    (directory) => path.isAbsolute(directory) && fs.existsSync(path.join(directory, 'codex.cmd')),
+  );
+  if (!binDirectory) {
+    return undefined;
+  }
+  const nodeModulesDirectory =
+    path.basename(binDirectory).toLowerCase() === '.bin'
+      ? path.dirname(binDirectory)
+      : path.join(binDirectory, 'node_modules');
+  const entrypoint = path.join(nodeModulesDirectory, '@openai', 'codex', 'bin', 'codex.js');
+  return fs.existsSync(entrypoint) ? entrypoint : undefined;
 }
 
 class CodexAppServerConnection {
@@ -936,9 +902,7 @@ class CodexAppServerConnection {
         pendingRequest.abortListener = () => {
           const error = createAbortError(`codex app-server request aborted: ${method}`);
           this.pending.delete(id);
-          if (pendingRequest.timeout) {
-            clearTimeout(pendingRequest.timeout);
-          }
+          clearTimeout(pendingRequest.timeout);
           reject(error);
           logger.debug('[CodexAppServer] JSON-RPC request aborted', {
             error: error.message,
@@ -977,12 +941,8 @@ class CodexAppServerConnection {
       let terminateTimer: ReturnType<typeof setTimeout> | undefined;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = () => {
-        if (terminateTimer) {
-          clearTimeout(terminateTimer);
-        }
-        if (killTimer) {
-          clearTimeout(killTimer);
-        }
+        clearTimeout(terminateTimer);
+        clearTimeout(killTimer);
         this.lineInterface.close();
         resolve();
       };
@@ -1029,7 +989,7 @@ class CodexAppServerConnection {
     return this.closePromise;
   }
 
-  private handleLine(line: string): void {
+  private handleLine(line: string, retryBufferedMessage = true): void {
     const trimmed = line.trim();
     if (!trimmed && this.bufferedJsonRpcLines.length === 0) {
       return;
@@ -1037,7 +997,7 @@ class CodexAppServerConnection {
 
     const candidateLines =
       this.bufferedJsonRpcLines.length > 0 ? [...this.bufferedJsonRpcLines, line] : [trimmed];
-    const candidate = candidateLines.join('\\n');
+    let candidate = candidateLines.join('\n');
     if (candidate.length > MAX_BUFFERED_JSON_RPC_CHARS) {
       this.bufferedJsonRpcLines = [];
       this.handleProcessFailure(
@@ -1050,15 +1010,40 @@ class CodexAppServerConnection {
     }
     let message: JsonRpcMessage;
     try {
-      message = JSON.parse(candidate) as JsonRpcMessage;
+      try {
+        message = JSON.parse(candidate) as JsonRpcMessage;
+      } catch (error) {
+        if (
+          candidateLines.length <= 1 ||
+          !(error instanceof Error) ||
+          !/Bad control character/i.test(error.message)
+        ) {
+          throw error;
+        }
+        // Preserve compatibility with app-server output containing raw newlines inside strings.
+        candidate = this.escapeStringNewlines(candidate);
+        message = JSON.parse(candidate) as JsonRpcMessage;
+      }
     } catch (error) {
-      if (this.shouldBufferJsonRpcLine(error, trimmed)) {
+      if (this.shouldBufferJsonRpcLine(error, candidate)) {
         this.bufferedJsonRpcLines = candidateLines;
         return;
       }
 
       logger.warn('[CodexAppServer] Failed to parse JSON-RPC line', { error, line: candidate });
       this.bufferedJsonRpcLines = [];
+      if (retryBufferedMessage && candidateLines.length > 1) {
+        // A later object may begin a new record after an unfinished malformed message.
+        let restartIndex = candidateLines.length - 1;
+        for (let index = candidateLines.length - 1; index > 0; index--) {
+          if (candidateLines[index].trimStart().startsWith('{')) {
+            restartIndex = index;
+            break;
+          }
+        }
+        this.bufferedJsonRpcLines = candidateLines.slice(restartIndex, -1);
+        this.handleLine(line, false);
+      }
       return;
     }
 
@@ -1066,16 +1051,42 @@ class CodexAppServerConnection {
     this.handleMessage(message);
   }
 
-  private shouldBufferJsonRpcLine(error: unknown, trimmedLine: string): boolean {
-    if (this.bufferedJsonRpcLines.length > 0) {
-      return true;
+  private escapeStringNewlines(candidate: string): string {
+    const parts: string[] = [];
+    let inString = false;
+    let escaped = false;
+    let start = 0;
+
+    for (let index = 0; index < candidate.length; index++) {
+      const character = candidate[index];
+      if (inString && character === '\n' && !escaped) {
+        parts.push(candidate.slice(start, index), '\\n');
+        start = index + 1;
+      }
+      if (escaped) {
+        escaped = false;
+      } else if (inString && character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = !inString;
+      }
     }
-    if (!trimmedLine.startsWith('{')) {
+
+    parts.push(candidate.slice(start));
+    return parts.join('');
+  }
+
+  private shouldBufferJsonRpcLine(error: unknown, candidate: string): boolean {
+    if (!candidate.trimStart().startsWith('{')) {
       return false;
     }
 
     const message = error instanceof Error ? error.message : String(error);
-    return /Unterminated string|Unexpected end of JSON input|Bad control character/i.test(message);
+    return (
+      /Unterminated string|Unexpected end of JSON input/i.test(message) ||
+      (message.startsWith('Expected ') &&
+        message.includes(` in JSON at position ${candidate.length} (line`))
+    );
   }
 
   private handleMessage(message: JsonRpcMessage): void {
@@ -1105,9 +1116,7 @@ class CodexAppServerConnection {
     }
 
     this.pending.delete(message.id as JsonRpcId);
-    if (pendingRequest.timeout) {
-      clearTimeout(pendingRequest.timeout);
-    }
+    clearTimeout(pendingRequest.timeout);
     if (pendingRequest.abortSignal && pendingRequest.abortListener) {
       pendingRequest.abortSignal.removeEventListener('abort', pendingRequest.abortListener);
     }
@@ -1203,9 +1212,7 @@ class CodexAppServerConnection {
 
   private rejectPending(error: Error): void {
     for (const [id, pendingRequest] of this.pending) {
-      if (pendingRequest.timeout) {
-        clearTimeout(pendingRequest.timeout);
-      }
+      clearTimeout(pendingRequest.timeout);
       if (pendingRequest.abortSignal && pendingRequest.abortListener) {
         pendingRequest.abortSignal.removeEventListener('abort', pendingRequest.abortListener);
       }
@@ -1223,6 +1230,9 @@ class CodexAppServerConnection {
 }
 
 export class OpenAICodexAppServerProvider implements ApiProvider {
+  private readonly registerForCleanup: boolean;
+  private cleanupGeneration = 0;
+
   config: CodexAppServerConfig;
   env?: EnvOverrides;
   apiKey?: string;
@@ -1232,11 +1242,15 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   private connectionPromises = new Map<string, Promise<CodexAppServerConnection>>();
   private initializingConnections = new Set<CodexAppServerConnection>();
   private threads = new Map<string, ThreadHandle>();
-  private threadPromises = new Map<string, Promise<ThreadHandle>>();
+  private threadPromises = new Map<
+    string,
+    { promise: Promise<ThreadHandle>; connectionInstanceId: string }
+  >();
+  // Retain the legacy Map field in provider serialization fallback output.
   private threadPromiseConnectionInstances = new Map<string, string>();
   private explicitThreadAbortCleanups = new Map<string, Promise<void>>();
   private protectedThreadCounts = new Map<string, number>();
-  private threadRunQueues = new Map<string, Promise<void>>();
+  private threadRunQueues = new AgenticRunQueue('Codex app-server thread turn wait aborted');
   private activeTurnsByThread = new Map<string, CodexAppServerTurnState>();
   private activeTurnsByTurn = new Map<string, CodexAppServerTurnState>();
   private validatedWorkingDirs = new Set<string>();
@@ -1250,13 +1264,17 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       id?: string;
       config?: CodexAppServerConfig;
       env?: EnvOverrides;
+      registerForCleanup?: boolean;
     } = {},
   ) {
+    this.registerForCleanup = options.registerForCleanup ?? true;
     this.config = parseCodexAppServerConfig(options.config);
     this.env = options.env;
     this.apiKey = this.getApiKey();
     this.providerId = options.id ?? this.providerId;
-    providerRegistry.register(this);
+    if (this.registerForCleanup) {
+      providerRegistry.register(this);
+    }
   }
 
   id(): string {
@@ -1264,13 +1282,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   getApiKey(config: CodexAppServerConfig = this.config): string | undefined {
-    return (
-      config.apiKey ||
-      this.env?.OPENAI_API_KEY ||
-      this.env?.CODEX_API_KEY ||
-      getEnvString('OPENAI_API_KEY') ||
-      getEnvString('CODEX_API_KEY')
-    );
+    return resolveProviderApiKey(config, this.env, ['OPENAI_API_KEY', 'CODEX_API_KEY']);
   }
 
   requiresApiKey(): boolean {
@@ -1282,10 +1294,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   async cleanup(): Promise<void> {
+    providerRegistry.unregister(this);
+    this.cleanupGeneration++;
     this.resolveActiveTurns(new Error('codex app-server provider cleanup interrupted active turn'));
     this.threads.clear();
     this.threadPromises.clear();
-    this.threadPromiseConnectionInstances.clear();
     this.explicitThreadAbortCleanups.clear();
     this.threadRunQueues.clear();
     this.activeTurnsByThread.clear();
@@ -1310,11 +1323,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   async shutdown(): Promise<void> {
-    try {
-      await this.cleanup();
-    } finally {
-      providerRegistry.unregister(this);
-    }
+    await this.cleanup();
   }
 
   async callApi(
@@ -1322,6 +1331,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     context?: CallApiContextParams,
     callOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const cleanupGeneration = this.cleanupGeneration;
     const mergedConfig = mergeCodexAppServerConfig(
       this.config,
       context?.prompt?.config as CodexAppServerConfig | undefined,
@@ -1335,32 +1345,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       typeof config.model === 'string' && config.model ? config.model : undefined;
 
     return withGenAISpan(
-      this.buildSpanContext(prompt, context, requestedModel),
-      () => this.callApiInternal(prompt, context, callOptions, config),
+      buildCodexSpanContext('Codex App Server', this.id(), prompt, context, requestedModel),
+      () => this.callApiInternal(prompt, context, callOptions, config, cleanupGeneration),
       (response) => this.extractSpanResult(response, requestedModel),
     );
-  }
-
-  private buildSpanContext(
-    prompt: string,
-    context: CallApiContextParams | undefined,
-    requestedModel: string | undefined,
-  ): GenAISpanContext {
-    return {
-      system: 'openai',
-      operationName: 'invoke_agent',
-      model: requestedModel ?? 'Codex App Server',
-      agentName: 'Codex App Server',
-      providerId: this.id(),
-      evalId: context?.evaluationId || context?.test?.metadata?.evaluationId,
-      testIndex:
-        typeof context?.test?.vars?.__testIdx === 'number'
-          ? context.test.vars.__testIdx
-          : undefined,
-      promptLabel: context?.prompt?.label,
-      traceparent: context?.traceparent,
-      requestBody: prompt,
-    };
   }
 
   private extractSpanResult(
@@ -1400,6 +1388,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     context: CallApiContextParams | undefined,
     callOptions: CallApiOptionsParams | undefined,
     rawConfig: CodexAppServerConfig,
+    cleanupGeneration: number,
   ): Promise<ProviderResponse> {
     let config: CodexAppServerConfig;
     try {
@@ -1485,25 +1474,19 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         this.protectThread(threadHandle.threadId);
         let turnStarted = false;
         try {
-          const queueKey = explicitThreadQueueKey
-            ? undefined
-            : this.getThreadRunQueueKey(resolvedConfig, threadHandle);
-
+          // Explicit threads are already serialized around resume and cleanup.
           return await this.runSerializedThreadTurn(
-            queueKey,
+            explicitThreadQueueKey ? undefined : threadHandle.cacheKey,
             callOptions?.abortSignal,
             async () => {
               turnStarted = true;
-              const state = this.createTurnState(
+              const state = this.registerTurnState(
                 connection,
                 connectionKey,
-                connection.instanceId,
                 threadHandle.threadId,
-                promptInput,
                 resolvedConfig,
                 env,
               );
-              this.registerTurnState(state);
               try {
                 const turnResponse = await connection.request(
                   'turn/start',
@@ -1524,13 +1507,14 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
                   this.updateTurnStateId(state, turnResponse.turn.id);
                 }
 
-                await this.waitForTurnCompletion(connection, state, resolvedConfig, callOptions);
-                return this.buildProviderResponse(state, threadHandle, resolvedConfig);
+                await this.waitForTurnCompletion(state, callOptions);
+                return this.buildProviderResponse(state, threadHandle);
               } finally {
                 this.unregisterTurnState(state);
                 await this.cleanupThreadAfterTurn(connection, threadHandle, resolvedConfig);
               }
             },
+            cleanupGeneration,
           );
         } finally {
           this.unprotectThread(threadHandle.threadId);
@@ -1543,13 +1527,12 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         }
       };
 
-      return explicitThreadQueueKey
-        ? await this.runSerializedThreadTurn(
-            explicitThreadQueueKey,
-            callOptions?.abortSignal,
-            runThreadTurn,
-          )
-        : await runThreadTurn();
+      return await this.runSerializedThreadTurn(
+        explicitThreadQueueKey,
+        callOptions?.abortSignal,
+        runThreadTurn,
+        cleanupGeneration,
+      );
     } catch (error: unknown) {
       const isAbort =
         (error instanceof Error && error.name === 'AbortError') ||
@@ -1595,22 +1578,8 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     traceparent?: string,
     apiKey: string | undefined = this.getApiKey(config),
   ): Record<string, string> {
-    const inheritProcessEnv = config.inherit_process_env === true;
-    const cliEnv = Object.fromEntries(
-      Object.entries(config.cli_env ?? {}).map(([key, value]) => [key, String(value)]),
-    );
-    const env: Record<string, string> = {
-      ...(inheritProcessEnv ? (getProcessEnv() as Record<string, string>) : getMinimalProcessEnv()),
-      ...cliEnv,
-    };
-
-    const ignoredProviderEnvKeys = Object.keys(this.env ?? {})
-      .filter(
-        (key) =>
-          key !== 'OPENAI_API_KEY' && key !== 'CODEX_API_KEY' && !(key in (config.cli_env ?? {})),
-      )
-      .sort();
-
+    const sortedEnv = buildCodexCliEnv(config, apiKey);
+    const ignoredProviderEnvKeys = getIgnoredProviderEnvKeys(this.env, config.cli_env);
     if (ignoredProviderEnvKeys.length > 0 && !this.ignoredProviderEnvWarningShown) {
       logger.warn(
         '[CodexAppServer] Ignoring promptfoo-level env overrides for the Codex app-server process. ' +
@@ -1620,8 +1589,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       this.ignoredProviderEnvWarningShown = true;
     }
 
-    if (!inheritProcessEnv && !this.omittedProcessEnvWarningShown) {
-      const omittedProcessEnvKeys = this.getOmittedOptionalProcessEnvKeys(config, env);
+    if (config.inherit_process_env !== true && !this.omittedProcessEnvWarningShown) {
+      const omittedProcessEnvKeys = getOmittedOptionalProcessEnvKeys(
+        sortedEnv,
+        config.network_access_enabled === true,
+      );
       if (omittedProcessEnvKeys.length > 0) {
         logger.warn(
           '[CodexAppServer] Optional Codex app-server process env vars are not inherited by default. ' +
@@ -1631,15 +1603,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         this.omittedProcessEnvWarningShown = true;
       }
     }
-
-    const sortedEnv: Record<string, string> = {};
-    for (const key of Object.keys(env).sort()) {
-      if (env[key] !== undefined) {
-        sortedEnv[key] = env[key];
-      }
-    }
-
-    applyApiKeyToCliEnv(sortedEnv, config, apiKey);
 
     if (config.base_url) {
       sortedEnv.OPENAI_BASE_URL = config.base_url;
@@ -1671,19 +1634,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
 
     return sortedEnv;
-  }
-
-  private getOmittedOptionalProcessEnvKeys(
-    config: CodexAppServerConfig,
-    env: Record<string, string>,
-  ): string[] {
-    const shouldWarnForSshEnv = config.network_access_enabled === true;
-    return COMMON_OPTIONAL_PROCESS_ENV_KEYS.filter(
-      (key) =>
-        typeof process.env[key] === 'string' &&
-        !(key in env) &&
-        (shouldWarnForSshEnv || (key !== 'SSH_AUTH_SOCK' && key !== 'GIT_SSH_COMMAND')),
-    );
   }
 
   private buildAppServerArgs(config: CodexAppServerConfig, env: Record<string, string>): string[] {
@@ -1750,10 +1700,15 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     config: CodexAppServerConfig,
   ): Promise<CodexAppServerConnection> {
     const connectionInstanceId = `${connectionKey}:${crypto.randomUUID()}`;
+    const entrypoint =
+      process.platform === 'win32' && config.codex_path_override === undefined
+        ? getCodexNpmEntrypoint(env)
+        : undefined;
+    const args = this.buildAppServerArgs(config, env);
     const connection = new CodexAppServerConnection({
       connectionInstanceId,
-      command: config.codex_path_override ?? 'codex',
-      args: this.buildAppServerArgs(config, env),
+      command: config.codex_path_override ?? (entrypoint ? process.execPath : 'codex'),
+      args: entrypoint ? [entrypoint, ...args] : args,
       env,
       requestTimeoutMs: this.getRequestTimeoutMs(config),
       startupTimeoutMs: config.startup_timeout_ms ?? DEFAULT_STARTUP_TIMEOUT_MS,
@@ -1761,6 +1716,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       onServerRequest: (message) => this.handleServerRequest(message, config),
       onClose: (error) => this.handleConnectionClose(connectionKey, connectionInstanceId, error),
     });
+
+    if (this.registerForCleanup) {
+      providerRegistry.register(this);
+    }
 
     this.initializingConnections.add(connection);
     try {
@@ -1887,15 +1846,14 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
           this.threads.delete(threadCacheKey);
         }
       }
-      for (const [threadCacheKey] of this.threadPromises) {
-        if (this.threadPromiseConnectionInstances.get(threadCacheKey) === connectionInstanceId) {
+      for (const [threadCacheKey, pending] of this.threadPromises) {
+        if (pending.connectionInstanceId === connectionInstanceId) {
           this.threadPromises.delete(threadCacheKey);
-          this.threadPromiseConnectionInstances.delete(threadCacheKey);
         }
       }
     }
 
-    this.resolveActiveTurns(error, (state) => state.connectionInstanceId === connectionInstanceId);
+    this.resolveActiveTurns(error, (state) => state.connection.instanceId === connectionInstanceId);
   }
 
   private resolveActiveTurns(
@@ -1965,7 +1923,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
   private generateExplicitThreadCacheKey(
     connectionKey: string,
-    threadId: string,
+    prefix: string,
     config: CodexAppServerConfig,
   ): string {
     const resumeHash = crypto
@@ -1973,11 +1931,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       .update(
         JSON.stringify({
           connectionKey,
-          resume: this.buildThreadResumeParams(threadId, config),
+          resume: this.buildThreadParams(config),
         }),
       )
       .digest('hex');
-    return `${this.generateExplicitThreadCachePrefix(threadId)}${resumeHash}`;
+    return `${prefix}${resumeHash}`;
   }
 
   private async discardOtherExplicitThreadVariants(
@@ -2026,13 +1984,13 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   ): Promise<void> {
     const pending: Promise<unknown>[] = Array.from(this.threadPromises.entries())
       .filter(([key]) => key.startsWith(prefix) && key !== keepKey)
-      .map(([, promise]) => promise);
+      .map(([, entry]) => entry.promise);
     const abortCleanups = Array.from(this.explicitThreadAbortCleanups.entries())
       .filter(([key]) => key.startsWith(prefix))
       .map(([, promise]) => promise);
     pending.push(...abortCleanups);
     if (pending.length > 0) {
-      await this.waitForPreviousThreadRun(
+      await this.threadRunQueues.wait(
         Promise.allSettled(pending).then(() => undefined),
         abortSignal,
       );
@@ -2049,76 +2007,37 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   ): Promise<ThreadHandle> {
     const canPersistThread = allowThreadPersistence && config.persist_threads === true;
 
-    if (config.thread_id) {
-      const variantKey = this.generateExplicitThreadCacheKey(
-        connectionKey,
-        config.thread_id,
-        config,
-      );
-      const cacheKey = canPersistThread ? variantKey : undefined;
-      await this.settleOtherExplicitThreadVariants(
-        this.generateExplicitThreadCachePrefix(config.thread_id),
-        variantKey,
-        callOptions?.abortSignal,
-      );
-      if (cacheKey) {
+    // Explicit resumes share in-flight work even when the resulting handle won't be kept.
+    const resumeId = config.thread_id;
+    let pendingKey: string | undefined;
+    if (resumeId) {
+      const prefix = this.generateExplicitThreadCachePrefix(resumeId);
+      pendingKey = this.generateExplicitThreadCacheKey(connectionKey, prefix, config);
+      await this.settleOtherExplicitThreadVariants(prefix, pendingKey, callOptions?.abortSignal);
+      if (canPersistThread) {
         await this.discardOtherExplicitThreadVariants(
-          this.generateExplicitThreadCachePrefix(config.thread_id),
-          cacheKey,
+          prefix,
+          pendingKey,
           connection,
           connectionKey,
           this.getRequestTimeoutMs(config),
         );
       }
-      const cachedOrPending =
-        (cacheKey ? this.threads.get(cacheKey) : undefined) ?? this.threadPromises.get(variantKey);
-      if (cachedOrPending !== undefined) {
-        return this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
-      }
-
-      this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-      const threadPromise = this.cacheThreadPromise(variantKey, connection.instanceId, async () => {
-        const response = await connection.request(
-          'thread/resume',
-          this.buildThreadResumeParams(config.thread_id as string, config),
-          { timeoutMs: this.getRequestTimeoutMs(config) },
-        );
-        const handle = {
-          connectionKey,
-          threadId: response?.thread?.id ?? config.thread_id,
-          response,
-          cacheKey,
-          persistent: canPersistThread,
-        };
-        if (cacheKey) {
-          this.threads.set(cacheKey, handle);
-        }
-        return handle;
-      });
-      return cacheKey
-        ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-        : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-            onAbortResolvedThread: (threadHandle) =>
-              this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-                skipIfProtected: true,
-              }),
-            onAbortCleanupScheduled: (cleanup) =>
-              this.trackExplicitThreadAbortCleanup(variantKey, cleanup),
-          });
+    } else if (canPersistThread) {
+      pendingKey = this.generateThreadCacheKey(connectionKey, promptCacheBasis, config);
     }
 
-    const cacheKey = canPersistThread
-      ? this.generateThreadCacheKey(connectionKey, promptCacheBasis, config)
-      : undefined;
-    const cachedOrPending = this.getCachedOrPendingThread(cacheKey);
-    if (cachedOrPending !== undefined) {
-      return this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
+    const cacheKey = canPersistThread ? pendingKey : undefined;
+    const cached = cacheKey ? this.threads.get(cacheKey) : undefined;
+    const existing =
+      cached ?? (pendingKey ? this.threadPromises.get(pendingKey)?.promise : undefined);
+    if (existing) {
+      return this.waitForThreadHandle(existing, callOptions?.abortSignal);
     }
 
     this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-    const threadPromise = this.cacheThreadPromise(cacheKey, connection.instanceId, async () => {
-      const poolSize = config.thread_pool_size ?? 1;
-      if (cacheKey && this.threads.size >= poolSize) {
+    const threadPromise = this.cacheThreadPromise(pendingKey, connection.instanceId, async () => {
+      if (!resumeId && cacheKey && this.threads.size >= (config.thread_pool_size ?? 1)) {
         await this.evictOldestInactiveCachedThread(
           connection,
           connectionKey,
@@ -2127,72 +2046,56 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       }
 
       const response = await connection.request(
-        'thread/start',
-        this.buildThreadStartParams(config),
-        {
-          timeoutMs: this.getRequestTimeoutMs(config),
-        },
+        resumeId ? 'thread/resume' : 'thread/start',
+        this.buildThreadParams(config),
+        { timeoutMs: this.getRequestTimeoutMs(config) },
       );
-      const threadId = response?.thread?.id;
-      if (typeof threadId !== 'string' || !threadId) {
+      const threadId = response?.thread?.id ?? resumeId;
+      if (!resumeId && (typeof threadId !== 'string' || !threadId)) {
         throw new Error('codex app-server did not return a thread id');
       }
 
-      const handle = {
-        connectionKey,
-        threadId,
-        response,
-        cacheKey,
-        persistent: canPersistThread,
-      };
+      const handle = { connectionKey, threadId, response, cacheKey };
       if (cacheKey) {
         this.threads.set(cacheKey, handle);
       }
       return handle;
     });
-    return cacheKey
-      ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-      : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-          onAbortResolvedThread: (threadHandle) =>
-            this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-              skipIfProtected: true,
-            }),
-        });
-  }
 
-  private getCachedOrPendingThread(
-    cacheKey: string | undefined,
-  ): ThreadHandle | Promise<ThreadHandle> | undefined {
-    if (!cacheKey) {
-      return undefined;
+    if (cacheKey) {
+      return this.waitForThreadHandle(threadPromise, callOptions?.abortSignal);
     }
-    return this.threads.get(cacheKey) ?? this.threadPromises.get(cacheKey);
+    return this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
+      onAbortResolvedThread: (threadHandle) =>
+        this.cleanupThreadAfterTurn(connection, threadHandle, config, { skipIfProtected: true }),
+      onAbortCleanupScheduled: pendingKey
+        ? (cleanup) => this.trackExplicitThreadAbortCleanup(pendingKey, cleanup)
+        : undefined,
+    });
   }
 
   private cacheThreadPromise(
-    cacheKey: string | undefined,
+    pendingKey: string | undefined,
     connectionInstanceId: string,
     createThread: () => Promise<ThreadHandle>,
   ): Promise<ThreadHandle> {
-    if (!cacheKey) {
+    if (!pendingKey) {
       return createThread();
     }
 
     let threadPromise: Promise<ThreadHandle>;
     threadPromise = createThread().finally(() => {
-      if (this.threadPromises.get(cacheKey) === threadPromise) {
-        this.threadPromises.delete(cacheKey);
-        this.threadPromiseConnectionInstances.delete(cacheKey);
+      if (this.threadPromises.get(pendingKey)?.promise === threadPromise) {
+        this.threadPromises.delete(pendingKey);
       }
     });
-    this.threadPromises.set(cacheKey, threadPromise);
-    this.threadPromiseConnectionInstances.set(cacheKey, connectionInstanceId);
+    this.threadPromises.set(pendingKey, { promise: threadPromise, connectionInstanceId });
     return threadPromise;
   }
 
   private throwIfThreadWaitAborted(abortSignal: AbortSignal | undefined): void {
     if (abortSignal?.aborted) {
-      throw createAbortError('Codex app-server thread wait aborted');
+      throw createAbortError(THREAD_WAIT_ABORT_MESSAGE);
     }
   }
 
@@ -2200,7 +2103,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     thread: ThreadHandle | Promise<ThreadHandle>,
     abortSignal: AbortSignal | undefined,
     options: {
-      abortMessage?: string;
       onAbortResolvedThread?: (threadHandle: ThreadHandle) => Promise<void>;
       onAbortCleanupScheduled?: (cleanup: Promise<void>) => void;
     } = {},
@@ -2231,19 +2133,16 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       void cleanup;
     };
 
-    const createThreadAbortError = () =>
-      createAbortError(options.abortMessage ?? 'Codex app-server thread wait aborted');
-
     if (abortSignal.aborted) {
       scheduleAbortCleanup();
-      throw createThreadAbortError();
+      throw createAbortError(THREAD_WAIT_ABORT_MESSAGE);
     }
 
     let abortListener: (() => void) | undefined;
     const abortPromise = new Promise<ThreadHandle>((_, reject) => {
       abortListener = () => {
         scheduleAbortCleanup();
-        reject(createThreadAbortError());
+        reject(createAbortError(THREAD_WAIT_ABORT_MESSAGE));
       };
       abortSignal.addEventListener('abort', abortListener, { once: true });
     });
@@ -2257,11 +2156,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
   }
 
-  private trackExplicitThreadAbortCleanup(cacheKey: string, cleanup: Promise<void>): void {
-    this.explicitThreadAbortCleanups.set(cacheKey, cleanup);
+  private trackExplicitThreadAbortCleanup(pendingKey: string, cleanup: Promise<void>): void {
+    this.explicitThreadAbortCleanups.set(pendingKey, cleanup);
     void cleanup.finally(() => {
-      if (this.explicitThreadAbortCleanups.get(cacheKey) === cleanup) {
-        this.explicitThreadAbortCleanups.delete(cacheKey);
+      if (this.explicitThreadAbortCleanups.get(pendingKey) === cleanup) {
+        this.explicitThreadAbortCleanups.delete(pendingKey);
       }
     });
   }
@@ -2349,8 +2248,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
   }
 
-  private buildThreadStartParams(config: CodexAppServerConfig): Record<string, unknown> {
+  private buildThreadParams(config: CodexAppServerConfig): Record<string, unknown> {
+    const threadId = config.thread_id;
     return {
+      ...(threadId ? { threadId } : {}),
       ...(config.model ? { model: config.model } : {}),
       ...(config.model_provider ? { modelProvider: config.model_provider } : {}),
       ...(config.service_tier ? { serviceTier: config.service_tier } : {}),
@@ -2359,40 +2260,21 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       ...(config.approvals_reviewer ? { approvalsReviewer: config.approvals_reviewer } : {}),
       sandbox: config.sandbox_mode ?? 'read-only',
       ...(Object.keys(config.cli_config ?? {}).length > 0 ? { config: config.cli_config } : {}),
-      serviceName: 'promptfoo',
+      ...(threadId ? {} : { serviceName: 'promptfoo' }),
       ...(config.base_instructions ? { baseInstructions: config.base_instructions } : {}),
       ...(config.developer_instructions
         ? { developerInstructions: config.developer_instructions }
         : {}),
       ...(config.personality ? { personality: config.personality } : {}),
       ...(config.base_url
-        ? { config: { ...(config.cli_config ?? {}), base_url: config.base_url } }
+        ? { config: { ...(config.cli_config ?? {}), openai_base_url: config.base_url } }
         : {}),
-      ephemeral: config.ephemeral ?? true,
-      experimentalRawEvents: config.experimental_raw_events ?? false,
-      persistExtendedHistory: config.persist_extended_history ?? false,
-    };
-  }
-
-  private buildThreadResumeParams(
-    threadId: string,
-    config: CodexAppServerConfig,
-  ): Record<string, unknown> {
-    return {
-      threadId,
-      ...(config.model ? { model: config.model } : {}),
-      ...(config.model_provider ? { modelProvider: config.model_provider } : {}),
-      ...(config.service_tier ? { serviceTier: config.service_tier } : {}),
-      ...(config.working_dir ? { cwd: config.working_dir } : {}),
-      approvalPolicy: config.approval_policy ?? 'never',
-      ...(config.approvals_reviewer ? { approvalsReviewer: config.approvals_reviewer } : {}),
-      sandbox: config.sandbox_mode ?? 'read-only',
-      ...(Object.keys(config.cli_config ?? {}).length > 0 ? { config: config.cli_config } : {}),
-      ...(config.base_instructions ? { baseInstructions: config.base_instructions } : {}),
-      ...(config.developer_instructions
-        ? { developerInstructions: config.developer_instructions }
-        : {}),
-      ...(config.personality ? { personality: config.personality } : {}),
+      ...(threadId
+        ? {}
+        : {
+            ephemeral: config.ephemeral ?? true,
+            experimentalRawEvents: config.experimental_raw_events ?? false,
+          }),
       persistExtendedHistory: config.persist_extended_history ?? false,
     };
   }
@@ -2516,44 +2398,20 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
   }
 
-  private formatPromptInputForTrace(input: CodexAppServerUserInput[]): string {
-    return input
-      .map((item) => {
-        switch (item.type) {
-          case 'text':
-            return item.text;
-          case 'image':
-            return `[image: ${item.url}]`;
-          case 'localImage':
-            return `[local_image: ${item.path}]`;
-          case 'skill':
-            return `[skill: ${item.name} ${item.path}]`;
-          case 'mention':
-            return `[mention: ${item.name} ${item.path}]`;
-        }
-      })
-      .join('\n');
-  }
-
-  private createTurnState(
+  private registerTurnState(
     connection: CodexAppServerConnection,
     connectionKey: string,
-    connectionInstanceId: string,
     threadId: string,
-    promptInput: CodexAppServerUserInput[],
     config: CodexAppServerConfig,
     appServerEnv: Record<string, string>,
   ): CodexAppServerTurnState {
-    return {
+    const state: CodexAppServerTurnState = {
       connection,
       connectionKey,
-      connectionInstanceId,
       threadId,
       config,
       appServerEnv,
-      promptInput,
       items: [],
-      itemStarts: [],
       notifications: [],
       notificationCount: 0,
       bufferedEventChars: 0,
@@ -2569,13 +2427,8 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       activeTurnSpan: undefined,
       activeTurnIndex: 0,
     };
-  }
-
-  private registerTurnState(state: CodexAppServerTurnState): void {
-    this.activeTurnsByThread.set(state.threadId, state);
-    if (state.turnId) {
-      this.activeTurnsByTurn.set(state.turnId, state);
-    }
+    this.activeTurnsByThread.set(threadId, state);
+    return state;
   }
 
   private updateTurnStateId(state: CodexAppServerTurnState, turnId: string): void {
@@ -2713,11 +2566,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private handleItemStarted(state: CodexAppServerTurnState, item: any, eventTime: number): void {
-    if (!item) {
-      return;
-    }
-    state.itemStarts.push(item);
-    if (!item.id) {
+    if (!item?.id) {
       return;
     }
 
@@ -2863,7 +2712,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     state.error = `codex app-server turn events exceeded ${MAX_BUFFERED_TURN_EVENT_CHARS} characters`;
     this.handleConnectionClose(
       state.connectionKey,
-      state.connectionInstanceId,
+      state.connection.instanceId,
       new Error(state.error),
     );
     void state.connection.close();
@@ -3013,11 +2862,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private async waitForTurnCompletion(
-    connection: CodexAppServerConnection,
     state: CodexAppServerTurnState,
-    config: CodexAppServerConfig,
     callOptions?: CallApiOptionsParams,
   ): Promise<void> {
+    const { connection, config } = state;
     const interruptTurn = () => {
       if (!state.turnId) {
         return;
@@ -3061,9 +2909,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         ),
       );
     } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
+      clearTimeout(timeout);
       if (abortListener && callOptions?.abortSignal) {
         callOptions.abortSignal.removeEventListener('abort', abortListener);
       }
@@ -3080,7 +2926,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     config: CodexAppServerConfig,
     options: { skipIfActiveTurn?: boolean; skipIfProtected?: boolean } = {},
   ): Promise<void> {
-    if (threadHandle.persistent || config.thread_cleanup === 'none') {
+    if (threadHandle.cacheKey || config.thread_cleanup === 'none') {
       return;
     }
     if (options.skipIfProtected && this.isThreadProtected(threadHandle.threadId)) {
@@ -3118,88 +2964,36 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
   }
 
-  private getThreadRunQueueKey(
-    config: CodexAppServerConfig,
-    threadHandle: ThreadHandle,
-  ): string | undefined {
-    if (config.thread_id) {
-      return `thread_id:${threadHandle.threadId}`;
-    }
-    if (config.deep_tracing) {
-      return undefined;
-    }
-    if (threadHandle.persistent && threadHandle.cacheKey) {
-      return threadHandle.cacheKey;
-    }
-    return undefined;
-  }
-
   private async runSerializedThreadTurn<T>(
     queueKey: string | undefined,
     abortSignal: AbortSignal | undefined,
     executeTurn: () => Promise<T>,
+    cleanupGeneration: number,
   ): Promise<T> {
-    if (!queueKey) {
+    if (cleanupGeneration !== this.cleanupGeneration) {
+      throw new Error('codex app-server provider cleanup interrupted queued turn');
+    }
+    return this.threadRunQueues.run(queueKey, abortSignal, async () => {
+      if (cleanupGeneration !== this.cleanupGeneration) {
+        throw new Error('codex app-server provider cleanup interrupted queued turn');
+      }
       return executeTurn();
-    }
-
-    const previousRun = this.threadRunQueues.get(queueKey) ?? Promise.resolve();
-    let releaseCurrentRun: () => void = () => {};
-    const currentRun = new Promise<void>((resolve) => {
-      releaseCurrentRun = resolve;
     });
-    const queuedRun = previousRun.catch(() => undefined).then(() => currentRun);
-    this.threadRunQueues.set(queueKey, queuedRun);
-    void queuedRun.finally(() => {
-      if (this.threadRunQueues.get(queueKey) === queuedRun) {
-        this.threadRunQueues.delete(queueKey);
-      }
-    });
-
-    try {
-      await this.waitForPreviousThreadRun(previousRun, abortSignal);
-      return await executeTurn();
-    } finally {
-      releaseCurrentRun();
-    }
-  }
-
-  private async waitForPreviousThreadRun(
-    previousRun: Promise<void>,
-    abortSignal: AbortSignal | undefined,
-  ): Promise<void> {
-    const previousRunDone = previousRun.catch(() => undefined);
-    if (!abortSignal) {
-      await previousRunDone;
-      return;
-    }
-    if (abortSignal.aborted) {
-      throw createAbortError('Codex app-server thread turn wait aborted');
-    }
-
-    let onAbort: (() => void) | undefined;
-    const abortPromise = new Promise<void>((_, reject) => {
-      onAbort = () => reject(createAbortError('Codex app-server thread turn wait aborted'));
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-    });
-
-    try {
-      await Promise.race([previousRunDone, abortPromise]);
-    } finally {
-      if (onAbort) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
-    }
   }
 
   private buildProviderResponse(
     state: CodexAppServerTurnState,
     threadHandle: ThreadHandle,
-    config: CodexAppServerConfig,
   ): ProviderResponse {
+    const { config } = state;
     const output = this.getFinalOutput(state);
-    const normalizedItems = state.items.map((item) => this.normalizeItemForMetadata(item));
-    const rawItems = state.items.map((item) => this.normalizeItemForRaw(item));
+    const normalizedItems = state.items.map(
+      (item) =>
+        this.sanitizeForMetadata(this.projectItem(item, 'metadata')) as Record<string, unknown>,
+    );
+    const rawItems = state.items.map((item) =>
+      this.sanitizeForMetadata(this.projectItem(item, 'raw')),
+    );
     const rawTokenUsage = this.sanitizeForMetadata(state.rawTokenUsage);
     const raw = {
       finalResponse: output,
@@ -3214,7 +3008,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         ? { notifications: this.sanitizeForMetadata(state.notifications) }
         : {}),
     };
-    const metadata = this.buildResponseMetadata(state, threadHandle, config, normalizedItems);
+    const metadata = this.buildResponseMetadata(state, normalizedItems);
 
     return {
       output,
@@ -3245,17 +3039,17 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
   private buildResponseMetadata(
     state: CodexAppServerTurnState,
-    threadHandle: ThreadHandle,
-    config: CodexAppServerConfig,
     normalizedItems: Record<string, unknown>[],
   ): ProviderResponse['metadata'] {
-    const skillMetadata = this.buildSkillMetadata(
+    const { config } = state;
+    const skillMetadata = buildCodexSkillMetadata(
       state.items,
       this.getSkillRootPrefixes(config, state.appServerEnv),
+      'commandExecution',
     );
     return {
       codexAppServer: {
-        threadId: threadHandle.threadId,
+        threadId: state.threadId,
         turnId: state.turnId,
         model: config.model,
         modelProvider: config.model_provider,
@@ -3267,157 +3061,80 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         serverRequests: state.serverRequests,
         notificationCount: state.notificationCount,
       },
-      ...getCodexSkillMetadataFields(skillMetadata),
+      ...skillMetadata,
     };
   }
 
-  private normalizeItemForMetadata(item: any): Record<string, unknown> {
-    const base: Record<string, unknown> = {
-      id: item?.id,
-      type: item?.type,
-      status: item?.status,
-    };
+  private projectItem(item: any, format: 'metadata' | 'raw'): Record<string, unknown> {
+    const base = { id: item?.id, type: item?.type, status: item?.status };
+    const raw = format === 'raw';
+    const type = item?.type;
 
-    switch (item?.type) {
+    // Only include known fields. The raw response uses SDK wire names for verifiers.
+    switch (type) {
       case 'commandExecution':
-        return this.sanitizeForMetadata({
+        return {
           ...base,
+          type: raw ? 'command_execution' : base.type,
           command: item.command,
           cwd: item.cwd,
-          exitCode: item.exitCode,
-          durationMs: item.durationMs,
-          aggregatedOutput: item.aggregatedOutput,
-        }) as Record<string, unknown>;
+          [raw ? 'exit_code' : 'exitCode']: item.exitCode,
+          [raw ? 'duration_ms' : 'durationMs']: item.durationMs,
+          [raw ? 'aggregated_output' : 'aggregatedOutput']: item.aggregatedOutput,
+        };
       case 'fileChange':
-        return this.sanitizeForMetadata({
-          ...base,
-          changes: item.changes,
-        }) as Record<string, unknown>;
+        return { ...base, type: raw ? 'file_change' : base.type, changes: item.changes };
       case 'mcpToolCall':
-        return this.sanitizeForMetadata({
+        return {
           ...base,
+          type: raw ? 'mcp_tool_call' : base.type,
           server: item.server,
           tool: item.tool,
           arguments: item.arguments,
           result: item.result,
           error: item.error,
-          durationMs: item.durationMs,
-        }) as Record<string, unknown>;
+          [raw ? 'duration_ms' : 'durationMs']: item.durationMs,
+        };
       case 'dynamicToolCall':
-        return this.sanitizeForMetadata({
+        return {
           ...base,
+          type: raw ? 'dynamic_tool_call' : base.type,
           tool: item.tool,
           arguments: item.arguments,
           success: item.success,
-          contentItems: item.contentItems,
-          durationMs: item.durationMs,
-        }) as Record<string, unknown>;
+          [raw ? 'content_items' : 'contentItems']: item.contentItems,
+          [raw ? 'duration_ms' : 'durationMs']: item.durationMs,
+        };
       case 'webSearch':
-        return this.sanitizeForMetadata({
+        return {
           ...base,
+          type: raw ? 'web_search' : base.type,
           query: item.query,
           action: item.action,
-        }) as Record<string, unknown>;
+        };
       case 'agentMessage':
-        return this.sanitizeForMetadata({ ...base, text: item.text }) as Record<string, unknown>;
+        return { ...base, type: raw ? 'agent_message' : base.type, text: item.text };
       case 'reasoning':
-        return this.sanitizeForMetadata({
+        return {
           ...base,
+          ...(raw && { type: 'reasoning', text: this.extractReasoningText(item) }),
           summary: item.summary,
           content: item.content,
-        }) as Record<string, unknown>;
-      default:
-        return this.sanitizeForMetadata(base) as Record<string, unknown>;
+        };
     }
-  }
 
-  private normalizeItemForRaw(item: any): Record<string, unknown> {
-    const base: Record<string, unknown> = {
-      id: item?.id,
-      type: item?.type,
-      status: item?.status,
-    };
-
-    switch (item?.type) {
-      case 'commandExecution':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'command_execution',
-          command: item.command,
-          cwd: item.cwd,
-          exit_code: item.exitCode,
-          duration_ms: item.durationMs,
-          aggregated_output: item.aggregatedOutput,
-        }) as Record<string, unknown>;
-      case 'fileChange':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'file_change',
-          changes: item.changes,
-        }) as Record<string, unknown>;
-      case 'mcpToolCall':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'mcp_tool_call',
-          server: item.server,
-          tool: item.tool,
-          arguments: item.arguments,
-          result: item.result,
-          error: item.error,
-          duration_ms: item.durationMs,
-        }) as Record<string, unknown>;
-      case 'dynamicToolCall':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'dynamic_tool_call',
-          tool: item.tool,
-          arguments: item.arguments,
-          success: item.success,
-          content_items: item.contentItems,
-          duration_ms: item.durationMs,
-        }) as Record<string, unknown>;
-      case 'webSearch':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'web_search',
-          query: item.query,
-          action: item.action,
-        }) as Record<string, unknown>;
-      case 'agentMessage':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'agent_message',
-          text: item.text,
-        }) as Record<string, unknown>;
-      case 'reasoning':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'reasoning',
-          text: this.extractReasoningText(item),
-          summary: item.summary,
-          content: item.content,
-        }) as Record<string, unknown>;
-      case 'todoList':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'todo_list',
-          items: item.items,
-        }) as Record<string, unknown>;
-      case 'error':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'error',
-          message: item.message,
-        }) as Record<string, unknown>;
-      case 'userMessage':
-        return this.sanitizeForMetadata({
-          ...base,
-          type: 'user_message',
-          content: item.content,
-        }) as Record<string, unknown>;
-      default:
-        return this.sanitizeForMetadata(base) as Record<string, unknown>;
+    // Keep plans, error messages and user input out of response metadata.
+    if (raw) {
+      switch (type) {
+        case 'todoList':
+          return { ...base, type: 'todo_list', items: item.items };
+        case 'error':
+          return { ...base, type: 'error', message: item.message };
+        case 'userMessage':
+          return { ...base, type: 'user_message', content: item.content };
+      }
     }
+    return base;
   }
 
   private extractReasoningText(item: any): string | undefined {
@@ -3444,7 +3161,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         output: number;
         cached: number;
         cacheWrite?: number;
-        reasoning: number;
+        reasoning?: number;
       }
     | undefined {
     const usage = rawTokenUsage?.last ?? rawTokenUsage?.total ?? rawTokenUsage;
@@ -3460,8 +3177,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       input,
       output,
       cached: usage.cachedInputTokens ?? usage.cached_input_tokens ?? 0,
-      cacheWrite: usage.cacheWriteInputTokens ?? usage.cache_write_input_tokens,
-      reasoning: usage.reasoningOutputTokens ?? usage.reasoning_output_tokens ?? 0,
+      cacheWrite:
+        typeof (usage.cacheWriteInputTokens ?? usage.cache_write_input_tokens) === 'number'
+          ? (usage.cacheWriteInputTokens ?? usage.cache_write_input_tokens)
+          : undefined,
+      reasoning: usage.reasoningOutputTokens ?? usage.reasoning_output_tokens,
     };
   }
 
@@ -3475,7 +3195,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       cached_input_tokens: usage.cached,
       cache_write_input_tokens: usage.cacheWrite ?? 0,
       output_tokens: usage.output,
-      reasoning_output_tokens: usage.reasoning,
+      reasoning_output_tokens: usage.reasoning ?? 0,
     };
   }
 
@@ -3489,8 +3209,15 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       completion: usage.output,
       total: usage.input + usage.output,
       cached: usage.cached,
-      ...(typeof usage.cacheWrite === 'number'
-        ? { completionDetails: { cacheCreationInputTokens: usage.cacheWrite } }
+      ...(typeof usage.reasoning === 'number' || typeof usage.cacheWrite === 'number'
+        ? {
+            completionDetails: {
+              ...(typeof usage.reasoning === 'number' ? { reasoning: usage.reasoning } : {}),
+              ...(typeof usage.cacheWrite === 'number'
+                ? { cacheCreationInputTokens: usage.cacheWrite }
+                : {}),
+            },
+          }
         : {}),
     };
   }
@@ -3517,20 +3244,8 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       return;
     }
 
-    let stats: fs.Stats;
-    try {
-      stats = fs.statSync(workingDir);
-    } catch (err: any) {
-      throw new Error(
-        `Working directory ${workingDir} does not exist or isn't accessible: ${err.message}`,
-      );
-    }
-
-    if (!stats.isDirectory()) {
-      throw new Error(`Working directory ${workingDir} is not a directory`);
-    }
-
-    if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
+    assertCodexWorkingDirectory(workingDir);
+    if (!skipGitCheck && findGitRepositoryRoot(workingDir) === undefined) {
       throw new Error(
         dedent`Working directory ${workingDir} is not inside a Git repository.
 
@@ -3541,24 +3256,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
 
     this.validatedWorkingDirs.add(cacheKey);
-  }
-
-  private isInsideGitRepository(workingDir: string): boolean {
-    return this.findGitRepositoryRoot(workingDir) !== undefined;
-  }
-
-  private findGitRepositoryRoot(workingDir: string): string | undefined {
-    let currentDir = path.resolve(workingDir);
-    while (true) {
-      if (fs.existsSync(path.join(currentDir, '.git'))) {
-        return currentDir;
-      }
-      const parentDir = path.dirname(currentDir);
-      if (parentDir === currentDir) {
-        return undefined;
-      }
-      currentDir = parentDir;
-    }
   }
 
   private warnOnceForDeepTracingThreadOptions(config: CodexAppServerConfig): void {
@@ -3782,35 +3479,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
     return getCodexSkillRootPrefixes({
       codexHome: appServerEnv.CODEX_HOME,
-      gitRepositoryRoot: resolvedWorkingDir
-        ? this.findGitRepositoryRoot(resolvedWorkingDir)
-        : undefined,
+      gitRepositoryRoot: resolvedWorkingDir ? findGitRepositoryRoot(resolvedWorkingDir) : undefined,
       homeDir: appServerEnv.HOME || appServerEnv.USERPROFILE,
       workingDir: resolvedWorkingDir,
     });
-  }
-
-  private buildSkillMetadata(items: any[], skillRootPrefixes: readonly string[]) {
-    return buildCodexSkillMetadata(items, skillRootPrefixes, {
-      getCommand: (item: any) =>
-        item?.type === 'commandExecution' && typeof item.command === 'string' && item.command.trim()
-          ? item.command
-          : undefined,
-      isSuccessfulCommand: (item: any) => this.isSuccessfulCommandExecution(item),
-    });
-  }
-
-  private isSuccessfulCommandExecution(item: any): boolean {
-    if (item?.type !== 'commandExecution') {
-      return false;
-    }
-    if (typeof item.status === 'string' && item.status !== 'completed') {
-      return false;
-    }
-    if (typeof item.exitCode === 'number' && item.exitCode !== 0) {
-      return false;
-    }
-    return true;
   }
 
   private sanitizeTraceText(value: string, context: string): string | undefined {

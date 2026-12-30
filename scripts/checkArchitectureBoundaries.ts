@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
+  type BoundaryViolationKind,
+  buildArchitectureReport,
   compareEdgesToBaseline,
   computeCrossLayerEdges,
   computeStronglyConnectedComponents,
@@ -14,71 +15,90 @@ import {
   scanArchitectureSources,
 } from './architectureUtils';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const config = readLayerConfig(repoRoot);
-const sourceScan = scanArchitectureSources(repoRoot, config);
+const jsonMode = process.argv.includes('--json');
+const reportMode = process.argv.includes('--report') || jsonMode;
+const log = jsonMode ? console.error : console.log;
+const sourceScan = scanArchitectureSources(repoRoot, config, { includeFacade: reportMode });
+if (reportMode) {
+  const entrypoints = process.argv
+    .filter((arg) => arg.startsWith('--entrypoint='))
+    .map((arg) => arg.slice('--entrypoint='.length));
+  const report = buildArchitectureReport(
+    repoRoot,
+    config,
+    sourceScan,
+    entrypoints.length > 0 ? entrypoints : undefined,
+  );
+  if (jsonMode) {
+    // Keep stdout machine-readable; normal checks still run and set the exit status.
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    log('Architecture source views (syntax classification; not emitted or bundled code):');
+    for (const [kind, view] of Object.entries(report.views)) {
+      log(
+        `- ${kind}: ${view.references} references, ${view.crossLayerReferences} cross-layer references, ${view.fileCycles.length} file cycles`,
+      );
+    }
+    log(
+      `- ${report.unresolvedInternal.length} unresolved internal references (including non-TypeScript assets); ${report.computedReferences.length} computed loaders; ${report.unscannedInternal.length} references beyond the scanned scope`,
+    );
+    for (const [entrypoint, reach] of Object.entries(report.entrypoints)) {
+      log(
+        `- ${entrypoint}: ${reach.combined.files.length} combined / ${reach.value.files.length} value / ${reach.valueAndDeferred.files.length} value plus dynamic reachable files`,
+      );
+    }
+    log('Use --json for reference locations, cycles, and reachable files.');
+  }
+}
 const violations = findViolations(repoRoot, config, sourceScan);
 
-const facadeViolations = violations.filter((v) => v.kind === 'facade');
-const leafViolations = violations.filter((v) => v.kind === 'leaf');
-const leafExternalViolations = violations.filter((v) => v.kind === 'leaf-external');
-const layerViolations = violations.filter((v) => v.kind === 'layer');
-const pathViolations = violations.filter((v) => v.kind === 'path');
 const unclassifiedFiles = findUnclassifiedFiles(repoRoot, config, sourceScan.sourceFiles);
 
-if (facadeViolations.length > 0) {
-  console.error('Architecture boundary violations found:');
-  for (const violation of facadeViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports public facade via "${violation.specifier}"`,
-    );
+function reportViolations(kind: BoundaryViolationKind, title: string, guidance: string) {
+  const matches = violations.filter((violation) => violation.kind === kind);
+  if (!matches.length) {
+    return;
   }
-  console.error(
-    '\nInternal modules must import a narrower internal surface instead of src/index.ts.',
-  );
+  console.error(`${title} violations found:`);
+  for (const { importer, importerLayer, imported, importedLayer, specifier } of matches) {
+    const prefix = `- ${importer} (${importerLayer}) imports`;
+    if (kind === 'leaf-external') {
+      console.error(`${prefix} external "${specifier}"`);
+    } else {
+      const target = kind === 'facade' ? 'public facade' : `${imported} (${importedLayer})`;
+      console.error(`${prefix} ${target} via "${specifier}"`);
+    }
+  }
+  console.error(`\n${guidance}`);
 }
 
-if (leafViolations.length > 0) {
-  console.error('Leaf-layer boundary violations found:');
-  for (const violation of leafViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nLeaf layers must not import other product layers.');
-}
-
-if (leafExternalViolations.length > 0) {
-  console.error('Leaf-layer external dependency violations found:');
-  for (const violation of leafExternalViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports external "${violation.specifier}"`,
-    );
-  }
-  console.error(
-    '\nLeaf layers may import only their allowlisted external packages (allowedExternal).',
-  );
-}
-
-if (layerViolations.length > 0) {
-  console.error('Layer dependency violations found:');
-  for (const violation of layerViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nLayers may import only their explicitly allowed dependencies.');
-}
-
-if (pathViolations.length > 0) {
-  console.error('Restricted layer import violations found:');
-  for (const violation of pathViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nRestricted layers may import only their explicitly allowed internal paths.');
-}
+reportViolations(
+  'facade',
+  'Architecture boundary',
+  'Internal modules must import a narrower internal surface instead of src/index.ts.',
+);
+reportViolations(
+  'leaf',
+  'Leaf-layer boundary',
+  'Leaf layers must not import other product layers.',
+);
+reportViolations(
+  'leaf-external',
+  'Leaf-layer external dependency',
+  'Leaf layers may import only their allowlisted external packages (allowedExternal).',
+);
+reportViolations(
+  'layer',
+  'Layer dependency',
+  'Layers may import only their explicitly allowed dependencies.',
+);
+reportViolations(
+  'path',
+  'Restricted layer import',
+  'Restricted layers may import only their explicitly allowed internal paths.',
+);
 
 if (unclassifiedFiles.length > 0) {
   console.error('Unclassified source files found:');
@@ -111,7 +131,7 @@ if (config.maxStronglyConnectedComponentSize !== undefined) {
       '\nBreaking a cross-layer cycle should lower maxStronglyConnectedComponentSize in architecture/layers.json; new cycles are not allowed.',
     );
   } else if (largestCycle < config.maxStronglyConnectedComponentSize) {
-    console.log(
+    log(
       `Note: largest dependency cycle is now ${largestCycle} layers (ratchet is ${config.maxStronglyConnectedComponentSize}). ` +
         'Lower maxStronglyConnectedComponentSize in architecture/layers.json to lock in the progress.',
     );
@@ -135,7 +155,7 @@ if (regressions.length > 0) {
   );
 }
 if (improvements.length > 0) {
-  console.log(
+  log(
     `Note: ${improvements.length} cross-layer edge(s) shrank below baseline. Run \`npm run architecture:baseline\` to lock in the reduction.`,
   );
 }
@@ -164,11 +184,11 @@ if (config.tierOrder !== undefined) {
   const backEdges = findBackEdges(edges, config.tierOrder);
   if (backEdges.length > 0) {
     const totalBackImports = backEdges.reduce((sum, edge) => sum + edge.count, 0);
-    console.log(
-      `\nRemaining back-edges versus target order (${backEdges.length} edges / ${totalBackImports} imports to reach a DAG):`,
+    log(
+      `\nRemaining back-edges versus target order (${backEdges.length} edges / ${totalBackImports} references; informational order violations):`,
     );
     for (const edge of [...backEdges].sort((left, right) => left.count - right.count)) {
-      console.log(`- ${edge.from} -> ${edge.to}: ${edge.count} imports`);
+      log(`- ${edge.from} -> ${edge.to}: ${edge.count} imports`);
     }
   }
 }
@@ -179,5 +199,5 @@ const dagChecksFailed =
 if (violations.length > 0 || unclassifiedFiles.length > 0 || dagChecksFailed) {
   process.exitCode = 1;
 } else {
-  console.log('Architecture boundaries passed.');
+  log('Architecture boundaries passed.');
 }

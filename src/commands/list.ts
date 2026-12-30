@@ -1,11 +1,14 @@
-import chalk from 'chalk';
 import logger from '../logger';
 import Eval, { EvalQueries } from '../models/eval';
 import { wrapTable } from '../table';
 import { sha256 } from '../util/createHash';
 import { getPrompts, getTestCases } from '../util/database';
 import { printBorder, setupEnv } from '../util/index';
+import { printResourceHint } from './show';
 import type { Command } from 'commander';
+
+// A generated eval ID takes 31 characters plus one space of padding on each side.
+const EVAL_ID_COLUMN_WIDTH = 33;
 
 export function listCommand(program: Command) {
   const listCommand = program.command('list').description('List various resources');
@@ -43,7 +46,7 @@ export function listCommand(program: Command) {
         });
 
       const columnWidths = {
-        'eval id': 32,
+        'eval id': EVAL_ID_COLUMN_WIDTH,
         description: 25,
         prompts: 10,
         vars: 12,
@@ -52,12 +55,8 @@ export function listCommand(program: Command) {
       logger.info(wrapTable(tableData, columnWidths) as string);
       printBorder();
 
-      logger.info(
-        `Run ${chalk.green('promptfoo show eval <id>')} to see details of a specific evaluation.`,
-      );
-      logger.info(
-        `Run ${chalk.green('promptfoo show prompt <id>')} to see details of a specific prompt.`,
-      );
+      printResourceHint('eval');
+      printResourceHint('prompt');
     });
 
   listCommand
@@ -89,17 +88,13 @@ export function listCommand(program: Command) {
         'prompt id': 12,
         raw: 30,
         evals: 8,
-        'recent eval': 30,
+        'recent eval': EVAL_ID_COLUMN_WIDTH,
       };
 
       logger.info(wrapTable(tableData, columnWidths) as string);
       printBorder();
-      logger.info(
-        `Run ${chalk.green('promptfoo show prompt <id>')} to see details of a specific prompt.`,
-      );
-      logger.info(
-        `Run ${chalk.green('promptfoo show eval <id>')} to see details of a specific evaluation.`,
-      );
+      printResourceHint('prompt');
+      printResourceHint('eval');
     });
 
   listCommand
@@ -138,19 +133,13 @@ export function listCommand(program: Command) {
         'best prompt': 15,
         evals: 8,
         prompts: 10,
-        'recent eval': 30,
+        'recent eval': EVAL_ID_COLUMN_WIDTH,
       };
 
       logger.info(wrapTable(tableData, columnWidths) as string);
       printBorder();
-      logger.info(
-        `Run ${chalk.green('promptfoo show dataset <id>')} to see details of a specific dataset.`,
-      );
-      logger.info(
-        `Run ${chalk.green('promptfoo show prompt <id>')} to see details of a specific prompt.`,
-      );
-      logger.info(
-        `Run ${chalk.green('promptfoo show eval <id>')} to see details of a specific evaluation.`,
-      );
+      printResourceHint('dataset');
+      printResourceHint('prompt');
+      printResourceHint('eval');
     });
 }
