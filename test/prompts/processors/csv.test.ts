@@ -127,8 +127,13 @@ it('reports no prompts for multi-column CSV without a prompt column', async () =
   await expect(csv('query,label\nExplain gravity,Science')).rejects.toThrow('There are no prompts');
 });
 
-it('decodes a quoted field without a delimiter and preserves plain lines', async () => {
-  const rows = await csv('prompt\n"Say ""yes""\nand explain"');
-  expect(rows[0].raw).toBe('Say "yes"\nand explain');
-  expect((await csv('plain text'))[0].raw).toBe('plain text');
-});
+it.each(['Say ""yes""', 'Say ""yes"", please'])(
+  'keeps indentation next to the quoted prompt %s',
+  async (quoted) => {
+    const rows = await csv(`  \n prompt \n"${quoted}\nand explain"\n  \n  plain text  `);
+    expect(rows.map((row) => row.raw)).toEqual([
+      `${quoted.replaceAll('""', '"')}\nand explain`,
+      '  plain text  ',
+    ]);
+  },
+);

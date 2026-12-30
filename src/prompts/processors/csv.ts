@@ -1,13 +1,9 @@
 import fs from 'fs';
 
-import { type Options, parse } from 'csv-parse/sync';
+import { parse } from 'csv-parse/sync';
 import { getEnvBool, getEnvString } from '../../envars';
 
 import type { Prompt } from '../../types/index';
-
-type CsvParseOptionsWithColumns<T> = Omit<Options<T>, 'columns'> & {
-  columns: Exclude<Options['columns'], undefined | false>;
-};
 
 /**
  * Builds a row's label. Prompt ids are derived from the label, so a shared
@@ -53,15 +49,11 @@ function buildCsvPrompts(
   });
 }
 
-/**
- * Fallback for content that can't be parsed as delimited CSV: treat every
- * non-empty line as a prompt, skipping a leading `prompt` header if present.
- */
-function processCsvLines(content: string, basePrompt: Partial<Prompt>): Prompt[] {
-  const lines = content
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .filter((line) => line.trim());
+/** Skip blank rows and an optional prompt header without trimming the prompt text. */
+function processCsvLines(content: string | string[], basePrompt: Partial<Prompt>): Prompt[] {
+  const rows =
+    typeof content === 'string' ? content.replace(/^\uFEFF/, '').split(/\r?\n/) : content;
+  const lines = rows.filter((line) => line.trim());
 
   const startIndex = lines[0]?.toLowerCase().trim() === 'prompt' ? 1 : 0;
   const promptLines = lines.slice(startIndex);
@@ -96,28 +88,24 @@ export async function processCsvPrompts(
   }
 
   try {
-    let firstPrompt: string | undefined;
-    const parseOptions: CsvParseOptionsWithColumns<Record<string, string>> = {
-      columns: (header: string[]) => {
-        if (header.length !== 1) {
-          return header;
-        }
-        if (header[0].toLowerCase() !== 'prompt') {
-          firstPrompt = header[0];
-        }
-        return ['prompt'];
-      },
+    const options = {
       bom: true,
       delimiter,
       relax_quotes: !enforceStrict,
       skip_empty_lines: true,
-      trim: true,
     };
-
-    const records = parse<Record<string, string>>(content, parseOptions);
-    if (firstPrompt) {
-      records.unshift({ prompt: firstPrompt });
+    // A delimiter inside quotes does not make a second column.
+    const [first] = parse(content, { ...options, trim: true, to: 1 });
+    if (first?.length === 1) {
+      const lines = parse(content, options).map(([prompt]) => prompt);
+      return processCsvLines(lines, basePrompt);
     }
+
+    const records = parse<Record<string, string>>(content, {
+      ...options,
+      columns: true,
+      trim: true,
+    });
     const promptRecords = records.filter((row) => row.prompt);
     return buildCsvPrompts(
       promptRecords.map((row) => ({ raw: row.prompt, label: row.label })),
