@@ -1,7 +1,8 @@
 ---
 title: OceanToken
 sidebar_label: OceanToken
-description: 'Configure OceanToken chat and embedding models in promptfoo using the OpenAI-compatible API, a dedicated environment variable, and model-specific reasoning options.'
+sidebar_position: 60
+description: Configure OceanToken chat and embedding models in promptfoo using the OpenAI-compatible API, a dedicated key variable, and model-specific reasoning settings.
 ---
 
 # OceanToken
