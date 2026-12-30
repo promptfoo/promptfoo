@@ -279,7 +279,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
-  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
+  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.4.1'], // #10356, GHSA-2883-xcg3-v3hh, GHSA-r3ph-w7gj-g6xm
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w,
   // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2,
@@ -311,7 +311,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr.
-  ['ws', '<5.2.9 || >=6.0.0 <6.2.8 || >=7.0.0 <7.5.15 || >=8.0.0 <8.23.2'],
+  // GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+  ['ws', '<5.2.10 || >=6.0.0 <6.2.9 || >=7.0.0 <7.5.16 || >=8.0.0 <8.23.4'],
 ]);
 
 describe('package manifests', () => {
