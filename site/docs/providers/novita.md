@@ -35,10 +35,10 @@ The shorthand form defaults to chat mode.
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: novita:chat:meta-llama/llama-3.3-70b-instruct
+  - id: novita:chat:deepseek/deepseek-v4.1-flash-1214
     config:
       temperature: 0.7
-      max_tokens: 512
+      max_tokens: 8192
 
 prompts:
   - 'Explain {{topic}} in one paragraph.'
@@ -56,7 +56,7 @@ For an OpenAI-compatible proxy or test server, set `apiBaseUrl` explicitly:
 
 ```yaml
 providers:
-  - id: novita:chat:meta-llama/llama-3.3-70b-instruct
+  - id: novita:chat:deepseek/deepseek-v4.1-flash-1214
     config:
       apiBaseUrl: https://my-proxy.example.com/openai/v1
       apiKeyEnvar: MY_NOVITA_PROXY_KEY

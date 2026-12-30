@@ -393,6 +393,7 @@ providers:
             args: ['mcp-server.js']
             env: # Optional: environment variables for the stdio server process
               MCP_SERVER_TOKEN: '{{ env.MCP_SERVER_TOKEN }}'
+            alwaysLoad: true # Optional: load this server's tools from the first turn
             name: local-server
 
       strict_mcp_config: true # Only use configured servers (true by default)
@@ -406,6 +407,13 @@ headers and environment variables on the command line, where other users may see
 
 With SDK 0.3.347, a custom `spawn_claude_code_process` must write a newline after every output
 record, including the final result. The SDK discards an unterminated last line.
+
+When `ToolSearch` is among the available tools (for example, listed in `tools` or
+`append_allowed_tools`), the SDK defers MCP tool definitions until the model searches for them. Set
+`alwaysLoad: true` on a server to put its tools in the prompt from the first turn, for example when
+an eval measures tool choice without a search step. `alwaysLoad: false` defers all of the server's
+tools, and omitting it keeps the SDK default. The option applies to `url`, `command`, and `path`
+servers; other providers' MCP clients ignore it.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
@@ -1232,7 +1240,7 @@ assert:
 
 When [tracing](/docs/tracing/) is enabled, every provider call emits an `invoke_agent` span using the GenAI semantic conventions (`gen_ai.provider.name`, `gen_ai.agent.name`, and `gen_ai.usage.*`) plus a child span per completed tool call (`tool {name}` with `tool.input`, `tool.output`, and `tool.is_error`). The `gen_ai.request.model` attribute is included only when a specific model is configured. These spans join the eval trace, where they can inform assertions, grading, and the trace timeline.
 
-The provider also emits a `gen_ai.turn N` marker span per LLM round-trip (one per `assistant` message from the SDK stream). Each tool span is tagged with the `gen_ai.turn.index` of the assistant message that emitted it. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
+The provider emits a `gen_ai.turn N` marker span per LLM round-trip. The SDK [sends one `assistant` message per content block](https://code.claude.com/docs/en/agent-sdk/streaming-output), so messages that share a `message.id` share one marker, and their tool spans carry its `gen_ai.turn.index`. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
 
 ```yaml
 assert:

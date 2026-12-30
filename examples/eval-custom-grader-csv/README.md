@@ -1,25 +1,16 @@
-# eval-custom-grader-csv (Custom Grader Csv)
+# eval-custom-grader-csv (Custom Grader in CSV)
 
-You can run this example with:
+Each row in `tests.csv` supplies a sample translation and a keyword. The `__expected` column loads `customAssertion.ts`, which checks for that row’s keyword as a whole word. Echo returns each translation without a model request. Change a keyword to see the corresponding row fail.
+
+## Run the example
 
 ```bash
 npx promptfoo@latest init --example eval-custom-grader-csv
 cd eval-custom-grader-csv
 ```
 
-## Usage
-
-This example uses a custom assertion in `customAssertion.ts` and reads test cases from `tests.csv`.
-The `__expected` column in `tests.csv` points to this assertion script.
-
-Run:
+Check the downloaded configuration before running it. Older releases may use a paid provider.
 
 ```bash
-promptfoo eval
-```
-
-Full command-line equivalent:
-
-```bash
-promptfoo eval --prompts prompts.txt --tests tests.csv --providers openai:gpt-4.1-mini --output output.json
+npx promptfoo@latest eval
 ```
