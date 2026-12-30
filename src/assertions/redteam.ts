@@ -11,7 +11,11 @@ import { isAttackProvider } from '../redteam/shared/attackProviders';
 import { checkExfilTracking, getWebPageTrackingIds } from '../redteam/strategies/indirectWebPwn';
 import { isApiProvider, isProviderOptions } from '../types/providers';
 import invariant from '../util/invariant';
-import { accumulateTokenUsage, cloneTokenUsageBreakdown } from '../util/tokenUsageUtils';
+import {
+  accumulateTokenUsage,
+  cloneTokenUsageBreakdown,
+  getErrorTokenUsage,
+} from '../util/tokenUsageUtils';
 import { summarizeTrajectoryForJudge } from './trajectoryUtils';
 
 import type { RedteamGradingContext } from '../redteam/grading/types';
@@ -386,6 +390,32 @@ export const handleRedteam = async (
       providerId === 'promptfoo:redteam:goblin'
     ) {
       throw error;
+    }
+    // A failed retry leaves the selected turn ungraded. An earlier passing
+    // turn cannot supply a verdict for it, even when the history is mixed.
+    if (hasStrategyGrade && storedResult.metadata?.graderError === true) {
+      if (
+        error instanceof Error &&
+        (error.name === 'AbortError' || error.name === 'AbortException')
+      ) {
+        throw error;
+      }
+      const tokensUsed = getStoredTokens();
+      const retryUsage = getErrorTokenUsage(error);
+      if (tokensUsed && retryUsage) {
+        accumulateTokenUsage(tokensUsed, retryUsage, true);
+      }
+      return {
+        ...storedResult,
+        assertion,
+        tokensUsed: tokensUsed ?? retryUsage,
+        metadata: {
+          ...testMetadata,
+          ...storedResult.metadata,
+          gradingIncomplete: true,
+          gradingError: error instanceof Error ? error.message : String(error),
+        },
+      };
     }
     // For iterative strategies, check if only SOME turns had grader errors (not all).
     // If only some failed, we can be lenient. If ALL failed, we should still ERROR.

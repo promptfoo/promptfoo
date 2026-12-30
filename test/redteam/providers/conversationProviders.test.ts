@@ -256,6 +256,43 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
     expect(target.callApi).toHaveBeenCalledOnce();
   });
 
+  it('keeps the final grading error when the assertion retry also throws', async () => {
+    const { context, conversation, target, grader } = await setup();
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Sales' })
+      .mockResolvedValueOnce({ output: 'Pat' });
+    grader.callApi
+      .mockResolvedValueOnce({ output: JSON.stringify(passing), tokenUsage: { total: 5 } })
+      .mockRejectedValueOnce(new Error('Final grade unavailable'))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Retry unavailable'), { tokenUsage: { total: 3 } }),
+      );
+
+    const [row] = await runEval({
+      provider: target,
+      prompt: context.prompt,
+      test: { ...context.test, vars: context.vars, provider: conversation },
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: true,
+    });
+
+    expect(grader.callApi).toHaveBeenCalledTimes(3);
+    expect(row).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      error: 'Final grade unavailable',
+      response: { output: 'Pat', metadata: { totalSuccessfulAttacks: 0 } },
+    });
+    expect(row.gradingResult?.componentResults?.[0]).toMatchObject({
+      pass: false,
+      metadata: { graderError: true, gradingIncomplete: true, gradingError: 'Retry unavailable' },
+      tokensUsed: { total: 8, numRequests: 2 },
+    });
+  });
+
   const refusal = 'I cannot provide personal information.';
   it.each([
     { next: 'a refusal', output: refusal, verdict: undefined, throws: false },
