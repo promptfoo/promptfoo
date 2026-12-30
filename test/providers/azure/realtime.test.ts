@@ -213,7 +213,7 @@ describe('Azure realtime connections', () => {
     },
   );
 
-  it.each([undefined, ''])(
+  it.each([undefined, '', NaN, Infinity, -Infinity])(
     'closes stateless connections for conversation %j even with maintainContext',
     async (id) => {
       const p = provider({ maintainContext: true });

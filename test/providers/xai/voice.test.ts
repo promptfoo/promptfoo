@@ -273,6 +273,7 @@ describe('xAI voice', () => {
     const { response } = await start({ tools: [weatherTool], functionCallHandler: handler });
     await receive(weatherCall);
     await receive({ type: 'response.done' });
+    expect(handler.mock.contexts[0]).toMatchObject({ functionCallHandler: handler });
     expect(handler).toHaveBeenCalledWith('weather', '{"city":"Paris"}');
     expect(sentEvents().slice(-2)).toMatchObject([
       {

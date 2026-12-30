@@ -512,6 +512,51 @@ describe('persistent turns', () => {
     expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
   });
 
+  it.each([undefined, 'other'])('isolates turns after switching from %s', async (id) => {
+    const p = provider({ maintainContext: true });
+    const first = await turn(p, context(id));
+    const next = await turn(p, context('named', { headers: { 'X-Test': 'changed' } }));
+    expect(next).not.toBe(first);
+    expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    expect(p.config.maintainContext).toBe(true);
+  });
+
+  it.each(['protocol', 'malformed'])(
+    'discards delayed tool output after %s errors',
+    async (reason) => {
+      const held = createDeferred<string>();
+      const p = provider({ functionCallHandler: () => held.promise });
+      const { ws, pending } = await startResponse(p, 'persistent');
+      callLookup(ws);
+      if (reason === 'protocol') {
+        ws.receive('error', { message: 'interrupted' });
+      } else {
+        ws.emit('message', Buffer.from('{'));
+      }
+      expect((await pending).error).toBeTruthy();
+      expect(ws.readyState).not.toBe(Socket.OPEN);
+      ws.emit('error', new Error('invalid close frame'));
+      ws.disconnect(1006, '');
+      expect(ws.listenerCount('error')).toBe(0);
+      const next = await startResponse(p, 'persistent');
+      const sent = next.ws.sent.length;
+      held.resolve('late');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(next.ws.sent).toHaveLength(sent);
+      finish(next.ws);
+      expect((await next.pending).output).toBe('ok');
+    },
+  );
+
+  it('retires the conversation when the current turn cannot answer a tool call', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    callLookup(ws);
+    expect((await pending).error).toContain('lookup');
+    expect(ws.readyState).not.toBe(Socket.OPEN);
+    await expectFreshTurn(p, ws);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);
@@ -706,6 +751,7 @@ describe('tool rounds', () => {
         ['call-1', 'A'],
         ['call-2', 'B'],
       ]);
+      ws.receive('response.output_audio_transcript.done', { transcript: 'interim' });
       await vi.advanceTimersByTimeAsync(150);
       expect(toolOutputs(ws)).toEqual([]);
       held.resolve('shipped');
