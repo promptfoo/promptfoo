@@ -249,7 +249,7 @@ export class ReplicateProvider implements ApiProvider {
     options: { config?: ReplicateCompletionOptions; id?: string; env?: EnvOverrides } = {},
   ) {
     const { config, id, env } = options;
-    const { apiKey, ...restConfig } = config ?? {};
+    const { apiKey, basePath: _basePath, ...restConfig } = config ?? {};
     this.modelName = modelName;
     this.apiKey = resolveProviderApiKey(
       { apiKey },
