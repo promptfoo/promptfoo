@@ -56,10 +56,10 @@ Merge this into `~/.claude/settings.json` for Claude Code. For Codex, put it in
 }
 ```
 
-The first hook stores the session's current prompt. The second pairs the reply
-(`last_assistant_message`) with it and queues the turn; a reply whose turn id (`prompt_id` in
-Claude Code, `turn_id` in Codex) differs from the stored prompt's is not queued. Both hooks only
-write local files, so keep them synchronous. Nothing waits for grading.
+The first hook stores the prompt under its turn id (`prompt_id` in Claude Code, `turn_id` in
+Codex). The second looks up the prompt of the reply's turn, pairs it with the reply
+(`last_assistant_message`) and queues the turn. Both hooks only write local files, so keep them
+synchronous. Nothing waits for grading.
 
 Codex can use its `notify` setting instead. Choose hooks or `notify`, not both:
 
@@ -73,46 +73,62 @@ Promptfoo does not install or change agent settings for you.
 
 ### When nothing is captured
 
-Capture always prints `{}` and exits 0, so a broken hook cannot block or continue the agent, and
-neither agent shows a hook's stderr. Read `capture-errors.log` in the queue folder instead: each
-failed capture adds one line with the time, the agent and the reason, never conversation text.
+A failed capture cannot block or continue the agent: the command still prints `{}` and exits 0.
+Neither agent shows a hook's stderr, so read `capture-errors.log` in the queue folder instead:
+each failed capture adds one line with the time, the agent and the reason, never conversation
+text.
 
-If that file is missing as well, the command did not start. Agents run hooks with their own
-`PATH`; when `node` is absent or too old there, put an absolute `node` in front of the command
-(`/absolute/path/to/node /absolute/path/to/promptfoo online capture ...`). Do not use `npx`,
-`npm run` or a shell background job in a hook.
+If that file is missing as well, the command probably did not start. Agents run hooks with their
+own `PATH`; when `node` is absent or too old there, put an absolute `node` in front of the
+command (`/absolute/path/to/node /absolute/path/to/promptfoo online capture ...`). Do not use
+`npx`, `npm run` or a shell background job in a hook, and leave `--env-file` out: Node reads
+that option itself and stops when the file is missing. To see the reason, run the hook command
+in a terminal with an event on stdin.
 
-Some events are skipped on purpose: a `Stop` without a text reply, and a Codex `notify` without
-messages. An interrupted turn has no `Stop` and is not graded.
+Some events are skipped on purpose: events from inside a subagent, a `Stop` without a text
+reply, and a Codex `notify` without messages. An interrupted turn has no `Stop` and is not
+graded.
 
 ## Where the text goes
 
-Prompts and replies can contain private data, and nothing redacts them.
+Prompts and replies can contain private data. They are queued, graded and sent to the judge as
+captured. As in every eval, a prompt that looks like a credential is shown as `[REDACTED]` in the
+stored eval; that filter guesses, so do not rely on it to keep anything private.
 
 - **Queue:** `~/.promptfoo/online`, or `$PROMPTFOO_CONFIG_DIR/online`. Its folders must belong to
   you with mode `0700`; records are written with mode `0600`. A turn waits in `events/` until it
-  is graded, or in `failed/` when it could not be. `prompts/` keeps the latest prompt of each
-  session until the next one replaces it; the worker deletes week-old prompts when it starts.
+  is graded, or in `failed/` when it could not be. `prompts/` keeps each prompt for a later reply
+  of the same turn; the worker deletes week-old prompts when it starts. While no worker runs,
+  the queue only grows.
 - **Evals:** like any eval, each graded batch is stored in the Promptfoo database
   (`~/.promptfoo/promptfoo.db`). Depending on the judge's provider, the debug logs in
   `~/.promptfoo/logs` can also record the requests sent to it, text included. Nothing is deleted
-  automatically; `promptfoo delete eval <id>` removes an eval.
-- **Judges:** model-graded assertions send the text to the grading provider you configure.
+  automatically. `promptfoo delete eval <id>` removes an eval's results, replies included; its
+  test rows, which hold the prompts, stay in the database.
+- **Judges:** model-graded assertions send the text to the grading provider you configure. A
+  judge may itself be Claude Code or Codex with these hooks: the worker sets
+  `PROMPTFOO_ONLINE_GRADING` for the processes it starts, and capture ignores every event while
+  that variable is set. Keep the hooks away from a judge agent that runs outside the worker.
 
 Each graded batch becomes the most recent eval. Commands that default to the most recent eval,
-such as `promptfoo show`, `promptfoo view`, `promptfoo export eval latest` and
-`promptfoo eval --retry-errors`, pick it up while a worker is running, so pass an eval id where
-the command takes one. `promptfoo share` without an id does not upload an online eval; it prints
-the id to pass if you do mean to share it.
+such as `promptfoo show`, `promptfoo view` and `promptfoo export eval latest`, pick it up while
+a worker is running, so pass an eval id where the command takes one. A batch of captured turns
+cannot be run again: `promptfoo eval --resume` and `promptfoo eval --retry-errors` fail on it,
+so use `promptfoo eval --resume <id>` and `promptfoo retry <id>` for your own evals.
+`promptfoo share` without an id does not upload an online eval; it prints the id to pass if you
+do mean to share it.
 
-Capture never reads `.env` files or project configuration. When `PROMPTFOO_CONFIG_DIR` comes
-from a `.env` file, the worker sees it and capture does not, so they use different queues: pass
-the same `--dir /absolute/private/path` to both.
+Capture never reads `.env` files or project configuration. The worker does, like any other
+Promptfoo command: it loads the `.env` of the folder it starts in and the file named by
+`--env-file`. A `PROMPTFOO_CONFIG_DIR` that comes from `--env-file` moves the worker's queue but
+not capture's, so pass the same `--dir /absolute/private/path` to both, and create that folder
+with `mkdir -m 700`.
 
 ## Add a quality rubric
 
-The worker reads only `defaultTest` from the config: `assert`, `options`, `threshold` and `vars`.
-The captured reply is the output being graded, and the prompt is available as `{{input}}`.
+From the config the worker uses `defaultTest` (`assert`, `options`, `threshold` and an inline
+`vars` object), the top-level `env` and the `description`. The captured reply is the output
+being graded, and the prompt is available as `{{input}}`.
 `prompts`, `providers` and `tests` are not used and the agent is never called again; the example
 lists a prompt and a provider only because configuration validation requires them.
 
@@ -130,9 +146,10 @@ defaultTest:
 
 `input` is used as text: a prompt that looks like a `file://` reference or contains template
 syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as
-written, so read the prompt from `context.vars.input`. Configs are trusted code: script
-assertions and custom providers run on your machine. Give the worker its judge credentials
-through the environment or `--env-file`.
+written, so read the prompt from `context.vars.input`. Refer to `{{input}}` in the assertion
+itself: another variable under `defaultTest.vars` that mentions it is only partly rendered.
+Configs are trusted code: script assertions and custom providers run on your machine. Give the
+worker its judge credentials through the environment or `--env-file`.
 
 ## What to expect
 
@@ -141,6 +158,7 @@ through the environment or `--env-file`.
   [evaluating coding agents](https://www.promptfoo.dev/docs/guides/evaluate-coding-agents/).
   Claude Code also fires the prompt hook for scheduled tasks, `/loop` iterations, background
   subagent reports and messages from other sessions; those turns are graded like typed prompts.
+  What a subagent is asked and answers inside a turn is not graded.
 - **Several replies in one turn:** an agent can stop more than once for one prompt, for example
   when a Stop hook tells it to continue. A newer reply replaces an older one that has not been
   graded yet; a reply that arrives after grading is graded too. The worker polls every second,
@@ -149,12 +167,14 @@ through the environment or `--env-file`.
   during a batch, the batch is graded again at the next start, so a turn can appear in two evals
   and cost two judge calls.
 - **Retries:** a turn that cannot be graded (the judge is unavailable, the record is unreadable)
-  moves to `failed/`, and `watch --once` exits non-zero. Fix the cause and start the worker with
-  `--retry-errors`. A reply that fails its assertions is a result, not a retry.
+  moves to `failed/`, and `watch --once` exits non-zero, as it does when it is interrupted
+  during a batch. Fix the cause and start the worker with `--retry-errors`; a record that is not
+  a captured turn stays in `failed/` until you delete it. A reply that fails its assertions is a
+  result, not a retry, and so is an inline script that throws.
 - **One worker per queue:** a second worker on the same queue takes over the first one's
   unfinished batch and grades it twice.
-- **Limits:** 1 MiB per event and 250,000 characters per prompt or reply. Larger events are
-  rejected and logged, not truncated.
+- **Limits:** 250,000 characters per prompt or reply, and 1 MiB per hook event and per stored
+  turn, prompt and reply together. Larger events are rejected and logged, not truncated.
 
 References: [Claude Code hooks](https://code.claude.com/docs/en/hooks),
 [Codex hooks](https://learn.chatgpt.com/docs/hooks),
