@@ -70,6 +70,21 @@ it('only spends the API key for authenticated loopback requests', async () => {
   client.close();
   await once(client, 'close');
   expect(model).toHaveBeenCalledOnce();
+
+  model.mockResolvedValueOnce(
+    Response.json({ error: { message: 'Private error' } }, { status: 400 }),
+  );
+  const stream = new WebSocket(`${url}/ws-stream`, { headers: { authorization } });
+  const [ready] = await once(stream, 'message');
+  expect(JSON.parse(ready.toString())).toEqual({ type: 'ready' });
+  const replies: unknown[] = [];
+  stream.on('message', (data) => replies.push(JSON.parse(data.toString())));
+  stream.send(JSON.stringify({ input: 'test' }));
+  await once(stream, 'message');
+  stream.close();
+  await once(stream, 'close');
+  expect(replies).toEqual([{ type: 'error', error: 'Request failed' }]);
+  expect(model).toHaveBeenCalledTimes(2);
 });
 
 it('waits for stream completion and discards text on error', async () => {
