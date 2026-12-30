@@ -8,11 +8,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { shareCommand } from '../../src/commands/share';
 import { getDb } from '../../src/database';
 import { modelAuditsTable } from '../../src/database/tables';
+import * as envars from '../../src/envars';
 import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import ModelAudit from '../../src/models/modelAudit';
+import * as shareBrowser from '../../src/node/shareBrowser';
+import { createShareableUrl } from '../../src/share';
 import * as defaults from '../../src/util/config/default';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { mockHttp } from '../providers/mockHttp';
@@ -241,6 +244,347 @@ describe('share', () => {
   });
 });
 
+describe('interactive hosted share', () => {
+  const host = 'https://promptfoo.openai.com';
+  const token = 'sk-promptfoo-cli-synthetic';
+  const identity = {
+    user: { email: 'user@example.com' },
+    organization: { id: 'org', name: 'Example' },
+    app: { url: host },
+    tokenScope: { type: 'team-scoped', teamId: 'project', teamName: 'Sandbox' },
+  };
+
+  beforeEach(async () => {
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
+    vi.stubEnv('PROMPTFOO_SHARING_APP_BASE_URL', undefined);
+    vi.stubEnv('PROMPTFOO_API_KEY', undefined);
+    vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
+    vi.spyOn(shareBrowser, 'requestShareLogin').mockResolvedValue(token);
+    vi.mocked(confirm).mockResolvedValue(true);
+    await saveEval('eval-local', 1000);
+    send.mockImplementation(async (req) => {
+      if (req.url === host + '/api/v1/users/me') {
+        return req.headers.get('authorization') === 'Bearer ' + token
+          ? Response.json(identity)
+          : new Response(null, { status: 401 });
+      }
+      return receive(req);
+    });
+  });
+
+  describe('sharing from another directory', () => {
+    const session = mcpSession();
+    it.each(['true', `{ apiBaseUrl: "${host}" }`])(
+      'refuses to replace a private destination with sharing: %s',
+      async (override) => {
+        const evaluation = (await Eval.findById('eval-local'))!;
+        evaluation.config.sharing = { apiBaseUrl: api, appBaseUrl: app };
+        await evaluation.save();
+        cloudConfig.saveBrowserLogin(token, identity.user.email, 'org', 'project');
+        writeFileSync(join(directory, 'promptfooconfig.yaml'), `sharing: ${override}`);
+        await share('eval-local');
+        expect(await session.error(tool, { evalId: 'eval-local' })).toContain(
+          'configured destination',
+        );
+        expect(messages('error')).toContain('conflicts with the saved Promptfoo login');
+        expect(process.exitCode).toBe(1);
+        expect(send).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each(['headless', 'changed team', 'environment key'])(
+    'keeps the project guard active with %s and during background uploads',
+    async (mode) => {
+      const evaluation = (await Eval.findById('eval-local'))!;
+      evaluation.config.metadata = { configId: 'config', teamId: 'private-project' };
+      await evaluation.save();
+      cloudConfig.saveBrowserLogin(token, identity.user.email, 'org', 'project');
+      if (mode === 'changed team') {
+        cloudConfig.setCurrentTeamId('private-project', 'org');
+      } else if (mode === 'headless') {
+        vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+      } else {
+        vi.stubEnv('PROMPTFOO_API_KEY', 'different-key');
+      }
+      await share('eval-local');
+      expect(process.exitCode).toBe(1);
+      expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+      expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+      expect(await uploads()).toEqual([]);
+    },
+  );
+
+  it.each(['eval-local', 'scan-local'])('keeps manual sign-in by default for %s', async (id) => {
+    await saveScan('scan-local', 2000);
+    await share(id);
+    expect(messages()).toContain('/welcome');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('does not open a browser to renew an expired login by default', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-expired', identity.user.email, 'org', 'project');
+    await share();
+    expect(messages('error')).toContain('login expired');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    expect(await uploads()).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('requires login for an explicitly configured hosted destination', async () => {
+    writeFileSync(
+      join(directory, 'promptfooconfig.yaml'),
+      `sharing: { apiBaseUrl: "${host}/", appBaseUrl: "${host}" }`,
+    );
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await share('--browser-login');
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.sharing = { apiBaseUrl: host };
+    expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    vi.mocked(envars.isNonInteractive).mockReturnValue(false);
+    await share('--browser-login');
+    expect(shareBrowser.requestShareLogin).toHaveBeenCalledOnce();
+    await expectEvalUpload('eval-local', host + '/api/v1/results');
+  });
+
+  it.each(['missing', 'expired'])(
+    'authorizes a manual model audit with a %s login',
+    async (login) => {
+      await saveScan('scan-new', 2000);
+      if (login === 'expired') {
+        cloudConfig.saveBrowserLogin(
+          'sk-promptfoo-cli-expired',
+          identity.user.email,
+          'org',
+          'project',
+        );
+        await share('scan-new', '--browser-login');
+      } else {
+        await share('--browser-login'); // The scan is newer than the saved eval.
+      }
+      expect(shareBrowser.requestShareLogin).toHaveBeenCalledOnce();
+      expect(cloudConfig.getSharing()).toBe(false);
+      expect(await uploads()).toMatchObject([
+        {
+          url: host + '/api/v1/model-audits/share',
+          body: { scanId: 'scan-new', teamId: 'project' },
+        },
+      ]);
+      expect(messages()).toContain(host + '/model-audit/remote-scan');
+    },
+  );
+
+  it.each(['headless', 'private destination'])(
+    'never launches audit sign-in with %s',
+    async (mode) => {
+      await saveScan('scan-new', 2000);
+      if (mode === 'headless') {
+        vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+      } else {
+        writeFileSync(join(directory, 'promptfooconfig.yaml'), `sharing: { apiBaseUrl: "${api}" }`);
+      }
+      await share('--browser-login');
+      expect(process.exitCode).toBe(1);
+      expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('validates, saves and uses the approved project on the original share and a subsequent run', async () => {
+    await share('--browser-login');
+    expect(send.mock.calls[0][0].url).toBe(host + '/api/v1/users/me');
+    expect(send.mock.calls[0][0].redirect).toBe('error');
+    expect(cloudConfig.getCurrentTeamId('org')).toBe('project');
+    expect(cloudConfig.getSharing()).toBe(false);
+    expect(confirm).toHaveBeenCalledWith({
+      message: expect.stringContaining('user@example.com / Example / Sandbox (project ID project)'),
+      default: false,
+    });
+    expect(cloudConfig.getApiHost()).toBe(host);
+    await expectEvalUpload('eval-local', host + '/api/v1/results');
+    expect((await uploads())[0].body).toMatchObject({
+      config: { metadata: { teamId: 'project' } },
+    });
+    expect(
+      send.mock.calls.every(([req]) => req.headers.get('authorization') === 'Bearer ' + token),
+    ).toBe(true);
+    expect(
+      send.mock.calls.filter(([req]) => req.method === 'POST').map(([req]) => req.redirect),
+    ).toEqual(['error', 'error']);
+    expect(messages()).not.toContain(token);
+    await share('eval-local');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(shareBrowser.requestShareLogin).toHaveBeenCalledOnce();
+    expect(await uploads()).toHaveLength(4);
+  });
+
+  it('does not save or upload to a valid but unconfirmed project', async () => {
+    vi.mocked(confirm).mockResolvedValue(false);
+    await share('--browser-login');
+    expect(cloudConfig.isEnabled()).toBe(false);
+    expect(await uploads()).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('refuses a conflicting destination for both explicit and background shares', async () => {
+    cloudConfig.saveBrowserLogin(token, identity.user.email, 'org', 'project');
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', api);
+    await share();
+    expect(messages('error')).toContain('conflicts with the saved Promptfoo login');
+    const evaluation = await Eval.findById('eval-local');
+    await expect(createShareableUrl(evaluation!, { silent: true })).resolves.toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('respects a custom destination from the saved eval environment', async () => {
+    const evaluation = await Eval.findById('eval-local');
+    evaluation!.config.env = { PROMPTFOO_REMOTE_API_BASE_URL: api };
+    vi.spyOn(Eval, 'findById').mockResolvedValue(evaluation);
+    await share('eval-local', '--browser-login');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    cloudConfig.saveBrowserLogin(token, identity.user.email, 'org', 'project');
+    await share('eval-local');
+    expect(messages('error')).toContain('conflicts with the saved Promptfoo login');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps sharing=%s when renewing the same login', async (sharing) => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-expired', identity.user.email, 'org', 'project');
+    cloudConfig.setSharing(sharing);
+    await share('--browser-login');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(shareBrowser.requestShareLogin).toHaveBeenCalledOnce();
+    expect(cloudConfig.getApiKey()).toBe(token);
+    expect(cloudConfig.getSharing()).toBe(sharing);
+    await expectEvalUpload('eval-local', host + '/api/v1/results');
+  });
+
+  it('preserves a different login saved while confirmation was pending', async () => {
+    vi.mocked(confirm).mockImplementationOnce(async () => {
+      cloudConfig.saveBrowserLogin('sk-promptfoo-cli-newer', identity.user.email, 'org', 'other');
+      return true;
+    });
+    await share('--browser-login');
+    expect(cloudConfig.getApiKey()).toBe('sk-promptfoo-cli-newer');
+    expect(messages('error')).toContain('login changed');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('refuses to switch a saved project during renewal', async () => {
+    cloudConfig.saveBrowserLogin(
+      'sk-promptfoo-cli-expired',
+      identity.user.email,
+      'org',
+      'other-project',
+    );
+    await share('--browser-login');
+    expect(messages('error')).toContain('differs from the selected project');
+    expect(cloudConfig.getApiKey()).toBe('sk-promptfoo-cli-expired');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it.each([403, 503])('does not treat HTTP %i as expiry', async (status) => {
+    cloudConfig.saveBrowserLogin(token, identity.user.email, 'org', 'project');
+    send.mockResolvedValueOnce(new Response(null, { status }));
+    await share('--browser-login');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(await uploads()).toEqual([]);
+  });
+
+  it.each([
+    ['unscoped', JSON.stringify({ ...identity, tokenScope: { type: 'org-wide' } })],
+    ['malformed', token],
+  ])('rejects %s identity responses without exposing them', async (_, body) => {
+    send.mockResolvedValueOnce(new Response(body));
+    await share('--browser-login');
+    expect(messages('error')).toContain('Could not verify the project');
+    expect(messages('error')).not.toContain(token);
+    expect(cloudConfig.isEnabled()).toBe(false);
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('refuses an eval bound to a different project before saving or uploading', async () => {
+    const evaluation = await Eval.findById('eval-local');
+    evaluation!.config.metadata = { configId: 'config', teamId: 'another-project' };
+    vi.spyOn(Eval, 'findById').mockResolvedValue(evaluation);
+    await share('eval-local', '--browser-login');
+    expect(messages('error')).toContain('differs from the selected project');
+    expect(cloudConfig.isEnabled()).toBe(false);
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('verifies the project for equivalent hosted URLs in headless environments', async () => {
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.metadata = { configId: 'config', teamId: 'other' };
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', 'https://PROMPTFOO.openai.com:443/');
+    vi.stubEnv('PROMPTFOO_API_KEY', token);
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+    expect(messages('error')).toContain('differs from the selected project');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('does not upload an explicitly hosted eval to a different saved cloud', async () => {
+    useCloud();
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.sharing = { apiBaseUrl: host };
+    expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects an environment credential changed while verifying the project', async () => {
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host);
+    vi.stubEnv('PROMPTFOO_API_KEY', token);
+    send.mockImplementationOnce(async () => {
+      vi.stubEnv('PROMPTFOO_API_KEY', 'sk-promptfoo-cli-other');
+      return Response.json(identity);
+    });
+    await share();
+    expect(messages('error')).toContain('login changed');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('honors an explicit environment key without prompting or persisting it', async () => {
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.metadata = { configId: 'config', teamId: 'project' };
+    await evaluation.save();
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', host);
+    vi.stubEnv('PROMPTFOO_API_KEY', token);
+    await share('--browser-login');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    await expectEvalUpload('eval-local', host + '/api/v1/results');
+    expect(messages()).toContain(host + '/eval/remote-eval');
+    vi.stubEnv('PROMPTFOO_API_KEY', undefined);
+    expect(cloudConfig.isEnabled()).toBe(false);
+  });
+
+  it('stops after cancellation without changing the login or uploading', async () => {
+    vi.mocked(shareBrowser.requestShareLogin).mockRejectedValue(new Error('Sign-in cancelled.'));
+    await share('--browser-login');
+    expect(process.exitCode).toBe(1);
+    expect(cloudConfig.isEnabled()).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('leaves headless, disabled and custom destination shares alone', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await share('--browser-login');
+    vi.mocked(envars.isNonInteractive).mockReturnValue(false);
+    vi.stubEnv('PROMPTFOO_DISABLE_SHARING', 'true');
+    await share('--browser-login');
+    expect(send).not.toHaveBeenCalled();
+    vi.stubEnv('PROMPTFOO_DISABLE_SHARING', undefined);
+    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', api);
+    await share('--browser-login');
+    await expectEvalUpload('eval-local', api + '/api/eval');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+  });
+});
+
 describe('sharing saved evaluations over MCP', () => {
   const session = mcpSession();
   const evalId = 'eval-local';
@@ -282,6 +626,7 @@ describe('sharing saved evaluations over MCP', () => {
 
 describe('sharing an existing cloud eval', () => {
   beforeEach(async () => {
+    vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
     await saveEval('eval-shared', 1000);
     useCloud();
     send.mockImplementation(async (req) =>
@@ -295,7 +640,7 @@ describe('sharing an existing cloud eval', () => {
     const session = mcpSession();
     it('reuses a team share without credentials or writes unless explicitly asked to overwrite', async () => {
       const evalId = 'eval-shared';
-      const existing = await session.call(tool, { evalId });
+      const existing = await session.call(tool);
       expect(existing).toMatchObject({ evalId, url: app + '/eval/' + evalId, isExisting: true });
       expect(JSON.stringify(existing)).not.toContain('canary');
       const unmasked = await session.call(tool, { evalId, showAuth: true });
@@ -305,6 +650,23 @@ describe('sharing an existing cloud eval', () => {
       expect(updated.shareUrl).toBe(withCredentials + '/eval/remote-eval');
       await expectEvalUpload(evalId, api + '/api/v1/results');
     });
+  });
+
+  it.each(['eval-shared', 'scan-local'])('does not overwrite %s on a failed lookup', async (id) => {
+    await saveScan('scan-local', 1000);
+    send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await share(id);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain('existing share (HTTP 503)');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('returns an existing link without prompting or overwriting in a headless terminal', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await share();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(messages()).toContain(app + '/eval/eval-shared');
+    expect(await uploads()).toEqual([]);
   });
 
   it.each([200, 404])(
@@ -357,6 +719,7 @@ describe('sharing an existing cloud eval', () => {
 it('confirms the selected team’s existing audit and reuses the scan ID for a legacy response', async () => {
   await saveScan('scan-local', 1000);
   useCloud();
+  vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
   const audits = api + '/api/v1/model-audits';
   send.mockImplementation(async (req) => {
     if (

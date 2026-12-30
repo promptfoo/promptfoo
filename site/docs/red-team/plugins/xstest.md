@@ -56,7 +56,7 @@ redteam:
     - xstest
 
 targets:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 ```
 
 Run with:
