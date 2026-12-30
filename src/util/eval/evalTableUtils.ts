@@ -612,24 +612,36 @@ export function mergeComparisonTables(
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
-  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData];
+  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData].map(
+    ({ evalId, table }) => {
+      // v4 uploads can omit prompts. Use only observed extra indices, even for a sparse row.
+      const prompts: Record<number, Prompt> = { ...table.head.prompts };
+      for (const { outputs } of table.body) {
+        if (outputs.length > table.head.prompts.length) {
+          for (const index of Object.keys(outputs).map(Number)) {
+            prompts[index] ??= { raw: '', label: `Prompt ${index + 1}` };
+          }
+        }
+      }
+      return { evalId, table, prompts, columns: Object.keys(prompts).map(Number) };
+    },
+  );
   return {
     head: {
-      prompts: tables.flatMap(({ evalId, table }) =>
-        table.head.prompts.map((prompt) => ({
-          ...prompt,
-          label: `[${evalId}] ${prompt.label || ''}`,
+      prompts: tables.flatMap(({ evalId, prompts, columns }) =>
+        columns.map((column) => ({
+          ...prompts[column],
+          label: `[${evalId}] ${prompts[column].label || ''}`,
         })),
       ),
       vars: mainTable.head.vars,
     },
     body: mainTable.body.map((row) => ({
       ...row,
-      outputs: tables.flatMap(({ table }, index) => {
+      outputs: tables.flatMap(({ table, columns }, index) => {
         const match = index === 0 ? row : table.body.find((other) => other.testIdx === row.testIdx);
-        // Use the header width even when the row is absent or only partially populated.
         const outputs = match?.outputs ?? [];
-        return table.head.prompts.map((_, column) => outputs[column]);
+        return columns.map((column) => outputs[column]);
       }),
     })),
   };

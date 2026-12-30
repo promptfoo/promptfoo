@@ -67,6 +67,16 @@ it('keeps comparison outputs in their columns when a comparison eval is missing 
   expect(outputColumns.map((column) => complete[column])).toEqual(['main1', 'a1', 'b1']);
 });
 
+it('keeps uploaded results without prompt headers in a separate comparison column', () => {
+  const main = { head: { prompts: [first], vars: [] }, body: [createEvaluateTableRow()] };
+  const outputs = [];
+  outputs[3] = createEvaluateTableOutput({ text: 'uploaded' });
+  const table = { head: { prompts: [], vars: [] }, body: [createEvaluateTableRow({ outputs })] };
+  const merged = mergeComparisonTables('main', main, [{ evalId: 'upload', table }]);
+  expect(merged.head.prompts[1].label).toBe('[upload] Prompt 4');
+  expect(merged.body[0].outputs[1].text).toBe('uploaded');
+});
+
 it('exports formula-like variables as literal text while preserving signed numbers and ordinary text', () => {
   const formulas = [
     "=cmd|'/c calc'!A1",
