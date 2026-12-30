@@ -63,7 +63,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   RELEASE_TAG: ${{ inputs.tag_name || github.event.release.tag_name || '' }}
-  SOURCE_REF: ${{ inputs.tag_name || github.event.release.tag_name || github.sha }}
+  SOURCE_REF: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
   BUILD_VERSION: ${{ inputs.tag_name || github.event.release.tag_name || github.ref_name }}
   BUILD_DATE: ${{ github.event_name == 'pull_request' && github.event.pull_request.updated_at || github.event_name == 'release' && github.event.release.published_at || github.event.head_commit.timestamp || github.event.repository.updated_at }}
   # Fallback release paths build a specific tag outside release-please.yml.
@@ -77,8 +77,9 @@ jobs:
     # Bot-authored releases are already handled by release-please.yml after npm publish.
     # The release event path is for human-published fallback releases and backfills.
     if: github.event_name != 'release' || github.event.release.author.type != 'Bot'
+    name: Resolve Docker source
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     permissions: *read-only-permissions
     outputs:
       sha: ${{ steps.source.outputs.sha }}
@@ -93,60 +94,83 @@ jobs:
             exit 1
           fi
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf "/usr/local/share/boost"
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-          sudo apt-get clean
-          df -h
-
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
-      # github.sha is the trigger SHA; SOURCE_REF can point checkout at a different tag.
+      # Resolve a tag once, before the native jobs can check it out at different commits.
       - name: Resolve source commit
         id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha="$(git rev-parse --verify HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  test-native:
+    needs: [test]
+    name: test (${{ matrix.platforms.platform }})
+    strategy:
+      fail-fast: false
+      # Each image is built and run on a runner of its own architecture.
+      matrix:
+        platforms: &image-platforms
+          - { runner: ubuntu-latest, platform: linux/amd64, digest-suffix: linux-amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux/arm64, digest-suffix: linux-arm64 }
+    runs-on: ${{ matrix.platforms.runner }}
+    timeout-minutes: 60
+    permissions: *read-only-permissions
+    steps:
+      - &checkout-source
+        name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
+
+      - &verify-source
+        name: Verify source commit
+        env:
+          EXPECTED_SHA: ${{ needs.test.outputs.sha }}
+        run: |
+          actual="$(git rev-parse --verify HEAD)"
+          test "$actual" = "$EXPECTED_SHA"
 
       - &set-up-docker-buildx
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cleanup: false
 
       - name: Build official Docker image for testing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.platforms.digest-suffix }}
           context: .
           push: false
           load: true
           tags: local-test-image:official
-          platforms: linux/amd64
+          platforms: ${{ matrix.platforms.platform }}
           build-args: |
             BUILD_VERSION=${{ env.BUILD_VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
-            GIT_SHA=${{ steps.source.outputs.sha }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=1
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build custom Docker image for contract testing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.platforms.digest-suffix }}
           context: .
           push: false
           load: true
           tags: local-test-image:custom
-          platforms: linux/amd64
+          platforms: ${{ matrix.platforms.platform }}
           build-args: |
             BUILD_VERSION=${{ env.BUILD_VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
-            GIT_SHA=${{ steps.source.outputs.sha }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=0
             INCLUDE_NPM=true
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
@@ -166,6 +190,7 @@ jobs:
       # Include OS packages and bundled tools absent from the npm lockfiles.
       # Give the scanner the saved image only, without access to the Docker socket.
       - name: Inventory the official runtime image
+        if: matrix.platforms.platform == 'linux/amd64'
         env:
           SYFT_IMAGE: ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
         run: |
@@ -180,6 +205,7 @@ jobs:
             "$RUNNER_TEMP/runtime-amd64.syft.json"
 
       - name: Save Docker dependency inventory
+        if: matrix.platforms.platform == 'linux/amd64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-docker
@@ -273,40 +299,31 @@ jobs:
             < .github/assets/promptfooconfig.yaml
           curl -fsS http://localhost:3000/api/results | jq -e '.data | length == 1'
 
-      - name: Stop and remove Docker container
-        if: always()
-        run: docker rm -f promptfoo-container promptfoo-custom-container || true
-
-      - name: Clean up Docker images
-        if: always()
+      - name: Show container logs
+        if: failure()
         run: |
-          docker system prune -af
-          docker volume prune -f
-          df -h
+          for container in promptfoo-container promptfoo-custom-container; do
+            echo "::group::${container}"
+            docker logs "$container" || true
+            echo "::endgroup::"
+          done
 
   build-docker-and-push-digests:
     if: (github.event_name != 'pull_request')
     strategy:
       matrix:
-        platforms:
-          [
-            { runner: ubuntu-latest, platform: linux/amd64, digest-suffix: linux-amd64 },
-            { runner: ubuntu-24.04-arm, platform: linux/arm64, digest-suffix: linux-arm64 },
-          ]
+        platforms: *image-platforms
     runs-on: ${{ matrix.platforms.runner }}
     timeout-minutes: 60
-    needs: [test]
+    needs: [test, test-native]
     permissions:
       contents: read
       packages: write
     steps:
       - *validate-release-tag
 
-      - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.test.outputs.sha }}
-          persist-credentials: false
+      - *checkout-source
+      - *verify-source
 
       - *set-up-docker-buildx
 
