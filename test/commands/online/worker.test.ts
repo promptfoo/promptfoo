@@ -11,7 +11,6 @@ import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { ResultFailureReason } from '../../../src/types/index';
-import { setConfigDirectoryPath } from '../../../src/util/config/manage';
 import { clearEvalTables } from '../../util/evalDb';
 
 import type { EvaluateResult } from '../../../src/types/index';
@@ -25,8 +24,7 @@ vi.mock('node:timers/promises', { spy: true });
 let root: string;
 let directory: string;
 const folder = (name: string) => fs.readdir(path.join(directory, name));
-const logged = (level: 'info' | 'warn' | 'error') =>
-  vi.mocked(logger[level]).mock.calls.flat().join('\n');
+const logged = (level: 'info' | 'error') => vi.mocked(logger[level]).mock.calls.flat().join('\n');
 const options = (config = 'contains.json') => ({
   directory,
   configPath: path.join(root, config),
@@ -54,8 +52,7 @@ beforeEach(async () => {
   vi.resetAllMocks();
   await clearEvalTables();
   root = await fs.mkdtemp(path.join(tmpdir(), 'online-worker-'));
-  directory = path.join(root, 'config', 'online');
-  setConfigDirectoryPath(path.join(root, 'config'));
+  directory = path.join(root, 'online');
   await writeConfig('contains.json', { assert: [{ type: 'contains', value: 'reply' }] });
   // A local judge that answers until the file `outage` appears next to it.
   await fs.writeFile(
@@ -79,7 +76,6 @@ export default class Judge {
   });
 });
 afterEach(async () => {
-  setConfigDirectoryPath(undefined);
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -248,20 +244,6 @@ describe('online worker', () => {
     await runOnlineWorker(options());
     expect(await folder('prompts')).toEqual(['waiting.json']);
     expect(await folder('events')).toEqual(['fresh.json.tmp']);
-  });
-
-  it('warns when other users can read the directory that stores graded turns', async () => {
-    if (process.platform === 'win32') {
-      return; // Windows has no POSIX modes to check.
-    }
-    const configDirectory = path.join(root, 'config');
-    await runOnlineWorker(options()); // Creates the directory for the current user only.
-    expect(logger.warn).not.toHaveBeenCalled();
-    await fs.chmod(configDirectory, 0o755);
-    await runOnlineWorker(options());
-    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining(`chmod 700 ${configDirectory}`),
-    );
   });
 
   it('does not touch the queue when the configuration has no assertions', async () => {

@@ -3,7 +3,6 @@ import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 import logger from '../../logger';
-import { getConfigDirectoryPath } from '../../util/config/manage';
 import { gradeTurns, loadOnlineConfig } from './evaluate';
 import { prepareDirectory, readJson, TurnSchema } from './store';
 
@@ -75,15 +74,6 @@ export async function runOnlineWorker(options: {
   );
   for (const folder of [directory, events, processing, failed, prompts]) {
     await prepareDirectory(folder);
-  }
-  // Like any eval, a graded turn is stored in the database, and requests to a judge are
-  // written to the debug log. Both live in the config directory, outside the queue checks.
-  const configDirectory = getConfigDirectoryPath();
-  const mode = (await fs.stat(configDirectory).catch(() => undefined))?.mode ?? 0;
-  if (process.platform !== 'win32' && (mode & 0o077) !== 0) {
-    logger.warn(
-      `${configDirectory} is accessible to other users, and graded agent turns are stored there. Run: chmod 700 ${configDirectory}`,
-    );
   }
   await requeue(processing, events); // Left behind by an interrupted run.
   if (options.retryErrors) {

@@ -91,44 +91,18 @@ describe('online CLI', () => {
     },
   );
 
-  it('keeps captured input literal in the prompt and assertion context', () => {
-    const config = write('grading.json', {
-      defaultTest: {
-        assert: [
-          { type: 'equals', value: '{{input}}' },
-          {
-            type: 'javascript',
-            value: 'output === context.vars.input && "{{input}}" === "{{" + "input}}"',
-          },
-        ],
-        vars: { marker: 'fixture' },
-      },
-    });
-    const inputs = ['file://missing-fixture.txt', 'package:absent-fixture:grader', '{{marker}}'];
-    for (const input of inputs) {
-      const turn = { sessionId: 's', turnId: input, input, output: input };
-      expect(capture('generic', turn).status).toBe(0);
-    }
-    const result = watch(config);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    const rows = latestRows();
-    expect(rows.map((row: { vars: { input: string } }) => row.vars.input)).toEqual(inputs);
-    for (const row of rows) {
-      expect(row.success).toBe(true);
-      expect(row.prompt.raw).toBe(row.vars.input);
-      expect(row.response.output).toBe(row.vars.input);
-    }
-  });
-
-  it('grades the queued replies as one eval and does not grade them again', () => {
+  it('grades the queued turns as one eval, each prompt as text, and does not grade them again', () => {
+    const inputs = ['file://*.json', 'package:absent-fixture:grader', '{{marker}}', 'say OK'];
+    // Every reply repeats its prompt, except the last one, which is empty.
+    const reply = (input: string) => (input === 'say OK' ? '' : input);
     const notification = {
       type: 'agent-turn-complete',
       'thread-id': 's',
       'turn-id': 't',
-      'input-messages': ['say OK'],
-      'last-assistant-message': 'OK',
+      'input-messages': [inputs[0]],
+      'last-assistant-message': reply(inputs[0]),
     };
-    const first = run([
+    const notified = run([
       'online',
       'capture',
       '--agent',
@@ -137,16 +111,22 @@ describe('online CLI', () => {
       queue,
       JSON.stringify(notification),
     ]);
-    const second = capture('generic', {
-      sessionId: 's',
-      turnId: 'empty',
-      input: 'say OK',
-      output: '',
-    });
-    expect(first.status, first.stderr).toBe(0);
-    expect(second.status, second.stderr).toBe(0);
+    expect(notified.status, notified.stderr).toBe(0);
+    for (const input of inputs.slice(1)) {
+      const turn = { sessionId: 's', turnId: input, input, output: reply(input) };
+      expect(capture('generic', turn).status).toBe(0);
+    }
     write('promptfooconfig.js', "throw new Error('must not load implicit project config');");
-    write('rubric.json', { assert: [{ type: 'equals', value: 'OK' }] });
+    write('rubric.json', {
+      assert: [
+        { type: 'equals', value: '{{input}}' },
+        {
+          type: 'javascript',
+          value: 'output === context.vars.input && "{{input}}" === "{{" + "input}}"',
+        },
+      ],
+      vars: { marker: 'fixture' },
+    });
     const config = write('grading.json', {
       prompts: ['{{input}}'],
       providers: ['echo'],
@@ -154,16 +134,21 @@ describe('online CLI', () => {
     });
     const result = watch(config);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Online eval \S+: 1 passed, 1 failed, 0 not graded/);
+    expect(result.stdout).toMatch(/Online eval \S+: 3 passed, 1 failed, 0 not graded/);
+    type Row = {
+      vars: { input: string };
+      prompt: { raw: string };
+      response: { output: string };
+      success: boolean;
+    };
     expect(
-      latestRows().map((row: { response: { output: string }; success: boolean }) => [
+      latestRows().map((row: Row) => [
+        row.vars.input,
+        row.prompt.raw,
         row.response.output,
         row.success,
       ]),
-    ).toEqual([
-      ['OK', true],
-      ['', false],
-    ]);
+    ).toEqual(inputs.map((input) => [input, input, reply(input), reply(input) === input]));
     for (const folder of ['events', 'processing', 'failed']) {
       expect(queued(folder)).toEqual([]);
     }
@@ -171,45 +156,5 @@ describe('online CLI', () => {
     const again = watch(config);
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout).not.toContain('Online eval');
-  });
-
-  it('keeps a turn for a retry and exits non-zero when the judge is unavailable', () => {
-    // A local judge that answers until the file `outage` appears next to it.
-    write(
-      'judge.mjs',
-      `import { existsSync } from 'node:fs';
-export default class Judge {
-  id() {
-    return 'stub-judge';
-  }
-  async callApi() {
-    return existsSync(new URL('./outage', import.meta.url))
-      ? { error: 'simulated judge outage: connection refused' }
-      : { output: JSON.stringify({ pass: true, score: 1, reason: 'fine' }) };
-  }
-}
-`,
-    );
-    const config = write('grading.json', {
-      providers: ['echo'],
-      defaultTest: {
-        options: { provider: 'file://judge.mjs' },
-        assert: [{ type: 'llm-rubric', value: 'Answers the request' }],
-      },
-    });
-    const turn = { sessionId: 's', turnId: 't', input: 'task', output: 'done' };
-    expect(capture('generic', turn).status).toBe(0);
-    write('outage', '');
-    const outage = watch(config);
-    expect(outage.status, outage.stdout + outage.stderr).toBe(1);
-    expect(outage.stdout + outage.stderr).toContain(path.join(queue, 'failed'));
-    expect(outage.stdout + outage.stderr).toContain('--retry-errors');
-    expect(queued('failed')).toHaveLength(1);
-
-    fs.rmSync(path.join(project, 'outage'));
-    const retry = watch(config, '--retry-errors');
-    expect(retry.status, retry.stdout + retry.stderr).toBe(0);
-    expect(retry.stdout).toMatch(/Online eval \S+: 1 passed, 0 failed, 0 not graded/);
-    expect(queued('failed')).toEqual([]);
   });
 });
