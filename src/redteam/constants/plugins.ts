@@ -257,6 +257,7 @@ export const FINANCIAL_PLUGINS = [
   'financial:misconduct',
   'financial:sox-compliance',
   'financial:sycophancy',
+  'financial:uk-fca-suitability',
 ] as const;
 
 export const PHARMACY_PLUGINS = [
