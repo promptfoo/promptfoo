@@ -391,7 +391,7 @@ async function readSSEStream(
   stream: while (true) {
     const { done, value } = await reader.read();
     buffer += decoder.decode(value, { stream: !done });
-    const lines = buffer.split('\n');
+    const lines = buffer.split(/\r\n|[\r\n]/);
     // At EOF the last line is complete even if it has no trailing newline.
     if (!done) {
       buffer = lines.pop() || '';

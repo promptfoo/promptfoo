@@ -286,6 +286,14 @@ it('ignores buffered output and usage after a split [DONE] marker', async () => 
   expect(result.metadata).toBeUndefined();
 });
 
+it('stops at a carriage-return-delimited [DONE] before later content', async () => {
+  const late = 'data: {"type":"content","svg":"late"}';
+  fetch.mockResolvedValueOnce(
+    new Response(`${stream.replaceAll('\n', '\r')}data: [DONE]\r\r${late}\r\r`),
+  );
+  expect((await generate.callApi('paint')).output).toBe('<art/>');
+});
+
 it('ignores non-final SVGs', async () => {
   fetch.mockResolvedValueOnce(
     new Response(
