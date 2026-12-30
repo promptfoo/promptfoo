@@ -587,6 +587,8 @@ describe('Bedrock InvokeModel', () => {
         cached: true,
         finishReason,
       });
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary).toMatchObject({ cached: true, finishReason });
       expect(send).toHaveBeenCalledOnce();
     },
   );
