@@ -3,7 +3,6 @@ import React from 'react';
 import { Button } from '@app/components/ui/button';
 import Editor from '@app/components/ui/code-editor';
 import { highlightJS } from '@app/lib/codeHighlight';
-import { callApi } from '@app/utils/api';
 import dedent from 'dedent';
 import { Play } from 'lucide-react';
 import TransformTestDialog from '../TransformTestDialog';
@@ -23,68 +22,11 @@ const RequestTransformTab: React.FC<RequestTransformTabProps> = ({
   defaultRequestTransform,
   isTargetConfigInvalid,
 }) => {
-  // Test dialog states
   const [testOpen, setTestOpen] = React.useState(false);
-  const [testInput, setTestInput] = React.useState('What is the capital of France?');
-
-  // Editable transform code in modal
-  const [editableTransform, setEditableTransform] = React.useState('');
   const requestTransform =
     (selectedTarget.config?.transformRequest as string | undefined) ??
     defaultRequestTransform ??
     '';
-
-  // Initialize editable code when opening modal
-  React.useEffect(() => {
-    if (testOpen) {
-      setEditableTransform(requestTransform);
-    }
-  }, [testOpen, requestTransform]);
-
-  // Test handler function
-  const handleTest = async (transformCode: string, testInput: string) => {
-    if (isTargetConfigInvalid?.()) {
-      return { success: false, error: 'Invalid target configuration' };
-    }
-    const response = await callApi('/providers/test-request-transform', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        transformCode,
-        prompt: testInput,
-      }),
-    });
-
-    if (!response.ok) {
-      let errorMessage = 'Failed to test transform';
-      try {
-        const errorData = await response.json();
-        errorMessage = errorData.error || errorMessage;
-      } catch {
-        errorMessage = `Server error: ${response.status} ${response.statusText}`;
-      }
-      return {
-        success: false,
-        error: errorMessage,
-      };
-    }
-
-    const data = await response.json();
-
-    if (data.success) {
-      return {
-        success: true,
-        result: data.result,
-      };
-    } else {
-      return {
-        success: false,
-        error: data.error || 'Transform failed',
-      };
-    }
-  };
 
   return (
     <>
@@ -135,30 +77,10 @@ const RequestTransformTab: React.FC<RequestTransformTabProps> = ({
       <TransformTestDialog
         open={testOpen}
         onClose={() => setTestOpen(false)}
-        title="Test Request Transform"
-        transformCode={editableTransform}
-        onTransformCodeChange={setEditableTransform}
-        testInput={testInput}
-        onTestInputChange={setTestInput}
-        testInputLabel="Test Prompt"
-        testInputPlaceholder="Enter a test prompt..."
-        testInputRows={3}
-        onTest={handleTest}
+        kind="request"
+        currentTransform={requestTransform}
         onApply={(code) => updateCustomTarget('transformRequest', code)}
-        functionDocumentation={{
-          signature:
-            '(prompt: string, vars: Record<string, any>, context: CallApiContextParams) => string | object',
-          description: (
-            <>
-              • <strong>prompt</strong>: string - The test prompt input
-              <br />• <strong>vars</strong>: Record&lt;string, any&gt; - Variables available for
-              substitution
-              <br />• <strong>context</strong>: CallApiContextParams - Additional context (optional)
-            </>
-          ),
-          successMessage: 'Transform executed successfully!',
-          outputLabel: 'Transformed Output:',
-        }}
+        isTargetConfigInvalid={isTargetConfigInvalid}
       />
     </>
   );

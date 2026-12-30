@@ -5,7 +5,6 @@ import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { splitLocalOptions } from './openai/localOptions';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, ProviderOptions } from '../types/index';
 import type { OpenAiCompletionOptions } from './openai/types';
@@ -27,8 +26,7 @@ function getCloudflareApiConfig(
   env?: EnvOverrides,
 ): { accountId: string; apiToken: string } {
   const namedApiToken = config?.apiKeyEnvar
-    ? (getProviderEnvString(env, config.apiKeyEnvar) ??
-      getEnvString(config.apiKeyEnvar as EnvVarKey))
+    ? (getProviderEnvString(env, config.apiKeyEnvar) ?? getEnvString(config.apiKeyEnvar))
     : undefined;
   const apiTokenCandidate =
     config?.apiKey ||
@@ -42,8 +40,7 @@ function getCloudflareApiConfig(
   );
 
   const namedAccountId = config?.accountIdEnvar
-    ? (getProviderEnvString(env, config.accountIdEnvar) ??
-      getEnvString(config.accountIdEnvar as EnvVarKey))
+    ? (getProviderEnvString(env, config.accountIdEnvar) ?? getEnvString(config.accountIdEnvar))
     : undefined;
   const accountIdCandidate =
     config?.accountId ||
