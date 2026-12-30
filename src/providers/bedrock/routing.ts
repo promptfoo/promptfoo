@@ -1,3 +1,4 @@
+import { isBedrockGemma4Model } from './gemma';
 import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
@@ -48,6 +49,13 @@ export function getBedrockModelRouteError(
     if (!isBedrockErgoProfile(modelName)) {
       return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
     }
+  }
+  const bareGemma = profileModel.replace(/^[^.]+\.(?=google\.)/, '');
+  if (
+    isBedrockGemma4Model(bareGemma) &&
+    (modelName !== bareGemma || (mode !== 'chat' && mode !== 'responses'))
+  ) {
+    return `Gemma 4 requires Bedrock Mantle. Use bedrock:responses:${bareGemma} or bedrock:mantle:${bareGemma}.`;
   }
   if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
     return undefined;
@@ -193,12 +201,32 @@ export function isBedrockGptOssResponsesModel(modelName: string): boolean {
   return /^openai\.gpt-oss-(?:safeguard-)?(?:20b|120b)$/.test(modelName);
 }
 
+export function isBedrockOpenWeightResponsesModel(model: string): boolean {
+  return isBedrockGptOssResponsesModel(model) || isBedrockGemma4Model(model);
+}
+
 export function isBedrockGrokModel(modelName: string): boolean {
   return modelName.startsWith('xai.grok-');
 }
 
+// These bare IDs used to select Runtime. Explicit selectors must stay explicit,
+// and an implicit switch to Mantle must respect configured Runtime endpoints.
+export function getImplicitMantleMode(model: string): 'messages' | 'responses' | undefined {
+  if (model === 'anthropic.claude-haiku-4-5') {
+    return 'messages';
+  }
+  // Safeguard remains opt-in.
+  return isBedrockOpenWeightResponsesModel(model) && !model.includes('-safeguard-')
+    ? 'responses'
+    : undefined;
+}
+
 export function isBedrockMantleResponsesModel(modelName: string): boolean {
-  return isBedrockOpenAiResponsesModel(modelName) || isBedrockGrokModel(modelName);
+  return (
+    isBedrockOpenAiResponsesModel(modelName) ||
+    isBedrockGrokModel(modelName) ||
+    isBedrockGemma4Model(modelName)
+  );
 }
 
 export function requiresBedrockAnthropicMessagesModel(modelName: string): boolean {
@@ -206,6 +234,14 @@ export function requiresBedrockAnthropicMessagesModel(modelName: string): boolea
     modelName === 'anthropic.claude-mythos-5' || modelName === 'anthropic.claude-mythos-preview'
   );
 }
+
+const EXPLICIT_MODES = new Map<string, BedrockApiMode>([
+  ['completion', 'invoke'],
+  ['converse', 'converse'],
+  ['responses', 'responses'],
+  ['mantle', 'chat'],
+  ['messages', 'messages'],
+]);
 
 /** Resolve text API aliases, not model availability or regional access. */
 export function getBedrockTextRoute(id: string):
@@ -224,38 +260,25 @@ export function getBedrockTextRoute(id: string):
       ? { apiMode: api === 'chat' ? 'runtime-chat' : 'runtime-responses', modelId: model.join(':') }
       : undefined;
   }
-  const explicitModes: Record<string, BedrockApiMode> = {
-    completion: 'invoke',
-    converse: 'converse',
-    responses: 'responses',
-    mantle: 'chat',
-    messages: 'messages',
-  };
-  const explicitMode = Object.prototype.hasOwnProperty.call(explicitModes, subtype)
-    ? explicitModes[subtype]
-    : undefined;
+  const explicitMode = EXPLICIT_MODES.get(subtype);
   const modelId = explicitMode ? parts.join(':') : id.slice('bedrock:'.length);
-  if (explicitMode === 'responses' || explicitMode === 'chat' || explicitMode === 'messages') {
-    return { apiMode: explicitMode, modelId };
-  }
-  // Only bare IDs and legacy completion/converse aliases get automatic Responses routing.
-  if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
+  // Only frontier and Grok accept completion/converse as legacy Responses aliases.
+  if (
+    (explicitMode === 'invoke' || explicitMode === 'converse' || !parts.length) &&
+    (isBedrockOpenAiResponsesModel(modelId) || isBedrockGrokModel(modelId))
+  ) {
     return { apiMode: 'responses', modelId };
-  }
-  if (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5') {
-    return { apiMode: explicitMode ?? 'messages', modelId };
   }
   if (explicitMode) {
     return { apiMode: explicitMode, modelId };
-  }
-  // The base GPT OSS models have distinct Mantle and versioned Runtime IDs.
-  if (modelId === 'openai.gpt-oss-20b' || modelId === 'openai.gpt-oss-120b') {
-    return { apiMode: 'responses', modelId };
   }
   // Do not interpret specialized providers (kb, agents, embeddings, etc.) as text models.
   // Native model IDs may contain version colons; application profile ARNs contain several.
   if (parts.length > 0 && !subtype.includes('.') && subtype !== 'arn') {
     return undefined;
   }
-  return { apiMode: 'invoke', modelId };
+  const apiMode =
+    getImplicitMantleMode(modelId) ??
+    (requiresBedrockAnthropicMessagesModel(modelId) ? 'messages' : 'invoke');
+  return { apiMode, modelId };
 }

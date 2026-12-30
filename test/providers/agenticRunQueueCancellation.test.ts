@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgenticRunQueue } from '../../src/providers/agenticRunQueue';
-import { createDeferred } from '../../src/util/deferred';
+import { createDeferred } from '../util/utils';
 
 describe('agent turn cancellation at queue handoff', () => {
   it('does not start a turn cancelled after its predecessor settles', async () => {
