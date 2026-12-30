@@ -771,10 +771,10 @@ defaultTest:
 tests:
   - description: 'Check for any valid response'
     vars:
-      expected_values: ['option1', 'option2', 'option3']
+      expected_values: ['Paris, France', 'Lyon, France']
 ```
 
-Each array item is used as one value, so items can contain commas. This works when the assertion value is only the variable, as in `'{{expected_values}}'`.
+With the variable alone in `value`, the output must contain a complete item such as `Paris, France`. The word `France` alone fails this check.
 
 ## External Data Sources
 
