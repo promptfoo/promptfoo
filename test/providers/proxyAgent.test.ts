@@ -140,7 +140,7 @@ describe('provider PAC proxies', () => {
       input: [],
       audio: Buffer.alloc(0),
       responseWindowMs: 20,
-      maxAudioBytes: 1024,
+      bytesPerSecond: 48_000,
       websocketTimeout: 5000,
       closeTimeoutMs: 1000,
       requestTimeoutMs: 10000,
