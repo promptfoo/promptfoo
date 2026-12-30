@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import logger from '../../src/logger';
 import { matchesLlmRubric } from '../../src/matchers/llmGrading';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { AssertionSchema } from '../../src/types/index';
@@ -299,6 +300,35 @@ describe('llm-rubric assertions', () => {
         ).rejects.toBe(error);
       },
     );
+
+    it('logs a missing binary rubric file without exposing the path in the result', async () => {
+      const debug = vi.spyOn(logger, 'debug');
+      try {
+        const result = await grade({
+          ...inverse,
+          rubricPrompt: 'file://missing-binary-rubric.txt',
+        });
+        expect(result).toMatchObject({
+          pass: false,
+          reason: 'Could not grade the binary LLM rubric',
+          metadata: { graderError: true },
+        });
+        expect(debug).toHaveBeenCalledWith('Could not grade the binary LLM rubric', {
+          error: expect.stringMatching(/File does not exist: .*missing-binary-rubric.txt/),
+        });
+      } finally {
+        debug.mockRestore();
+      }
+    });
+
+    it('does not coerce an unknown grader rejection into a string', async () => {
+      const provider = createMockProvider();
+      provider.callApi.mockRejectedValueOnce(Object.create(null));
+      await expect(grade(inverse, provider)).resolves.toMatchObject({
+        pass: false,
+        metadata: { graderError: true },
+      });
+    });
 
     it('marks a rejected grader call as an error under negation', async () => {
       const provider = createMockProvider();

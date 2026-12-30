@@ -179,6 +179,19 @@ describe('OpenRouter completions', () => {
     expect((await provider(config).callApi('Hello')).output).toEqual(output);
   });
 
+  it.each(['{"pass":true,"reason":"Correct"}', ''])(
+    'keeps binary rubric verdicts separate from reasoning for content %j',
+    async (content) => {
+      reply({ choices: [{ message: { content, reasoning: 'Checking' } }] });
+      const result = await provider().callApi('Hello', {
+        prompt: { raw: 'Hello', label: 'Hello' },
+        vars: {},
+        binaryRubric: true,
+      });
+      expect(result.output).toBe(content);
+    },
+  );
+
   it('shows thinking for non-Gemini models too', async () => {
     reply({ choices: [{ message: thinking }] });
     const response = await provider({}, 'anthropic/claude-opus-4.7').callApi('Hello');

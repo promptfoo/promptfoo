@@ -634,7 +634,11 @@ export class OllamaCompletionProvider implements ApiProvider {
         .filter((s: string | null) => s !== null)
         .join('');
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking) as string;
+      output = applyOllamaThinking(
+        output,
+        thinking,
+        context?.binaryRubric ? false : this.config.showThinking,
+      ) as string;
 
       // Extract token usage from the final chunk (where done: true)
       const finalChunk = lines.find((chunk: OllamaCompletionJsonL) => chunk.done);
@@ -798,7 +802,11 @@ export class OllamaChatProvider implements ApiProvider {
         output = content;
       }
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking);
+      output = applyOllamaThinking(
+        output,
+        thinking,
+        context?.binaryRubric ? false : this.config.showThinking,
+      );
 
       // Extract token usage from the final chunk (where done: true)
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;

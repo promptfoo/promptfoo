@@ -157,6 +157,20 @@ describe.each([
     });
   });
 
+  it('keeps reasoning out of binary rubric verdicts on cached and fresh calls', async () => {
+    const verdict = '{"pass":true,"reason":"Correct"}';
+    stream({ ...text(verdict, 'Checking'), done: true });
+    const provider = new Provider('qwen3');
+    const context = { prompt: { raw: 'hi', label: 'hi' }, vars: {}, binaryRubric: true };
+    expect(await provider.callApi('hi', context)).toMatchObject({ output: verdict });
+    expect(await provider.callApi('hi')).toMatchObject({
+      cached: true,
+      output: `Thinking: Checking\n\n${verdict}`,
+    });
+    expect(await provider.callApi('hi', context)).toMatchObject({ cached: true, output: verdict });
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('shows thinking by default and can hide it on a replay of the same response', async () => {
     stream(
       { ...text('', 'Short.'), done: false },

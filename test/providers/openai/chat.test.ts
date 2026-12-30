@@ -1070,6 +1070,19 @@ describe('Chat outputs', () => {
     });
   });
 
+  it.each(['reasoning', 'reasoning_content'])(
+    'excludes %s from binary rubric verdicts without modifying the answer',
+    async (field) => {
+      const verdict = '{"pass":false,"reason":"Incorrect"}';
+      reply(answer({ [field]: 'Checking', content: verdict }));
+      const result = await chat({ showThinking: true }).callApi('Ready?', {
+        ...context({}),
+        binaryRubric: true,
+      });
+      expect(result.output).toBe(verdict);
+    },
+  );
+
   it('preserves audio and effective prompt format on a cache hit', async () =>
     withCompletedCache(async () => {
       const audio = { id: 'audio-1', expires_at: 123, data: 'SUQz', transcript: 'Hello' };

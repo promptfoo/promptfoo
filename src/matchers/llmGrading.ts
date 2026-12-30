@@ -273,7 +273,16 @@ export async function matchesLlmRubric(
       throw new LlmRubricProviderError((error as Error).message || 'No output');
     }
     if (binary) {
-      return { ...graderFail('Could not grade the binary LLM rubric'), assertion };
+      const reason = 'Could not grade the binary LLM rubric';
+      logger.debug(reason, {
+        error:
+          error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : 'Unknown grading error',
+      });
+      return { ...graderFail(reason), assertion };
     }
     // Rethrow so the evaluator's "Assertion grading failed" path logs and
     // marks the row as errored. SyntaxError/TypeError/etc. from a misbehaving

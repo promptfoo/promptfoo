@@ -1234,6 +1234,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Track content filtering for guardrails
       const contentFiltered = finishReason === FINISH_REASON_MAP.content_filter;
 
+      const showThinking = !context?.binaryRubric && (this.config.showThinking ?? true);
       let reasoning = '';
       let output: any = '';
       if (message.reasoning) {
@@ -1267,7 +1268,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         }
       }
       // Handle reasoning as thinking content if present and showThinking is enabled
-      if (reasoning && typeof output === 'string' && (this.config.showThinking ?? true)) {
+      if (reasoning && typeof output === 'string' && showThinking) {
         output = `Thinking: ${reasoning}\n\n${output}`;
       }
 
@@ -1430,7 +1431,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         message.reasoning_content &&
         typeof message.reasoning_content === 'string' &&
         typeof output === 'string' &&
-        (this.config.showThinking ?? true)
+        showThinking
       ) {
         output = `Thinking: ${message.reasoning_content}\n\n${output}`;
       }
