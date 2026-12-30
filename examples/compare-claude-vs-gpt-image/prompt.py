@@ -1,114 +1,50 @@
+from __future__ import annotations
+
 import base64
-import typing
+import re
+from typing import Any
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-
-# Type definitions for improved code readability
-class Vars(typing.TypedDict):
-    image_url: str
+INSTRUCTION = "Describe the image in detail."
 
 
-class Provider(typing.TypedDict):
-    id: str
-    label: typing.Optional[str]
+def chat_messages(image: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"role": "system", "content": INSTRUCTION},
+        {"role": "user", "content": [image]},
+    ]
 
 
-class PromptFunctionContext(typing.TypedDict):
-    vars: Vars
-    provider: Provider
-
-
-def get_image_base64(image_url: str) -> tuple[str, str]:
-    """
-    Fetch an image from a URL and convert it to a base64-encoded string.
-
-    Args:
-        image_url (str): The URL of the image to fetch.
-
-    Returns:
-        tuple[str, str]: The base64-encoded image data and media type.
-    """
-    with urlopen(image_url) as response:
-        media_type = response.headers.get("Content-Type", "image/jpeg").split(";")[0]
-        return base64.b64encode(response.read()).decode("utf-8"), media_type
-
-
-# System prompt for image description task
-system_prompt = "Describe the image in a few words"
-
-
-def format_image_prompt(context: PromptFunctionContext) -> list[dict[str, typing.Any]]:
-    """
-    Format the prompt for image analysis based on the AI provider.
-
-    This function generates a formatted prompt for different AI providers,
-    tailoring the structure based on the provider's requirements.
-
-    Args:
-        context (PromptFunctionContext): A dictionary containing provider information and variables.
-
-    Returns:
-        list[dict[str, typing.Any]]: A list of dictionaries representing the formatted prompt.
-
-    Raises:
-        ValueError: If an unsupported provider is specified.
-    """
-    provider_id = context["provider"]["id"]
+def format_image_prompt(context: dict[str, Any]) -> list[dict[str, Any]]:
+    """Format an image URL or inline image for the selected provider."""
+    provider = context["provider"]["id"]
+    url = context["vars"]["image_url"]
+    parsed = urlsplit(url)
     if (
-        provider_id.startswith("bedrock:anthropic")
-        or provider_id.startswith("bedrock:us.anthropic")
-        or provider_id.startswith("anthropic:")
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
     ):
-        image_data, media_type = get_image_base64(context["vars"]["image_url"])
-        return [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": media_type,
-                            "data": image_data,
-                        },
-                    }
-                ],
-            },
-        ]
-    if provider_id.startswith("google:gemini"):
-        image_data, media_type = get_image_base64(context["vars"]["image_url"])
-        return [
-            {
-                "parts": [
-                    {
-                        "inline_data": {
-                            "mime_type": media_type,
-                            "data": image_data,
-                        }
-                    },
-                    {"text": system_prompt},
-                ]
-            }
-        ]
-    # label might not exist
-    if context["provider"].get("label") == "custom label for gpt-4.1":
-        return [
-            {
-                "role": "system",
-                "content": [{"type": "text", "text": system_prompt}],
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": context["vars"]["image_url"],
-                        },
-                    }
-                ],
-            },
-        ]
+        raise ValueError("Expected an HTTP(S) image URL without credentials")
+    if provider.startswith("openai:"):
+        return chat_messages({"type": "image_url", "image_url": {"url": url}})
+    gemini = provider.startswith("google:gemini")
+    if not gemini and not re.match(
+        r"anthropic:|bedrock:(?:[\w-]+\.)?anthropic\.", provider
+    ):
+        raise ValueError(f"Unsupported provider: {provider}")
 
-    raise ValueError(f"Unsupported provider: {context['provider']}")
+    # Gemini and Claude accept inline bytes, with different names for the MIME type.
+    with urlopen(url, timeout=30) as response:
+        media_type = (
+            response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        )
+        if not media_type.startswith("image/"):
+            raise ValueError("Expected an image response")
+        data = base64.b64encode(response.read()).decode("ascii")
+    if gemini:
+        image = {"inline_data": {"mime_type": media_type, "data": data}}
+        return [{"parts": [image, {"text": INSTRUCTION}]}]
+    source = {"type": "base64", "media_type": media_type, "data": data}
+    return chat_messages({"type": "image", "source": source})

@@ -1,6 +1,6 @@
 # openai-live (OpenAI GPT-Live)
 
-Evaluate spoken answers from `gpt-live-1`, with a separate Responses backend for delegated work.
+Evaluate spoken answers from the default GPT-Live model, with a separate Responses backend for delegated work.
 
 ## Run the example
 
