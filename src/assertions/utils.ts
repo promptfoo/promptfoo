@@ -8,6 +8,8 @@ import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from 
 import { localFilePath } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
+export { isJavascriptFile } from '../util/fileExtensions';
+
 const clone = Clone();
 
 // Live grading providers can hold circular SDK clients, so keep them, and those in a typed

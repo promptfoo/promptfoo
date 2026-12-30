@@ -18,7 +18,7 @@ Expect one passing row. To see a failure, run `npx promptfoo@latest eval -c prom
 
 [The simulated provider](./provider-simple-traced.js) extracts each row’s W3C `traceparent`, records child spans, and flushes them to the local receiver before returning. In the **Traces** tab, look for three retrievals followed by response generation.
 
-- [Trajectory checks](./promptfooconfig.trajectory.yaml) verify the answer, tool order, and span counts and durations.
+- [Trajectory checks](./promptfooconfig.trajectory.yaml) verify the answer, tool order, and span counts and durations. The two status checks require at least one successful `search_corpus` call and reject any matching error.
 - [The failure demo](./promptfooconfig.yaml) applies the same checks to both topics through `defaultTest`, including a [custom workflow check](./trace-assertions.js).
 
 ## Environment Variables
