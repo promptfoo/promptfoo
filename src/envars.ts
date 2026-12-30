@@ -471,6 +471,9 @@ type EnvVars = {
   SNOWFLAKE_ACCOUNT_IDENTIFIER?: string;
   SNOWFLAKE_API_KEY?: string;
 
+  // SpicyAPI
+  SPICY_API_KEY?: string;
+
   // Together AI
   TOGETHER_API_KEY?: string;
 

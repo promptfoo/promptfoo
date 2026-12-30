@@ -116,6 +116,7 @@ import { modelNameFromProviderPath } from './shared';
 import { SimulatedUser } from './simulatedUser';
 import { loadSlackProviderModule } from './slack-availability';
 import { createSnowflakeProvider } from './snowflake';
+import { createSpicyApiProvider } from './spicyapi';
 import { TransformersEmbeddingProvider, TransformersTextGenerationProvider } from './transformers';
 import { createTrueFoundryProvider } from './truefoundry';
 import { createVercelProvider } from './vercel';
@@ -2019,6 +2020,7 @@ export const providerMap: ProviderFactory[] = [
       return createSnowflakeProvider(providerPath, providerOptions);
     },
   },
+  configuredProviderFactory('spicyapi:', () => createSpicyApiProvider),
 ];
 
 function isRedteamProviderPath(providerPath: string): boolean {
