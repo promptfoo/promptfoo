@@ -1,6 +1,7 @@
 ---
 title: GetAPI
 sidebar_label: GetAPI
+sidebar_position: 60
 description: 'Use GetAPI with Promptfoo to evaluate OpenAI-compatible and native Anthropic Messages models with apiBaseUrl, prompt caching, and /v1/generation receipts.'
 ---
 
@@ -44,19 +45,24 @@ providers:
     config:
       apiBaseUrl: https://api.getapi.pro/v1
       apiKeyEnvar: GETAPI_API_KEY
-      temperature: 0
+      headers:
+        OpenAI-Organization: ''
 
   # OpenAI native Responses API
   - id: openai:responses:openai/gpt-6.3-astra
     config:
       apiBaseUrl: https://api.getapi.pro/v1
       apiKeyEnvar: GETAPI_API_KEY
+      headers:
+        OpenAI-Organization: ''
 
   # DeepSeek via OpenAI-compatible endpoint
   - id: openai:chat:deepseek/deepseek-v4.1-flash-1214
     config:
       apiBaseUrl: https://api.getapi.pro/v1
       apiKeyEnvar: GETAPI_API_KEY
+      headers:
+        OpenAI-Organization: ''
 
   # Anthropic native Messages API (no /v1 suffix on apiBaseUrl)
   - id: anthropic:messages:anthropic/claude-sonnet-5.6
