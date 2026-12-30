@@ -105,6 +105,21 @@ describe('generateOrderedYaml', () => {
     expect(redteam).not.toHaveProperty('maxConcurrency');
   });
 
+  it('keeps plugin-like text in multiline values unchanged', () => {
+    const text = 'Examples:\nplugins:\n  - id: bola\n- id: basic';
+    const yaml = generateOrderedYaml({
+      ...config,
+      description: text,
+      prompts: [text],
+      purpose: text,
+    });
+    expect(load(yaml)).toMatchObject({
+      description: text,
+      prompts: [text],
+      redteam: { purpose: text },
+    });
+  });
+
   it('writes shared values in full at both editing sites without wrapping long lines', () => {
     const text = 'A long description with spaces '.repeat(5).trim();
     const shared = [text];
