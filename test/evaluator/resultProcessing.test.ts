@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getResultIndexKey } from '../../src/evaluator/resultIndex';
 import {
   persistTraceMetadata,
+  sanitizeGradingResultForDb,
   sanitizeResultForJsonlArtifact,
   surfaceTraceMetadata,
 } from '../../src/evaluator/resultProcessing';
@@ -29,6 +30,22 @@ describe('model-independent result processing', () => {
     expect(result.response.output).toBe('live output');
     expect(result.provider.config.apiKey).toBe('fixture-key');
     expect(getResultIndexKey(artifact)).toBe('0:2');
+  });
+
+  it('redacts the captured grading components even when a getter only returns them once', () => {
+    const requestHeaders = { authorization: 'private' };
+    const components = [{ metadata: { http: { requestHeaders } } }];
+    const gradingResult = Object.defineProperty({}, 'componentResults', {
+      enumerable: true,
+      get: vi.fn().mockReturnValueOnce(components),
+    });
+
+    expect(sanitizeGradingResultForDb(gradingResult)).toEqual({
+      componentResults: [
+        { metadata: { http: { requestHeaders: { authorization: '[REDACTED]' } } } },
+      ],
+    });
+    expect(requestHeaders.authorization).toBe('private');
   });
 
   it('round-trips trace linkage while preserving user metadata', () => {

@@ -182,6 +182,41 @@ describe('evaluator execution control', () => {
     ]);
   });
 
+  it('does not attach a run’s progress reporter to reusable caller options', async () => {
+    const progressCallback = vi.fn();
+    const options = { progressCallback };
+    for (let run = 0; run < 2; run++) {
+      await evaluateSuite(singleStep(new EchoProvider()), options);
+    }
+    expect(progressCallback.mock.calls.map((args) => args.slice(0, 3))).toEqual([
+      [1, 1, 0],
+      [1, 1, 0],
+    ]);
+    expect(options.progressCallback).toBe(progressCallback);
+  });
+
+  it.each([1, 2])(
+    'reports original case indices after prioritizing serial steps at concurrency %i',
+    async (maxConcurrency) => {
+      const completed: number[] = [];
+      await evaluateSuite(
+        {
+          providers: [new EchoProvider()],
+          prompts: [toPrompt('Test prompt')],
+          tests: [{}, { options: { runSerially: true } }, {}, { options: { runSerially: true } }],
+        },
+        {
+          maxConcurrency,
+          progressCallback: (_count, _total, index) => {
+            completed.push(index);
+          },
+        },
+      );
+      expect(completed.slice(0, 2)).toEqual([1, 3]);
+      expect(completed.slice(2).sort()).toEqual([0, 2]);
+    },
+  );
+
   it.each([true, false])(
     'persists live prompt metrics, throttles rapid writes, and saves the final count (serial: %s)',
     async (runSerially) => {

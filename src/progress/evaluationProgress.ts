@@ -270,7 +270,7 @@ export function cleanupProgressAfterError(
 
 export function logWebUiEvalStepStart(
   isWebUI: boolean,
-  processingContext: { numComplete: number; runEvalOptionsLength: number },
+  processingContext: { numComplete: number; runEvalOptions: readonly unknown[] },
   evalStep: ProgressStep,
 ) {
   if (!isWebUI) {
@@ -279,7 +279,7 @@ export function logWebUiEvalStepStart(
   const provider = evalStep.provider.label || evalStep.provider.id();
   const vars = formatVarsForDisplay(evalStep.test.vars || {}, 50);
   logger.info(
-    `[${processingContext.numComplete}/${processingContext.runEvalOptionsLength}] Running ${provider} with vars: ${vars}`,
+    `[${processingContext.numComplete}/${processingContext.runEvalOptions.length}] Running ${provider} with vars: ${vars}`,
   );
 }
 

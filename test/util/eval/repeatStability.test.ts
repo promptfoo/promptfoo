@@ -138,9 +138,20 @@ it('retains the interval for missing grades, sparse children and malformed array
 });
 
 it('bounds Wilson intervals at zero and one and rejects impossible counts', () => {
-  expect(getWilsonScoreInterval(0, 3)).toMatchObject({ confidenceLevel: 0.95, lower: 0 });
-  expect(getWilsonScoreInterval(3, 3)).toMatchObject({ confidenceLevel: 0.95, upper: 1 });
+  expect(getWilsonScoreInterval(0, 7)).toMatchObject({ confidenceLevel: 0.95, lower: 0 });
+  expect(getWilsonScoreInterval(10, 10)).toMatchObject({ confidenceLevel: 0.95, upper: 1 });
   expect(getWilsonScoreInterval(0, 0)).toBeUndefined();
   expect(getWilsonScoreInterval(4, 3)).toBeUndefined();
   expect(getWilsonScoreInterval(-1, 3)).toBeUndefined();
+  expect(getWilsonScoreInterval(0.5, 3)).toBeUndefined();
+  expect(getWilsonScoreInterval(Number.NaN, 3)).toBeUndefined();
+  expect(getWilsonScoreInterval(1, Infinity)).toBeUndefined();
+});
+
+it('distinguishes a missing provider label from the literal label "undefined"', () => {
+  const summary = calculateRepeatStability([
+    repeat(0, { provider: { id: 'echo' } }),
+    repeat(1, { provider: { id: 'echo', label: 'undefined' } }),
+  ]);
+  expect(summary?.totalGroups).toBe(2);
 });

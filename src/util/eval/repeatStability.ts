@@ -1,43 +1,24 @@
+import { isErrorResult } from './promptMetrics';
+
+import type {
+  RepeatStabilityConfidenceInterval,
+  RepeatStabilityGroup,
+  RepeatStabilitySummary,
+} from '../../types/index';
+
 const WILSON_Z_95 = 1.959963984540054;
-// ResultFailureReason.ERROR's persisted value. Keep this aggregator structurally typed so it
-// does not add another node-to-legacy-contracts dependency solely for result projections.
-const ERROR_FAILURE_REASON = 2;
-
-interface RepeatStabilityConfidenceInterval {
-  confidenceLevel: 0.95;
-  lower: number;
-  upper: number;
-}
-
-interface RepeatStabilityGroup {
-  repeatGroupId: string;
-  promptIdx: number;
-  provider: { id?: string; label?: string };
-  description?: string;
-  promptLabel?: string;
-  repetitions: number;
-  passed: number;
-  failed: number;
-  errors: number;
-  cached: number;
-  passRate?: number;
-  passRateConfidenceInterval?: RepeatStabilityConfidenceInterval;
-  unstable: boolean;
-}
-
-interface RepeatStabilitySummary {
-  totalGroups: number;
-  unstableGroups: number;
-  groupsWithErrors: number;
-  cachedResults: number;
-  groups: RepeatStabilityGroup[];
-}
 
 export function getWilsonScoreInterval(
   passed: number,
   total: number,
 ): RepeatStabilityConfidenceInterval | undefined {
-  if (total <= 0 || passed < 0 || passed > total) {
+  if (
+    !Number.isSafeInteger(total) ||
+    !Number.isSafeInteger(passed) ||
+    total <= 0 ||
+    passed < 0 ||
+    passed > total
+  ) {
     return undefined;
   }
 
@@ -51,8 +32,8 @@ export function getWilsonScoreInterval(
 
   return {
     confidenceLevel: 0.95,
-    lower: Math.max(0, center - margin),
-    upper: Math.min(1, center + margin),
+    lower: passed === 0 ? 0 : Math.max(0, center - margin),
+    upper: passed === total ? 1 : Math.min(1, center + margin),
   };
 }
 
@@ -75,7 +56,7 @@ interface RepeatStabilityResult {
   testCase: { description?: string };
 }
 
-type MutableRepeatStabilityGroup = RepeatStabilityGroup & { scored: number };
+type MutableRepeatStabilityGroup = Omit<RepeatStabilityGroup, 'unstable'>;
 
 function isCachedResult(result: RepeatStabilityResult): boolean {
   if (result.response?.cached === true) {
@@ -86,21 +67,15 @@ function isCachedResult(result: RepeatStabilityResult): boolean {
   }
 
   // Mixed aggregates can retain cached components without being fully cached themselves.
-  const pending = [result.gradingResult];
-  const visited = new Set<RepeatStabilityGradingResult>();
-  for (let index = 0; index < pending.length; index++) {
-    const gradingResult = pending[index];
-    if (!gradingResult || typeof gradingResult !== 'object' || visited.has(gradingResult)) {
-      continue;
-    }
-    visited.add(gradingResult);
-    if (gradingResult.metadata?.cachedResponse === true) {
+  // Set iteration visits newly added children once, even in shared or cyclic graphs.
+  const grades = new Set([result.gradingResult]);
+  for (const grade of grades) {
+    if (grade?.metadata?.cachedResponse === true) {
       return true;
     }
-    const components = gradingResult.componentResults;
-    if (Array.isArray(components)) {
-      for (let childIndex = 0; childIndex < components.length; childIndex++) {
-        pending.push(components[childIndex]);
+    if (Array.isArray(grade?.componentResults)) {
+      for (const child of grade.componentResults) {
+        grades.add(child);
       }
     }
   }
@@ -108,7 +83,12 @@ function isCachedResult(result: RepeatStabilityResult): boolean {
 }
 
 function getGroupKey(result: RepeatStabilityResult): string {
-  return `${result.repeatGroupId}\u0000${result.promptIdx}\u0000${result.provider.id}\u0000${result.provider.label}`;
+  return JSON.stringify([
+    result.repeatGroupId,
+    result.promptIdx,
+    result.provider.id,
+    result.provider.label,
+  ]);
 }
 
 export class RepeatStabilityCalculator {
@@ -142,24 +122,19 @@ export class RepeatStabilityCalculator {
       failed: 0,
       errors: 0,
       cached: 0,
-      scored: 0,
-      unstable: false,
     };
 
     group.repetitions++;
     if (isCachedResult(result)) {
       group.cached++;
     }
-    if (result.failureReason === ERROR_FAILURE_REASON) {
+    if (isErrorResult(result)) {
       group.errors++;
     } else if (result.success) {
       group.passed++;
-      group.scored++;
     } else {
       group.failed++;
-      group.scored++;
     }
-    group.unstable = group.passed > 0 && group.failed > 0;
     this.groups.set(key, group);
   }
 
@@ -168,16 +143,18 @@ export class RepeatStabilityCalculator {
       return undefined;
     }
 
-    const groups: RepeatStabilityGroup[] = Array.from(this.groups.values()).map(
-      ({ scored, ...group }) => ({
+    const groups = Array.from(this.groups.values(), (group): RepeatStabilityGroup => {
+      const scored = group.passed + group.failed;
+      return {
         ...group,
+        unstable: group.passed > 0 && group.failed > 0,
         ...(scored > 0 && { passRate: group.passed / scored }),
         ...(scored > 0 &&
           group.cached === 0 && {
             passRateConfidenceInterval: getWilsonScoreInterval(group.passed, scored),
           }),
-      }),
-    );
+      };
+    });
 
     groups.sort(
       (a, b) =>

@@ -105,6 +105,7 @@ it.each([
   { name: 'response precedence', vars, response, expected: response },
   { name: 'response alone', response, expected: response },
   { name: 'response metadata over vars', vars, response: { metadata: nested }, expected: nested },
+  { name: 'zero session', metadata: { sessionId: 0 }, expected: { sessionId: 0 } },
   { name: 'test metadata', metadata: authored, expected: authored },
   {
     name: 'iterative response metadata',

@@ -38,6 +38,27 @@ function rubric(provider: ApiProvider): Assertion {
   return { type: 'llm-rubric', value: 'valid', provider };
 }
 
+it('finishes collected rows once when a progress listener fails', async () => {
+  const judge = createMockProvider({ id: 'judge', callApi: async () => success() });
+  const progress: number[] = [];
+  const failure = new Error('listener stopped');
+  await expect(
+    evaluateSuite(suite([rubric(judge)]), {
+      ...serial,
+      progressCallback: (complete) => {
+        if (complete) {
+          progress.push(complete);
+          if (complete === 1) {
+            throw failure;
+          }
+        }
+      },
+    }),
+  ).rejects.toBe(failure);
+  expect(progress).toEqual([1, 2]);
+  expect(judge.callApi).toHaveBeenCalledTimes(2);
+});
+
 it('drains asynchronous judges by id across rows and nested assertions', async () => {
   const order: string[] = [];
   const info = vi.spyOn(logger, 'info');
@@ -198,6 +219,33 @@ it('flushes the completed target row and its usage before stopping on HTTP 403',
   expect(result.prompts[0].metrics).toMatchObject({
     testPassCount: 1,
     tokenUsage: { prompt: 7, numRequests: 1 },
+  });
+});
+
+it('waits for in-flight results before saving a stopped evaluation', async () => {
+  const target = createMockProvider({
+    id: 'target',
+    callApi: async (prompt) => {
+      if (prompt === 'alpha') {
+        return { error: 'Forbidden', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+      }
+      await tick();
+      return { output: prompt, tokenUsage: { total: 7 } };
+    },
+  });
+  const record = await evaluate(
+    suite([], {
+      providers: [target],
+      tests: [...topics, 'gamma'].map((topic) => ({ vars: { topic } })),
+    }),
+    new Eval({}),
+    { maxConcurrency: 2 },
+  );
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(record.prompts[0].metrics).toMatchObject({
+    testErrorCount: 1,
+    testPassCount: 1,
+    tokenUsage: { total: 7 },
   });
 });
 

@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import Table from 'cli-table3';
 import { TERMINAL_MAX_WIDTH } from './constants';
 import { type EvaluateTable, ResultFailureReason } from './types/index';
+import { sanitizeProviderIdForLog } from './util/provider';
 import { ellipsize } from './util/text';
 
 export function generateTable(
@@ -14,7 +15,10 @@ export function generateTable(
   const table = new Table({
     head: [
       ...head.vars,
-      ...head.prompts.map((prompt) => `[${prompt.provider}] ${prompt.label}`),
+      ...head.prompts.map((prompt) => {
+        const { provider } = prompt;
+        return `[${typeof provider === 'string' ? sanitizeProviderIdForLog(provider) : provider}] ${prompt.label}`;
+      }),
     ].map((h) => ellipsize(h, tableCellMaxLength)),
     colWidths: Array(headLength).fill(Math.floor(TERMINAL_MAX_WIDTH / headLength)),
     wordWrap: true,

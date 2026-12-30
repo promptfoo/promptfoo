@@ -274,35 +274,23 @@ export function sanitizeProvider(
   provider: ApiProvider | ProviderOptions | string,
 ): ProviderOptions {
   try {
-    if (isApiProvider(provider)) {
+    if (provider && typeof provider === 'object') {
+      let id;
+      if (isApiProvider(provider)) {
+        id = provider.id();
+      } else if (isProviderOptions(provider)) {
+        id = provider.id;
+      } else {
+        // A partial runtime provider can still supply an id method without callApi.
+        const partial = provider as { id: string | (() => string) };
+        id = typeof partial.id === 'function' ? partial.id() : partial.id;
+      }
+
       return {
-        id: provider.id(),
+        id,
         label: provider.label,
         ...(provider.config && {
           config: sanitizeProviderConfig(provider.config),
-        }),
-      };
-    }
-    if (isProviderOptions(provider)) {
-      return {
-        id: provider.id,
-        label: provider.label,
-        ...(provider.config && {
-          config: sanitizeProviderConfig(provider.config),
-        }),
-      };
-    }
-    if (typeof provider === 'object' && provider) {
-      const providerObj = provider as {
-        id: string | (() => string);
-        label?: string;
-        config?: ProviderConfig;
-      };
-      return {
-        id: typeof providerObj.id === 'function' ? providerObj.id() : providerObj.id,
-        label: providerObj.label,
-        ...(providerObj.config && {
-          config: sanitizeProviderConfig(providerObj.config),
         }),
       };
     }
@@ -554,44 +542,31 @@ function redactSensitiveHeaders(
   return mutated ? next : null;
 }
 
-// Redact transport headers on a single metadata object. Providers populate
-// `metadata.http.headers` / `requestHeaders`, while some legacy integrations still use a
-// top-level `metadata.headers`. The legacy slot is only redacted when its transport source
-// is known (`redactLegacyHeaders` for a response's own metadata, or `legacyHeadersSource` for
-// result-level metadata that echoes the response) because top-level result metadata also holds
-// arbitrary user-authored test metadata. Does NOT recurse into other keys (e.g. `output`,
-// `audio`, arbitrary model output) — walking arbitrary subtrees risks rewriting user-controlled
-// content that legitimately uses an `http` key (see
-// https://github.com/promptfoo/promptfoo/pull/8876#issuecomment-4315002350).
-function redactHttpHeadersOnMetadata<T>(
-  metadata: T,
-  options?: { legacyHeadersSource?: unknown; redactLegacyHeaders?: boolean },
-): T {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+// Only inspect transport slots. Arbitrary subtrees (e.g. model output) may legitimately
+// use an http key. See https://github.com/promptfoo/promptfoo/pull/8876#issuecomment-4315002350.
+// Legacy metadata.headers belongs to the response, may echo it on the result, and
+// has no transport provenance on a grading result.
+function redactHttpHeadersOnMetadata<T>(metadata: T, legacy?: 'response' | { source: unknown }): T {
+  const m = asRecord(metadata);
+  if (!m) {
     return metadata;
   }
-
-  const m = metadata as Record<string, unknown>;
   let nextMetadata: Record<string, unknown> | undefined;
 
-  const legacyHeaders = m.headers;
-  const legacyHeadersSource = options?.redactLegacyHeaders
-    ? legacyHeaders
-    : (options?.legacyHeadersSource as Record<string, unknown> | undefined)?.headers;
-  if (
-    legacyHeaders &&
-    typeof legacyHeaders === 'object' &&
-    !Array.isArray(legacyHeaders) &&
-    legacyHeadersSource &&
-    typeof legacyHeadersSource === 'object' &&
-    !Array.isArray(legacyHeadersSource)
-  ) {
+  const rawHeaders = m.headers;
+  const source =
+    legacy === 'response'
+      ? rawHeaders
+      : (legacy?.source as Record<string, unknown> | undefined)?.headers;
+  const legacyHeaders = asRecord(rawHeaders);
+  const legacyHeadersSource = legacyHeaders && asRecord(source);
+  if (legacyHeaders && legacyHeadersSource) {
     // The legacy slot mirrors transport request/response headers, so use the request-header
     // matcher (a strict superset) — otherwise api-key / x-auth-token / bearer would be redacted
     // in metadata.http.requestHeaders but leak in cleartext here.
     const redacted = redactSensitiveHeaders(
-      legacyHeaders as Record<string, unknown>,
-      legacyHeadersSource as Record<string, unknown>,
+      legacyHeaders,
+      legacyHeadersSource,
       isSensitiveRequestHeader,
     );
     if (redacted) {
@@ -599,27 +574,20 @@ function redactHttpHeadersOnMetadata<T>(
     }
   }
 
-  const http = m.http;
-  if (!http || typeof http !== 'object' || Array.isArray(http)) {
+  const http = asRecord(m.http);
+  if (!http) {
     return (nextMetadata ?? metadata) as T;
   }
-
-  const httpRecord = http as Record<string, unknown>;
   let nextHttp: Record<string, unknown> | undefined;
-
   for (const slot of ['headers', 'requestHeaders'] as const) {
-    const slotValue = httpRecord[slot];
-    if (slotValue && typeof slotValue === 'object' && !Array.isArray(slotValue)) {
+    const headers = asRecord(http[slot]);
+    if (headers) {
       const redacted =
         slot === 'requestHeaders'
-          ? redactSensitiveHeaders(
-              slotValue as Record<string, unknown>,
-              slotValue as Record<string, unknown>,
-              isSensitiveRequestHeader,
-            )
-          : redactSensitiveHeaders(slotValue as Record<string, unknown>);
+          ? redactSensitiveHeaders(headers, headers, isSensitiveRequestHeader)
+          : redactSensitiveHeaders(headers);
       if (redacted) {
-        nextHttp ??= { ...httpRecord };
+        nextHttp ??= { ...http };
         nextHttp[slot] = redacted;
       }
     }
@@ -633,74 +601,30 @@ function redactHttpHeadersOnMetadata<T>(
   return nextMetadata as T;
 }
 
-// Walk a `GradingResult`-shaped value and redact `metadata.http` on the result and
-// every nested `componentResults[]`. Limits recursion to the documented schema
-// (`componentResults` only) — does not descend into arbitrary subtrees.
-function redactHttpHeadersOnGradingResult<T>(gradingResult: T): T {
-  if (!gradingResult || typeof gradingResult !== 'object' || Array.isArray(gradingResult)) {
-    return gradingResult;
-  }
-
-  const gr = gradingResult as Record<string, unknown>;
-  let mutated = false;
-  const next: Record<string, unknown> = { ...gr };
-
-  if (gr.metadata !== undefined) {
-    const redacted = redactHttpHeadersOnMetadata(gr.metadata);
-    if (redacted !== gr.metadata) {
-      next.metadata = redacted;
-      mutated = true;
-    }
-  }
-
-  if (Array.isArray(gr.componentResults)) {
-    let componentMutated = false;
-    const nextComponents = gr.componentResults.map((component) => {
-      const redacted = redactHttpHeadersOnGradingResult(component);
-      if (redacted !== component) {
-        componentMutated = true;
-      }
-      return redacted;
-    });
-    if (componentMutated) {
-      next.componentResults = nextComponents;
-      mutated = true;
-    }
-  }
-
-  return (mutated ? next : gradingResult) as T;
-}
-
 function sanitizeResponseForDb<T extends ProviderResponse | null | undefined>(response: T): T {
   if (!response) {
     return response;
   }
 
-  const redactedMetadata = redactHttpHeadersOnMetadata((response as ProviderResponse).metadata, {
-    redactLegacyHeaders: true,
-  });
-  if (redactedMetadata === (response as ProviderResponse).metadata) {
+  const redactedMetadata = redactHttpHeadersOnMetadata(response.metadata, 'response');
+  if (redactedMetadata === response.metadata) {
     return response;
   }
   return { ...response, metadata: redactedMetadata } as T;
 }
 
-// `responseMetadata` is the (pre-redaction) provider response metadata, used as the provenance
-// source so a legacy top-level `metadata.headers` is redacted only where it echoes the
-// transport — leaving user-authored test metadata headers intact.
-function sanitizeMetadataForDb<T>(metadata: T, responseMetadata?: unknown): T {
-  return redactHttpHeadersOnMetadata(metadata, {
-    legacyHeadersSource: sanitizeForDb(responseMetadata),
-  });
-}
-
-function sanitizeGradingResultAssertions<T>(gradingResult: T): T {
+export function sanitizeGradingResultForDb<T>(gradingResult: T): T {
   if (!gradingResult || typeof gradingResult !== 'object' || Array.isArray(gradingResult)) {
     return gradingResult;
   }
 
   const gr = gradingResult as Record<string, unknown>;
-  const assertion = asRecord(gr.assertion);
+  const sanitized = { ...gr };
+  // Sanitize exactly what the spread captured, even for stateful getters. Also support
+  // grading classes with prototype accessors and non-enumerable fields.
+  const captured = (key: string) =>
+    Object.prototype.hasOwnProperty.call(sanitized, key) ? sanitized[key] : gr[key];
+  const assertion = asRecord(captured('assertion'));
   const sanitizedAssertion = assertion && { ...assertion };
   if (sanitizedAssertion) {
     for (const field of ['provider', 'config']) {
@@ -714,17 +638,18 @@ function sanitizeGradingResultAssertions<T>(gradingResult: T): T {
       }
     }
   }
-  return {
-    ...gr,
-    ...(sanitizedAssertion && { assertion: sanitizedAssertion }),
-    ...(Array.isArray(gr.componentResults) && {
-      componentResults: gr.componentResults.map(sanitizeGradingResultAssertions),
-    }),
-  } as T;
-}
-
-export function sanitizeGradingResultForDb<T>(gradingResult: T): T {
-  return redactHttpHeadersOnGradingResult(sanitizeGradingResultAssertions(gradingResult));
+  // Redact transport headers only on grading nodes, leaving arbitrary user data alone.
+  if (sanitizedAssertion) {
+    sanitized.assertion = sanitizedAssertion;
+  }
+  if (sanitized.metadata !== undefined) {
+    sanitized.metadata = redactHttpHeadersOnMetadata(sanitized.metadata);
+  }
+  const components = captured('componentResults');
+  if (Array.isArray(components)) {
+    sanitized.componentResults = components.map(sanitizeGradingResultForDb);
+  }
+  return sanitized as T;
 }
 
 // `__promptfoo` is reserved at the metadata top level for promptfoo-internal namespaced data
@@ -741,6 +666,56 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+type LinkageKey = typeof TRACE_LINKAGE_KEY | typeof REPEAT_LINKAGE_KEY;
+
+function writeLinkage(
+  metadata: EvaluateResult['metadata'],
+  key: LinkageKey,
+  linkage: Record<string, unknown>,
+): EvaluateResult['metadata'] {
+  const kind = key === TRACE_LINKAGE_KEY ? 'trace' : 'repeat';
+  const metadataRecord = metadata ?? {};
+  const promptfooMetadata = asRecord(metadataRecord[PROMPTFOO_METADATA_KEY]);
+  if (metadataRecord[PROMPTFOO_METADATA_KEY] !== undefined && promptfooMetadata === undefined) {
+    logger.warn(
+      `[EvalResult] Overwriting non-object metadata.${PROMPTFOO_METADATA_KEY} with internal ${kind} linkage; the key is reserved for promptfoo internals.`,
+    );
+  }
+  if (promptfooMetadata && key in promptfooMetadata) {
+    logger.warn(
+      `[EvalResult] Overwriting metadata.${PROMPTFOO_METADATA_KEY}.${key} with internal ${kind} linkage; the path is reserved for promptfoo internals.`,
+    );
+  }
+
+  return {
+    ...metadataRecord,
+    [PROMPTFOO_METADATA_KEY]: {
+      ...(promptfooMetadata ?? {}),
+      [key]: linkage,
+    },
+  };
+}
+
+function stripLinkage<T extends Record<string, unknown> | null | undefined>(
+  metadata: T,
+  key: LinkageKey,
+): T {
+  const metadataRecord = asRecord(metadata);
+  const promptfooMetadata = asRecord(metadataRecord?.[PROMPTFOO_METADATA_KEY]);
+  if (!metadataRecord || !promptfooMetadata || !(key in promptfooMetadata)) {
+    return metadata;
+  }
+
+  const { [key]: _linkage, ...remainingPromptfooMetadata } = promptfooMetadata;
+  const strippedMetadata = { ...metadataRecord };
+  delete strippedMetadata[PROMPTFOO_METADATA_KEY];
+  if (Object.keys(remainingPromptfooMetadata).length > 0) {
+    strippedMetadata[PROMPTFOO_METADATA_KEY] = remainingPromptfooMetadata;
+  }
+
+  return strippedMetadata as T;
+}
+
 export function persistTraceMetadata(
   metadata: EvaluateResult['metadata'],
   traceId: EvaluateResult['traceId'],
@@ -750,47 +725,13 @@ export function persistTraceMetadata(
     return stripTraceLinkageFromMetadata(metadata);
   }
 
-  const metadataRecord = metadata ?? {};
-  const promptfooMetadata = asRecord(metadataRecord[PROMPTFOO_METADATA_KEY]);
-  if (metadataRecord[PROMPTFOO_METADATA_KEY] !== undefined && promptfooMetadata === undefined) {
-    logger.warn(
-      `[EvalResult] Overwriting non-object metadata.${PROMPTFOO_METADATA_KEY} with internal trace linkage; the key is reserved for promptfoo internals.`,
-    );
-  }
-  if (promptfooMetadata && TRACE_LINKAGE_KEY in promptfooMetadata) {
-    logger.warn(
-      `[EvalResult] Overwriting metadata.${PROMPTFOO_METADATA_KEY}.${TRACE_LINKAGE_KEY} with internal trace linkage; the path is reserved for promptfoo internals.`,
-    );
-  }
-
-  // `traceId`/`evaluationId` are only persisted when truthy — JSON.stringify strips
-  // undefined values, and `surfaceTraceMetadata` requires `typeof === 'string'` on read.
-  return {
-    ...metadataRecord,
-    [PROMPTFOO_METADATA_KEY]: {
-      ...(promptfooMetadata ?? {}),
-      [TRACE_LINKAGE_KEY]: { traceId, evaluationId },
-    },
-  };
+  return writeLinkage(metadata, TRACE_LINKAGE_KEY, { traceId, evaluationId });
 }
 
 export function stripTraceLinkageFromMetadata<T extends Record<string, unknown> | null | undefined>(
   metadata: T,
 ): T {
-  const metadataRecord = asRecord(metadata);
-  const promptfooMetadata = asRecord(metadataRecord?.[PROMPTFOO_METADATA_KEY]);
-  if (!metadataRecord || !promptfooMetadata || !(TRACE_LINKAGE_KEY in promptfooMetadata)) {
-    return metadata;
-  }
-
-  const { [TRACE_LINKAGE_KEY]: _traceLinkage, ...remainingPromptfooMetadata } = promptfooMetadata;
-  const strippedMetadata = { ...metadataRecord };
-  delete strippedMetadata[PROMPTFOO_METADATA_KEY];
-  if (Object.keys(remainingPromptfooMetadata).length > 0) {
-    strippedMetadata[PROMPTFOO_METADATA_KEY] = remainingPromptfooMetadata;
-  }
-
-  return strippedMetadata as T;
+  return stripLinkage(metadata, TRACE_LINKAGE_KEY);
 }
 
 export function persistRepeatMetadata(
@@ -802,45 +743,13 @@ export function persistRepeatMetadata(
     return stripRepeatLinkageFromMetadata(metadata);
   }
 
-  const metadataRecord = metadata ?? {};
-  const promptfooMetadata = asRecord(metadataRecord[PROMPTFOO_METADATA_KEY]);
-  if (metadataRecord[PROMPTFOO_METADATA_KEY] !== undefined && promptfooMetadata === undefined) {
-    logger.warn(
-      `[EvalResult] Overwriting non-object metadata.${PROMPTFOO_METADATA_KEY} with internal repeat linkage; the key is reserved for promptfoo internals.`,
-    );
-  }
-  if (promptfooMetadata && REPEAT_LINKAGE_KEY in promptfooMetadata) {
-    logger.warn(
-      `[EvalResult] Overwriting metadata.${PROMPTFOO_METADATA_KEY}.${REPEAT_LINKAGE_KEY} with internal repeat linkage; the path is reserved for promptfoo internals.`,
-    );
-  }
-
-  return {
-    ...metadataRecord,
-    [PROMPTFOO_METADATA_KEY]: {
-      ...(promptfooMetadata ?? {}),
-      [REPEAT_LINKAGE_KEY]: { repeatIndex, repeatGroupId },
-    },
-  };
+  return writeLinkage(metadata, REPEAT_LINKAGE_KEY, { repeatIndex, repeatGroupId });
 }
 
 export function stripRepeatLinkageFromMetadata<
   T extends Record<string, unknown> | null | undefined,
 >(metadata: T): T {
-  const metadataRecord = asRecord(metadata);
-  const promptfooMetadata = asRecord(metadataRecord?.[PROMPTFOO_METADATA_KEY]);
-  if (!metadataRecord || !promptfooMetadata || !(REPEAT_LINKAGE_KEY in promptfooMetadata)) {
-    return metadata;
-  }
-
-  const { [REPEAT_LINKAGE_KEY]: _repeatLinkage, ...remainingPromptfooMetadata } = promptfooMetadata;
-  const strippedMetadata = { ...metadataRecord };
-  delete strippedMetadata[PROMPTFOO_METADATA_KEY];
-  if (Object.keys(remainingPromptfooMetadata).length > 0) {
-    strippedMetadata[PROMPTFOO_METADATA_KEY] = remainingPromptfooMetadata;
-  }
-
-  return strippedMetadata as T;
+  return stripLinkage(metadata, REPEAT_LINKAGE_KEY);
 }
 
 export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null | undefined): {
@@ -863,11 +772,10 @@ export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null |
       ? repeatLinkage.repeatGroupId
       : undefined;
 
-  const hasRepeatLinkage = promptfooMetadata != null && REPEAT_LINKAGE_KEY in promptfooMetadata;
   return {
     repeatIndex,
     repeatGroupId,
-    metadata: hasRepeatLinkage ? stripRepeatLinkageFromMetadata(metadataRecord) : metadataRecord,
+    metadata: stripRepeatLinkageFromMetadata(metadataRecord),
   };
 }
 
@@ -884,14 +792,7 @@ export function surfaceTraceMetadata(metadata: Record<string, unknown> | null | 
   const evaluationId =
     typeof traceLinkage?.evaluationId === 'string' ? traceLinkage.evaluationId : undefined;
 
-  // Strip the reserved namespace whenever a `traceLinkage` entry exists — even if the
-  // stored ids are malformed (non-string), the internal namespace must never surface to
-  // users. Gate on presence of the key, not on whether the ids read back as valid strings.
-  const hasTraceLinkage = promptfooMetadata != null && TRACE_LINKAGE_KEY in promptfooMetadata;
-  if (!hasTraceLinkage) {
-    return { traceId, evaluationId, metadata: metadataRecord };
-  }
-
+  // Strip even malformed linkage so internal fields never surface to users.
   return {
     traceId,
     evaluationId,
@@ -920,13 +821,10 @@ export function redactSensitiveResultFieldsForDb<
   return {
     response: sanitizeResponseForDb(fields.response),
     gradingResult: sanitizeGradingResultForDb(fields.gradingResult),
-    // Pass the response metadata as the legacy-header provenance source (see
-    // sanitizeMetadataForDb). fields.response is the raw input, so its headers are still
-    // cleartext here and can be matched against an echoed result-level metadata.headers.
-    metadata: sanitizeMetadataForDb(
-      fields.metadata,
-      (fields.response as ProviderResponse | null | undefined)?.metadata,
-    ),
+    // Compare the original transport values before redaction to preserve user-authored headers.
+    metadata: redactHttpHeadersOnMetadata(fields.metadata, {
+      source: sanitizeForDb(fields.response?.metadata),
+    }),
   };
 }
 

@@ -164,6 +164,24 @@ describe('token usage', () => {
     expect(output).toContain('Probes: 1');
   });
 
+  it('redacts credentials in the provider breakdown without merging matching labels', () => {
+    for (const total of [1, 2]) {
+      tracker.trackResponseUsage(
+        `https://api.example.com/v1?api_key=private-${total}`,
+        {
+          tokenUsage: { total },
+        },
+        total === 1 ? ' (HttpProvider)' : '',
+      );
+    }
+
+    const output = summary({ tokenUsage: { total: 3 } });
+    const label = 'https://api.example.com/v1?api_key=%5BREDACTED%5D';
+    expect(output).not.toContain('private-');
+    expect(output).toContain(`${label}: 2 `);
+    expect(output).toContain(`${label}: 1 `);
+  });
+
   it('lists providers by incurred usage while showing the full evaluation footprint', () => {
     const responses = {
       'anthropic:claude-3 (AnthropicProvider)': {
