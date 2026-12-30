@@ -1115,6 +1115,7 @@
         "contains-json",
         "contains-sql",
         "contains-xml",
+        "citation-faithfulness",
         "context-faithfulness",
         "context-recall",
         "context-relevance",
