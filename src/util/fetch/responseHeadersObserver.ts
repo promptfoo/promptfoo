@@ -111,10 +111,16 @@ export function composeResponseHeadersObservers(
   if (record) {
     return ownedObserver({ ...record, caller });
   }
-  // Preserve the callback contract for structurally supplied registries too.
+  return trackResponseHeadersErrors(caller, observer);
+}
+
+export function trackResponseHeadersErrors(
+  caller: ResponseHeadersObserver,
+  observer?: ResponseHeadersObserver,
+): ResponseHeadersObserver {
   const errors = new Set<unknown>();
   const combined: OwnedObserver = (...args) => {
-    observer(...args);
+    observer?.(...args);
     try {
       caller(...args);
     } catch (error) {
