@@ -33,8 +33,8 @@
 }
 
 .content {
-  /* Keep keyboard focus clear of the 52px sticky header. */
-  scroll-padding-block: 56px 4px;
+  /* Keep keyboard focus clear of the sticky header. */
+  scroll-padding-block: 90px 4px;
   padding: 0 var(--gutter) 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -54,11 +54,9 @@
 .header {
   position: sticky;
   top: 0;
-  padding: 12px 0 7px;
+  flex-wrap: nowrap;
+  padding: 18px 0 12px;
   background: var(--ifm-background-surface-color);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
 }
 
 .dialog button {
@@ -71,6 +69,7 @@
 
 .dialog .close {
   display: grid;
+  flex-shrink: 0;
   place-items: center;
   width: 33px;
   height: 33px;
@@ -80,7 +79,8 @@
 }
 
 .content h2 {
-  margin-bottom: 7px;
+  margin: 0;
+  color: var(--ifm-font-color-base);
   font-size: clamp(22px, 5vw, 27px);
   letter-spacing: -0.04em;
 }
@@ -93,6 +93,11 @@
 .content p {
   margin: 0;
   color: var(--ifm-color-emphasis-800);
+}
+
+.content p a {
+  color: var(--dialog-accent);
+  text-decoration: underline;
 }
 
 .actions {

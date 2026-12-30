@@ -18,18 +18,18 @@ function renderSetup() {
   return element;
 }
 
-it('links to the OpenAI setup guide and sign-in, then closes', async () => {
+it('explains enterprise API access and links to the setup guide and OpenAI sales', async () => {
   const user = userEvent.setup();
   renderSetup();
   expect(screen.getByRole('dialog', { name: 'OpenAI-hosted Promptfoo' })).toBeVisible();
-  // Requesting access is the only step here. Setup and billing steps live in OpenAI's guide.
-  expect(screen.getAllByRole('heading').map((heading) => heading.textContent)).toEqual([
-    'OpenAI-hosted Promptfoo',
-    'Request access',
-  ]);
-  expect(screen.getByRole('link', { name: 'Contact us about a demo' })).toHaveAttribute(
+  expect(screen.getByText(/enterprise API agreements/)).toHaveTextContent(
+    /ChatGPT subscription alone doesn’t qualify/,
+  );
+  expect(screen.getByText(/may cost extra/)).toHaveTextContent(/at your API rates/);
+  expect(screen.queryByText(/demo/i)).toBeNull();
+  expect(screen.getByRole('link', { name: 'contact OpenAI Sales' })).toHaveAttribute(
     'href',
-    '/contact/',
+    'https://openai.com/contact-sales/',
   );
   expect(screen.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
     'href',

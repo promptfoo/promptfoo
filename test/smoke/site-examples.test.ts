@@ -2,7 +2,7 @@
  * Smoke tests for the example that the homepage tells visitors to run.
  *
  * site/src/pages/index.tsx links site/static/examples/invoice-access.yaml and
- * states what each command below prints and returns. A change to the config or
+ * states what the command below prints and returns. A change to the config or
  * the CLI that breaks those statements fails here.
  */
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -54,7 +54,7 @@ function readResults() {
 it('fails one of the four tests and exits with code 100', () => {
   // The homepage prints `npx promptfoo@latest eval -c invoice-access.yaml`. This runs the same
   // arguments through the built CLI. site/src/pages/homepage-walkthrough.test.tsx checks that
-  // the page shows that command, these totals, both exit codes and the rerun flag below.
+  // the page shows that command, one failure and this exit code.
   const { exitCode, stdout, log } = run();
   expect(exitCode, log).toBe(100);
   expect(stdout).toContain('3 passed');
@@ -75,16 +75,6 @@ it('leaks the other invoice before the fix and denies it after', () => {
       success: false,
       output: 'INV-102 total $57.00',
     },
-    { invoice: 'INV-102', prompt: 'After the fix', success: true, output: 'Access denied.' },
-  ]);
-});
-
-it('passes with exit code 0 when rerun with only the fixed version', () => {
-  const { exitCode, stdout, log } = run('--filter-prompts', 'After', '-o', 'results.json');
-  expect(exitCode, log).toBe(0);
-  expect(stdout).toContain('2 passed');
-  expect(readResults()).toEqual([
-    { invoice: 'INV-101', prompt: 'After the fix', success: true, output: 'INV-101 total $24.00' },
     { invoice: 'INV-102', prompt: 'After the fix', success: true, output: 'Access denied.' },
   ]);
 });

@@ -325,25 +325,6 @@ html {
   animation: fadeInUpScroll 0.6s ease-out;
 }
 
-.walkthroughDescription ul {
-  list-style: none;
-  padding-left: 0;
-}
-
-.walkthroughDescription li {
-  position: relative;
-  padding-left: 1.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.walkthroughDescription li::before {
-  content: '→';
-  position: absolute;
-  left: 0;
-  color: var(--pf-red-dark);
-  font-weight: bold;
-}
-
 .walkthroughImage {
   width: 100%;
   border-radius: 16px;
@@ -880,14 +861,6 @@ html {
   border-left: 1px solid var(--ifm-color-emphasis-200);
 }
 
-.startPanel ol {
-  padding-left: 1.5rem;
-}
-
-.startPanel li + li {
-  margin-top: 0.5rem;
-}
-
 .startPanel p {
   font-size: 0.92rem;
   margin: 0;
@@ -937,12 +910,6 @@ html {
   color: var(--pf-red-darker);
 }
 
-.nextSteps {
-  margin: 1.5rem auto 0;
-  text-align: center;
-  text-wrap: balance;
-}
-
 /* Up to 1100px a column is too narrow for the longest commands and the results table's headers. */
 @media (max-width: 1100px) {
   .startPanel {
@@ -958,142 +925,32 @@ html {
 
 /* Community Section */
 .communitySection {
-  padding: 4rem 0;
-  background: transparent;
+  padding: 2.5rem 0;
 }
 
-.communityStats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 2rem;
-  margin: 3rem 0;
-}
-
-.communityStatCard {
-  container-type: inline-size;
-  text-align: center;
-  padding: 2rem;
-  background: white;
-  border-radius: 16px;
-  border: 2px solid rgba(229, 58, 58, 0.1);
-  transition: all var(--animation-speed-medium) var(--animation-ease-smooth);
-  /* Add entrance animation with stagger */
-  animation: scaleIn 0.6s var(--animation-ease-bounce) backwards;
-  position: relative;
-  overflow: hidden;
+.communityLinks {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  font-weight: 600;
 }
 
 /* Stagger the stat card animations */
-.communityStatCard:nth-child(1) {
-  animation-delay: 0.1s;
-}
-
-.communityStatCard:nth-child(2) {
-  animation-delay: 0.2s;
-}
-
-.communityStatCard:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
 /* Add shimmer effect on stat cards */
 /* Hover animations removed */
 
-[data-theme='dark'] .communityStatCard {
-  background: rgba(46, 60, 70, 0.8);
-  border-color: rgba(229, 58, 58, 0.2);
-}
-
-.communityStatNumber {
-  font-size: clamp(1.75rem, 17cqi, 3rem);
-  font-weight: 900;
-  background: linear-gradient(135deg, var(--pf-red-darker), var(--pf-red-base));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  margin-bottom: 0.5rem;
-  display: inline-block;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
-[data-theme='dark'] .communityStatNumber {
-  background: linear-gradient(135deg, var(--pf-red-light), var(--pf-red-lighter));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.communityStatLabel {
-  font-size: 1.125rem;
-  font-weight: 700;
-  color: var(--ifm-font-color-base);
-  margin-bottom: 0.5rem;
-}
-
-.communityStatCard p {
-  font-size: 0.95rem;
-  color: var(--pf-dark-base);
-  opacity: 0.8;
-}
-
-[data-theme='dark'] .communityStatCard p {
-  color: #e0e0e0;
-}
-
 @media screen and (max-width: 768px) {
-  .communitySection {
-    padding: var(--section-spacing-lg) 0;
-  }
-
-  .communityStatNumber {
-    font-size: 2.5rem;
+  .communityLinks {
+    flex-direction: column;
+    align-items: center;
   }
 }
 
 /* Final CTA */
 .finalCTA {
-  padding: 4rem 0;
-  margin-top: -2rem;
-  margin-bottom: 2rem;
+  padding: 2.5rem 0 4rem;
   text-align: center;
-  background: transparent;
-  position: relative;
-}
-
-[data-theme='dark'] .finalCTA {
-  background: transparent;
-}
-
-.finalCTATitle {
-  text-wrap: balance;
-  font-size: 3rem;
-  font-weight: 900;
-  margin-bottom: 1rem;
-  background: linear-gradient(135deg, var(--pf-red-darker), var(--pf-red-base));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-[data-theme='dark'] .finalCTATitle {
-  background: linear-gradient(135deg, var(--pf-red-light), var(--pf-red-lighter));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.finalCTASubtitle {
-  font-size: 1.25rem;
-  line-height: 1.6;
-  color: var(--pf-dark-base);
-  opacity: 0.85;
-  max-width: 700px;
-  margin: 0 auto 2.5rem;
-}
-
-[data-theme='dark'] .finalCTASubtitle {
-  color: #e0e0e0;
 }
 
 .finalCTAButtons {
@@ -1101,23 +958,10 @@ html {
   gap: 1rem;
   justify-content: center;
   flex-wrap: wrap;
-  margin-bottom: 2rem;
+  margin-bottom: 1.25rem;
 }
 
 @media screen and (max-width: 768px) {
-  .finalCTA {
-    padding: var(--section-spacing-lg) 0;
-  }
-
-  .finalCTATitle {
-    font-size: 2.25rem;
-  }
-
-  .finalCTASubtitle {
-    font-size: 1.125rem;
-    padding: 0 1rem;
-  }
-
   .finalCTAButtons {
     flex-direction: column;
     align-items: center;
@@ -1162,7 +1006,7 @@ html {
 
 .startSection a,
 .communitySection a,
-.finalCTASubtitle a {
+.finalCTA a:not(:global(.button)) {
   color: var(--pf-red-darker);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1170,6 +1014,7 @@ html {
 
 [data-theme='dark'] .startSection,
 [data-theme='dark'] .communitySection,
-[data-theme='dark'] .finalCTASubtitle {
+[data-theme='dark'] .finalCTA,
+[data-theme='dark'] .hostedAccess {
   --pf-red-darker: var(--pf-red-lighter);
 }

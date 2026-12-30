@@ -20,5 +20,9 @@ describe('Homepage adoption', () => {
     expect(ci).toHaveAccessibleName(/share of runs in CI rose from 19% to 54%/);
     expect(runs).toHaveAccessibleName(/evaluation runs peaked in August/);
     expect(tests).toHaveAccessibleName(/Tests run per month rose to a 12-month high/);
+
+    // The numbers stand on their own, without a methodology note or links.
+    expect(screen.queryByText(/How we count/)).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
   });
 });

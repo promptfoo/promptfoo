@@ -44,7 +44,7 @@ it('hydrates hash-free markup before displaying the deep-linked walkthrough', ()
   render(<Home />, { container, hydrate: true, onRecoverableError });
   expect(onRecoverableError).not.toHaveBeenCalled();
   expect(log.mock.calls.flat().join(' ')).not.toMatch(/hydrat|did not match/i);
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
 });
 
 it.each([
@@ -64,7 +64,7 @@ it('follows links to a step, ignores other fragments, and resets when the fragme
   expect(registration).toBeDefined();
   expectStep('Red Teaming', '/red-teaming');
   navigate('#evals');
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   navigate('#modelsecurity');
   expectStep('Model Security', '/model-security');
   // The footer's cookie settings link, a retired step and a stray fragment are not step links.
@@ -73,7 +73,7 @@ it('follows links to a step, ignores other fragments, and resets when the fragme
     expectStep('Model Security', '/model-security');
   }
   navigate('#evals');
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   navigate('');
   expectStep('Red Teaming', '/red-teaming');
   unmount();
@@ -128,7 +128,7 @@ it('reads the address when a hashchange event does not carry one', () => {
   render(<Home />);
   window.history.replaceState(null, '', '/#evals');
   fireEvent(window, new HashChangeEvent('hashchange'));
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   // A relative address is resolved against the page's own.
   fireEvent(window, new HashChangeEvent('hashchange', { newURL: '#modelsecurity' }));
   expectStep('Model Security', '/model-security');
@@ -151,14 +151,14 @@ it('scrolls to the tour for a step link and leaves section links to the browser'
   expect(scroll).not.toHaveBeenCalled();
 
   navigate('#evals');
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   expect(scroll).toHaveBeenCalledOnce();
   expect(scroll.mock.contexts[0]).toBe(container.querySelector('#solution'));
 
   // The browser scrolls to these itself, and the selected step must not change.
   for (const hash of ['#start', '#invoice-example', '#solution']) {
     navigate(hash);
-    expectStep('Evaluations', '/docs/intro');
+    expectStep('Evaluations', '/docs/getting-started/');
   }
   expect(scroll).toHaveBeenCalledOnce();
 });
@@ -187,9 +187,12 @@ it('points every in-page link at a heading and keeps demo requests out of the pa
     // The link moves focus to the heading, so keyboard and screen reader users continue from it.
     expect(heading).toHaveAttribute('tabindex', '-1');
   }
-  // The hosted dialog keeps a contact link, as do the navbar and footer, which this test does
-  // not render.
-  expect(screen.getByRole('main').querySelector('a[href="/contact/"]')).toBeNull();
+  // The navbar and footer, which this test does not render, keep their contact links.
+  expect(container.querySelector('a[href="/contact/"]')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Browse example configs' })).toHaveAttribute(
+    'href',
+    'https://github.com/promptfoo/promptfoo/tree/main/examples',
+  );
 });
 
 it('puts both ways to start ahead of the product tour', () => {
@@ -319,13 +322,13 @@ it('opens hosted setup from the link under each set of start buttons', () => {
     fireEvent.click(link);
   }
   expect(setup.showModal).toHaveBeenCalledTimes(2);
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
 });
 
 it('ships the local, key-free eval that the example describes', () => {
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
-  expect(file.closest('li')).toHaveTextContent(/new, empty folder/);
+  expect(file.closest('p')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
 
@@ -369,32 +372,12 @@ it('ships the local, key-free eval that the example describes', () => {
     ['Fail', 'Pass'],
   ]);
 
-  // The explanation totals the table and quotes what the config returns for the other
-  // customer's invoice.
+  // The explanation counts the failures in the table and quotes what the config returns for the
+  // other customer's invoice. The smoke test checks the exit code it names.
   const [, otherCustomer] = config.tests;
-  const count = (result: string) => results.flat().filter((cell) => cell === result).length;
-  const explanation = screen.getByText(/The failure is intentional/);
-  expect(explanation).toHaveTextContent(
-    `expect ${count('Pass')} passed and ${count('Fail')} failed`,
-  );
-  expect(explanation).toHaveTextContent(
-    `returns the other customer’s ${otherCustomer.vars.total} total`,
-  );
-  expect(explanation).toHaveTextContent(`returns “${otherCustomer.assert[0].value}”`);
-
-  // The smoke test checks both exit codes and the rerun with this flag, which matches a label.
-  const rerun = screen.getByText(/A failed test makes the command exit/);
-  expect(rerun).toHaveTextContent(/exit with code\s100\b/);
-  expect(rerun).toHaveTextContent(/the exit code is\s0\b/);
-  const [flag, pattern] = within(rerun)
-    .getByText(/^--filter-prompts /)
-    .textContent!.split(' ');
-  expect(flag).toBe('--filter-prompts');
-  const labels = config.prompts.map(({ label }) => label);
-  expect(labels.filter((label) => label.includes(pattern))).toEqual(['After the fix']);
-
-  expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
-    'href',
-    '/docs/red-team/plugins/bola/',
-  );
+  expect(results.flat().filter((cell) => cell === 'Fail')).toHaveLength(1);
+  const explanation = screen.getByText(/One test should fail/).closest('p');
+  expect(explanation).toHaveTextContent(`someone else’s ${otherCustomer.vars.total} total`);
+  expect(explanation).toHaveTextContent(`replies “${otherCustomer.assert[0].value}”`);
+  expect(explanation).toHaveTextContent(/exit with code\s100\b/);
 });

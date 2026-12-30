@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 
-import Link from '@docusaurus/Link';
 import HomepageDialog from '../HomepageDialog';
 import styles from './styles.module.css';
 
@@ -41,7 +40,6 @@ export default function HostedPromptfooSetup({
   return (
     <HomepageDialog
       dialog={dialog}
-      category="Hosted access"
       title="OpenAI-hosted Promptfoo"
       onClose={() => {
         attempt.current++;
@@ -68,15 +66,15 @@ export default function HostedPromptfooSetup({
       }
     >
       <p>
-        Eligible enterprise API customers can request access through their OpenAI account team. A
-        qualifying API commitment includes the Promptfoo license. A ChatGPT subscription alone
-        doesn’t qualify.
+        Qualifying OpenAI enterprise API agreements include a Promptfoo license. A ChatGPT
+        subscription alone doesn’t qualify.
       </p>
       <p>
-        No account team? <Link to="/contact/">Contact us about a demo</Link>.
+        Ask your OpenAI account team to enable Promptfoo for your project. If you don’t have an
+        account team, <a href="https://openai.com/contact-sales/">contact OpenAI Sales</a>.
       </p>
       <div className={styles.request}>
-        <h3>Request access</h3>
+        <h3>Access request</h3>
         <button type="button" onClick={copyRequest}>
           Copy request
         </button>
@@ -92,13 +90,13 @@ export default function HostedPromptfooSetup({
       <p className={styles.hint} role="status">
         {copyState === 'copied' && 'Request copied. '}
         {copyState === 'manual'
-          ? 'Copy the selected text, then replace the bracketed details.'
-          : 'Replace the bracketed details for each project, then send the request to your account team.'}{' '}
+          ? 'Copy the selected text and fill in the brackets.'
+          : 'Fill in the brackets before sending.'}{' '}
         Keep API keys out of your message.
       </p>
       <p>
-        Once approved, follow the setup guide to turn on access for your workspace or projects and
-        set up project billing.
+        OpenAI bills attack generation and grading at your API rates. Calls to your app and other
+        graders may cost extra.
       </p>
     </HomepageDialog>
   );

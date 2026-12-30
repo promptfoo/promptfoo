@@ -86,6 +86,17 @@ describe('prompt files', () => {
     expect(matches.map((prompt) => prompt.raw).sort()).toEqual(['Invoice', 'Quarter']);
   });
 
+  it('respects padding and both endpoints in numbered prompt file globs', async () => {
+    write('draft-0001.md', 'First');
+    write('draft-0100.md', 'Last');
+    write('draft-1.md', 'Unpadded');
+    write('draft-0000.md', 'Before range');
+    write('draft-0101.md', 'After range');
+
+    const matches = await load('file://draft-{0001..0100}.md');
+    expect(matches.map((prompt) => prompt.raw).sort()).toEqual(['First', 'Last']);
+  });
+
   it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
     write('one.md', 'First');
     write('two.md', 'Second');
