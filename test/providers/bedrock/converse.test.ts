@@ -13,6 +13,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions/index';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -1114,6 +1115,22 @@ describe('Converse tool dispatch', () => {
       expect(result.finishReason).toBe('tool_calls');
     },
   );
+
+  it('does not score legacy Chat calls from Converse callback output', async () => {
+    toolTurn(forecast);
+    const callback = vi.fn().mockResolvedValue('{"name":"other","arguments":"{}"}');
+    const providerResponse = await provider(
+      { functionToolCallbacks: { weather: callback } },
+      nova,
+    ).callApi('Forecast');
+    expect(providerResponse.finishReason).toBe('tool_calls');
+    const result = await runAssertion({
+      assertion: { type: 'tool-call-f1', value: 'other' },
+      test: {},
+      providerResponse,
+    });
+    expect(result).toMatchObject({ pass: false, score: 0 });
+  });
 
   it('preserves a JSON callback result despite a tool preamble', async () => {
     toolTurn(...preamble, forecast);

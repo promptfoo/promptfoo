@@ -476,6 +476,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     let flaggedInput = false;
     let flaggedOutput = false;
     let isRefusal = false;
+    let isToolCallbackOutput = false;
     let output = '';
     let logProbs: any;
     let finishReason: string;
@@ -550,6 +551,12 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           output = await this.functionCallbackHandler.processCalls(
             allCalls.length === 1 ? allCalls[0] : allCalls,
             config.functionToolCallbacks,
+            undefined,
+            {
+              onCallbackOutput: () => {
+                isToolCallbackOutput = true;
+              },
+            },
           );
         } else if (output == null) {
           // A confirmed content-filter block is intentionally empty, not a
@@ -590,6 +597,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         latencyMs,
         logProbs,
         finishReason,
+        ...(isToolCallbackOutput && { metadata: { isToolCallbackOutput } }),
         ...(isRefusal ? { isRefusal: true } : {}),
         cost: calculateAzureCost(
           config.modelName ?? this.deploymentName,

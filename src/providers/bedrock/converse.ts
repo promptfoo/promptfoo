@@ -1663,6 +1663,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
 
     if (dispatchResults.length > 0) {
+      if (handledIndexes.size > 0) {
+        metadata.isToolCallbackOutput = true;
+      }
       if (betweenToolsThinking) {
         const progress = extractTextFromContentBlocks(
           content.filter((block) => block.reasoningContent),

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
 import { withCacheEnabled } from '../../src/cache';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { novaOutputFromMessage } from '../../src/providers/bedrock/util';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
@@ -236,18 +237,27 @@ describe('tool-call-f1', () => {
       },
     );
 
-    it.each(['', 'Checking\n'])('ignores call-shaped callback JSON after %j', async (prefix) => {
+    it.each([
+      ['OpenAI', ''],
+      ['OpenAI', 'Checking\n'],
+      ['Azure', ''],
+      ['Azure', 'Checking\n'],
+    ])('ignores %s call-shaped callback JSON after %j', async (service, prefix) => {
       const message = { role: 'assistant', content: null, tool_calls: [flight] };
       http.mockResolvedValueOnce(
         Response.json({ choices: [{ message, finish_reason: 'tool_calls' }] }),
       );
       const callbackOutput = prefix + JSON.stringify(weather.function);
-      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-        config: {
-          apiKey: 'test-key',
-          functionToolCallbacks: { book_flight: async () => callbackOutput },
-        },
-      });
+      const config = {
+        apiKey: 'test-key',
+        functionToolCallbacks: { book_flight: async () => callbackOutput },
+      };
+      const provider =
+        service === 'Azure'
+          ? new AzureChatCompletionProvider('writer', {
+              config: { ...config, apiHost: 'models.example' },
+            })
+          : new OpenAiChatCompletionProvider('gpt-4o-mini', { config });
       const providerResponse = await withCacheEnabled(false, () => provider.callApi('Book it'));
       expect(providerResponse).toMatchObject({
         output: callbackOutput,
@@ -269,6 +279,38 @@ describe('tool-call-f1', () => {
         { pass: true, score: 0 },
       ]);
     });
+
+    it.each(['failed', 'unhandled', 'echoed'])(
+      'distinguishes an Azure legacy call from a callback result when %s',
+      async (mode) => {
+        const message = { role: 'assistant', content: null, function_call: weather.function };
+        http.mockResolvedValueOnce(
+          Response.json({ choices: [{ message, finish_reason: 'function_call' }] }),
+        );
+        const serialized = JSON.stringify(weather.function);
+        const callback = async () => {
+          if (mode === 'failed') {
+            throw new Error('Unavailable');
+          }
+          return serialized;
+        };
+        const provider = new AzureChatCompletionProvider('writer', {
+          config: {
+            apiHost: 'models.example',
+            apiKey: 'test-key',
+            functionToolCallbacks: mode === 'unhandled' ? {} : { get_weather: callback },
+          },
+        });
+        const providerResponse = await withCacheEnabled(false, () => provider.callApi('Weather?'));
+        expect(providerResponse.output).toBe(serialized);
+        const result = await runAssertion({
+          assertion: { type: 'tool-call-f1', value: 'get_weather' },
+          test: {},
+          providerResponse,
+        });
+        expect(result.score).toBe(mode === 'echoed' ? 0 : 1);
+      },
+    );
 
     it.each(['tool-call-f1', 'not-tool-call-f1'] as const)(
       'keeps the finish reason for %s when a call follows text',
