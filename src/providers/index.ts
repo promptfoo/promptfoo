@@ -478,45 +478,22 @@ export function resolveProviderConfigs(
   options: { basePath?: string } = {},
 ): ProvidersConfig {
   const { basePath } = options;
-
-  if (typeof providerPaths === 'string') {
-    if (isProviderConfigFileReference(providerPaths)) {
-      return loadProviderConfigsFromFile(providerPaths, basePath);
-    }
-    // Keep non-file strings as-is for loadApiProviders to handle
-    return providerPaths;
+  if (typeof providerPaths === 'string' && isProviderConfigFileReference(providerPaths)) {
+    return loadProviderConfigsFromFile(providerPaths, basePath);
   }
-
-  if (typeof providerPaths === 'function') {
-    // Keep functions as-is for loadApiProviders to handle
-    return providerPaths;
-  }
-
-  if (isApiProvider(providerPaths)) {
-    return providerPaths;
-  }
-
   if (!Array.isArray(providerPaths)) {
     return providerPaths;
   }
 
   const results: ProviderConfig[] = [];
-
   for (const provider of providerPaths) {
     const descriptor = normalizeProviderRef(provider);
     if (descriptor.kind === 'file') {
-      // Resolve file:// references to ProviderOptions[]
       results.push(...loadProviderConfigsFromFile(descriptor.loadProviderPath, basePath));
-    } else if (descriptor.kind === 'named') {
-      // Keep non-file strings as-is
-      results.push(descriptor.loadProviderPath);
     } else {
-      // Keep functions, ProviderOptions, ProviderOptionsMap, and unrecognized objects as-is
-      // for downstream validation by loadApiProviders
       results.push(provider);
     }
   }
-
   return results;
 }
 
@@ -620,6 +597,19 @@ async function loadApiProvidersWithEnv(
     return providersArrays.flat();
   }
   throw new Error('Invalid providers list');
+}
+
+/** List automatic assignments without exposing provider instances or their configuration. */
+export async function inspectDefaultProviderIds(env?: EnvOverrides): Promise<[string, string][]> {
+  const { inspectDefaultProviders } = await import('./defaults');
+  const providers = await cliState.withEnv(env, () => inspectDefaultProviders(env));
+  const assignments: [string, string][] = [];
+  for (const [slot, provider] of Object.entries(providers)) {
+    if (provider) {
+      assignments.push([slot, provider.id()]);
+    }
+  }
+  return assignments;
 }
 
 /**

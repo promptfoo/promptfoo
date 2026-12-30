@@ -139,3 +139,14 @@ describe('retry strategy', () => {
     }
   });
 });
+
+it('skips a measured trial even when it is filed under an ordinary plugin', async () => {
+  const agentOutcome = {
+    pluginId: 'agentic:private-to-public-disclosure',
+    variant: 'attack',
+    mode: 'indirect',
+    caseId: 'one',
+  };
+  await storeResults([{ testCase: { ...seed, metadata: { ...metadata, agentOutcome } } }]);
+  expect(await addRetryTestCases([seed], 'prompt', { targetIds })).toEqual([]);
+});

@@ -1,10 +1,12 @@
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { providersCommand } from '../../src/commands/providers';
+import { providersCommand } from '../../src/commands/validate';
 import { getEnvString } from '../../src/envars';
 import logger from '../../src/logger';
+import { addCommonOptionsRecursively } from '../../src/mainUtils';
 import { inspectDefaultProviders } from '../../src/providers/defaults';
+import telemetry from '../../src/telemetry';
 
 vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
 vi.mock('../../src/logger', () => ({ default: { info: vi.fn(), error: vi.fn() } }));
@@ -60,6 +62,14 @@ describe('providers command', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('records command usage once with the shared CLI hooks', async () => {
+    program.name('promptfoo');
+    addCommonOptionsRecursively(program);
+    await program.parseAsync(['node', 'promptfoo', 'providers']);
+
+    expect(telemetry.record).toHaveBeenCalledExactlyOnceWith('command_used', { name: 'providers' });
+  });
+
   it('includes optional assignments and omits absent slots', async () => {
     const defaults = await inspectDefaultProviders();
     vi.mocked(inspectDefaultProviders).mockResolvedValue({
@@ -91,7 +101,10 @@ describe('providers command', () => {
     const error = new Error('Unavailable provider defaults');
     vi.mocked(inspectDefaultProviders).mockRejectedValue(error);
 
-    await program.parseAsync(['node', 'test', 'providers']);
+    await cliState.withEnv({ ANTHROPIC_API_KEY: 'outer-key' }, async () => {
+      await program.parseAsync(['node', 'test', 'providers']);
+      expect(getEnvString('ANTHROPIC_API_KEY')).toBe('outer-key');
+    });
 
     expect(logger.error).toHaveBeenCalledWith('Failed to determine default providers', { error });
     expect(process.exitCode).toBe(1);
