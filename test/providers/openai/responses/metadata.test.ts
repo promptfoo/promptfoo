@@ -65,13 +65,17 @@ async function stallStream() {
   return { pending, caller, signal: await reading.promise };
 }
 
-it.each(['tool only', 'refusal', 'incomplete', 'ambiguous'])(
+it.each(['tool only', 'refusal', 'incomplete', 'ambiguous', 'earlier final', 'earlier refusal'])(
   'rejects %s binary responses even with verdict-shaped content',
   async (kind) => {
     const verdict = '{"pass":false,"reason":"final answer"}';
     const message = createResponseMessage(verdict);
     const output = [
-      { type: 'mcp_call', name: 'lookup', output: verdict },
+      ...(kind === 'earlier refusal'
+        ? [{ ...message, content: [{ type: 'refusal', refusal: 'Declined' }] }]
+        : []),
+      kind === 'earlier final' ? { ...message, phase: 'final_answer' } : message,
+      { type: 'mcp_call', status: 'completed', name: 'lookup', output: verdict },
       { ...message, phase: 'commentary' },
     ];
     reply({
@@ -106,7 +110,8 @@ it.each(['', 'Verdict: '])(
         { ...createResponseMessage('Checking'), phase: 'commentary' },
         { type: 'web_search_call', action: { type: 'search', query: 'birds' } },
         { type: 'mcp_call', name: 'lookup', output: 'robin' },
-        { type: 'code_interpreter_call', code: 'check()' },
+        createResponseMessage('Checking the calculation.'),
+        { type: 'code_interpreter_call', status: 'completed', code: 'check()' },
         createResponseMessage(verdict),
       ];
       reply({
@@ -140,7 +145,7 @@ it.each(['', 'Verdict: '])(
       const ordinary = await judge.callApi(call.mock.calls[0][0]);
       expect(ordinary).toMatchObject({
         output:
-          'Reasoning: Computed answer\nChecking\nWeb Search: "birds"\nMCP Tool Result (lookup): robin\nCode Interpreter: check()\n' +
+          'Reasoning: Computed answer\nChecking\nWeb Search: "birds"\nMCP Tool Result (lookup): robin\nChecking the calculation.\nCode Interpreter: check()\n' +
           verdict,
         raw: { output },
       });

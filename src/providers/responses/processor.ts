@@ -251,8 +251,26 @@ export class ResponsesProcessor {
     let isRefusal = false;
     const annotations: any[] = [];
 
-    // Process all output items
-    for (const item of output) {
+    // Responses may omit phase on preambles before hosted tools.
+    let lastHostedTool = -1;
+    if (context.binaryRubric && !context.multiAgent) {
+      for (const [index, item] of output.entries()) {
+        if (
+          item?.status === 'completed' &&
+          [
+            'web_search_call',
+            'file_search_call',
+            'code_interpreter_call',
+            'mcp_call',
+            'image_generation_call',
+          ].includes(item.type)
+        ) {
+          lastHostedTool = index;
+        }
+      }
+    }
+
+    for (const [index, item] of output.entries()) {
       if (!item || typeof item !== 'object') {
         logger.warn(`Skipping invalid output item: ${JSON.stringify(item)}`);
         continue;
@@ -279,7 +297,8 @@ export class ResponsesProcessor {
         !processed.isRefusal &&
         (item.type !== 'message' ||
           (item.role && item.role !== 'assistant') ||
-          item.phase === 'commentary')
+          item.phase === 'commentary' ||
+          (item.phase == null && index < lastHostedTool))
       ) {
         continue;
       }
