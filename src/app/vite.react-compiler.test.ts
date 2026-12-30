@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { reactCompilerPlugin } from './vite.shared';
 
 const component = 'export function Card({name}: {name: string}) { return <div>{name}</div> }';
@@ -14,6 +14,20 @@ const transform = (
   return plugin.transform.call({} as never, code, id);
 };
 
+async function compileCard(code: string, id = '/project/Card.tsx') {
+  const result = await transform(reactCompilerPlugin(), id, code);
+  if (!result || typeof result === 'string') {
+    throw new Error('Missing transform result');
+  }
+  expect(result.code).toContain('react/compiler-runtime');
+  expect(JSON.parse(String(result.map))).toMatchObject({
+    sources: ['Card.tsx'],
+    sourcesContent: [code],
+    mappings: expect.any(String),
+  });
+  return result.code;
+}
+
 it.each([
   ['ordinary', '{name}: {name: string}'],
   ['defaulted', '{name = "Guest"}: {name?: string}'],
@@ -22,69 +36,43 @@ it.each([
   async (_name, props) => {
     const code = `const load = () => import('./dialog');
 export function Card(${props}) { return <button onClick={load}>{name}</button> }`;
-    const result = await transform(reactCompilerPlugin(), '/project/Card.tsx?query=1', code);
-    if (!result || typeof result === 'string') {
-      throw new Error('Missing transform result');
-    }
-    expect(result.code).toContain('react/compiler-runtime');
-    expect(result.code).toMatch(/import\(["']\.\/dialog["']\)/);
-    expect(JSON.parse(String(result.map))).toMatchObject({
-      sources: ['Card.tsx'],
-      sourcesContent: [code],
-      mappings: expect.any(String),
-    });
+    expect(await compileCard(code, '/project/Card.tsx?query=1')).toMatch(
+      /import\(["']\.\/dialog["']\)/,
+    );
   },
 );
 
-it.each([
-  ['type-only eval with ordinary props', 'type eval = string;', '{name}: {name: eval}', 'name'],
+describe.each([
   [
-    'type-only eval with defaulted props',
+    'type-only eval',
     'type eval = string;',
-    '{name = "Guest"}: {name?: eval}',
     'name',
+    '{name}: {name: eval}',
+    '{name = "Guest"}: {name?: eval}',
   ],
   [
-    'negative-literal suffix with ordinary props',
+    'negative-literal suffix',
     'type Values = -1[];',
+    'values[0]',
     '{values}: {values: Values}',
-    'values[0]',
-  ],
-  [
-    'negative-literal suffix with defaulted props',
-    'type Values = -1[];',
     '{values = [-1]}: {values?: Values}',
-    'values[0]',
   ],
   [
-    'generic-default TSX with ordinary props',
+    'generic-default TSX',
     'const identity = <T = string>(value: T) => value;',
+    'identity(name)',
     '{name}: {name: string}',
-    'identity(name)',
-  ],
-  [
-    'generic-default TSX with defaulted props',
-    'const identity = <T = string>(value: T) => value;',
     '{name = "Guest"}: {name?: string}',
-    'identity(name)',
   ],
-])(
-  'compiles %s with memoization and the original source map',
-  async (_name, setup, props, value) => {
-    const code = `${setup}
-export function Card(${props}) { return <div>{${value}}</div> }`;
-    const result = await transform(reactCompilerPlugin(), '/project/Card.tsx', code);
-    if (!result || typeof result === 'string') {
-      throw new Error('Missing transform result');
-    }
-    expect(result.code).toContain('react/compiler-runtime');
-    expect(JSON.parse(String(result.map))).toMatchObject({
-      sources: ['Card.tsx'],
-      sourcesContent: [code],
-      mappings: expect.any(String),
-    });
-  },
-);
+])('%s', (_name, setup, value, ordinary, defaulted) => {
+  it.each([
+    ['ordinary', ordinary],
+    ['defaulted', defaulted],
+  ])('compiles %s props with memoization and the original source map', async (_kind, props) => {
+    await compileCard(`${setup}
+export function Card(${props}) { return <div>{${value}}</div> }`);
+  });
+});
 
 it.each([
   '/project/node_modules/pkg/Card.tsx',
