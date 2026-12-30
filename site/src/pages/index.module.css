@@ -230,7 +230,7 @@ html {
   border-radius: 8px;
   position: relative;
   color: var(--pf-dark-base);
-  opacity: 0.6;
+  opacity: 0.75;
 }
 
 [data-theme='dark'] .walkthroughTab {
@@ -323,6 +323,10 @@ html {
 .walkthroughDescription {
   width: 35%;
   animation: fadeInUpScroll 0.6s ease-out;
+}
+
+.walkthroughDescription a {
+  color: var(--pf-red-darker);
 }
 
 .walkthroughImage {
@@ -1012,6 +1016,7 @@ html {
   text-underline-offset: 3px;
 }
 
+[data-theme='dark'] .walkthroughDescription,
 [data-theme='dark'] .startSection,
 [data-theme='dark'] .communitySection,
 [data-theme='dark'] .finalCTA,
