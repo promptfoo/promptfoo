@@ -76,9 +76,11 @@ export async function captureEvent(
     // A message that is only an image has no text.
     if (event.prompt) {
       // Hooks can run at the same time, so each message has its own file. The names sort by time,
-      // to the microsecond.
+      // to the microsecond. An encrypted home folder on Linux allows 143 characters, and the
+      // temporary name is 41 longer than this one.
       const time = (performance.timeOrigin + performance.now()).toFixed(3);
-      await writeJson(path.join(prompts, `${key}-${time}-${randomUUID()}.json`), event.prompt);
+      const name = `${key}-${time}-${randomUUID().slice(0, 8)}.json`;
+      await writeJson(path.join(prompts, name), event.prompt);
     }
     return;
   }

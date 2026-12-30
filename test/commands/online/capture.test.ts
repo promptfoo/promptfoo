@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -102,19 +103,18 @@ describe('agent hook capture', () => {
 
   it('pairs a reply with every message that was sent while its turn ran', async () => {
     // An image without text arrives as an empty prompt, and a hook can run twice for a message.
-    const messages = ['', 'Refactor\n"billing"', 'Keep the API', '', 'Keep the API', 'API'];
-    for (const prompt of messages) {
+    const messages = ['Refactor\n"billing"', 'Keep the API', ...'abcdef'];
+    for (const prompt of ['', messages[0], messages[1], '', messages[1], ...messages.slice(2)]) {
       await captureEvent(directory, 'claude-code', submit({ prompt }));
     }
     const prompts = path.join(directory, 'prompts');
     const [file] = await fs.readdir(prompts);
-    await fs.writeFile(path.join(prompts, `${file}.tmp`), 'Ref'); // A hook was killed.
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    expect(temporary.length).toBeLessThanOrEqual(143); // The limit of an encrypted home on Linux.
+    await fs.writeFile(path.join(prompts, temporary), 'Ref'); // A hook was killed.
     await captureEvent(directory, 'claude-code', stop());
     expect(await events()).toEqual([
-      expect.objectContaining({
-        input: 'Refactor\n"billing"\n\nKeep the API\n\nAPI',
-        output: '4',
-      }),
+      expect.objectContaining({ input: messages.join('\n\n'), output: '4' }),
     ]);
   });
 
