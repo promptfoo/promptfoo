@@ -1,4 +1,4 @@
-import { fetchWithCache } from '../../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import { OpenAiGenericProvider } from '.';
@@ -89,15 +89,10 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
     };
     assertOpenAiApiModel(body.model, this.getApiUrl());
 
-    let data: any;
-    let status: number | undefined;
-    let statusText: string | undefined;
-    let deleteFromCache: (() => Promise<void>) | undefined;
-    let cached = false;
-    let latencyMs: number | undefined;
+    let response: FetchWithCacheResult<{ data?: { embedding?: unknown }[]; usage?: unknown }>;
     try {
       const apiKey = this.getApiKey();
-      const response = await fetchWithCache(
+      response = await fetchWithCache(
         appendOpenAiApiPath(this.getApiUrl(), 'embeddings'),
         {
           method: 'POST',
@@ -114,31 +109,32 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
         shouldBustProviderCache(context),
         this.config.maxRetries,
       );
-      ({ data, cached, status, statusText, latencyMs, deleteFromCache } = response as any);
-
-      // Check HTTP status like chat provider
-      if (status && (status < 200 || status >= 300)) {
-        return {
-          error: `API error: ${status} ${statusText || 'Unknown error'}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-        };
-      }
     } catch (err) {
       options?.abortSignal?.throwIfAborted();
       logger.error(`API call error: ${String(err)}`);
-      await deleteFromCache?.();
       return {
         error: `API call error: ${String(err)}`,
       };
     }
 
+    const { data, cached, status, statusText, latencyMs, deleteFromCache } = response;
+    if (status && (status < 200 || status >= 300)) {
+      return {
+        error: `API error: ${status} ${statusText || 'Unknown error'}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
+      };
+    }
+
+    const invalidResponse = async (error: string) => {
+      await deleteFromCache?.().catch(() =>
+        logger.warn('Failed to evict invalid OpenAI embedding'),
+      );
+      return { error };
+    };
+    const embedding = data?.data?.[0]?.embedding;
+    if (!embedding) {
+      return invalidResponse('No embedding found in OpenAI embeddings API response');
+    }
     try {
-      const embedding = data?.data?.[0]?.embedding;
-      if (!embedding) {
-        await deleteFromCache?.();
-        return {
-          error: 'No embedding found in OpenAI embeddings API response',
-        };
-      }
       if (
         typeof embedding !== 'string' &&
         (!Array.isArray(embedding) || embedding.length === 0 || !embedding.every(Number.isFinite))
@@ -158,10 +154,7 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
       );
     } catch (err) {
       logger.error(`Response parsing error: ${String(err)}`);
-      await deleteFromCache?.();
-      return {
-        error: `API error: ${String(err)}`,
-      };
+      return invalidResponse(`API error: ${String(err)}`);
     }
   }
 }
