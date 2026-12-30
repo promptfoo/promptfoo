@@ -20,6 +20,18 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
+it('refuses a link that takes the place of a record after it was checked', async () => {
+  if (process.platform === 'win32') {
+    return; // Windows has no O_NOFOLLOW.
+  }
+  const file = path.join(directory, 'record.json');
+  await writeJson(file, {});
+  const link = path.join(directory, 'link.json');
+  await fs.symlink(file, link);
+  vi.mocked(fs.lstat).mockResolvedValueOnce(await fs.lstat(file));
+  await expect(readJson(link)).rejects.toThrow('ELOOP');
+});
+
 describe('atomic online record replacement', () => {
   it.each(['EPERM', 'EACCES', 'EBUSY'])(
     'retries transient %s without deleting the old record',

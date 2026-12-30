@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { getConfigDirectoryPath } from '../../util/config/manage';
 
 export const MAX_EVENT_BYTES = 1024 * 1024;
-/** Refuse a link, and do not wait for the other end of a pipe. */
+/** Refuse a link, and do not wait for the other end of a pipe. Windows has neither flag. */
 const NO_SPECIAL_FILES = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const text = z.string().max(250_000);
 export const AgentSchema = z.enum(['claude-code', 'codex', 'generic']);
@@ -68,16 +68,12 @@ export function parseJson(body: string, source: string): unknown {
 }
 
 export async function readText(file: string): Promise<string> {
-  const handle = await fs.open(file, constants.O_RDONLY | NO_SPECIAL_FILES);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_EVENT_BYTES) {
-      throw new OnlineError('Online record must be a regular file within the size limit');
-    }
-    return await handle.readFile('utf8');
-  } finally {
-    await handle.close();
+  // Windows follows links, so look first. The flags catch a file that is swapped after that.
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.size > MAX_EVENT_BYTES) {
+    throw new OnlineError('Online record must be a regular file within the size limit');
   }
+  return fs.readFile(file, { encoding: 'utf8', flag: constants.O_RDONLY | NO_SPECIAL_FILES });
 }
 
 export async function readJson(file: string): Promise<unknown> {

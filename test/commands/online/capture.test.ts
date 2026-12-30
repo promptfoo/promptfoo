@@ -273,7 +273,7 @@ describe('private queue storage', () => {
     await fs.writeFile(target, '{}');
     const link = path.join(directory, 'link.json');
     await fs.symlink(target, link);
-    await expect(readJson(link)).rejects.toThrow();
+    await expect(readJson(link)).rejects.toThrow('regular file');
     await fs.mkdir(path.join(directory, 'other'), { mode: 0o700 });
     for (const name of ['events', 'prompts']) {
       await fs.symlink(path.join(directory, 'other'), path.join(directory, name));
@@ -282,7 +282,7 @@ describe('private queue storage', () => {
     await expect(captureEvent(directory, 'codex', submit())).rejects.toThrow('real directory');
     await fs.writeFile(target, 'a'.repeat(MAX_EVENT_BYTES + 1));
     await expect(readJson(target)).rejects.toThrow('size limit');
-    await expect(readJson(directory)).rejects.toThrow();
+    await expect(readJson(directory)).rejects.toThrow('regular file');
   });
 
   it('refuses a pipe that stands where a record should be, without waiting for a writer', async () => {

@@ -182,7 +182,7 @@ describe('capture hook protocol', () => {
 
   it('writes no error log through a link, and records a queue that is not private', async () => {
     if (process.platform === 'win32') {
-      return; // Windows has no POSIX modes to check.
+      return; // Windows has neither O_NOFOLLOW nor POSIX modes.
     }
     const log = path.join(directory, 'capture-errors.log');
     await fs.symlink(path.join(directory, 'elsewhere'), log);
