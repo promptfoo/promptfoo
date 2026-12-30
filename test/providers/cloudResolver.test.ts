@@ -1,5 +1,6 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cloudConfig } from '../../src/globalConfig/cloud';
+import { EchoProvider } from '../../src/providers/echo';
 import { loadApiProviders } from '../../src/providers/index';
 import { getProviderFromCloud, withCloudProviderResolver } from '../../src/util/cloud';
 import { renderConfigEnvTemplates } from '../../src/util/config/load';
@@ -138,4 +139,65 @@ describe('prepared cloud provider loading', () => {
     });
     expect(send).not.toHaveBeenCalled();
   });
+});
+it('rejects direct exec selection by a cloud target', async () => {
+  await expect(
+    withCloudProviderResolver(
+      () => ({ id: 'exec:fixture' }),
+      () => loadApiProviders([cloudPath]),
+    ),
+  ).rejects.toThrow('Cloud targets cannot select exec providers');
+});
+
+it.each([
+  'python:fixture.py',
+  'golang:fixture.go',
+  'ruby:fixture.rb',
+  'file://fixture.py:call_api',
+  'file://fixture.go',
+  'file://fixture.rb',
+  'file://fixture.js',
+  './fixture.ts',
+  '{{env.TARGET_ID}}',
+])('rejects cloud script selection through %s', async (id) => {
+  await expect(
+    withCloudProviderResolver(
+      () => ({ id, env: { TARGET_ID: 'python:fixture.py' } }),
+      () => loadApiProviders([cloudPath]),
+    ),
+  ).rejects.toThrow('Local script providers are disabled for cloud configurations');
+});
+
+it('keeps nested loads restricted after a cloud target is returned', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
+    await loadApiProviders(['file://fixture.py']);
+    return { output: 'unexpected' };
+  });
+  const [target] = await withCloudProviderResolver(
+    () => ({ id: 'echo' }),
+    () => loadApiProviders([cloudPath]),
+  );
+  await expect(target.callApi('Fixture')).rejects.toThrow('disabled for cloud configurations');
+  await expect(target.callApi('Fixture')).resolves.toMatchObject({ output: 'Fixture' });
+  const [local] = await loadApiProviders(['exec:fixture']);
+  expect(local.id()).toBe('exec:fixture');
+});
+
+it('rejects a cloud target that renders to another cloud target before recursing', async () => {
+  const resolver = vi.fn(() => ({ id: '{{ env.TARGET_ID }}', env: { TARGET_ID: cloudPath } }));
+  await expect(
+    withCloudProviderResolver(resolver, () => loadApiProviders([cloudPath])),
+  ).rejects.toThrow('points to another cloud provider');
+  expect(resolver).toHaveBeenCalledOnce();
+});
+it.each([
+  { server: { command: 'fixture' } },
+  { servers: [{ url: 'https://example.invalid' }, { path: 'fixture.js' }] },
+])('rejects cloud MCP process transports before connection for %j', async (config) => {
+  await expect(
+    withCloudProviderResolver(
+      () => ({ id: 'mcp', config: { enabled: true, ...config } }),
+      () => loadApiProviders([cloudPath]),
+    ),
+  ).rejects.toThrow('disabled for cloud configurations');
 });

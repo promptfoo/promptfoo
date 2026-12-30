@@ -168,6 +168,21 @@ it('rejects invalid hosts, malformed requests and oversized MCP batches before d
       arguments: { output: 'ok', assertion: { type: 'equals', value: 'ok' } },
     },
   });
+  const blocked = await post({
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'tools/call',
+    params: { name: 'test_provider', arguments: { provider: 'exec:inert-fixture' } },
+  });
+  expect(await messages(blocked)).toMatchObject([
+    {
+      result: {
+        isError: true,
+        content: [{ text: expect.stringContaining('disabled over HTTP') }],
+      },
+    },
+  ]);
+
   const batch = Array.from({ length: 100 }, (_, i) => request(i + 1));
   const results = await messages(await post(batch));
   expect(new Set(results.map((r) => r.id))).toEqual(new Set(batch.map((r) => r.id)));
@@ -273,4 +288,11 @@ it('does not expose response-stream errors and keeps the adapter available', asy
   expect(response).toEqual({ status: 500, body: 'Internal Server Error' });
   expect(response.body).not.toContain(canary);
   expect(await rawRequest(port, '/healthy')).toEqual({ status: 200, body: 'healthy' });
+});
+it('preserves import failures from an installed SDK', async () => {
+  const { loadMcpDependency } = await import('../../../src/util/mcpServer');
+  const failure = Object.assign(new Error("Cannot find package 'fixture-dependency'"), {
+    code: 'ERR_MODULE_NOT_FOUND',
+  });
+  await expect(loadMcpDependency(Promise.reject(failure))).rejects.toBe(failure);
 });

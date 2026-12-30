@@ -7,6 +7,7 @@ import { getEnvBool, getEnvInt, getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
+import { requireAllowedMcpTransports } from '../scriptContext';
 import { waitForPromiseWithAbort } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import {
@@ -175,6 +176,7 @@ export class MCPClient {
 
   constructor(config: unknown) {
     this.config = McpConfigSchema.parse(config);
+    requireAllowedMcpTransports(this.config);
   }
 
   async initialize(): Promise<void> {

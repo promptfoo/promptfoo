@@ -17,6 +17,10 @@ While Script Providers are particularly useful for evaluating chains, they can g
 
 To use a script provider, you need to create an executable that takes a prompt as its first argument and returns the result of the API call. The script should be able to be invoked from the command line.
 
+:::warning Local scripts
+Keep script providers in a trusted local configuration. Cloud targets and cloud configurations loaded by UUID cannot select local command, Python, Go, Ruby, or JavaScript providers. Use `exec:` through the CLI, the Node.js library, or MCP over standard input and output. The web UI, local HTTP API, and MCP over HTTP block `exec:`, including provider tests and reruns. Other configuration features can still run code with the permissions of the Promptfoo process.
+:::
+
 :::note Structured provider responses
 
 An `exec:` provider treats standard output as the response `output`, even when the script prints JSON. It cannot populate top-level fields such as `guardrails`. Use the [Python](/docs/providers/python#implementing-guardrails), [Ruby](/docs/providers/ruby#implementing-guardrails), [JavaScript](/docs/providers/custom-api#guardrail-responses), or [HTTP](/docs/providers/http#guardrails-support) provider when an assertion needs a normalized guardrail response.
@@ -28,6 +32,8 @@ Your script receives three arguments:
 1. **prompt** - The rendered prompt string
 2. **options** - JSON string with provider configuration
 3. **context** - JSON string with test case variables, metadata, and evaluation info (see [Python provider context](/docs/providers/python#the-context-parameter) for the full structure)
+
+Ordinary evaluations pass context, so `exec:` runs the script on each call. Options and context can contain credentials, even in custom fields. With caching enabled, only calls with empty options, empty context, and a hashable script or file argument can reuse a response. Keep credentials out of the command and prompt.
 
 Here is an example of how to use a script provider:
 

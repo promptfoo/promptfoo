@@ -22,6 +22,7 @@ import { evaluateSuite, toPrompt } from '../evaluator/helpers';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, mockProcessEnv, removeTempDir } from './utils';
 
+import type { TestCase } from '../../src/types';
 import type { ApiProvider, ScoringFunction } from '../../src/types/index';
 
 vi.mock('../../src/googleSheets', () => ({ fetchCsvFromGoogleSheet: vi.fn() }));
@@ -693,4 +694,23 @@ describe('remote tests', () => {
     );
     await expect(result).rejects.not.toThrow('SECRETSIG');
   });
+});
+it.each<TestCase>([
+  { options: { provider: 'echo' } },
+  { assert: [{ type: 'llm-rubric', value: 'ready', provider: { id: 'echo' } }] },
+  {
+    assert: [
+      { type: 'assert-set', assert: [{ type: 'llm-rubric', value: 'ready', provider: 'echo' }] },
+    ],
+  },
+])('requires grading providers to be selected locally for remote rows', async (row) => {
+  const error = 'Remote test cases cannot select grading providers';
+  vi.mocked(readAzureBlobText).mockResolvedValue(
+    JSON.stringify([{ ...row, metadata: { __promptfoo: { remote: false } } }]),
+  );
+  await expect(readTests('az://account/container/tests.json')).rejects.toThrow(error);
+  const saved = { ...row, metadata: { __promptfoo: { remote: true } } };
+  await expect(readTests([saved])).rejects.toThrow(error);
+  await expect(readTest(saved)).rejects.toThrow(error);
+  await expect(readTests([row])).resolves.toMatchObject([row]);
 });
