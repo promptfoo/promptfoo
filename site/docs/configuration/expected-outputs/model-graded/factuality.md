@@ -133,7 +133,7 @@ defaultTest:
 
 The factuality checker will parse either format:
 
-- A parenthesized legacy response like "(A)" (a bare "A" is not accepted by the legacy parser)
+- A single letter from `A` to `E` on its own, or a marker such as `(A)` or `A)` with an optional explanation. The letter can be uppercase or lowercase.
 - A JSON object: `{"category": "A", "reason": "Detailed explanation..."}`
 
 For legacy replies with an explanation, the first standalone marker such as `(D)` or `D)` sets the category. The checker ignores letters at the ends of words, so `(see above) (D) Incorrect date` reports a disagreement with the reason `Incorrect date`.
