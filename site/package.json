@@ -50,6 +50,7 @@
     "dedent": "^1.7.2",
     "docusaurus-plugin-image-zoom": "^3.0.1",
     "gray-matter": "^4.0.3",
+    "infima": "0.2.0-alpha.45",
     "jsdom": "^31.0.0",
     "lucide-react": "^1.0.0",
     "mermaid": "^13.0.0",

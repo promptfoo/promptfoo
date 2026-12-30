@@ -1,3 +1,5 @@
+@import url('./custom-pagination.css');
+
 /**
  * Any CSS included here will be global. The classic template
  * bundles Infima by default. Infima is a CSS framework designed to
@@ -41,7 +43,6 @@
   --pf-dark-darkest: #10191c;
 
   --ifm-code-font-size: 95%;
-  --ifm-navbar-collapse-breakpoint: 1100px;
   --ifm-font-family-base:
     'Inter', system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif,
     BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif, 'Apple Color Emoji',
@@ -93,33 +94,56 @@ code p {
 
 .navbar__brand {
   font-family: var(--ifm-font-family-monospace);
-  flex-shrink: 0;
 }
 
-/* Hide search bar on non-docs pages */
-html:not(.docs-wrapper) .navbar__search,
-html:not(.docs-wrapper) .DocSearch {
-  display: none !important;
+.docs-wrapper .theme-back-to-top-button {
+  bottom: calc(1.3rem + var(--pf-consent-height, 0px));
 }
 
-/* Scalar API Reference search modal - Safari fixes */
-#promptfoo-api-reference div.scalar-modal.scalar-modal-search.bg-b-1,
-#promptfoo-api-reference div.scalar-modal-body {
-  background-color: white !important;
-  background: white !important;
+/* Give the keyboard focus indicator priority even when the footer is in view. */
+.theme-back-to-top-button:focus-visible {
+  z-index: var(--ifm-z-index-fixed);
 }
 
-[data-theme='dark'] #promptfoo-api-reference div.scalar-modal.scalar-modal-search.bg-b-1,
-[data-theme='dark'] #promptfoo-api-reference div.scalar-modal-body {
-  background-color: #1a1a1a !important;
-  background: #1a1a1a !important;
-}
+/* Keep the wordmark and controls in the same row when text is enlarged. */
+@media (max-width: 996px) {
+  :root {
+    --ifm-navbar-height: min(3.75rem, 76px);
+    --ifm-navbar-padding-vertical: 8px;
+    --ifm-navbar-padding-horizontal: min(1rem, 2.5vw);
+    --ifm-navbar-sidebar-width: min(100vw, max(83vw, 18rem));
+  }
 
-/* Mobile navbar adjustments */
-@media (max-width: 1100px) {
-  /* Hide search box on mobile to prevent overlap */
-  .navbar__search {
-    display: none !important;
+  .navbar__items--right > :has(.DocSearch-Button) {
+    position: static;
+  }
+
+  .navbar__brand {
+    margin-right: 0;
+  }
+
+  .navbar__logo {
+    height: 32px;
+    margin-right: 4px;
+  }
+
+  .navbar__toggle,
+  .navbar-sidebar__brand button {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    align-items: center;
+    justify-content: center;
+    margin-right: 0;
+  }
+
+  .navbar-sidebar {
+    bottom: var(--pf-consent-height, 0px);
+  }
+
+  .navbar-sidebar__brand .margin-right--md {
+    /* Override Infima's spacing utility on the theme switch. */
+    margin-right: 0 !important;
   }
 
   /* Keep hamburger top-level items consistent */
@@ -142,8 +166,29 @@ html:not(.docs-wrapper) .DocSearch {
   .navbar-sidebar__items .header-discord-link::after {
     content: 'Discord';
   }
+}
 
+/* Hide search bar on non-docs pages */
+html:not(.docs-wrapper) .DocSearch {
+  display: none !important;
+}
+
+/* Scalar API Reference search modal - Safari fixes */
+#promptfoo-api-reference div.scalar-modal.scalar-modal-search.bg-b-1,
+#promptfoo-api-reference div.scalar-modal-body {
+  background-color: white !important;
+  background: white !important;
+}
+
+[data-theme='dark'] #promptfoo-api-reference div.scalar-modal.scalar-modal-search.bg-b-1,
+[data-theme='dark'] #promptfoo-api-reference div.scalar-modal-body {
+  background-color: #1a1a1a !important;
+  background: #1a1a1a !important;
+}
+
+@media (max-width: 1320px) {
   .docs-wrapper .DocSearch-Button {
+    box-sizing: border-box;
     width: 44px;
     height: 44px;
     min-width: 44px;
@@ -161,23 +206,8 @@ html:not(.docs-wrapper) .DocSearch {
   filter: invert(0);
 }
 
-.header-github-link:hover,
 .header-discord-link:hover {
   opacity: 0.6;
-}
-
-.header-github-link::before {
-  content: '';
-  width: 24px;
-  height: 24px;
-  display: flex;
-  background: url("data:image/svg+xml,%3Csvg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12'/%3E%3C/svg%3E")
-    no-repeat;
-}
-
-[data-theme='dark'] .header-github-link::before {
-  background: url("data:image/svg+xml,%3Csvg viewBox='0 0 24 24' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath fill='white' d='M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12'/%3E%3C/svg%3E")
-    no-repeat;
 }
 
 .header-discord-link::before {
@@ -250,8 +280,43 @@ html:not(.docs-wrapper) .DocSearch {
   box-shadow: 0 4px 12px rgba(255, 122, 122, 0.3);
 }
 
+/* Let the header grow when larger text needs another line. */
+@media (min-width: 997px) {
+  .navbar {
+    height: auto;
+    min-height: var(--ifm-navbar-height);
+  }
+
+  .navbar__inner {
+    position: relative;
+    container: navbar / inline-size;
+    justify-content: flex-start;
+    align-items: center;
+    row-gap: 0.25rem;
+  }
+
+  .theme-layout-navbar-left {
+    display: contents;
+  }
+
+  .navbar__items--right {
+    margin-left: auto;
+  }
+
+  @container navbar (width < 68rem) {
+    .navbar__items {
+      --ifm-navbar-item-padding-horizontal: 0.375rem;
+    }
+
+    .header-book-demo-link {
+      margin-right: 0.25rem;
+      padding: 0.375rem 0.75rem;
+    }
+  }
+}
+
 /* Mobile adjustments for book demo button */
-@media (max-width: 1100px) {
+@media (max-width: 996px) {
   .header-book-demo-link {
     margin-right: 0;
     margin-bottom: 0.5rem;
@@ -537,6 +602,3 @@ html:not(.docs-wrapper) .DocSearch {
     display: none !important;
   }
 }
-
-/* Import custom pagination styles */
-@import url('./custom-pagination.css');

@@ -147,8 +147,27 @@
   pointer-events: all;
 }
 
-/* Responsive */
-@media (max-width: 1100px) {
+@media (min-width: 997px) {
+  .navMenuCardContainer {
+    max-height: calc(100dvh - var(--ifm-navbar-height) - var(--pf-consent-height, 0px));
+    overflow-y: auto;
+  }
+}
+
+/* Anchor wide dropdowns to the header when they would extend off screen. */
+@container navbar (width < max(68rem, 1088px)) {
+  .navMenuCard {
+    position: static;
+  }
+
+  .navMenuCardDropdown {
+    top: auto;
+    left: min(8rem, 100% - 700px);
+  }
+}
+
+/* Follow the Docusaurus sidebar breakpoint. */
+@media (max-width: 996px) {
   /* Hide dropdown menus in the top navbar but keep them for the hamburger menu */
   :global(.navbar__inner) .navMenuCard {
     display: none;
@@ -179,10 +198,6 @@
     position: static;
     padding: 0;
     width: 100%;
-  }
-
-  /* Show dropdown inline when open, hide when closed */
-  .navMenuCardDropdown {
     max-height: 0;
     overflow: hidden;
     transition: max-height 0.3s ease;

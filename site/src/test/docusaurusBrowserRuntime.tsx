@@ -8,6 +8,14 @@ declare const __MERMAID_SITE_CONFIG__: {
   options: InitializeConfig;
 };
 
+export const ThemeClassNames = {
+  layout: {
+    navbar: { container: 'theme-layout-navbar' },
+    main: { container: 'theme-layout-main' },
+    footer: { container: 'theme-layout-footer' },
+  },
+};
+
 // Only generated Docusaurus context inputs are supplied here. The browser tests
 // retain the installed theme component, loader, renderer and core ErrorBoundary.
 const ColorMode = createContext<'light' | 'dark'>('light');

@@ -52,8 +52,6 @@ function redirectsTo({ to, from }: { to: string; from: string[] }) {
 
 const pageLink = (label: string, to: string) => ({ label, to });
 
-const anchorLink = (label: string, href: string) => ({ label, href });
-
 const menuCard = (to: string, label: string, description: string) => ({ to, label, description });
 
 const solutions = [
@@ -225,68 +223,29 @@ const config: Config = {
       ],
     },
     footer: {
-      style: 'dark',
       links: [
         {
-          title: 'Product',
+          title: 'Developers',
           items: [
-            pageLink('Red Teaming', '/red-teaming/'),
-            pageLink('Guardrails', '/guardrails/'),
-            pageLink('Model Security', '/model-security/'),
-            pageLink('Evaluations', '/docs/getting-started/'),
-            anchorLink('Enterprise', '/pricing/'),
-            pageLink('MCP Proxy', '/mcp/'),
-            anchorLink('Status', 'https://status.promptfoo.app/'),
+            pageLink('Documentation', '/docs/intro/'),
+            pageLink('Eval quickstart', '/docs/getting-started/'),
+            pageLink('Red team quickstart', '/docs/red-team/quickstart/'),
           ],
         },
         {
-          title: 'Solutions',
-          items: solutions.map(({ label, to }) => pageLink(label, to)),
-        },
-        {
-          title: 'Resources',
+          title: 'Enterprise',
           items: [
-            pageLink('API Reference', '/docs/api-reference/'),
-            pageLink('LLM Red Teaming', '/docs/red-team/'),
-            pageLink('Foundation Model Reports', 'https://www.promptfoo.dev/models/'),
-            pageLink('Running Benchmarks', '/docs/guides/censored-vs-uncensored-ollama/'),
-            pageLink('Evaluating Factuality', '/docs/guides/factuality-eval/'),
-            pageLink('Evaluating RAGs', '/docs/guides/evaluate-rag/'),
-            pageLink('Minimizing Hallucinations', '/docs/guides/prevent-llm-hallucinations/'),
-            pageLink('Config Validator', '/validator/'),
+            pageLink('Pricing', '/pricing/'),
+            pageLink('Request a demo', '/contact/'),
+            { label: 'OpenAI Trust Center', href: 'https://trust.openai.com' },
           ],
         },
         {
-          title: 'Company',
+          title: 'Help & access',
           items: [
-            pageLink('About', '/about/'),
-            pageLink('Blog', '/blog/'),
-            pageLink('Release Notes', '/docs/releases/'),
-            pageLink('Press', '/press/'),
-            pageLink('Events', '/events/'),
-            pageLink('Contact', '/contact/'),
-            pageLink('Swag', '/store/'),
-            pageLink('Log in', 'https://promptfoo.app'),
-          ],
-        },
-        {
-          title: 'Legal & Social',
-          items: [
-            anchorLink('GitHub', 'https://github.com/promptfoo/promptfoo#readme'),
-            anchorLink('Discord', 'https://discord.gg/gHPS9jjfbs'),
-            anchorLink('LinkedIn', 'https://www.linkedin.com/company/promptfoo/'),
-            pageLink('Privacy Policy', '/privacy/'),
-            pageLink('Terms of Service', '/terms-of-service/'),
-            anchorLink('Trust Center', 'https://trust.openai.com'),
-            { html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>' },
-            {
-              html: `
-                <div style="display: flex; gap: 16px; align-items: center; margin-top: 12px;">
-                  <img loading="lazy" src="/img/badges/soc2.png" alt="SOC2 Certified" style="width:80px; height: auto"/>
-                  <img loading="lazy" src="/img/badges/iso27001.png" alt="ISO 27001 Certified" style="width:80px; height: auto"/>
-                </div>
-                `,
-            },
+            pageLink('Troubleshooting', '/docs/usage/troubleshooting/'),
+            { label: 'Status', href: 'https://status.promptfoo.app/' },
+            { label: 'Log in', href: 'https://promptfoo.app' },
           ],
         },
       ],

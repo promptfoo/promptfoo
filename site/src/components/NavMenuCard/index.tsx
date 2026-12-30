@@ -20,6 +20,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
 
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
 
   // Close dropdown when clicking outside
@@ -32,6 +33,9 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
 
     function handleEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        if (menuRef.current?.contains(document.activeElement)) {
+          triggerRef.current?.focus();
+        }
         setIsOpen(false);
       }
     }
@@ -48,14 +52,11 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
 
   const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-  const handleToggle = () => {
-    if (canHover()) {
-      setIsOpen(true);
-      return;
-    }
-
-    setIsOpen(!isOpen);
+  const handleToggle = (event: React.MouseEvent) => {
+    // A pointer click follows mouseenter. Keyboard and touch activations toggle.
+    setIsOpen((event.detail > 0 && canHover()) || !isOpen);
   };
+
   // Group items by section
   const sections: { title?: string; items: NavMenuCardItem[] }[] = [];
   let currentSection: { title?: string; items: NavMenuCardItem[] } = { items: [] };
@@ -75,18 +76,6 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
   if (currentSection.items.length > 0) {
     sections.push(currentSection);
   }
-
-  // If no sections were created, put all items in a single section
-  const displaySections =
-    sections.length > 0
-      ? sections
-      : [
-          {
-            items: items.filter(
-              (item) => !item.type?.startsWith('html') && item.type !== 'section-header',
-            ),
-          },
-        ];
 
   return (
     <div
@@ -109,6 +98,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
       }}
     >
       <button
+        ref={triggerRef}
         type="button"
         className={`${styles.navMenuCardButton} ${isOpen ? styles.navMenuCardButtonOpen : ''} navbar__link`}
         onClick={handleToggle}
@@ -138,7 +128,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
         className={`${styles.navMenuCardDropdown} ${isOpen ? styles.navMenuCardDropdownOpen : ''}`}
       >
         <div className={styles.navMenuCardContainer}>
-          {displaySections.map((section, sectionIndex) => (
+          {sections.map((section, sectionIndex) => (
             <div key={sectionIndex} className={styles.navMenuCardSection}>
               {section.title && (
                 <div className={styles.navMenuCardSectionTitle}>{section.title}</div>

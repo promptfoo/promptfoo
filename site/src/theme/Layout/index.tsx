@@ -6,6 +6,7 @@ import EventsBanner from '@site/src/components/EventsBanner';
 import ForceLightTheme from '@site/src/components/ForceLightTheme';
 import { CartDrawer } from '@site/src/components/Store/CartDrawer';
 import { CartProvider } from '@site/src/components/Store/CartProvider';
+import { useNavbarHeight } from '@site/src/hooks/useNavbarHeight';
 import { useSupportsThemeChoice } from '@site/src/hooks/useSupportsThemeChoice';
 import OriginalLayout from '@theme-original/Layout';
 import type { Props } from '@theme/Layout';
@@ -75,6 +76,7 @@ function LayoutInner({ children, shouldForceLight }: LayoutInnerProps) {
 
 export default function Layout(props: Props): React.ReactElement {
   const shouldForceLight = !useSupportsThemeChoice();
+  useNavbarHeight();
 
   return (
     <CartProvider>
