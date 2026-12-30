@@ -226,40 +226,27 @@ const config: Config = {
       style: 'light',
       links: [
         {
-          title: 'Product',
-          items: [
-            pageLink('Red Teaming', '/red-teaming/'),
-            pageLink('Guardrails', '/guardrails/'),
-            pageLink('Model Security', '/model-security/'),
-            pageLink('MCP Proxy', '/mcp/'),
-            pageLink('Evaluations', '/docs/getting-started/'),
-            pageLink('Pricing', '/pricing/'),
-          ],
-        },
-        {
-          title: 'Solutions',
-          items: solutions.map(({ label, to }) => pageLink(label, to)),
-        },
-        {
-          title: 'Resources',
+          title: 'Developers',
           items: [
             pageLink('Documentation', '/docs/intro/'),
-            pageLink('Guides', '/docs/guides/'),
-            pageLink('API Reference', '/docs/api-reference/'),
-            pageLink('Model Reports', 'https://www.promptfoo.dev/models/'),
-            pageLink('Config Validator', '/validator/'),
-            pageLink('Release Notes', '/docs/releases/'),
+            pageLink('Eval quickstart', '/docs/getting-started/'),
+            pageLink('Red team quickstart', '/docs/red-team/quickstart/'),
           ],
         },
         {
-          title: 'Company',
+          title: 'Enterprise',
           items: [
-            pageLink('About', '/about/'),
-            pageLink('Blog', '/blog/'),
-            pageLink('Events', '/events/'),
-            pageLink('Press', '/press/'),
-            pageLink('Swag', '/store/'),
-            pageLink('Contact', '/contact/'),
+            pageLink('Pricing', '/pricing/'),
+            pageLink('Request a demo', '/contact/'),
+            { label: 'OpenAI Trust Center', href: 'https://trust.openai.com' },
+          ],
+        },
+        {
+          title: 'Help & access',
+          items: [
+            pageLink('Troubleshooting', '/docs/usage/troubleshooting/'),
+            { label: 'Status', href: 'https://status.promptfoo.app/' },
+            { label: 'Log in', href: 'https://promptfoo.app' },
           ],
         },
       ],
