@@ -1,3 +1,4 @@
+import async from 'async';
 import logger from '../logger';
 import { BLOB_SCAN_MAX_DEPTH, BLOB_SCAN_MAX_STRING_LENGTH, collectBlobHashes } from './blobRefs';
 import { getShareAuthorizedBlob } from './index';
@@ -96,5 +97,7 @@ export async function uploadBlobRefsForShare(
     maxDepth: BLOB_SCAN_MAX_DEPTH,
     maxStringLength: BLOB_SCAN_MAX_STRING_LENGTH,
   });
-  await Promise.all(Array.from(hashes, (hash) => uploadBlobForShare(hash, cache, context)));
+  await async.eachLimit([...hashes], 4, async (hash) => {
+    await uploadBlobForShare(hash, cache, context);
+  });
 }

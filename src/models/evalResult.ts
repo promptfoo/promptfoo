@@ -1,7 +1,8 @@
 import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
-import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
+import { extractAndStoreResultMedia, isBlobStorageEnabled } from '../blobs/extractor';
 import { getDb } from '../database/index';
-import { evalResultsTable } from '../database/tables';
+import { evalResultsTable, evalsTable } from '../database/tables';
+import { assertCheckpointBounds } from '../evaluator/checkpointMetadata';
 import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
   getStripFlags,
@@ -15,9 +16,9 @@ import {
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
   sanitizeForDbWithSecrets,
-  sanitizeGradingResultForDb,
   sanitizeProvider,
   serializeResultProviderRefs,
+  snapshotForMediaExtraction,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
 } from '../evaluator/resultProcessing';
@@ -43,6 +44,22 @@ import {
 import { invalidateEvaluationCache } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
 
+// Snapshot once before extraction. Drizzle must reject oversized JSON instead of
+// silently replacing restored media with sanitizeForDb's truncated preview.
+function snapshotMedia(result: EvaluateResult | EvalResult) {
+  assertCheckpointBounds(result.metadata, result.response);
+  return {
+    response: snapshotForMediaExtraction(result.response),
+    metadata: snapshotForMediaExtraction(
+      persistTraceMetadata(
+        persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+        result.traceId,
+        result.evaluationId,
+      ),
+    ),
+  };
+}
+
 export default class EvalResult {
   static async createFromEvaluateResult(
     evalId: string,
@@ -60,36 +77,25 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
       failureReason,
       testCase,
-      traceId,
-      evaluationId,
-      repeatIndex,
-      repeatGroupId,
     } = serializeResultProviderRefs(result);
 
-    // Persist trace and repeat linkage inside a private metadata namespace so they
-    // survive EvalResult round-trips without a Drizzle schema migration.
-    const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
-      traceId,
-      evaluationId,
-    );
-
-    const processedResponse = await extractAndStoreBinaryData(result.response, {
-      evalId,
-      testIdx: result.testIdx,
-      promptIdx: result.promptIdx,
-    });
+    const fields = snapshotMedia(result);
+    const processed = persist
+      ? await extractAndStoreResultMedia(fields, {
+          evalId,
+          testIdx: result.testIdx,
+          promptIdx: result.promptIdx,
+        })
+      : fields;
 
     // Sanitize all JSON fields to remove circular references and non-serializable values.
     // `testCase` and `prompt` can contain a resolved runtime provider under
     // `options.provider` or `config.provider` (used for llm-rubric judging); that
     // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeForDbWithSecrets`. Other fields go
-    // through the lighter `sanitizeForDb` which only strips circular refs /
-    // non-serializable values.
+    // and circular references — see `sanitizeForDbWithSecrets`. Response and metadata are
+    // already safe snapshots. Only grades and scores need plain sanitization.
     const args = {
       id: crypto.randomUUID(),
       evalId,
@@ -101,13 +107,13 @@ export default class EvalResult {
       error: error?.toString(),
       success,
       score: score == null ? 0 : score,
-      response: sanitizeForDb(processedResponse || null),
+      response: processed.response ?? null,
       gradingResult: sanitizeForDb(gradingResult || null),
       namedScores: sanitizeForDb(namedScores),
       provider: sanitizeProvider(provider),
       latencyMs,
       cost,
-      metadata: sanitizeForDb(persistedMetadata),
+      metadata: processed.metadata,
       failureReason,
     };
     if (persist) {
@@ -133,24 +139,23 @@ export default class EvalResult {
     const returnResults: EvalResult[] = [];
     const processedResults: EvaluateResult[] = [];
     for (const result of results) {
-      const processedResponse = isBlobStorageEnabled()
-        ? await extractAndStoreBinaryData(result.response, {
-            evalId,
-            testIdx: result.testIdx,
-            promptIdx: result.promptIdx,
-          })
-        : result.response;
+      // Inline media can still contain references to existing blobs.
+      const processed = await extractAndStoreResultMedia(snapshotMedia(result), {
+        evalId,
+        testIdx: result.testIdx,
+        promptIdx: result.promptIdx,
+      });
       processedResults.push({
         ...serializeResultProviderRefs(result),
-        response: processedResponse ?? undefined,
+        response: processed.response ?? undefined,
+        metadata: processed.metadata,
       });
     }
 
     await db.transaction(async (tx) => {
       for (const result of processedResults) {
         // See `createFromEvaluateResult` for why `testCase` and `prompt` go
-        // through the credential-redacting sanitizer while the other fields
-        // stay on the lighter `sanitizeForDb`. Trace and repeat linkage travel inside
+        // through the credential-redacting sanitizer. Trace and repeat linkage travel inside
         // metadata; strip the top-level fields so the DB write only carries known-schema columns.
         const {
           traceId: _traceId,
@@ -164,15 +169,9 @@ export default class EvalResult {
           testCase: sanitizeForDbWithSecrets(result.testCase),
           prompt: sanitizeForDbWithSecrets(result.prompt),
           ...redactSensitiveResultFieldsForDb({
-            response: sanitizeForDb(result.response),
+            response: result.response,
             gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(
-              persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
-                result.traceId,
-                result.evaluationId,
-              ),
-            ),
+            metadata: result.metadata,
           }),
           namedScores: sanitizeForDb(result.namedScores),
           provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
@@ -438,15 +437,34 @@ export default class EvalResult {
       pluginId: _pluginId,
       ...rest
     } = serializeResultProviderRefs(this);
+    const processed = await extractAndStoreResultMedia(
+      snapshotMedia(this),
+      { evalId: this.evalId, testIdx: this.testIdx, promptIdx: this.promptIdx },
+      async () => {
+        // Later updates run outside the evaluation's scoped env. Read its current
+        // policy only when the extractor finds media eligible for externalization.
+        const savedPolicy = await db
+          .select({
+            inlineMedia: sql<string | null>`CASE WHEN json_valid(${evalsTable.config})
+              THEN ${evalsTable.config} -> '$.env.PROMPTFOO_INLINE_MEDIA' END`,
+          })
+          .from(evalsTable)
+          .where(eq(evalsTable.id, this.evalId))
+          .get();
+        // SQL NULL means absent; JSON null and other explicit values keep their types.
+        const inlineMedia =
+          savedPolicy?.inlineMedia == null ? undefined : JSON.parse(savedPolicy.inlineMedia);
+        return isBlobStorageEnabled(inlineMedia);
+      },
+    );
     const persistedValues = {
       ...rest,
       error: this.error ?? null,
-      gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
-      metadata: persistTraceMetadata(
-        persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
-        this.traceId,
-        this.evaluationId,
-      ),
+      ...redactSensitiveResultFieldsForDb({
+        response: processed.response,
+        gradingResult: sanitizeForDb(rest.gradingResult),
+        metadata: processed.metadata,
+      }),
     };
     //check if this exists in the db
     if (this.persisted) {
@@ -464,6 +482,7 @@ export default class EvalResult {
   }
 
   toEvaluateResult(stripFlags = getStripFlags(), { forExport = false } = {}): EvaluateResult {
+    assertCheckpointBounds(this.metadata, this.response);
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -472,13 +491,14 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    // In-memory results bypass DB redaction. Keep original headers for runtime hooks,
-    // but redact the response and its metadata copies together before projecting output.
     const fields = forExport && !this.persisted ? redactSensitiveResultFieldsForDb(this) : this;
-    const response = projectProviderResponse(fields.response, {
+    const responseProjection = {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
-    });
+      stripPromptText: shouldStripPromptText,
+      stripVars: shouldStripTestVars,
+    };
+    const response = projectProviderResponse(fields.response, responseProjection);
 
     const prompt = projectPrompt(this.prompt, shouldStripPromptText);
 
@@ -535,7 +555,7 @@ export default class EvalResult {
         ? {}
         : projectOutputMetadata(
             fields.metadata,
-            shouldStripResponseOutput,
+            responseProjection,
             fields.response?.metadata,
             this.testCase.metadata,
           ),

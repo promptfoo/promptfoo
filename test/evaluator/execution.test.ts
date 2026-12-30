@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { R_ENDPOINT } from '../../src/constants';
 import * as esm from '../../src/esm';
 import { __resetPromptConversationCacheForTests, evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
@@ -11,6 +12,7 @@ import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import { EchoProvider } from '../../src/providers/echo';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
 import { ProviderGroupedCallQueue } from '../../src/scheduler/providerCallQueue';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
@@ -1359,4 +1361,97 @@ describe('evaluator execution control', () => {
       enqueued.mockRestore();
     }
   });
+});
+
+it('redacts native OpenAI response headers in both persisted interrupted checkpoint copies', async () => {
+  const targetFetch = vi.fn(() =>
+    Response.json(
+      {
+        choices: [
+          {
+            message: { role: 'assistant', content: 'synthetic target output' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+      },
+      {
+        headers: {
+          'set-cookie': 'synthetic-session=local-only',
+          'openai-organization': 'synthetic-only-org',
+        },
+      },
+    ),
+  );
+  const unexpectedUrls: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string | URL | Request) => {
+      if (String(url) === 'https://synthetic.fixture.test/v1/chat/completions') {
+        return targetFetch();
+      }
+      // The evaluator also reports eval_ran through this independent transport.
+      if (String(url) === R_ENDPOINT) {
+        return new Response(null, { status: 204 });
+      }
+      unexpectedUrls.push(String(url));
+      throw new Error('Unexpected request in isolated checkpoint test');
+    }),
+  );
+  const target = new OpenAiChatCompletionProvider('gpt-4o', {
+    config: {
+      apiBaseUrl: 'https://synthetic.fixture.test/v1',
+      apiKey: 'synthetic-key',
+      maxRetries: 0,
+      cost: 0.05,
+    },
+  });
+  try {
+    const controller = new AbortController();
+    const strategy: ApiProvider = {
+      id: () => 'interrupted-native-openai',
+      callApi: async () => {
+        await callTargetProvider(target, 'synthetic private prompt', {
+          prompt: toPrompt('synthetic private prompt'),
+          vars: {},
+          bustCache: true,
+        });
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    };
+    const suite = {
+      providers: [strategy],
+      prompts: [toPrompt('synthetic strategy')],
+      tests: [{}],
+    };
+    const record = await Eval.create({}, suite.prompts, { id: crypto.randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    const rows = await record.getResults();
+    expect(rows).toHaveLength(1);
+    expect(targetFetch).toHaveBeenCalledOnce();
+    expect(rows[0]).toMatchObject({
+      cost: 0.25,
+      response: {
+        cost: 0.25,
+        tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+      },
+    });
+    for (const metadata of [rows[0].response!.metadata!, rows[0].metadata!]) {
+      expect(metadata.http.headers['set-cookie']).toBe('[REDACTED]');
+      expect(metadata.http.headers['openai-organization']).toBe('[REDACTED]');
+      const response = metadata.completedTargetResponses[0].response;
+      expect(response.output).toBe('synthetic target output');
+      expect(response.metadata.http.headers['set-cookie']).toBe('[REDACTED]');
+      expect(response.metadata.http.headers['openai-organization']).toBe('[REDACTED]');
+      expect(response.metadata.http.headers['content-type']).toBe('application/json');
+    }
+    cliState.resume = true;
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(targetFetch).toHaveBeenCalledOnce();
+    expect(unexpectedUrls).toEqual([]);
+  } finally {
+    await target.cleanup();
+    vi.unstubAllGlobals();
+  }
 });
