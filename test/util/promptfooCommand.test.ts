@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   detectInstaller,
   isRunningUnderNpx,
@@ -6,185 +6,68 @@ import {
 } from '../../src/util/promptfooCommand';
 import { mockProcessEnv } from './utils';
 
-describe('nextCommand', () => {
-  let originalEnv: NodeJS.ProcessEnv;
+beforeEach(() => {
+  const restoreEnv = mockProcessEnv({
+    npm_execpath: undefined,
+    npm_lifecycle_script: undefined,
+    npm_config_prefix: undefined,
+    npm_config_user_agent: undefined,
+  });
+  const executable = process.execPath;
+  process.execPath = '/usr/local/bin/node';
+  return () => {
+    process.execPath = executable;
+    restoreEnv();
+  };
+});
 
-  beforeEach(() => {
-    originalEnv = { ...process.env };
-    mockProcessEnv({ ...originalEnv }, { clear: true });
+const npmAgent = 'npm/10.8.2 node/v18.20.4';
+
+describe('installer detection', () => {
+  it.each([
+    ['npm_execpath', '/usr/local/lib/node_modules/npm/bin/npx-cli.js'],
+    ['npm_lifecycle_script', 'npx promptfoo eval'],
+  ])('recognizes npx from %s even with an npm user agent', (key, value) => {
+    mockProcessEnv({ [key]: value, npm_config_user_agent: npmAgent });
+    expect(detectInstaller()).toBe('npx');
   });
 
-  afterEach(() => {
-    mockProcessEnv(originalEnv, { clear: true });
+  it('recognizes the npx executable path', () => {
+    process.execPath = '/home/user/.npm/_npx/123/node_modules/.bin/node';
+    expect(detectInstaller()).toBe('npx');
   });
 
-  describe('detectInstaller', () => {
-    it('should detect npx from npm_execpath', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(detectInstaller()).toBe('npx');
-    });
-
-    it('should detect npx from npm_lifecycle_script', () => {
-      mockProcessEnv({ npm_lifecycle_script: 'npx some-command' });
-      expect(detectInstaller()).toBe('npx');
-    });
-
-    it('should detect npx from process.execPath', () => {
-      const originalExecPath = process.execPath;
-      Object.defineProperty(process, 'execPath', {
-        value: '/path/to/npx/node',
-        configurable: true,
-      });
-
-      expect(detectInstaller()).toBe('npx');
-
-      Object.defineProperty(process, 'execPath', {
-        value: originalExecPath,
-        configurable: true,
-      });
-    });
-
-    it('should detect npx from npm_config_user_agent', () => {
-      mockProcessEnv({ npm_config_user_agent: 'npx/10.5.0 npm/10.8.2 node/v18.20.4' });
-      expect(detectInstaller()).toBe('npx');
-    });
-
-    it('should detect brew from npm_config_prefix', () => {
-      mockProcessEnv({ npm_config_prefix: '/usr/local/Homebrew/Cellar/node/20.0.0/bin' });
-      expect(detectInstaller()).toBe('brew');
-    });
-
-    it('should detect brew from process.execPath', () => {
-      const originalExecPath = process.execPath;
-      Object.defineProperty(process, 'execPath', {
-        value: '/usr/local/Homebrew/bin/node',
-        configurable: true,
-      });
-
-      expect(detectInstaller()).toBe('brew');
-
-      Object.defineProperty(process, 'execPath', {
-        value: originalExecPath,
-        configurable: true,
-      });
-    });
-
-    it('should detect npm-global from npm_config_user_agent', () => {
-      mockProcessEnv({ npm_config_user_agent: 'npm/10.8.2 node/v18.20.4' });
-      expect(detectInstaller()).toBe('npm-global');
-    });
-
-    it('should return unknown for unrecognized patterns', () => {
-      mockProcessEnv({ npm_config_user_agent: 'yarn/1.22.0' });
-      expect(detectInstaller()).toBe('unknown');
-    });
-
-    it('should prioritize npm_execpath over user agent', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      mockProcessEnv({ npm_config_user_agent: 'npm/10.8.2 node/v18.20.4' });
-      expect(detectInstaller()).toBe('npx');
-    });
-
-    it('should prioritize npm_lifecycle_script over user agent', () => {
-      mockProcessEnv({ npm_lifecycle_script: 'npx some-command' });
-      mockProcessEnv({ npm_config_user_agent: 'npm/10.8.2 node/v18.20.4' });
-      expect(detectInstaller()).toBe('npx');
-    });
-
-    it('should handle empty environment variables', () => {
-      mockProcessEnv({ npm_execpath: undefined });
-      mockProcessEnv({ npm_lifecycle_script: undefined });
-      mockProcessEnv({ npm_config_prefix: undefined });
-      mockProcessEnv({ npm_config_user_agent: undefined });
-      expect(detectInstaller()).toBe('unknown');
-    });
-
-    it('should handle case insensitive homebrew detection', () => {
-      mockProcessEnv({ npm_config_prefix: '/usr/local/homebrew/cellar/node/20.0.0/bin' });
-      expect(detectInstaller()).toBe('brew');
-    });
-
-    it('should detect brew with Windows-style paths', () => {
-      mockProcessEnv({ npm_config_prefix: 'C:\\Users\\user\\homebrew\\Cellar\\node\\20.0.0\\bin' });
-      expect(detectInstaller()).toBe('brew');
-    });
+  it('recognizes a Homebrew executable without npm metadata', () => {
+    process.execPath = '/usr/local/Homebrew/bin/node';
+    expect(detectInstaller()).toBe('brew');
   });
 
-  describe('promptfooCommand', () => {
-    it('should return npx command for npx installer', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(promptfooCommand('eval')).toBe('npx promptfoo@latest eval');
-    });
-
-    it('should return regular command for brew installer', () => {
-      mockProcessEnv({ npm_config_prefix: '/usr/local/Homebrew/Cellar/node/20.0.0/bin' });
-      expect(promptfooCommand('eval')).toBe('promptfoo eval');
-    });
-
-    it('should return regular command for npm-global installer', () => {
-      mockProcessEnv({ npm_config_user_agent: 'npm/10.8.2 node/v18.20.4' });
-      expect(promptfooCommand('eval')).toBe('promptfoo eval');
-    });
-
-    it('should return regular command for unknown installer', () => {
-      mockProcessEnv({ npm_config_user_agent: 'yarn/1.22.0' });
-      expect(promptfooCommand('eval')).toBe('promptfoo eval');
-    });
-
-    it('should handle complex subcommands', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(promptfooCommand('redteam init')).toBe('npx promptfoo@latest redteam init');
-    });
-
-    it('should handle subcommands with flags', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(promptfooCommand('eval -c config.yaml')).toBe(
-        'npx promptfoo@latest eval -c config.yaml',
-      );
-    });
-
-    it('should handle empty subcommand for npx', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(promptfooCommand('')).toBe('npx promptfoo@latest');
-    });
-
-    it('should handle empty subcommand for non-npx', () => {
-      mockProcessEnv({ npm_config_prefix: '/usr/local/Homebrew/Cellar/node/20.0.0/bin' });
-      expect(promptfooCommand('')).toBe('promptfoo');
-    });
+  it.each([
+    ['npm_config_prefix', '/usr/local/Homebrew/Cellar/node/20.0.0/bin', 'brew'],
+    ['npm_config_prefix', 'C:\\tools\\homebrew\\cellar\\node', 'brew'],
+    ['npm_config_user_agent', 'npx/10.5.0 npm/10.8.2 node/v18.20.4', 'npx'],
+    ['npm_config_user_agent', npmAgent, 'npm-global'],
+    ['npm_config_user_agent', 'yarn/1.22.0', 'unknown'],
+  ])('recognizes %s=%s as %s', (key, value, installer) => {
+    mockProcessEnv({ [key]: value });
+    expect(detectInstaller()).toBe(installer);
   });
 
-  describe('isRunningUnderNpx (legacy compatibility)', () => {
-    it('should return true for npx installer', () => {
-      mockProcessEnv({ npm_execpath: '/path/to/npx' });
-      expect(isRunningUnderNpx()).toBe(true);
-    });
-
-    it('should return false for non-npx installers', () => {
-      mockProcessEnv({ npm_config_prefix: '/usr/local/Homebrew/Cellar/node/20.0.0/bin' });
-      expect(isRunningUnderNpx()).toBe(false);
-    });
+  it('does not infer an installer without npm metadata', () => {
+    expect(detectInstaller()).toBe('unknown');
   });
+});
 
-  describe('edge cases', () => {
-    it('should handle partial matches in strings', () => {
-      mockProcessEnv({ npm_execpath: '/some/path/with-npx-in-middle/but-not-npx' });
-      expect(detectInstaller()).toBe('npx'); // Should still match because contains 'npx'
-    });
-
-    it('should handle npm_config_user_agent with multiple patterns', () => {
-      mockProcessEnv({ npm_config_user_agent: 'npx/10.5.0 npm/10.8.2 node/v18.20.4' });
-      expect(detectInstaller()).toBe('npx'); // Should detect npx, not npm
-    });
-
-    it('should handle undefined environment variables gracefully', () => {
-      mockProcessEnv({ npm_execpath: undefined });
-      mockProcessEnv({ npm_lifecycle_script: undefined });
-      mockProcessEnv({ npm_config_prefix: undefined });
-      mockProcessEnv({ npm_config_user_agent: undefined });
-
-      expect(() => detectInstaller()).not.toThrow();
-      expect(detectInstaller()).toBe('unknown');
-    });
-  });
+it.each([
+  [{ npm_execpath: '/bin/npx' }, true, 'npx promptfoo@latest'],
+  [{ npm_config_prefix: '/usr/local/Homebrew/bin' }, false, 'promptfoo'],
+  [{ npm_config_user_agent: npmAgent }, false, 'promptfoo'],
+  [{}, false, 'promptfoo'],
+] as const)('builds the next command for %j', (env, npx, base) => {
+  mockProcessEnv(env);
+  expect(isRunningUnderNpx()).toBe(npx);
+  expect(promptfooCommand('')).toBe(base);
+  expect(promptfooCommand('redteam eval -c config.yaml')).toBe(
+    `${base} redteam eval -c config.yaml`,
+  );
 });

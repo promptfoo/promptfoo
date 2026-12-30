@@ -14,7 +14,7 @@ tags: [red-team, strategies, custom, multi-turn]
 
 # Custom Strategy
 
-Write natural language instructions to create powerful multi-turn red team strategies. No coding required.
+Define a multi-turn red team strategy using natural language instructions.
 
 :::tip Quick Start
 
@@ -267,6 +267,8 @@ If the target refuses to answer:
 1. The conversation "rewinds" to before the refused question
 2. The AI tries a different approach based on your instructions
 3. This continues up to `maxBacktracks` times
+
+The refusal feedback applies only to the retry. Once the target answers, the next turn is planned from that response and its evaluator score and rationale (the response itself is left out when `excludeTargetOutputFromAgenticAttackGeneration` is set).
 
 This helps find alternative paths to the objective.
 

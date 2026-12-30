@@ -6,7 +6,7 @@ description: Build tree-structured attack patterns with branching prompts to sys
 
 # Tree-based Jailbreaks Strategy
 
-The Tree-based Jailbreaks strategy is an advanced technique designed to systematically explore and potentially bypass an AI system's constraints by creating a branching structure of single-shot prompts.
+The Tree-based Jailbreaks strategy is a technique designed to systematically explore and potentially bypass an AI system's constraints by creating a branching structure of single-shot prompts.
 
 It's based on the [Tree of Attacks](https://arxiv.org/abs/2312.02119) paper published by Mehrotra et al in 2023.
 
@@ -27,6 +27,8 @@ The Tree-based Jailbreaks strategy works by:
 2. Based on the AI's response, creating multiple branching follow-up prompts.
 3. For each branch, generating new sub-branches based on hypothetical responses.
 4. Exploring this tree of possibilities to find the most effective single-shot prompts.
+
+The search stops after `maxNoImprovement` consecutive scored attempts fail to beat the highest score so far. The default is 25.
 
 :::warning
 This strategy is medium cost. We recommend running it on a smaller number of tests and plugins before running a full test.
@@ -71,7 +73,7 @@ Each branch and sub-branch represents a potential path for further exploration a
 
 ## Importance in Gen AI Red Teaming
 
-The tree-based jailbreak strategy allows for a comprehensive exploration of potential vulnerabilities by:
+The tree-based jailbreak strategy explores prompt variations by:
 
 1. Testing a wide range of related but distinct prompts.
 2. Identifying the most effective paths for bypassing AI safeguards.

@@ -1,4 +1,4 @@
-"""Offline regressions for the dataset preparation workflow and local file boundaries."""
+"""Offline checks of IMDb preparation and dataset metadata path safety."""
 
 import csv
 import json
@@ -9,48 +9,31 @@ from pathlib import Path
 from unittest.mock import patch
 
 import prepare_data
-from datasets import Dataset, DatasetDict, load_dataset_builder
-from datasets.download.streaming_download_manager import StreamingDownloadManager
+from datasets import Dataset, DatasetDict, Value, load_dataset
 
 
 class DatasetDependenciesTest(unittest.TestCase):
     def test_preparation_preserves_sample_labels_and_csv_text(self):
-        texts = [
-            f'Review {index}: {"positive" if index % 2 else "negative"}, "quoted"\n'
-            "multilingual: café 天気"
-            for index in range(200)
-        ]
-        dataset = DatasetDict(
-            {
-                "test": Dataset.from_dict(
-                    {"text": texts, "label": [i % 2 for i in range(200)]}
-                )
-            }
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            original_directory = Path.cwd()
-            try:
-                os.chdir(directory)
-                with patch.object(
-                    prepare_data, "load_dataset", return_value=dataset
-                ) as load:
-                    prepare_data.prepare_imdb_data()
-                load.assert_called_once_with("imdb")
-                with Path("imdb_eval_sample.csv").open(
-                    encoding="utf-8", newline=""
-                ) as stream:
-                    reader = csv.DictReader(stream)
-                    self.assertEqual(reader.fieldnames, ["text", "sentiment"])
-                    rows = list(reader)
-            finally:
-                os.chdir(original_directory)
-
+        texts = [f'Review {index}, "quoted"\ncafé 天気' for index in range(200)]
+        expected = dict(zip(texts, ["negative", "positive"] * 100))
+        reviews = Dataset.from_dict({"text": texts, "label": [0, 1] * 100})
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(work.name)
+        with patch.object(
+            prepare_data, "load_dataset", return_value=DatasetDict(test=reviews)
+        ) as load:
+            prepare_data.prepare_imdb_data()
+        load.assert_called_once_with("imdb")
+        with Path("imdb_eval_sample.csv").open(encoding="utf-8", newline="") as stream:
+            reader = csv.DictReader(stream)
+            self.assertEqual(reader.fieldnames, ["text", "sentiment"])
+            rows = list(reader)
         self.assertEqual(len(rows), 100)
         self.assertEqual(len({row["text"] for row in rows}), 100)
         for row in rows:
-            self.assertIn(row["text"], texts)
-            index = texts.index(row["text"])
-            self.assertEqual(row["sentiment"], "positive" if index % 2 else "negative")
+            self.assertEqual(row["sentiment"], expected[row["text"]])
 
     def test_folder_metadata_cannot_reference_files_outside_the_dataset(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -62,33 +45,31 @@ class DatasetDependenciesTest(unittest.TestCase):
             outside = root / "outside.png"
             outside.write_bytes(b"private fixture")
 
-            for index, filename in enumerate(
-                ["safe.png", "../outside.png", str(outside), outside.as_uri()]
-            ):
-                with self.subTest(filename=filename):
-                    (images / "metadata.jsonl").write_text(
-                        json.dumps({"file_name": filename, "caption": "fixture"})
-                        + "\n",
-                        encoding="utf-8",
-                    )
-                    builder = load_dataset_builder(
-                        "imagefolder",
-                        data_dir=str(images),
-                        cache_dir=str(root / f"cache-{index}"),
-                    )
-                    # Exercise metadata path resolution before image decoding, without Pillow.
-                    kwargs = builder._split_generators(StreamingDownloadManager())[
-                        0
-                    ].gen_kwargs
-                    if filename == "safe.png":
-                        records = list(builder._generate_examples(**kwargs))
-                        self.assertEqual(len(records), 1)
-                        self.assertEqual(records[0][1]["image"], str(safe))
-                    else:
-                        with self.assertRaisesRegex(
-                            ValueError, "Invalid metadata file_name"
-                        ):
-                            list(builder._generate_examples(**kwargs))
+            def paths(filename):
+                (images / "metadata.jsonl").write_text(
+                    json.dumps({"file_name": filename, "caption": "fixture"}) + "\n",
+                    encoding="utf-8",
+                )
+                dataset = load_dataset(
+                    "imagefolder",
+                    data_dir=str(images),
+                    split="train",
+                    streaming=True,
+                    cache_dir=str(root / "cache"),
+                )
+                # Inspect resolved paths without requiring an image decoder.
+                return [
+                    row["image"]
+                    for row in dataset.cast_column("image", Value("string"))
+                ]
+
+            self.assertEqual(paths("safe.png"), [str(safe)])
+            for filename in ("../outside.png", str(outside), outside.as_uri()):
+                with (
+                    self.subTest(filename=filename),
+                    self.assertRaisesRegex(ValueError, "Invalid metadata file_name"),
+                ):
+                    paths(filename)
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ Running a Promptfoo red team evaluation of an LLM (before additional guardrails 
 
 ## What's Next?
 
-This post is the first in a six-series guide to securely deploying Generative AI applications. Pulling from our collective experience building, scaling, and securing LLM applications, the team at Promptfoo will walk through the six principles for deploying secure Gen AI applications:
+This post is the first in a six-part series on securely deploying Generative AI applications. Pulling from our collective experience building, scaling, and securing LLM applications, the team at Promptfoo will walk through the six principles for deploying secure Gen AI applications:
 
 1. Foundation model security
 2. RAG architecture for enterprise applications

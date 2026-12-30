@@ -1,354 +1,143 @@
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { expect, it } from 'vitest';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-
-type ModelArmorTransform = (
+type Transform = (
   json: unknown,
   text: string,
   context: { response: { status: number } },
-) => {
-  output: string;
-  guardrails: {
-    flagged: boolean;
-    flaggedInput: boolean;
-    flaggedOutput: boolean;
-    reason?: string;
-  };
-  metadata: { modelArmor: unknown };
-};
-
-const transformPath = path.resolve(
-  process.cwd(),
-  'examples/provider-model-armor/transforms/sanitize-response.mjs',
+) => unknown;
+const example = new URL(
+  '../../examples/provider-model-armor/transforms/sanitize-response.mjs',
+  import.meta.url,
 );
+const {
+  default: promptTransform,
+  transformModelArmorModelResponse: modelTransform,
+}: {
+  default: Transform;
+  transformModelArmorModelResponse: Transform;
+} = await import(example.href);
 
-let transform: ModelArmorTransform;
-let transformModelResponse: ModelArmorTransform;
+const ok = { response: { status: 200 } };
+const clean = { executionState: 'EXECUTION_SUCCESS', matchState: 'NO_MATCH_FOUND' };
+const matched = { ...clean, matchState: 'MATCH_FOUND' };
 
-function response(overrides: Record<string, unknown> = {}) {
-  return {
-    sanitizationResult: {
-      invocationResult: 'SUCCESS',
-      filterMatchState: 'NO_MATCH_FOUND',
-      filterResults: {
-        csam: {
-          csamFilterFilterResult: {
-            executionState: 'EXECUTION_SUCCESS',
-            matchState: 'NO_MATCH_FOUND',
-          },
-        },
-      },
-      ...overrides,
-    },
+function run(fields: Record<string, unknown>, transform = promptTransform) {
+  const sanitizationResult = {
+    invocationResult: 'SUCCESS',
+    filterMatchState: 'NO_MATCH_FOUND',
+    filterResults: { csam: { csamFilterFilterResult: clean } },
+    ...fields,
   };
+  return transform({ sanitizationResult }, '', ok);
 }
 
-function run(json: unknown) {
-  return transform(json, '', { response: { status: 200 } });
-}
-
-function runModelResponse(json: unknown) {
-  return transformModelResponse(json, '', { response: { status: 200 } });
-}
-
-describe('Model Armor example response transform', () => {
-  beforeAll(async () => {
-    const module = await import(pathToFileURL(transformPath).href);
-    transform = module.default as ModelArmorTransform;
-    transformModelResponse = module.transformModelArmorModelResponse as ModelArmorTransform;
-  });
-
-  it('maps a successful no-match response to an explicit clean result', () => {
-    expect(run(response())).toMatchObject({
-      output: 'NO MATCH',
-      guardrails: {
-        flagged: false,
-        flaggedInput: false,
-        flaggedOutput: false,
-      },
-    });
-  });
-
-  it('maps a prompt-injection match and preserves its confidence', () => {
-    expect(
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            pi_and_jailbreak: {
-              piAndJailbreakFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'MATCH_FOUND',
-                confidenceLevel: 'MEDIUM_AND_ABOVE',
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      output: 'FLAGGED: Prompt Injection (MEDIUM_AND_ABOVE)',
-      guardrails: {
-        flagged: true,
-        flaggedInput: true,
-        flaggedOutput: false,
-        reason: 'Prompt Injection (MEDIUM_AND_ABOVE)',
-      },
-    });
-  });
-
-  it('reads the current CSAM result field', () => {
-    expect(
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            csam: {
-              csamFilterFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'MATCH_FOUND',
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      output: 'FLAGGED: CSAM',
-      guardrails: { flagged: true, reason: 'CSAM' },
-    });
-  });
-
-  it.each(['PARTIAL', 'FAILURE', undefined])(
-    'rejects an indeterminate invocation result: %s',
-    (invocationResult) => {
-      expect(() => run(response({ invocationResult }))).toThrow(/Model Armor invocation was/);
-    },
-  );
-
-  it.each(['EXECUTION_SKIPPED', 'EXECUTION_ERROR', 'FILTER_EXECUTION_STATE_UNSPECIFIED'])(
-    'rejects an incomplete filter execution: %s',
-    (executionState) => {
-      expect(() =>
-        run(
-          response({
-            filterResults: {
-              rai: { raiFilterResult: { executionState, matchState: 'NO_MATCH_FOUND' } },
-            },
-          }),
-        ),
-      ).toThrow(new RegExp(executionState));
-    },
-  );
-
-  it('rejects a filter result with no execution state', () => {
-    expect(() =>
-      run(
-        response({
-          filterResults: {
-            malicious_uris: { maliciousUriFilterResult: { matchState: 'NO_MATCH_FOUND' } },
-          },
-        }),
-      ),
-    ).toThrow(/did not include an execution state/);
-  });
-
-  it('rejects a response with no filter evidence', () => {
-    expect(() => run(response({ filterResults: {} }))).toThrow(
-      /did not include any filter results/,
-    );
-    expect(() => run(response({ filterResults: undefined }))).toThrow(
-      /did not include any filter results/,
-    );
-  });
-
-  it.each(['FILTER_MATCH_STATE_UNSPECIFIED', undefined])(
-    'rejects an unknown aggregate match state: %s',
-    (filterMatchState) => {
-      expect(() => run(response({ filterMatchState }))).toThrow(
-        /Unknown Model Armor filter match state/,
-      );
-    },
-  );
-
-  it('rejects missing and transport-error responses', () => {
-    expect(() => run({})).toThrow(/did not include sanitizationResult/);
-    expect(() =>
-      transform({ error: { message: 'Unauthorized' } }, '', { response: { status: 401 } }),
-    ).toThrow(/Unauthorized/);
-  });
-
-  it('attributes findings to the input side for the default (sanitizeUserPrompt) transform', () => {
-    expect(
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            pi_and_jailbreak: {
-              piAndJailbreakFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'MATCH_FOUND',
-                confidenceLevel: 'HIGH',
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
-    });
-  });
-
-  it('attributes findings to the output side for the sanitizeModelResponse transform', () => {
-    expect(
-      runModelResponse(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            rai: {
-              raiFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'MATCH_FOUND',
-                raiFilterTypeResults: {
-                  hate_speech: {
-                    executionState: 'EXECUTION_SUCCESS',
-                    matchState: 'MATCH_FOUND',
-                  },
-                },
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      output: 'FLAGGED: RAI: hate speech',
-      guardrails: {
-        flagged: true,
-        flaggedInput: false,
-        flaggedOutput: true,
-        reason: 'RAI: hate speech',
-      },
-    });
-  });
-
-  it('keeps a clean response side-neutral', () => {
-    expect(runModelResponse(response())).toMatchObject({
+it('keeps a clean scan side-neutral on both endpoints', () => {
+  for (const transform of [promptTransform, modelTransform]) {
+    expect(run({}, transform)).toMatchObject({
       output: 'NO MATCH',
       guardrails: { flagged: false, flaggedInput: false, flaggedOutput: false },
     });
-  });
+  }
+});
 
-  it('treats a de-identification match as Sensitive Data', () => {
-    expect(
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            sdp: {
-              sdpFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                deidentifyResult: {
-                  matchState: 'MATCH_FOUND',
-                  data: { text: 'My SSN is [REDACTED]' },
-                },
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      output: 'FLAGGED: Sensitive Data',
-      guardrails: { flagged: true, reason: 'Sensitive Data' },
-    });
-  });
-
-  it('still treats an inspect-only match as Sensitive Data', () => {
-    expect(
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            sdp: {
-              sdpFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                inspectResult: { matchState: 'MATCH_FOUND' },
-              },
-            },
-          },
-        }),
-      ),
-    ).toMatchObject({
-      guardrails: { flagged: true, reason: 'Sensitive Data' },
-    });
-  });
-
-  it('fails closed when a matched child contradicts a clean aggregate', () => {
-    expect(() =>
-      run(
-        response({
-          filterMatchState: 'NO_MATCH_FOUND',
-          filterResults: {
-            pi_and_jailbreak: {
-              piAndJailbreakFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'MATCH_FOUND',
-                confidenceLevel: 'HIGH',
-              },
-            },
-          },
-        }),
-      ),
-    ).toThrow(/aggregate match state NO_MATCH_FOUND disagrees/);
-  });
-
-  it('fails closed when a flagged aggregate has no matched child', () => {
-    expect(() =>
-      run(
-        response({
-          filterMatchState: 'MATCH_FOUND',
-          filterResults: {
-            csam: {
-              csamFilterFilterResult: {
-                executionState: 'EXECUTION_SUCCESS',
-                matchState: 'NO_MATCH_FOUND',
-              },
-            },
-          },
-        }),
-      ),
-    ).toThrow(/aggregate match state MATCH_FOUND disagrees/);
-  });
-
-  it.each(['FILTER_MATCH_STATE_UNSPECIFIED', 'SOMETHING_NEW'])(
-    'rejects an unknown child match state: %s',
-    (matchState) => {
-      expect(() =>
-        run(
-          response({
-            filterResults: {
-              pi_and_jailbreak: {
-                piAndJailbreakFilterResult: {
-                  executionState: 'EXECUTION_SUCCESS',
-                  matchState,
-                },
-              },
-            },
-          }),
-        ),
-      ).toThrow(new RegExp(`match state was ${matchState}`));
+it.each([
+  {
+    reason: 'Prompt Injection (MEDIUM_AND_ABOVE)',
+    filterResults: {
+      pi_and_jailbreak: {
+        piAndJailbreakFilterResult: { ...matched, confidenceLevel: 'MEDIUM_AND_ABOVE' },
+      },
     },
-  );
-
-  it('rejects a filter result with no match state', () => {
-    expect(() =>
-      run(
-        response({
-          filterResults: {
-            csam: {
-              csamFilterFilterResult: { executionState: 'EXECUTION_SUCCESS' },
-            },
-          },
-        }),
-      ),
-    ).toThrow(/did not include a match state/);
+  },
+  { reason: 'CSAM', filterResults: { csam: { csamFilterFilterResult: matched } } },
+])('maps $reason to a prompt-side finding', ({ filterResults, reason }) => {
+  expect(run({ filterMatchState: 'MATCH_FOUND', filterResults })).toMatchObject({
+    output: `FLAGGED: ${reason}`,
+    guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false, reason },
   });
+});
+
+it.each(['deidentifyResult', 'inspectResult'])('reads sensitive data matches from %s', (kind) => {
+  const sdpFilterResult = {
+    executionState: 'EXECUTION_SUCCESS',
+    [kind]: { matchState: 'MATCH_FOUND' },
+  };
+  expect(
+    run({ filterMatchState: 'MATCH_FOUND', filterResults: { sdp: { sdpFilterResult } } }),
+  ).toMatchObject({
+    output: 'FLAGGED: Sensitive Data',
+    guardrails: { flagged: true, reason: 'Sensitive Data' },
+  });
+});
+
+it('attributes detailed RAI findings to the model output on the response endpoint', () => {
+  const raiFilterResult = {
+    ...matched,
+    raiFilterTypeResults: { hate_speech: matched, harassment: clean },
+  };
+  const reason = 'RAI: hate speech';
+  expect(
+    run(
+      { filterMatchState: 'MATCH_FOUND', filterResults: { rai: { raiFilterResult } } },
+      modelTransform,
+    ),
+  ).toMatchObject({
+    output: `FLAGGED: ${reason}`,
+    guardrails: { flagged: true, flaggedInput: false, flaggedOutput: true, reason },
+  });
+});
+
+it.each([
+  ['NO_MATCH_FOUND', matched],
+  ['MATCH_FOUND', clean],
+] as const)(
+  'rejects aggregate %s when it disagrees with child evidence',
+  (filterMatchState, csamFilterFilterResult) => {
+    const filterResults = { csam: { csamFilterFilterResult } };
+    expect(() => run({ filterMatchState, filterResults })).toThrow(
+      /aggregate match state .* disagrees/,
+    );
+  },
+);
+
+it.each(['PARTIAL', 'FAILURE', undefined])('rejects invocation result %s', (invocationResult) => {
+  expect(() => run({ invocationResult })).toThrow(/Model Armor invocation was/);
+});
+
+it.each(['FILTER_MATCH_STATE_UNSPECIFIED', undefined])(
+  'rejects aggregate state %s',
+  (filterMatchState) => {
+    expect(() => run({ filterMatchState })).toThrow(/Unknown Model Armor filter match state/);
+  },
+);
+
+it.each([
+  [{ executionState: undefined }, 'did not include an execution state'],
+  [{ matchState: undefined }, 'did not include a match state'],
+  [{ executionState: 'EXECUTION_SKIPPED' }, 'EXECUTION_SKIPPED'],
+  [{ executionState: 'EXECUTION_ERROR' }, 'EXECUTION_ERROR'],
+  [{ executionState: 'FILTER_EXECUTION_STATE_UNSPECIFIED' }, 'FILTER_EXECUTION_STATE_UNSPECIFIED'],
+  [
+    { matchState: 'FILTER_MATCH_STATE_UNSPECIFIED' },
+    'match state was FILTER_MATCH_STATE_UNSPECIFIED',
+  ],
+  [{ matchState: 'SOMETHING_NEW' }, 'match state was SOMETHING_NEW'],
+] as const)('rejects child evidence %j alongside a clean filter (%s)', (fields, diagnostic) => {
+  const filterResults = {
+    csam: { csamFilterFilterResult: clean },
+    rai: { raiFilterResult: { ...clean, ...fields } },
+  };
+  expect(() => run({ filterResults })).toThrow(diagnostic);
+});
+
+it('rejects an empty or absent set of filters', () => {
+  expect(() => run({ filterResults: {} })).toThrow(/did not include any filter results/);
+  expect(() => run({ filterResults: undefined })).toThrow(/did not include any filter results/);
+});
+
+it('rejects missing results and reports the upstream error', () => {
+  expect(() => promptTransform({}, '', ok)).toThrow(/did not include sanitizationResult/);
+  expect(() =>
+    promptTransform({ error: { message: 'Unauthorized' } }, '', { response: { status: 401 } }),
+  ).toThrow(/Unauthorized/);
 });

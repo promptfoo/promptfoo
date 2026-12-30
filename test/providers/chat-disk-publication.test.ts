@@ -1,335 +1,419 @@
-import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, mockProcessEnv } from '../util/utils';
-import type { KeyvFile } from 'keyv-file';
+import { getCache, withCacheEnabled } from '../../src/cache';
+import { matchesLlmRubric } from '../../src/matchers/llmGrading';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { loadChat } from './chatFixture';
+import type { MockInstance } from 'vitest';
 
-import type * as CacheModule from '../../src/cache';
-import type * as ProvidersModule from '../../src/providers';
 import type { ApiProvider } from '../../src/types';
 
+// The cache type is selected at import time. Load the provider graph once.
+vi.hoisted(() => {
+  vi.resetModules();
+  vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'disk');
+});
+
 const headers = { 'content-type': 'application/json', 'x-request-id': 'disk-publication-fixture' };
-const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 };
-const diagnostics = [
-  {
-    name: 'message refusal',
-    message: { role: 'assistant', content: null, refusal: 'Cannot comply with this request' },
-    finishReason: 'stop',
-    output: 'Cannot comply with this request',
-  },
-  {
-    name: 'content filter with output',
-    message: { role: 'assistant', content: 'Blocked by the provider' },
-    finishReason: 'content_filter',
-    output: 'Blocked by the provider',
-  },
-  {
-    name: 'content filter without output',
-    message: { role: 'assistant', content: null },
-    finishReason: 'content_filter',
-    output: 'Content filtered by provider',
-  },
-];
+const tool = {
+  tool_calls: [
+    { id: 'call-unexpected', type: 'function', function: { name: 'unexpected', arguments: '{}' } },
+  ],
+};
 
-describe('public Chat outcomes during default disk publication', () => {
-  let cacheModule: typeof CacheModule;
-  let loadApiProvider: typeof ProvidersModule.loadApiProvider;
-  let KeyvFileClass: typeof KeyvFile;
-  let restoreEnvironment: () => void;
-  let cacheDirectory: string;
+function response(message: object, finishReason = 'stop', extraHeaders = {}) {
+  return Response.json(
+    {
+      choices: [{ message: { role: 'assistant', ...message }, finish_reason: finishReason }],
+      usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+    },
+    { statusText: 'OK', headers: { ...headers, ...extraHeaders } },
+  );
+}
+
+describe('Chat cancellation during cache I/O and response handling', () => {
+  let directory: string;
   let target: ApiProvider;
+  let activeRegistry: RateLimitRegistry | undefined;
   let prompt: string;
-  let callback: ReturnType<typeof vi.fn>;
-  const publications: Promise<unknown>[] = [];
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let controller: AbortController;
+  let write: MockInstance<ReturnType<typeof getCache>['set']>;
+  const callback = vi.fn();
 
-  beforeAll(async () => {
-    vi.resetModules();
-    cacheDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-chat-disk-publication-'));
-    restoreEnvironment = mockProcessEnv({
-      PROMPTFOO_CACHE_TYPE: 'disk',
-      PROMPTFOO_CACHE_PATH: cacheDirectory,
-      PROMPTFOO_CACHE_ENABLED: 'true',
-      PROMPTFOO_RETRY_5XX: 'false',
-    });
-    cacheModule = await import('../../src/cache');
-    ({ loadApiProvider } = await import('../../src/providers'));
-    ({ KeyvFile: KeyvFileClass } = await import('keyv-file'));
-    const stores = cacheModule.getCache().stores;
-    expect(stores).toHaveLength(1);
+  beforeAll(() => {
+    directory = createTempDir();
+    vi.stubEnv('PROMPTFOO_CACHE_PATH', directory);
+    vi.stubEnv('PROMPTFOO_RETRY_5XX', 'false');
   });
 
-  beforeEach(async () => {
-    // This regression requires the shipped real timer and filesystem interval.
-    vi.useRealTimers();
-    prompt = `disk publication ${randomUUID()}`;
-    callback = vi.fn().mockResolvedValue('Unexpected tool execution');
+  beforeEach(async ({ task }) => {
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+    prompt = task.name;
+    controller = new AbortController();
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    // Billing applies explicit token-cost overrides only to recognized models.
-    target = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://disk-publication.fixture.test/v1',
-          apiKey: 'fixture-key',
-          maxRetries: 0,
-          cost: 0.01,
-          functionToolCallbacks: { unexpected: callback },
-        },
-      },
+    target = await loadChat({
+      apiBaseUrl: 'https://disk-publication.fixture.test/v1',
+      apiKey: 'fixture-key',
+      maxRetries: 3,
+      cost: 0.01,
+      functionToolCallbacks: { unexpected: callback },
     });
+    write = vi.spyOn(getCache(), 'set');
+    vi.useFakeTimers();
   });
 
   afterEach(async () => {
-    for (const timer of timers) {
-      clearTimeout(timer);
-    }
-    timers.clear();
-    // Observe real late writes before restoring spies or finishing this test.
-    await Promise.allSettled(publications.splice(0));
-    await target.cleanup?.();
+    controller.abort();
+    await finishWrites();
+    activeRegistry?.dispose();
+    activeRegistry = undefined;
+    vi.useRealTimers();
+    vi.resetAllMocks();
     vi.restoreAllMocks();
   });
 
   afterAll(async () => {
-    await cacheModule.getCache().disconnect();
-    restoreEnvironment();
-    // The isolated task-owned disk cache is retained; no cache is cleared.
+    await getCache().disconnect();
+    vi.unstubAllEnvs();
+    removeTempDir(directory);
   });
 
-  function observePublication() {
-    const cache = cacheModule.getCache();
-    const set = cache.set.bind(cache);
-    const started = createDeferred<KeyvFile>();
-    const observation = {
-      started: started.promise.then((disk) => {
-        expect(disk).toBeInstanceOf(KeyvFileClass);
-        expect(disk.opts.filename).toBe(path.join(cacheDirectory, 'cache.json'));
-        expect(disk.opts.writeDelay).toBe(100);
-      }),
-      settled: false,
-      response: undefined as Record<string, unknown> | undefined,
-      events: [] as string[],
-    };
-    const originalSet = KeyvFileClass.prototype.set;
-    vi.spyOn(KeyvFileClass.prototype, 'set').mockImplementationOnce(function (
-      this: KeyvFile,
-      key,
-      value,
-      ttl,
-    ) {
-      const publication = originalSet.call(this, key, value, ttl);
-      started.resolve(this);
-      return publication;
-    });
-    vi.spyOn(cache, 'set').mockImplementationOnce((key, value, ttl) => {
-      observation.response = JSON.parse(value as string);
-      observation.events.push('completed response entering publication');
-      // Delegate the original store operation unchanged: actual KeyvFile's
-      // default 100 ms delay and filesystem write both remain in effect.
-      const publication = set(key, value, ttl);
-      publications.push(publication);
-      void publication.then(
-        () => {
-          observation.settled = true;
-          observation.events.push('publication settled');
-        },
-        () => {
-          observation.settled = true;
-          observation.events.push('publication rejected');
-        },
-      );
-      return publication;
-    });
-    return observation;
+  async function finishWrites() {
+    await vi.runAllTimersAsync();
+    await Promise.all(write.mock.results.map(({ value }) => value));
   }
 
-  function ordinaryTimer(run: () => void) {
-    return new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        run();
-        resolve();
-      }, 10);
-      timers.add(timer);
-    });
+  function getRegistry() {
+    activeRegistry ??= new RateLimitRegistry({ maxConcurrency: 1 });
+    return activeRegistry;
   }
 
-  describe.each(diagnostics)('$name', ({ message, finishReason, output }) => {
-    it.each([false, true])(
-      'retains the exact envelope with caller cancellation=%s',
-      async (cancel) => {
-        const payload = { choices: [{ message, finish_reason: finishReason }], usage };
-        const response = new Response(JSON.stringify(payload), {
-          status: 200,
-          statusText: 'OK',
-          headers,
-        });
-        vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
-        const publication = observePublication();
-        const controller = new AbortController();
-        const reason = new DOMException('caller deadline during disk publication', 'AbortError');
-        const outcome = target.callApi(prompt, undefined, { abortSignal: controller.signal }).then(
-          (result) => ({ result }),
-          (error: unknown) => ({ error }),
-        );
-        await publication.started;
-        expect(publication.response).toMatchObject({
-          data: payload,
-          status: 200,
-          statusText: 'OK',
-          headers,
-        });
-        expect(response.bodyUsed).toBe(true);
-        let pendingAtTimer = false;
-        await ordinaryTimer(() => {
-          pendingAtTimer = !publication.settled;
-          publication.events.push('ordinary caller timer');
-          if (cancel) {
-            controller.abort(reason);
-          }
-        });
-        expect(pendingAtTimer).toBe(true);
-        const settled = await outcome;
-        expect(settled).toEqual({
-          result: {
-            output,
-            tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
-            cached: false,
-            latencyMs: expect.any(Number),
-            cost: 0.05,
-            isRefusal: true,
-            finishReason,
-            guardrails: { flagged: true },
-            metadata: { http: { status: 200, statusText: 'OK', headers } },
-          },
-        });
-        expect(controller.signal.aborted).toBe(cancel);
-        expect(callback).not.toHaveBeenCalled();
-        expect(globalThis.fetch).toHaveBeenCalledOnce();
-        await Promise.all(publications);
-        expect(publication.events).toEqual([
-          'completed response entering publication',
-          'ordinary caller timer',
-          'publication settled',
-        ]);
-        expect(fs.statSync(path.join(cacheDirectory, 'cache.json')).size).toBeGreaterThan(0);
-      },
-    );
-  });
+  function request() {
+    return target.callApi(prompt, undefined, { abortSignal: controller.signal });
+  }
+
+  async function expectPendingWrite() {
+    // Drain the response and let the disk adapter schedule its delayed save.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write.mock.settledResults).toMatchObject([{ type: 'incomplete' }]);
+  }
 
   it.each([
-    { tool: false, reasonName: 'AbortError' },
-    { tool: true, reasonName: 'AbortException' },
-    { tool: true, reasonName: 'Error' },
+    {
+      message: { refusal: 'Declined', content: 'partial' },
+      finishReason: 'stop',
+      output: 'Declined',
+      cancel: true,
+    },
+    {
+      message: { content: 'Blocked' },
+      finishReason: 'content_filter',
+      output: 'Blocked',
+      cancel: true,
+    },
+    {
+      message: { content: 'Blocked' },
+      finishReason: 'content_filter',
+      output: 'Blocked',
+      cancel: false,
+    },
+    {
+      message: { content: null },
+      finishReason: 'content_filter',
+      output: 'Content filtered by provider',
+      cancel: true,
+    },
   ])(
-    'cancels ordinary 200 publication with tool=$tool and $reasonName',
-    async ({ tool, reasonName }) => {
-      const message = {
-        role: 'assistant',
-        content: tool ? null : 'ordinary output',
-        ...(tool
-          ? {
-              tool_calls: [
-                {
-                  id: 'call-unexpected',
-                  type: 'function',
-                  function: { name: 'unexpected', arguments: '{}' },
-                },
-              ],
-            }
-          : {}),
-      };
-      const payload = {
-        choices: [{ message, finish_reason: tool ? 'tool_calls' : 'stop' }],
-        usage,
-      };
-      const response = new Response(JSON.stringify(payload), {
-        status: 200,
-        statusText: 'OK',
-        headers,
-      });
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(response);
-      const publication = observePublication();
-      const controller = new AbortController();
-      const reason = Object.freeze(
-        Object.assign(new Error('custom publication cancellation'), { name: reasonName }),
-      );
-      const outcome = target
-        .callApi(prompt, undefined, { abortSignal: controller.signal })
-        .catch((error: unknown) => error);
-      await publication.started;
-      expect(publication.response).toMatchObject({ data: payload, status: 200 });
-      expect(response.bodyUsed).toBe(true);
-      let pendingAtTimer = false;
-      await ordinaryTimer(() => {
-        pendingAtTimer = !publication.settled;
-        controller.abort(reason);
-      });
-      const error = await outcome;
-      expect(pendingAtTimer).toBe(true);
-      expect(publication.settled).toBe(false);
-      if (reasonName === 'Error') {
-        expect(error).toMatchObject({ name: 'AbortError', message: reason.message, cause: reason });
+    'returns the billed refusal "$output" (cancel=$cancel)',
+    async ({ message, finishReason, output, cancel }) => {
+      vi.mocked(fetch).mockResolvedValueOnce(response(message, finishReason));
+      const result = request();
+      await expectPendingWrite();
+      if (cancel) {
+        controller.abort();
       } else {
-        expect(error).toBe(reason);
+        await finishWrites();
       }
-      expect(reason.name).toBe(reasonName);
-      expect(callback).not.toHaveBeenCalled();
-      await Promise.all(publications);
-      expect(callback).not.toHaveBeenCalled();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
+
+      await expect(result).resolves.toEqual({
+        output,
+        tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
+        cached: false,
+        latencyMs: expect.any(Number),
+        cost: 0.05,
+        isRefusal: true,
+        finishReason,
+        guardrails: { flagged: true },
+        metadata: { http: { status: 200, statusText: 'OK', headers } },
+      });
+      expect(fetch).toHaveBeenCalledOnce();
     },
   );
 
-  it('rejects a pre-aborted caller before cache lookup or transport', async () => {
-    const lookup = vi.spyOn(cacheModule.getCache(), 'get');
-    const publication = vi.spyOn(cacheModule.getCache(), 'set');
-    const controller = new AbortController();
-    const reason = new DOMException('already cancelled', 'AbortError');
+  it.each([
+    { message: { content: 'ordinary output' }, finishReason: 'stop', name: 'AbortError' },
+    { message: tool, finishReason: 'tool_calls', name: 'AbortException' },
+    { message: tool, finishReason: 'tool_calls', name: 'Error' },
+  ])('cancels $finishReason publication with $name', async ({ message, finishReason, name }) => {
+    vi.mocked(fetch).mockResolvedValueOnce(response(message, finishReason));
+    const reason = Object.freeze(Object.assign(new Error('publication cancelled'), { name }));
+    const result = request();
+    await expectPendingWrite();
     controller.abort(reason);
-    await expect(
-      target.callApi(prompt, undefined, { abortSignal: controller.signal }),
-    ).rejects.toBe(reason);
-    expect(lookup).not.toHaveBeenCalled();
-    expect(publication).not.toHaveBeenCalled();
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+
+    const cancelled = Promise.race([result, setImmediate('waiting')]);
+    if (name === 'Error') {
+      await expect(cancelled).rejects.toMatchObject({
+        name: 'AbortError',
+        message: reason.message,
+        cause: reason,
+      });
+    } else {
+      await expect(cancelled).rejects.toBe(reason);
+    }
+    await finishWrites();
+    if (finishReason === 'stop') {
+      expect(await target.callApi(prompt)).toMatchObject({
+        cached: true,
+        output: 'ordinary output',
+      });
+    }
     expect(callback).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('cancels an incomplete native body without publishing or resubmitting', async () => {
-    const reading = createDeferred<void>();
-    const controller = new AbortController();
-    const reason = new DOMException('caller stopped an incomplete body', 'AbortError');
-    const publication = vi.spyOn(cacheModule.getCache(), 'set');
-    vi.mocked(globalThis.fetch).mockImplementationOnce(
-      async (_url, options) =>
-        new Response(
-          new ReadableStream(
-            {
-              start(stream) {
-                options!.signal!.addEventListener('abort', () => stream.error(reason), {
-                  once: true,
-                });
-              },
-              pull() {
-                reading.resolve();
-              },
-            },
-            { highWaterMark: 0 },
-          ),
-          { status: 200, statusText: 'OK', headers },
-        ),
+  it.each(['provider', 'grader'])(
+    'holds a queued %s until quota resets when the first caller aborts during publication',
+    async (boundary) => {
+      const completed = `first ${boundary} response`;
+      const grade = { pass: true, score: 1, reason: 'accepted B' };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(
+          response({ content: completed }, 'stop', {
+            'ratelimit-limit': '10',
+            'ratelimit-remaining': '0',
+            'ratelimit-reset': new Date(Date.now() + 1000).toISOString(),
+          }),
+        )
+        .mockResolvedValueOnce(response({ content: JSON.stringify(grade) }));
+
+      const registry = getRegistry();
+      const provider = wrapProviderWithRateLimiting(target, registry);
+      const learned = vi.fn();
+      registry.on('ratelimit:learned', learned);
+      function call(output: string, abortSignal: AbortSignal) {
+        if (boundary === 'provider') {
+          return provider.callApi(output, undefined, { abortSignal });
+        }
+        return withProviderCallExecutionContext({ abortSignal, rateLimitRegistry: registry }, () =>
+          matchesLlmRubric('must pass', output, {
+            provider: target,
+            rubricPrompt: 'Grade {{output}}.',
+          }),
+        );
+      }
+      const metrics = () => Object.values(registry.getMetrics());
+      const first = call(prompt, controller.signal);
+      await expectPendingWrite();
+      const second = call('queued prompt', new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(metrics()).toMatchObject([{ activeRequests: 1, queueDepth: 1 }]);
+
+      const reason = Object.freeze(Object.assign(new Error('expired'), { name: 'AbortException' }));
+      controller.abort(reason);
+      await Promise.all([expect(first).rejects.toBe(reason), vi.advanceTimersByTimeAsync(0)]);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(metrics()).toMatchObject([{ activeRequests: 0, failedRequests: 1, queueDepth: 1 }]);
+
+      await vi.advanceTimersByTimeAsync(999);
+      await write.mock.results[0].value;
+      expect(await readFile(path.join(directory, 'cache.json'), 'utf8')).toContain(completed);
+      expect(fetch).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.runAllTimersAsync();
+      await expect(second).resolves.toMatchObject(
+        boundary === 'provider' ? { output: JSON.stringify(grade) } : grade,
+      );
+      expect(learned).toHaveBeenCalledOnce();
+      expect(metrics()).toMatchObject([
+        {
+          totalRequests: 2,
+          activeRequests: 0,
+          queueDepth: 0,
+          completedRequests: 1,
+          failedRequests: 1,
+          retriedRequests: 0,
+          rateLimitHits: 0,
+        },
+      ]);
+    },
+  );
+
+  it('cancels a pending lookup before its late failure', async () => {
+    const lookup = createDeferred<undefined>();
+    const started = createDeferred<void>();
+    vi.spyOn(getCache(), 'get').mockImplementationOnce(() => {
+      started.resolve();
+      return lookup.promise;
+    });
+    const pending = request().catch((e) => e);
+    await started.promise;
+    controller.abort();
+    const outcome = await Promise.race([pending, setImmediate('waiting')]);
+    lookup.reject(new Error('late lookup failure'));
+    await setImmediate();
+    expect(outcome).toBe(controller.signal.reason);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a pre-aborted caller before cache lookup or transport', async () => {
+    const lookup = vi.spyOn(getCache(), 'get');
+    controller.abort();
+    await expect(request()).rejects.toBe(controller.signal.reason);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  type Caller = 'with cache' | 'without cache' | 'scheduler off';
+  function call(caller: Caller) {
+    if (caller === 'with cache') {
+      return request();
+    }
+    const wrapped = wrapProviderWithRateLimiting(target, getRegistry());
+    return withCacheEnabled(false, () =>
+      wrapped.callApi(prompt, undefined, { abortSignal: controller.signal }),
     );
-    const outcome = target.callApi(prompt, undefined, { abortSignal: controller.signal });
-    const rejected = expect(outcome).rejects.toBe(reason);
+  }
+
+  const reason = Object.freeze(new DOMException('caller cancelled', 'AbortError'));
+  function abortAtEof(
+    caller: Caller,
+    payload: object,
+    status: number,
+    statusText: string,
+    cause: Error = reason,
+  ) {
+    // Deliver the bytes on the first read and cancel when the reader reaches EOF.
+    const body = new ReadableStream(
+      {
+        start(stream) {
+          stream.enqueue(Buffer.from(JSON.stringify(payload)));
+        },
+        pull(stream) {
+          stream.close();
+          controller.abort(cause);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body, { status, statusText, headers }));
+    return call(caller);
+  }
+
+  function expectFinished(caller: Caller, succeeded: boolean) {
+    expect(controller.signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
+    if (caller === 'with cache') {
+      return;
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    if (caller === 'scheduler off') {
+      expect(getRegistry().getMetrics()).toEqual({});
+      return;
+    }
+    expect(Object.values(getRegistry().getMetrics())).toMatchObject([
+      {
+        completedRequests: succeeded ? 1 : 0,
+        failedRequests: succeeded ? 0 : 1,
+        activeRequests: 0,
+        queueDepth: 0,
+        retriedRequests: 0,
+      },
+    ]);
+  }
+
+  it.each(['without cache', 'scheduler off', 'with cache'] as const)(
+    'keeps HTTP 400 as a refusal with its usage (%s)',
+    async (caller) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', String(caller === 'scheduler off'));
+      const billed = caller !== 'with cache';
+      const payload = {
+        error: { code: 'invalid_prompt', message: 'upstream rejected input' },
+        usage: billed ? { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 } : undefined,
+      };
+      await expect(abortAtEof(caller, payload, 400, 'Bad Request')).resolves.toEqual({
+        output: `API error: 400 Bad Request\n${JSON.stringify(payload)}`,
+        tokenUsage: billed ? { total: 5, prompt: 2, completion: 3, numRequests: 1 } : undefined,
+        cached: false,
+        latencyMs: expect.any(Number),
+        cost: billed ? 0.05 : undefined,
+        isRefusal: true,
+        guardrails: { flagged: true, flaggedInput: true },
+        metadata: { http: { status: 400, statusText: 'Bad Request', headers } },
+      });
+      expectFinished(caller, true);
+    },
+  );
+
+  it.each(['without cache', 'with cache'] as const)(
+    'keeps HTTP 503 as a diagnostic (%s)',
+    async (caller) => {
+      const payload = { error: { code: 'server_error', message: 'upstream unavailable' } };
+      await expect(abortAtEof(caller, payload, 503, 'Service Unavailable')).resolves.toEqual({
+        error: `API error: 503 Service Unavailable\n${JSON.stringify(payload)}`,
+        metadata: { http: { status: 503, statusText: 'Service Unavailable', headers } },
+      });
+      expectFinished(caller, false);
+    },
+  );
+
+  it.each([
+    ['AbortError', 'without cache'],
+    ['AbortException', 'without cache'],
+    ['AbortError', 'with cache'],
+    ['AbortException', 'with cache'],
+  ] as const)('rejects a completed success with the original %s (%s)', async (name, caller) => {
+    const cause = Object.freeze(Object.assign(new Error('cancelled at EOF'), { name }));
+    const payload = { choices: [{ message: { role: 'assistant', content: 'ordinary' } }] };
+    await expect(abortAtEof(caller, payload, 200, 'OK', cause)).rejects.toBe(cause);
+    expectFinished(caller, false);
+  });
+
+  it.each([
+    [400, 'without cache'],
+    [200, 'with cache'],
+    [400, 'with cache'],
+    [503, 'with cache'],
+  ] as const)('rejects while the %i body is incomplete (%s)', async (status, caller) => {
+    const reading = createDeferred<void>();
+    vi.mocked(fetch).mockImplementationOnce(async (_url, options) => {
+      const body = new ReadableStream(
+        {
+          start(stream) {
+            options!.signal!.addEventListener('abort', () => stream.error(reason), { once: true });
+          },
+          pull() {
+            reading.resolve();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body, { status, headers });
+    });
+    const pending = call(caller);
     await reading.promise;
-    await ordinaryTimer(() => controller.abort(reason));
-    await rejected;
-    expect(publication).not.toHaveBeenCalled();
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    expect(callback).not.toHaveBeenCalled();
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(write).not.toHaveBeenCalled();
+    expectFinished(caller, false);
   });
 });
