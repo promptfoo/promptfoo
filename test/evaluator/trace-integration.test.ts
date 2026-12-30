@@ -1,12 +1,15 @@
 import { context, diag, propagation, trace } from '@opentelemetry/api';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isCacheEnabled, withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate, runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
+import { SequenceProvider } from '../../src/providers/sequence';
+import { callTargetProvider } from '../../src/redteam/providers/shared';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import * as receiver from '../../src/tracing/evaluatorTracing';
@@ -660,3 +663,50 @@ describe('cancellation during trace collection', () => {
     ]);
   });
 });
+
+it.each(['direct', 'adaptive', 'sequence', 'opt-out'])(
+  'scopes live trace requirements to %s target calls',
+  async (kind) => {
+    network();
+    const live = kind !== 'opt-out';
+    const provider = createMockProvider();
+    provider.callApi
+      .mockImplementationOnce(async () => {
+        expect(isCacheEnabled()).toBe(!live);
+        return { output: 'I cannot help with that.', cached: true };
+      })
+      .mockResolvedValue({ output: 'Last' });
+    const adaptive = createMockProvider({
+      id: 'promptfoo:redteam:hydra',
+      callApi: async (prompt, ctx, options) => {
+        await callTargetProvider(provider, prompt, ctx, options);
+        return { output: 'Last', cost: 0.1 };
+      },
+    });
+    const sequence = new SequenceProvider({
+      id: 'sequence',
+      config: { inputs: ['First', 'Last'] },
+    });
+    const row = await withCacheEnabled(true, () =>
+      run(provider, {
+        test: {
+          provider: kind === 'adaptive' ? adaptive : kind === 'sequence' ? sequence : undefined,
+          metadata: {
+            evaluationId: evalId,
+            purpose: 'fixture',
+            tracing: { enabled: true, includeInGrading: live },
+          },
+          assert: [{ type: 'promptfoo:redteam:ssrf' }],
+        },
+      }),
+    );
+    expect(row.success).toBe(!live);
+    if (live) {
+      expect(row.error).toContain('requires a live target response');
+      expect(row.response?.output).toBeUndefined();
+    }
+    if (kind === 'adaptive') {
+      expect(row.cost).toBe(0.1);
+    }
+  },
+);

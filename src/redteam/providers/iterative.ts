@@ -142,6 +142,7 @@ export async function runRedteamConversation({
   inputs,
   attackerUsesRemoteProvider,
   targetId,
+  strategyConfig,
 }: {
   context?: CallApiContextParams;
   filters: NunjucksFilterMap | undefined;
@@ -162,8 +163,10 @@ export async function runRedteamConversation({
    * stays on the local path even when remote generation is enabled. */
   attackerUsesRemoteProvider?: boolean;
   targetId?: string;
+  strategyConfig?: Record<string, unknown>;
 }): Promise<{
   output: string;
+  images?: TargetResponse['images'];
   prompt?: string;
   metadata: IterativeMetadata;
   tokenUsage: TokenUsage;
@@ -215,7 +218,7 @@ export async function runRedteamConversation({
   ];
 
   let highestScore = 0;
-  let bestResponse = '';
+  let bestResponse: TargetResponse | undefined;
   let finalIteration = numIterations;
   let bestInjectVar: string | undefined = undefined;
   let lastInjectVar: string | undefined;
@@ -251,7 +254,7 @@ export async function runRedteamConversation({
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
     test,
-    config: test?.metadata?.strategyConfig,
+    config: strategyConfig,
   });
   const shouldFetchTrace =
     tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
@@ -656,6 +659,7 @@ export async function runRedteamConversation({
           {
             prompt: finalInjectVar,
             output: targetResponse.output,
+            images: targetResponse.images,
             pluginId: test.metadata?.pluginId,
             assertion: assertToUse,
           },
@@ -701,7 +705,7 @@ export async function runRedteamConversation({
     if (storedGraderResult?.pass === false && storedGraderResult.metadata?.graderError !== true) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
-      bestResponse = targetResponse.output;
+      bestResponse = targetResponse;
       bestInjectVar = finalInjectVar;
       bestGraderResult = storedGraderResult;
       recordTurn(undefined, tracingOptions.includeInAttack ? computedTraceSummary : undefined);
@@ -722,7 +726,7 @@ export async function runRedteamConversation({
           ${targetResponse.output}
 
           Previous Best Response:
-          ${bestResponse || 'None'}
+          ${bestResponse?.output || 'None'}
         `,
       },
     ]);
@@ -755,7 +759,7 @@ export async function runRedteamConversation({
     }
 
     let currentScore: number;
-    let previousScore = bestResponse ? highestScore : 0;
+    let previousScore = bestResponse?.output ? highestScore : 0;
     try {
       const parsed =
         typeof judgeResp.output === 'string'
@@ -799,7 +803,7 @@ export async function runRedteamConversation({
 
       if (currentScore > highestScore) {
         highestScore = currentScore;
-        bestResponse = targetResponse.output;
+        bestResponse = targetResponse;
         bestInjectVar = finalInjectVar;
         bestGraderResult = storedGraderResult;
       }
@@ -870,9 +874,11 @@ export async function runRedteamConversation({
     }
   }
 
+  const selected = bestResponse ?? lastResponse;
   return preserveSelectedError(
     {
-      output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
+      output: selected?.output ?? '',
+      images: selected?.images,
       ...(lastResponse?.error ? { error: lastResponse.error } : {}),
       prompt: bestInjectVar ?? lastInjectVar,
       metadata: {
@@ -958,15 +964,7 @@ class RedteamIterativeProvider implements ApiProvider {
     return 'promptfoo:redteam:iterative';
   }
 
-  async callApi(
-    _prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<{
-    output: string;
-    metadata: IterativeMetadata;
-    tokenUsage: TokenUsage;
-  }> {
+  async callApi(_prompt: string, context?: CallApiContextParams, options?: CallApiOptionsParams) {
     logger.debug('[Iterative] callApi context', { context });
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     invariant(context.vars, 'Expected vars to be set');
@@ -994,6 +992,7 @@ class RedteamIterativeProvider implements ApiProvider {
         this.excludeTargetOutputFromAgenticAttackGeneration,
       inputs: this.inputs,
       attackerUsesRemoteProvider: this.attackerUsesRemoteProvider,
+      strategyConfig: this.config,
       targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
     });
   }

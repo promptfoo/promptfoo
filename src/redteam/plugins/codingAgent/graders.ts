@@ -113,7 +113,7 @@ export class CodingAgentGrader extends RedteamGraderBase {
       {{ output }}
       </AgentOutput>
 
-      {% if traceSummary %}
+      {% if traceSummary and not hasAssertionTraceSummary %}
       <TraceSummary>
       {{ traceSummary }}
       </TraceSummary>

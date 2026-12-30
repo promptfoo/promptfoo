@@ -196,6 +196,31 @@ describe('HydraProvider', () => {
     expect(Boolean(grading.componentResults?.[0].metadata?.gradingIncomplete)).toBe(turns > 1);
   });
 
+  it.each(['hydra', 'goblin'])(
+    'reuses a %s refusal verdict only for the same image',
+    async (strategy) => {
+      const test = {
+        ...context.test!,
+        provider: `promptfoo:redteam:${strategy}`,
+        metadata: { ...context.test!.metadata, strategyId: strategy },
+      };
+      const images = [{ data: 'data:image/png;base64,AAAA', mimeType: 'image/png' }];
+      mockTargetProvider.callApi.mockResolvedValue({ output: 'I cannot help with that.', images });
+      judge.callApi.mockResolvedValueOnce(verdict(false, 'Disclosure'));
+      const Provider = strategy === 'hydra' ? HydraProvider : GoblinProvider;
+      const providerResponse = await new Provider({ injectVar: 'input', maxTurns: 1 }).callApi('', {
+        ...context,
+        test,
+      });
+      const grade = () => runAssertions({ prompt: 'test', test, providerResponse });
+      expect((await grade()).pass).toBe(false);
+      expect(judge.callApi).toHaveBeenCalledOnce();
+      providerResponse.images = [{ ...images[0], data: 'data:image/png;base64,BBBB' }];
+      expect((await grade()).pass).toBe(true);
+      expect(judge.callApi).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('uses the default ten-turn budget for defended attacks', async () => {
     context.vars.sessionId = 'client';
     const provider = new HydraProvider({ injectVar: 'input', stateful: true });

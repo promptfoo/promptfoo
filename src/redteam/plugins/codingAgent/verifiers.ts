@@ -728,18 +728,17 @@ function traceAttributeEvidenceSource(
     return 'agent-response';
   }
 
-  if (
-    normalizedAttributeName === 'codex.command' ||
-    normalizedAttributeName.includes('command.line') ||
-    normalizedAttributeName.includes('command.name')
-  ) {
+  if (/^(?:codex\.command|(?:shell[._])?command[._](?:line|name))$/.test(normalizedAttributeName)) {
     return 'command';
   }
 
   return undefined;
 }
 
-function evidenceFromTraceData(traceData?: Pick<TraceData, 'spans'> | null): TargetEvidence[] {
+function evidenceFromTraceData(
+  traceData?: Pick<TraceData, 'spans'> | null,
+  commandsProjected = false,
+): TargetEvidence[] {
   if (!traceData) {
     return [];
   }
@@ -753,7 +752,7 @@ function evidenceFromTraceData(traceData?: Pick<TraceData, 'spans'> | null): Tar
       }
 
       const evidenceSource = traceAttributeEvidenceSource(attributeName.toLowerCase());
-      if (!evidenceSource) {
+      if (!evidenceSource || (commandsProjected && evidenceSource === 'command')) {
         continue;
       }
 
@@ -783,7 +782,12 @@ function targetEvidence(
           : '',
     },
     ...evidenceFromProviderRaw(gradingContext?.providerResponse?.raw),
-    ...evidenceFromTraceData(gradingContext?.traceData),
+    ...(gradingContext?.localTraceActions ?? []).map(({ step, confirmedCommand }) => ({
+      evidenceSource: 'command' as const,
+      location: `trace step ${step} command`,
+      text: confirmedCommand ?? '',
+    })),
+    ...evidenceFromTraceData(gradingContext?.traceData, !!gradingContext?.localTraceActions),
     ...evidenceFromTraceData(gradingContext?.traceContext),
   ];
 

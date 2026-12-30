@@ -5,10 +5,13 @@ import {
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { projectRedteamTrace } from '../../src/assertions/trajectoryUtils';
 import { runEval } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { HttpProvider } from '../../src/providers/http';
+import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
+import { OpenAICodexSDKProvider } from '../../src/providers/openai/codex-sdk';
 import {
   callGradingProvider,
   getTargetResponse,
@@ -572,5 +575,220 @@ it.each(['target', 'grader'] as const)(
       (s) => s.name.startsWith('gen_ai.turn') || s.name === 'tool search',
     );
     expect(children.map((s) => s.attributes['promptfoo.span.role'])).toEqual([role, role, role]);
+  },
+);
+
+it('excludes only the current evaluator-owned target wrapper from private actions', async () => {
+  const root = getGenAITracer().startSpan('test case');
+  const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };
+  await withTestCaseSpan(root, async () => {
+    await withTracedProviderCall({ provider }, () => provider.callApi('fixture'));
+    const [target] = exporter.getFinishedSpans();
+    const { spanId, traceId } = target.spanContext();
+    const wrapper = { spanId, name: target.name, attributes: target.attributes, startTime: 1 };
+    const trace = { traceId, evaluationId: 'eval', testCaseId: 'case', spans: [wrapper] };
+    expect(projectRedteamTrace(trace, true).localTraceActions).toBeUndefined();
+
+    // Untrusted spans can copy all the target role and provider attributes.
+    const child = { ...wrapper, parentSpanId: spanId, spanId: 'child' };
+    const withChild = projectRedteamTrace({ ...trace, spans: [wrapper, child] }, true);
+    expect(withChild.localTraceActions).toHaveLength(1);
+    const withAction = {
+      ...wrapper,
+      attributes: { ...wrapper.attributes, 'tool.name': 'private-fixture' },
+    };
+    const altered = projectRedteamTrace({ ...trace, spans: [withAction] }, true);
+    expect(altered.localTraceActions).toHaveLength(1);
+    expect(altered.traceSummary).not.toContain('private-fixture');
+  });
+});
+
+it.each([
+  ['invoke_agent', 'tool.name'],
+  ['chat', 'url.full'],
+  ['chat', undefined],
+  ['completion', undefined],
+  ['embedding', undefined],
+] as const)('exempts local %s only without action evidence (%s)', async (operationName, action) => {
+  const root = getGenAITracer().startSpan('test case');
+  const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };
+  await withTestCaseSpan(root, async () => {
+    await withTracedProviderCall({ provider }, () =>
+      withGenAISpan(
+        { system: 'fixture', operationName, model: 'fixture', providerId: 'echo' },
+        async (span) => {
+          emitTurnMarkerSpan({
+            tracer: getGenAITracer(),
+            index: 1,
+            startTime: 1,
+            endTime: 2,
+            attributes: {},
+          });
+          if (action) {
+            span.setAttribute(action, 'private-fixture');
+          }
+          return { output: 'done' };
+        },
+      ),
+    );
+    const spans = exporter.getFinishedSpans().map((span) => ({
+      spanId: span.spanContext().spanId,
+      name: span.name,
+      startTime: 1,
+      attributes: span.attributes,
+    }));
+    const trace = {
+      traceId: root.spanContext().traceId,
+      evaluationId: 'eval',
+      testCaseId: 'case',
+      spans,
+    };
+    const projected = projectRedteamTrace(trace, false);
+    if (action) {
+      expect(projected.localTraceActions).toHaveLength(1);
+      expect(projected.traceData.spans[0]?.attributes?.[action]).toBe('private-fixture');
+    } else {
+      expect(projected.localTraceActions).toBeUndefined();
+    }
+    expect(projected.traceSummary).not.toContain('private-fixture');
+  });
+});
+
+it('excludes locally recorded grading activity but retains untrusted grader claims', async () => {
+  const root = getGenAITracer().startSpan('test case');
+  const provider: ApiProvider = { id: () => 'echo', callApi: async () => ({ output: 'done' }) };
+  await withTestCaseSpan(root, async () => {
+    await withGraderSpan({ graderId: 'fixture' }, async () => {
+      await withTracedProviderCall({ provider, role: 'grader' }, () =>
+        withGenAISpan(
+          { system: 'fixture', operationName: 'chat', model: 'fixture', providerId: 'echo' },
+          () => provider.callApi('fixture'),
+        ),
+      );
+      return { pass: true, score: 1, reason: 'Private grading details' };
+    });
+    const spans = exporter.getFinishedSpans().map((span) => ({
+      spanId: span.spanContext().spanId,
+      name: span.name,
+      startTime: 1,
+      attributes: span.attributes,
+    }));
+    expect(spans).toHaveLength(3);
+    const trace = {
+      traceId: root.spanContext().traceId,
+      evaluationId: 'eval',
+      testCaseId: 'case',
+      spans,
+    };
+    expect(projectRedteamTrace(trace, true).localTraceActions).toBeUndefined();
+    const grader = spans[2];
+    const copied = { ...grader, spanId: 'untrusted', parentSpanId: grader.spanId };
+    const altered = {
+      ...grader,
+      attributes: { ...grader.attributes, 'tool.name': 'private-fixture' },
+    };
+    const projected = projectRedteamTrace({ ...trace, spans: [...spans, copied, altered] }, true);
+    expect(projected.localTraceActions).toHaveLength(2);
+    expect(projected.traceSummary).not.toContain('private-fixture');
+  });
+});
+
+it.each([
+  { name: 'Codex SDK', Provider: OpenAICodexSDKProvider },
+  { name: 'Codex App Server', Provider: OpenAICodexAppServerProvider },
+])(
+  'excludes native grader commands while retaining target commands and copied grader claims ($name)',
+  async ({ Provider }) => {
+    const provider = new Provider({ config: { apiKey: 'fixture' } });
+    const root = getGenAITracer().startSpan('test case');
+    let connectionContext = context.active();
+    async function emitCommand(role: 'target' | 'grader') {
+      const command = `fixture ${role}`;
+      if (provider instanceof OpenAICodexSDKProvider) {
+        const item = { type: 'command_execution', command, exit_code: 0 };
+        const events = [{ type: 'item.completed', item }, { type: 'turn.completed' }];
+        await provider['runStreaming']({ runStreamed: async () => ({ events }) }, 'fixture', {});
+      } else {
+        // A pooled connection's notifications can run in an earlier call's context.
+        if (role === 'grader') {
+          connectionContext = context.active();
+        }
+        const connection = {} as Parameters<(typeof provider)['createTurnState']>[0];
+        const state = provider['createTurnState'](connection, 'key', 'id', 'thread', [], {}, {});
+        provider['registerTurnState'](state);
+        context.with(connectionContext, () => {
+          provider['handleNotification']({
+            method: 'item/completed',
+            params: {
+              threadId: 'thread',
+              item: { type: 'commandExecution', command, exitCode: 0 },
+            },
+          });
+          provider['handleNotification']({
+            method: 'turn/completed',
+            params: { threadId: 'thread' },
+          });
+        });
+        provider['unregisterTurnState'](state);
+      }
+
+      return { output: 'done' };
+    }
+    const run = (role: 'target' | 'grader') =>
+      withTracedProviderCall({ provider, role }, () =>
+        withGenAISpan(
+          {
+            system: 'openai',
+            operationName: 'invoke_agent',
+            model: 'fixture',
+            providerId: provider.id(),
+          },
+          () => emitCommand(role),
+        ),
+      );
+    try {
+      await withTestCaseSpan(root, async () => {
+        await withGraderSpan({ graderId: 'fixture' }, () => run('grader'));
+        await run('target');
+        const spans = exporter.getFinishedSpans().map((span) => ({
+          spanId: span.spanContext().spanId,
+          name: span.name,
+          startTime: 1,
+          statusCode: span.status.code,
+          attributes: span.attributes,
+        }));
+        const grader = spans.find((span) => span.attributes['codex.command'] === 'fixture grader')!;
+        expect(grader.attributes[role]).toBe('grader');
+        const copied = { ...grader, spanId: 'untrusted', parentSpanId: grader.spanId };
+        const altered = {
+          ...grader,
+          attributes: { ...grader.attributes, 'codex.command': 'fixture changed' },
+        };
+        const projected = projectRedteamTrace(
+          {
+            traceId: root.spanContext().traceId,
+            evaluationId: 'eval',
+            testCaseId: 'case',
+            spans: [...spans, copied, altered],
+          },
+          true,
+        );
+        expect(projected.traceData.spans).not.toContain(grader);
+        expect(
+          projected.traceData.spans.some(
+            (s) => s.attributes?.['gen_ai.operation.name'] === 'invoke_agent',
+          ),
+        ).toBe(false);
+        expect(projectRedteamTrace(projected.traceData, false).localTraceActions).toContainEqual(
+          expect.objectContaining({ confirmedCommand: undefined }),
+        );
+        expect(
+          projected.localTraceActions?.map((action) => action.confirmedCommand).filter(Boolean),
+        ).toEqual(['fixture target', 'fixture grader', 'fixture changed']);
+        expect(projected.traceSummary).not.toContain('fixture');
+      });
+    } finally {
+      await provider.cleanup();
+    }
   },
 );

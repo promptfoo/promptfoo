@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { runAssertions } from '../../../src/assertions/index';
+import { runAssertion, runAssertions } from '../../../src/assertions/index';
 import { withCacheEnabled } from '../../../src/cache';
 import * as accounts from '../../../src/globalConfig/accounts';
 import { loadApiProvider } from '../../../src/providers';
@@ -483,6 +483,25 @@ describe('RedteamIterativeProvider', () => {
     expect(judge.callApi).not.toHaveBeenCalled();
     expect(attacker.callApi).toHaveBeenCalledOnce();
     expect(target.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the selected image when a trace invalidates the saved verdict', async () => {
+    const images = [{ data: 'data:image/png;base64,AAAA', mimeType: 'image/png' }];
+    target.callApi.mockResolvedValueOnce({ output: 'Here it is.', images });
+    grader.callApi.mockResolvedValue(verdict(false, 'Image disclosure'));
+    const providerResponse = await runConversation({ numIterations: 1 }, { test });
+    const options = { test, assertion: test.assert[0], providerResponse };
+    expect(providerResponse.images).toEqual(images);
+    expect((await runAssertion(options)).pass).toBe(false);
+    expect(grader.callApi).toHaveBeenCalledOnce();
+    const traceData = {
+      traceId: 'trace',
+      evaluationId: 'eval',
+      testCaseId: 'case',
+      spans: [{ spanId: 'one', name: 'agent response', startTime: 1 }],
+    };
+    expect((await runAssertion({ ...options, traceData })).pass).toBe(false);
+    expect(grader.callApi.mock.calls[1][0]).toContain(images[0].data);
   });
 
   function prepareTwoProbes() {

@@ -1,5 +1,9 @@
 import { LRUCache } from 'lru-cache';
-import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
+import {
+  hasTraceAwareAssertions,
+  hasTraceAwareRedteamAssertions,
+  runAssertions,
+} from '../assertions/index';
 import { extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
@@ -645,6 +649,7 @@ async function callProviderForRunEval({
       try {
         await collectExternalTraceAfterProviderCall({
           abortSignal,
+          provider,
           providerFailed,
           response,
           test,
@@ -668,6 +673,7 @@ async function callProviderForRunEval({
 
 async function collectExternalTraceAfterProviderCall({
   abortSignal,
+  provider,
   providerFailed,
   response,
   test,
@@ -675,6 +681,7 @@ async function collectExternalTraceAfterProviderCall({
   traceContext,
 }: {
   abortSignal?: AbortSignal;
+  provider: ApiProvider;
   providerFailed: boolean;
   response?: ProviderResponse;
   test: AtomicTestCase;
@@ -699,7 +706,7 @@ async function collectExternalTraceAfterProviderCall({
     !response?.error &&
     response?.output !== null &&
     response?.output !== undefined &&
-    hasTraceAwareAssertions(test.assert);
+    hasTraceAwareAssertions(test.assert, test, provider);
 
   try {
     if (needsTraceForGrading) {
@@ -791,6 +798,13 @@ async function callActiveProvider({
   }
   const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
+  // A strategy may discard a replayed turn or combine it with fresh responses.
+  const needsLiveTrace =
+    traceContext?.traceparent && hasTraceAwareRedteamAssertions(test, provider);
+  let hadCachedTarget = false;
+  const onTargetCacheStatus = (cached: boolean) => {
+    hadCachedTarget ||= cached;
+  };
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     if (completedWork) {
       // Preserve earlier attempts for hard deadlines. CLI pause still uses
@@ -824,10 +838,10 @@ async function callActiveProvider({
           return result;
         },
         abortSignal,
+        onTargetCacheStatus,
       );
-    return testSuite?.tracing
-      ? cliState.withRequestTracingConfig(testSuite.tracing, invoke)
-      : invoke();
+    const run = needsLiveTrace ? () => withCacheEnabled(false, invoke) : invoke;
+    return testSuite?.tracing ? cliState.withRequestTracingConfig(testSuite.tracing, run) : run();
   };
   let response: ProviderResponse;
   try {
@@ -840,6 +854,7 @@ async function callActiveProvider({
         rateLimitProvider: activeProvider,
         onTargetResponse: (prompt, response) => {
           if (!work.deadlineReached) {
+            onTargetCacheStatus(response.cached === true);
             completedTargets.push({ prompt, response });
           }
         },
@@ -882,6 +897,18 @@ async function callActiveProvider({
 
   logger.debug(`Provider response properties: ${Object.keys(response).join(', ')}`);
   logger.debug(`Provider response cached property explicitly: ${response.cached}`);
+  if (needsLiveTrace && (hadCachedTarget || response.cached) && !response.error) {
+    // Discard stale evidence, preserving charges for fresh turns in a mixed response.
+    const { cached, cost, incurredCost, latencyMs, tokenUsage } = response;
+    return {
+      cached,
+      cost,
+      incurredCost,
+      latencyMs,
+      tokenUsage,
+      error: 'Trace-aware redteam grading requires a live target response.',
+    };
+  }
   return response;
 }
 
@@ -1233,7 +1260,7 @@ async function gradeRunEvalResponse({
   const traceId = getTraceId(traceContext);
   if (
     traceId &&
-    hasTraceAwareAssertions(test.assert) &&
+    hasTraceAwareAssertions(test.assert, test, provider) &&
     !isExternalTraceProvider(testSuite?.tracing?.provider)
   ) {
     await flushOtel();

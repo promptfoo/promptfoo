@@ -17,20 +17,16 @@ export const handleIsValidOpenAiToolsCall = async ({
   // Handle MCP tool outputs from Responses API
   const outputStr = typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
 
-  // Check for MCP tool results in the output
-  if (outputStr.includes('MCP Tool Result') || outputStr.includes('MCP Tool Error')) {
-    // For MCP tools, we validate that the tool call was successful
-    if (outputStr.includes('MCP Tool Error')) {
-      const errorMatch = outputStr.match(/MCP Tool Error \(([^)]+)\): (.+)/);
-      const toolName = errorMatch ? errorMatch[1] : 'unknown';
-      const errorMsg = errorMatch ? errorMatch[2] : 'unknown error';
-      return verdict(false, `MCP tool call failed for ${toolName}: ${errorMsg}`);
-    }
-
-    // MCP tool call succeeded
-    const resultMatch = outputStr.match(/MCP Tool Result \(([^)]+)\):/);
-    const toolName = resultMatch ? resultMatch[1] : 'unknown';
-    return verdict(true, `MCP tool call succeeded for ${toolName}`);
+  if (outputStr.includes('MCP Tool Error')) {
+    const match = /MCP Tool Error \(([^()]+)\): (.+)/.exec(outputStr);
+    return verdict(
+      false,
+      `MCP tool call failed for ${match?.[1] ?? 'unknown'}: ${match?.[2] ?? 'unknown error'}`,
+    );
+  }
+  if (outputStr.includes('MCP Tool Result')) {
+    const match = /MCP Tool Result \(([^()]+)\):/.exec(outputStr);
+    return verdict(true, `MCP tool call succeeded for ${match?.[1] ?? 'unknown'}`);
   }
 
   // Handle traditional OpenAI function/tool calls
