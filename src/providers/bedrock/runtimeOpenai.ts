@@ -66,6 +66,7 @@ function capabilityName(model: string): string {
 }
 
 const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
+  'zai.glm-5.4',
   'amazon.ergo-1.0',
   'zai.glm-5.3',
   'moonshotai.kimi-k3',
@@ -135,8 +136,7 @@ function runtimeCost(
   const cacheRead =
     usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? 0;
   const cacheWrite = getOpenAICacheWriteInputTokens(usage) ?? 0;
-  const uncachedInput =
-    typeof input === 'number' ? Math.max(0, input - cacheRead - cacheWrite) : undefined;
+  const uncachedInput = typeof input === 'number' ? input - cacheRead - cacheWrite : undefined;
   const model = capabilityName(modelName);
   // GPT OSS has no verified cache rates in the Bedrock catalog.
   if (

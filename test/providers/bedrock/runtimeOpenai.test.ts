@@ -514,6 +514,9 @@ describe.each([
 
   it.each([
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
+    ['us.zai.glm-5.4', 0.00638, 0.0061677],
+    ['global.zai.glm-5.4', 0.0058, 0.005607],
+    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.4', 0.00638, 0.0061677],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',
@@ -554,6 +557,11 @@ describe.each([
       }
     },
   );
+
+  it('does not price impossible GLM cache counts', async () => {
+    serveUsage({ read: 700, write: 400 });
+    expect((await call('us.zai.glm-5.4')).cost).toBeUndefined();
+  });
 
   it.each([
     ['us', { inputCost: 0.01 }, 10.005808],
@@ -1995,8 +2003,19 @@ describe.each([
   );
 });
 
+it.each(['auto', 'concise', 'detailed'])(
+  'forwards GLM 5.4 summary style %s on Responses',
+  async (summary) => {
+    const reasoning = { effort: 'high', summary };
+    const body = await post('responses', 'us.zai.glm-5.4', { reasoning });
+    expect(body.reasoning).toEqual(reasoning);
+  },
+);
+
 describe.each(['chat', 'responses'] as const)('Runtime GLM %s contract', (mode) => {
   it.each([
+    'us.zai.glm-5.4',
+    'global.zai.glm-5.4',
     'us.zai.glm-5.3',
     'global.zai.glm-5.3',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',

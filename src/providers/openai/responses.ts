@@ -131,6 +131,33 @@ interface OpenAIErrorResponse {
 
 const MULTI_AGENT_BETA = 'responses_multi_agent=v1';
 
+function assertImageGenerationModels(tools: unknown, apiUrl: string) {
+  if (!Array.isArray(tools)) {
+    return;
+  }
+  for (const tool of tools) {
+    if (tool?.type === 'image_generation') {
+      assertOpenAiApiModel(tool.model, apiUrl);
+      assertOpenAiApiModel(tool.svg?.model, apiUrl);
+    }
+  }
+}
+
+function assertResponsesModels(
+  body: { model: unknown; tools?: unknown; input: unknown },
+  apiUrl: string,
+) {
+  assertOpenAiApiModel(body.model, apiUrl);
+  assertImageGenerationModels(body.tools, apiUrl);
+  if (Array.isArray(body.input)) {
+    for (const item of body.input) {
+      if (item?.type === 'additional_tools' || item?.type === 'tool_search_output') {
+        assertImageGenerationModels(item.tools, apiUrl);
+      }
+    }
+  }
+}
+
 function enableMultiAgentBeta(apiUrl: string, headers: Record<string, string>): boolean {
   const key =
     Object.keys(headers).find((name) => name.toLowerCase() === 'openai-beta') ?? 'OpenAI-Beta';
@@ -844,23 +871,12 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-4o',
     'gpt-4o-2024-08-06',
     'gpt-4o-2024-11-20',
-    'gpt-4o-2024-05-13',
     'gpt-4o-mini',
     'gpt-4o-mini-2024-07-18',
     'gpt-4.1',
     'gpt-4.1-2025-04-14',
     'gpt-4.1-mini',
     'gpt-4.1-mini-2025-04-14',
-    'gpt-4.1-nano',
-    'gpt-4.1-nano-2025-04-14',
-    // GPT-5 models
-    'gpt-5',
-    'gpt-5-2025-08-07',
-    'gpt-5-nano',
-    'gpt-5-nano-2025-08-07',
-    'gpt-5-mini',
-    'gpt-5-mini-2025-08-07',
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
     // GPT-5.1 models
     'gpt-5.1',
     'gpt-5.1-2025-11-13',
@@ -900,17 +916,6 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.4-nano',
     'gpt-5.4-nano-2026-03-17',
     ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt54Pro,
-    // Reasoning models
-    'o1',
-    'o1-2024-12-17',
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o1Pro,
-    ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
-    'o3',
-    'o3-2025-04-16',
-    'o4-mini',
-    'o4-mini-2025-04-16',
-    'o3-mini',
-    'o3-mini-2025-01-31',
     ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5CodexMini,
   ].filter((model) => !RETIRED_OPENAI_MODEL_IDS.has(model));
 
@@ -1351,7 +1356,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     if (effectiveServiceTier === null && config.passthrough?.service_tier !== null) {
       delete body.service_tier;
     }
-    assertOpenAiApiModel(body.model, this.getApiUrl());
+    assertResponsesModels(body, this.getApiUrl());
 
     // Handle reasoning parameters for reasoning models
     // Note: reasoning_effort is deprecated and has been moved to reasoning.effort
@@ -1390,8 +1395,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     if (
       getBackgroundCompletionWindowMs(completionWindow) > 0 &&
       (body.background !== true || (stream !== undefined && stream !== false)) &&
-      // Include regional, mTLS and Private Link hosts without restricting compatible gateways.
-      /(?:^|\.)api\.openai\.com\.?$/.test(URL.parse(this.getApiUrl())?.hostname ?? '')
+      isOpenAiFirstPartyApiUrl(this.getApiUrl())
     ) {
       throw new Error(
         `OpenAI background_options.completion_window "${completionWindow}" requires background: true and stream omitted or false.`,
