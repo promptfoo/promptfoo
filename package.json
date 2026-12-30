@@ -150,8 +150,7 @@
       "webpack-dev-server": "6.4.1"
     },
     "@openai/agents-core": {
-      "tar@7.5.22": "^8.1.2",
-      "tar@8.0.4": "^8.1.2"
+      "tar@8.1.0": "^8.2.3"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "^8.0.0"
@@ -208,9 +207,9 @@
     "@fal-ai/client": "~1.11.0",
     "@ibm-cloud/watsonx-ai": "^1.7.18",
     "@langfuse/client": "^6.1.0",
-    "@openai/agents": "^0.23.2",
-    "@openai/codex-sdk": "^0.178.0",
-    "@openai/codex-security": "^0.13.0",
+    "@openai/agents": "^0.24.0",
+    "@openai/codex-sdk": "^0.179.0",
+    "@openai/codex-security": "^0.14.1",
     "@opencode-ai/sdk": "^1.19.6",
     "@slack/web-api": "^8.7.0",
     "@smithy/types": "^4.13.0",
@@ -326,7 +325,7 @@
     "lru-cache": "^11.6.3",
     "minimatch": "^11.0.26",
     "nunjucks": "^3.2.4",
-    "openai": "^7.74.1",
+    "openai": "^7.80.0",
     "opener": "^1.5.2",
     "ora": "^10.0.0",
     "parse5": "^8.1.1",
@@ -377,7 +376,7 @@
     "@langfuse/client": "*",
     "@openai/agents": "*",
     "@openai/codex-sdk": "*",
-    "@openai/codex-security": ">=0.2.0 <0.14.0",
+    "@openai/codex-security": ">=0.2.0 <0.15.0",
     "@opencode-ai/sdk": "*",
     "@slack/web-api": "*",
     "ai": "*",
