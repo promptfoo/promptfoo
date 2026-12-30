@@ -454,6 +454,7 @@ it.each([
   ['Hello', { pollIntervalMs: 60_001 }],
   ['Hello', { timeoutMs: 0 }],
   ['Hello', { apiBaseUrl: 'http://api.sparkray.ai' }],
+  ['Hello', { apiBaseUrl: 'http://127.example.com' }],
   ['Hello', { apiBaseUrl: 'https://user:pass@api.sparkray.ai' }],
   ['Hello', { apiBaseUrl: 'https://api.sparkray.ai?x=1' }],
   ['Hello', { webhookUrl: 'http://hooks.example.com/cb' }],
@@ -467,6 +468,43 @@ it.each([
   expect((await api.callApi(text)).error).toMatch(/SparkRay/);
   expect(http).not.toHaveBeenCalled();
 });
+
+it('keeps credentials, signed URLs and private inputs out of provider JSON', () => {
+  const api = provider(imageModel, {
+    apiKey: 'private-key',
+    webhookUrl: 'https://example.org/token/private-webhook',
+    apiBaseUrl: 'https://example.org/token/private-proxy',
+    input: { image: 'https://example.org/?sig=private-image' },
+    maxCostUsd: '0.10',
+  });
+  const serialized = JSON.stringify(api);
+  expect(serialized).not.toMatch(/fixture|private/);
+  expect(JSON.parse(serialized)).toMatchObject({
+    model: imageModel,
+    config: { maxCostUsd: '0.10' },
+  });
+});
+
+it('preserves an explicit empty key even with a scoped credential', async () => {
+  await expect(provider(imageModel, { apiKey: '' }).callApi('Hi')).rejects.toThrow(
+    'SPARKRAY_API_KEY',
+  );
+  expect(http).not.toHaveBeenCalled();
+});
+
+it.each([
+  { apiBaseUrl: 'https://other.example/v1' },
+  { maxCostUsd: '1.01' },
+  { maxCostUsd: undefined, quoteFirst: false },
+])(
+  'blocks prompt overrides that redirect authentication or raise spending limits: %j',
+  async (config) => {
+    const api = provider(imageModel, { maxCostUsd: 1 });
+    const result = await api.callApi('Render', { vars: {}, prompt: { ...prompt, config } });
+    expect(result.error).toMatch(/apiBaseUrl|maxCostUsd/);
+    expect(http).not.toHaveBeenCalled();
+  },
+);
 
 it('normalizes SPARKRAY_API_BASE_URL with trailing /v1 and supports loopback HTTP', async () => {
   http

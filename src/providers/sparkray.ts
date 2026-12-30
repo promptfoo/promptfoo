@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 
 import { getCache, isCacheEnabled } from '../cache';
 import logger from '../logger';
@@ -159,7 +160,7 @@ function isLoopbackOrInternal(hostname: string): boolean {
   return (
     normalized === 'localhost' ||
     normalized === '::1' ||
-    normalized.startsWith('127.') ||
+    (isIPv4(normalized) && normalized.startsWith('127.')) ||
     normalized.endsWith('.internal')
   );
 }
@@ -640,13 +641,22 @@ export class SparkRayTaskProvider implements ApiProvider {
     return `[SparkRay Task Provider ${this.modelName}]`;
   }
 
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey(this.config, this.env, ['SPARKRAY_API_KEY']);
+  toJSON() {
+    // Environment overrides, gateway paths, callbacks and input assets can all carry secrets.
+    const { promptField, quoteFirst, maxCostUsd, pollIntervalMs, timeoutMs } = this.config;
+    return {
+      provider: 'sparkray',
+      model: this.modelName,
+      config: { promptField, quoteFirst, maxCostUsd, pollIntervalMs, timeoutMs },
+    };
   }
 
-  private resolveOrigin(apiBaseUrlOverride?: string): string | undefined {
+  getApiKey(): string | undefined {
+    return this.config.apiKey ?? resolveProviderApiKey(this.config, this.env, ['SPARKRAY_API_KEY']);
+  }
+
+  private resolveOrigin(): string | undefined {
     const raw =
-      apiBaseUrlOverride ??
       this.config.apiBaseUrl ??
       resolveProviderEnv(this.env, ['SPARKRAY_API_BASE_URL'])?.value ??
       DEFAULT_API_BASE_URL;
@@ -722,7 +732,15 @@ export class SparkRayTaskProvider implements ApiProvider {
       return { error: 'SparkRay input must be a JSON object.' };
     }
 
-    const origin = this.resolveOrigin(promptConfig?.apiBaseUrl);
+    const origin = this.resolveOrigin();
+    if (
+      promptConfig?.apiBaseUrl !== undefined &&
+      normalizeOrigin(promptConfig.apiBaseUrl) !== origin
+    ) {
+      return {
+        error: 'Set SparkRay apiBaseUrl on the provider. Prompts cannot redirect its API key.',
+      };
+    }
     if (!origin) {
       return {
         error:
@@ -740,6 +758,12 @@ export class SparkRayTaskProvider implements ApiProvider {
     const spend = validateSpendOptions(mergedConfig);
     if ('error' in spend) {
       return spend;
+    }
+    if (this.config.maxCostUsd !== undefined && promptConfig && 'maxCostUsd' in promptConfig) {
+      const cap = parsePositiveUsd(this.config.maxCostUsd);
+      if (!cap || !spend.maxCostLimit || spend.maxCostLimit.nanos > cap.nanos) {
+        return { error: 'A prompt cannot raise or remove the SparkRay provider maxCostUsd limit.' };
+      }
     }
     const timing = validateTimingOptions(mergedConfig);
     if ('error' in timing) {
