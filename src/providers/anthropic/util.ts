@@ -1,5 +1,4 @@
 import { parseDataUrl } from '../../util/dataUrl';
-import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
@@ -8,7 +7,7 @@ import {
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
-import type { ProviderResponse, TokenUsage } from '../../types/index';
+import type { TokenUsage } from '../../types/index';
 import type {
   AnthropicMessageOptions,
   AnthropicToolConfig,
@@ -1135,13 +1134,6 @@ export function getRefusalDetails(data: {
 function toTokenCount(value: unknown): number {
   const parsed = typeof value === 'string' ? Number(value) : value;
   return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : 0;
-}
-
-// Legacy completions and text-only cache entries don't carry token counts.
-export function legacyTextResponse(output: string, cached: boolean): ProviderResponse {
-  const tokenUsage = createEmptyTokenUsage();
-  tokenUsage.numRequests = cached ? 0 : 1;
-  return { output, tokenUsage, ...(cached && { cached: true }) };
 }
 
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {

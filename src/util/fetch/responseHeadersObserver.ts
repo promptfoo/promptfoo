@@ -59,12 +59,6 @@ type OwnedObserver = ResponseHeadersObserver & {
   [CALLER_ERRORS]?: Set<unknown>;
 };
 
-export function isSchedulerResponseHeadersObserver(
-  observer: ResponseHeadersObserver | undefined,
-): boolean {
-  return (observer as OwnedObserver | undefined)?.[OWNER] !== undefined;
-}
-
 function ownedObserver(record: ObserverOwner): ResponseHeadersObserver {
   const observer: OwnedObserver = (...args) => {
     let observed = record.observe(args, false);

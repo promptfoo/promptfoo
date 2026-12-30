@@ -1299,14 +1299,33 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.error) {
-        const errorDetails = err.error as { error: { message: string; type: string } };
-        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      const api = err instanceof APIError ? err : undefined;
+      // A gateway's error body may not nest its details under `error`.
+      const details = (api?.error as { error?: { message: string; type: string } } | undefined)
+        ?.error;
+      if (details) {
+        error = `API call error: ${details.message}, status ${api?.status}, type ${details.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      const metadata: Record<string, unknown> = toolCalls.length > 0 ? { toolCalls } : {};
+      if (api?.errorCode?.endsWith('_spend_limit_reached')) {
+        metadata.rateLimitKind = 'quota';
+      } else if (lastResponse || api?.headers?.get('x-should-retry') === 'false') {
+        // A scheduler retry would replay every completed turn and its tool calls.
+        metadata.rateLimitRetryable = false;
+      } else if (api?.status === 429) {
+        // Let the scheduler wait as long as the server asked.
+        const retryAfter = ['retry-after-ms', 'retry-after'].flatMap((name) => {
+          const value = api.headers?.get(name);
+          return value ? [[name, value]] : [];
+        });
+        if (retryAfter.length > 0) {
+          metadata.headers = Object.fromEntries(retryAfter);
+        }
+      }
       return {
         error,
-        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
+        ...(Object.keys(metadata).length > 0 && { metadata }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

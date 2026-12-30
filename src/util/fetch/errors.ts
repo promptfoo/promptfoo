@@ -1,8 +1,3 @@
-import {
-  isSchedulerResponseHeadersObserver,
-  type ResponseHeadersObserver,
-} from './responseHeadersObserver';
-
 /**
  * Error with additional system information (e.g. Node.js system errors).
  */
@@ -227,14 +222,6 @@ export class HttpRateLimitError extends Error {
     this.headers = init.headers ? { ...init.headers } : undefined;
     this.body = init.body;
   }
-}
-
-/** A caller's own header callback does not provide a scheduler retry budget. */
-export function shouldDeferRateLimitRetry(
-  status: number,
-  observer?: ResponseHeadersObserver,
-): boolean {
-  return status === 429 && isSchedulerResponseHeadersObserver(observer);
 }
 
 /** Recognize an HTTP status in provider diagnostics without treating token counts or IDs as statuses. */

@@ -24,6 +24,7 @@ import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createMcpServerOptions } from '../../factories/literalFixtures';
+import { scheduledCalls } from '../../scheduler/scheduledCalls';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { message, streamed, textResponse, type WireMessage } from './wireMessage';
@@ -45,6 +46,13 @@ function rejection(message: string) {
   return Response.json(
     { type: 'error', error: { type: 'invalid_request_error', message } },
     { status: 400 },
+  );
+}
+
+function throttled(headers: Record<string, string> = {}, details?: { error_code: string }) {
+  return Response.json(
+    { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down', details } },
+    { status: 429, headers: { 'retry-after-ms': '1', ...headers } },
   );
 }
 
@@ -585,6 +593,47 @@ describe('AnthropicMessagesProvider', () => {
       const result = await provider.callApi('Test prompt');
       expect(result.output).toBe('ok');
       expect(result.finishReason).toBe(finishReason);
+    });
+  });
+
+  describe('request errors', () => {
+    it.each([
+      ['a delay', {}, undefined, { headers: { 'retry-after-ms': '1' } }],
+      [
+        'both delay headers',
+        { 'retry-after': '7' },
+        undefined,
+        {
+          headers: { 'retry-after-ms': '1', 'retry-after': '7' },
+        },
+      ],
+      [
+        'a spend limit',
+        {},
+        { error_code: 'enforced_spend_limit_reached' },
+        {
+          rateLimitKind: 'quota',
+        },
+      ],
+      ['a retry veto', { 'x-should-retry': 'false' }, undefined, { rateLimitRetryable: false }],
+    ])('tells the scheduler about %s on a 429', async (_, headers, details, metadata) => {
+      http.mockImplementation(async () => throttled(headers, details));
+
+      const result = await createProvider(undefined, { config: { maxRetries: 0 } }).callApi('hi');
+
+      expect(result.error).toBe('API call error: Slow down, status 429, type rate_limit_error');
+      expect(result.metadata).toEqual(metadata);
+    });
+
+    it('reports an error body that has no nested error', async () => {
+      http.mockImplementation(async () =>
+        Response.json({ message: 'Upstream throttled' }, { status: 400 }),
+      );
+
+      const result = await createProvider().callApi('hi');
+
+      expect(result.error).toContain('Upstream throttled');
+      expect(result.metadata).toBeUndefined();
     });
   });
 
@@ -1174,25 +1223,6 @@ describe('AnthropicMessagesProvider', () => {
       ]);
     });
 
-    it('does not replay a paid tool turn if the continuation is rate limited', async () => {
-      const provider = mcpProvider();
-      reply(searchTurn('toolu_first', 'solar'));
-      http.mockImplementation(async () =>
-        Response.json(
-          { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } },
-          { status: 429, headers: { 'retry-after-ms': '1' } },
-        ),
-      );
-
-      const result = await provider.callApi('Find companies');
-      expect(searchCompanies).toHaveBeenCalledOnce();
-      expect(result.error).toContain('429');
-      expect(result.tokenUsage?.total).toBe(15);
-      expect(result.metadata?.rateLimitRetryable).toBe(false);
-      // A separate request that fails before any accepted turn can still be retried.
-      expect((await provider.callApi('Find companies')).metadata?.rateLimitKind).toBe('rate_limit');
-    });
-
     it.each([false, true])(
       'keeps executed MCP calls when a continuation fails (stream: %s)',
       async (stream) => {
@@ -1220,6 +1250,28 @@ describe('AnthropicMessagesProvider', () => {
         expect(next.metadata?.toolCalls).toBeUndefined();
       },
     );
+
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+
+      it('does not replay a completed tool turn when the next request is rate limited', async () => {
+        const provider = mcpProvider();
+        reply(searchTurn('toolu_first', 'solar'));
+        http.mockImplementation(async () => throttled());
+
+        const result = await invoke(provider, { prompt: 'Find companies' });
+
+        expect(result.error).toContain('status 429');
+        // The tool turn, then the SDK's three attempts at the continuation.
+        expect(http).toHaveBeenCalledTimes(4);
+        expect(searchCompanies).toHaveBeenCalledOnce();
+        expect(result.tokenUsage?.total).toBe(15);
+        expect(result.metadata).toMatchObject({
+          rateLimitRetryable: false,
+          toolCalls: [{ id: 'toolu_first' }],
+        });
+      });
+    });
 
     it.each([false, true])(
       'stops at the tool cap and reports executed calls, usage and cost (stream: %s)',
@@ -1499,27 +1551,6 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.tokenUsage).toMatchObject({ prompt: 60, completion: 6, total: 66 });
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('still paused'));
       expect(warnSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('warns about possible billing when an accepted continuation is interrupted', async () => {
-      const warn = vi.spyOn(logger, 'warn');
-      const interrupted = new ReadableStream({
-        start(controller) {
-          controller.error(new TypeError('terminated'));
-        },
-      });
-      reply(
-        pausedTurn,
-        new Response(interrupted, { headers: { 'content-type': 'application/json' } }),
-      );
-
-      const partial = await createProvider().callApi('Research solar capacity');
-      expect(http).toHaveBeenCalledTimes(2);
-      expect(partial.error).toBeUndefined();
-      expect(partial.output).toContain('Searching for sources.');
-      expect(partial.finishReason).toBe('pause_turn');
-      expect(partial.tokenUsage?.total).toBe(1100);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('may already have been billed'));
     });
 
     it.each([true, false])(

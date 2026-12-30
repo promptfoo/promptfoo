@@ -1167,6 +1167,11 @@ the request even after receiving HTTP 200. The first request may already have ru
 `maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
 also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
+The scheduler retries a rate-limited call from the start, so it leaves a call alone once one of
+its turns has completed: running it again would repeat those turns and their MCP tool calls. The
+SDK still retries the failed request itself. The scheduler also waits for the `retry-after` time
+the API returns, and does not retry spend-limit errors or responses with `x-should-retry: false`.
+
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
 
