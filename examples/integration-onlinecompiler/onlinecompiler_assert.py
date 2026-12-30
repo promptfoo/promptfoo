@@ -71,7 +71,9 @@ def run_tests(compiler: str, code: str, tests: list) -> dict:
         data=body,
         headers={"Content-Type": "application/json"},
     )
-    request.add_unredirected_header("Authorization", os.environ["ONLINECOMPILER_API_KEY"])
+    request.add_unredirected_header(
+        "Authorization", os.environ["ONLINECOMPILER_API_KEY"]
+    )
     for attempt in range(RETRIES + 1):
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
