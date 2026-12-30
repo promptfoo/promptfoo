@@ -23,7 +23,7 @@ function isUnparenthesizedComparison(node: Expression): boolean {
   return node.type === 'BinaryExpression' && comparisons.has(node.operator);
 }
 
-function compile(node: Expression, inputs?: Set<string>): ScoreFormula {
+function compile(node: Expression): ScoreFormula {
   switch (node.type) {
     case 'Literal': {
       const value = node.value;
@@ -33,7 +33,6 @@ function compile(node: Expression, inputs?: Set<string>): ScoreFormula {
       break;
     }
     case 'Identifier':
-      inputs?.add(node.name);
       return (scores) => {
         const value = Object.hasOwn(scores, node.name) ? scores[node.name] : undefined;
         if (typeof value !== 'number') {
@@ -42,9 +41,9 @@ function compile(node: Expression, inputs?: Set<string>): ScoreFormula {
         return value;
       };
     case 'ParenthesizedExpression':
-      return compile(node.expression, inputs);
+      return compile(node.expression);
     case 'UnaryExpression': {
-      const operand = compile(node.argument, inputs);
+      const operand = compile(node.argument);
       if (node.operator === '+') {
         return operand;
       }
@@ -64,16 +63,16 @@ function compile(node: Expression, inputs?: Set<string>): ScoreFormula {
             'Use separate comparisons in a conditional instead of a comparison chain',
           );
         }
-        const left = compile(node.left, inputs);
-        const right = compile(node.right, inputs);
+        const left = compile(node.left);
+        const right = compile(node.right);
         return (scores) => operation(left(scores), right(scores));
       }
       break;
     }
     case 'ConditionalExpression': {
-      const condition = compile(node.test, inputs);
-      const consequent = compile(node.consequent, inputs);
-      const alternate = compile(node.alternate, inputs);
+      const condition = compile(node.test);
+      const consequent = compile(node.consequent);
+      const alternate = compile(node.alternate);
       return (scores) => (condition(scores) ? consequent(scores) : alternate(scores));
     }
   }
@@ -81,11 +80,7 @@ function compile(node: Expression, inputs?: Set<string>): ScoreFormula {
 }
 
 /** Parse once per evaluation. Only the numeric operations above can run for each row. */
-export function compileDerivedMetricFormula(
-  name: string,
-  formula: string,
-  inputs?: Set<string>,
-): ScoreFormula {
+export function compileDerivedMetricFormula(name: string, formula: string): ScoreFormula {
   try {
     if (formula.length > 1024) {
       throw new Error('Formula exceeds 1024 characters');
@@ -95,7 +90,7 @@ export function compileDerivedMetricFormula(
     if (expression.end !== source.length) {
       throw new Error('Expected a single expression');
     }
-    return compile(expression, inputs);
+    return compile(expression);
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : 'Invalid expression';
     throw new Error(`Invalid formula for derived metric "${name}": ${reason}`, { cause });

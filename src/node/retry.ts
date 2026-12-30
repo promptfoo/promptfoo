@@ -3,8 +3,7 @@ import { inArray } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
-import { evaluate } from '../evaluator';
-import { prepareDerivedMetrics, updateDerivedMetrics } from '../evaluator/engine';
+import { evaluate, prepareDerivedMetrics, updateDerivedMetrics } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
@@ -170,6 +169,7 @@ const RECALCULATE_BATCH_SIZE = 1000;
 export async function recalculatePromptMetrics(
   evalRecord: Eval,
   derivedMetrics: TestSuite['derivedMetrics'] = evalRecord.config.derivedMetrics,
+  warnOnOmittedMetrics = false,
 ): Promise<void> {
   logger.debug('Recalculating prompt metrics after deleting ERROR results');
 
@@ -260,11 +260,27 @@ export async function recalculatePromptMetrics(
     throw error;
   }
 
-  const prepared = prepareDerivedMetrics(derivedMetrics, 'recalculate');
+  const prepared = prepareDerivedMetrics(derivedMetrics);
+  const activeNames = new Set(prepared?.map(({ name }) => name));
+  const derivedNames = new Set([
+    ...(evalRecord.config.derivedMetrics ?? []).map(({ name }) => name),
+    ...activeNames,
+  ]);
+  const retained = new Set<string>();
   for (const [promptIdx, metrics] of promptMetricsMap) {
-    if (prepared) {
+    const previous = evalRecord.prompts[promptIdx].metrics?.namedScores ?? {};
+    if (prepared?.length) {
       const count = metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount;
-      updateDerivedMetrics(metrics, prepared, count);
+      updateDerivedMetrics(metrics, prepared, count, { previous });
+    }
+    // Only derived scores can outlive their rows, including metrics omitted by -c.
+    for (const name of derivedNames) {
+      if (metrics.namedScores[name] == null && Object.hasOwn(previous, name)) {
+        metrics.namedScores[name] = previous[name];
+        if (warnOnOmittedMetrics && !activeNames.has(name)) {
+          retained.add(name);
+        }
+      }
     }
     evalRecord.prompts[promptIdx].metrics = metrics;
   }
@@ -282,6 +298,12 @@ export async function recalculatePromptMetrics(
       });
       throw error;
     }
+  }
+
+  if (retained.size > 0) {
+    logger.warn(
+      `Retained previous scores for derived metrics omitted by -c: ${[...retained].join(', ')}`,
+    );
   }
 
   const durationMs = Date.now() - startTime;
@@ -381,7 +403,11 @@ async function retryWithConfig(
     try {
       await deleteErrorResults(errorResultIds);
       errorRowsDeleted = true;
-      await recalculatePromptMetrics(retriedEval, testSuite.derivedMetrics ?? []);
+      await recalculatePromptMetrics(
+        retriedEval,
+        testSuite.derivedMetrics ?? [],
+        Boolean(cmdObj.config),
+      );
     } catch (cleanupError) {
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {

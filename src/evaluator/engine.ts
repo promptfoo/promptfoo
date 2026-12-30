@@ -12,6 +12,9 @@ import {
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
+import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
+import { getLiteralVarNames } from '../contracts/literalVars';
+import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import { runExtensionHook } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
@@ -94,6 +97,7 @@ import {
   isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
+  looksLikeSecret,
   REDACTED,
   sanitizeObject,
   sanitizeUrl,
@@ -110,7 +114,8 @@ import {
 } from '../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
-import { PromptSuggestionsRejectedError } from './errors';
+import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
+import { MetaTicketRevisions } from './metaTicketRevisions';
 import { getResultIndexKey } from './resultIndex';
 import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
 import {
@@ -318,6 +323,7 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  literalVars?: string[],
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
@@ -325,7 +331,8 @@ export function generateVarCombinations(
   for (const key of keys) {
     let values: Array<string | object> = [];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    const literal = literalVars?.includes(key);
+    if (!literal && typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -346,8 +353,8 @@ export function generateVarCombinations(
       values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
     }
 
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
+    // A literal array is one payload, even when every item is a string.
+    if (Array.isArray(vars[key]) && (literal || typeof vars[key][0] !== 'string')) {
       values = [vars[key]];
     }
 
@@ -366,72 +373,28 @@ export function generateVarCombinations(
   return combinations;
 }
 
-export function prepareDerivedMetrics(
-  metrics: TestSuite['derivedMetrics'],
-  mode?: 'retry' | 'recalculate',
-) {
-  if (!metrics?.length) {
-    return undefined;
-  }
-
-  const omitted = new Set<string>();
-  const formulas = metrics.flatMap(({ name, value }) => {
-    if (
-      mode &&
-      typeof value !== 'string' &&
-      (mode === 'recalculate' || typeof value !== 'function')
-    ) {
-      omitted.add(name);
-      return [];
+export function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
+  return metrics?.map(({ name, value }) => {
+    // JSON serialization drops function-valued properties.
+    if (cliState.retryMode && value === undefined) {
+      throw new Error(
+        `Missing value for derived metric "${name}". Retry with the original configuration: promptfoo retry <evalId> -c <original-config>`,
+      );
     }
-    const inputs = mode && typeof value === 'string' ? new Set<string>() : undefined;
-    return [
-      {
-        name,
-        value:
-          typeof value === 'function' ? value : compileDerivedMetricFormula(name, value, inputs),
-        inputs,
-      },
-    ];
+    return typeof value === 'function'
+      ? { name, fn: value }
+      : { name, formula: compileDerivedMetricFormula(name, value) };
   });
-  if (omitted.size) {
-    if (mode === 'recalculate') {
-      logger.debug('Skipping JavaScript derived metrics during retry', { metrics: [...omitted] });
-    }
-    // Follow dependencies regardless of declaration order.
-    let previousSize: number;
-    do {
-      previousSize = omitted.size;
-      for (const { name, inputs } of formulas) {
-        if (inputs && [...inputs].some((input) => input !== '__count' && omitted.has(input))) {
-          omitted.add(name);
-        }
-      }
-    } while (omitted.size !== previousSize);
-  }
-
-  return { formulas: formulas.filter(({ name }) => !omitted.has(name)), omitted };
 }
 
 type PreparedDerivedMetrics = ReturnType<typeof prepareDerivedMetrics>;
 
-function omitDerivedScores(metrics: PromptMetrics, omitted: ReadonlySet<string>) {
-  for (const name of omitted) {
-    delete metrics.namedScores[name];
-  }
-}
-
 export function updateDerivedMetrics(
   metrics: PromptMetrics,
-  { formulas, omitted }: NonNullable<PreparedDerivedMetrics>,
+  derivedMetrics: NonNullable<PreparedDerivedMetrics>,
   promptEvalCount: number,
-  evalStep?: RunEvalOptions,
+  source: { evalStep: RunEvalOptions } | { previous: Record<string, number> },
 ) {
-  omitDerivedScores(metrics, omitted);
-  if (!formulas.length) {
-    return;
-  }
-
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
   }
@@ -440,15 +403,28 @@ export function updateDerivedMetrics(
     ...metrics.namedScores,
     __count: promptEvalCount,
   };
-  for (const metric of formulas) {
-    metrics.namedScores[metric.name] ??= 0;
+  for (const { name, fn, formula } of derivedMetrics) {
     try {
-      metrics.namedScores[metric.name] = metric.value(evalContext, evalStep!);
-      evalContext[metric.name] = metrics.namedScores[metric.name];
+      let value: number;
+      if (formula) {
+        value = formula(evalContext);
+      } else if ('evalStep' in source) {
+        value = fn(evalContext, source.evalStep);
+      } else {
+        // User functions need a real evaluation step. Reuse their result for later formulas.
+        if (Object.hasOwn(source.previous, name)) {
+          evalContext[name] = source.previous[name];
+        }
+        continue;
+      }
+      if ((cliState.retryMode || 'previous' in source) && !Number.isFinite(value)) {
+        throw new Error('Cannot persist a non-finite score');
+      }
+      metrics.namedScores[name] = value;
+      evalContext[name] = value;
     } catch (error) {
-      logger.debug(
-        `Could not evaluate derived metric '${metric.name}': ${(error as Error).message}`,
-      );
+      metrics.namedScores[name] ??= 'previous' in source ? (source.previous[name] ?? 0) : 0;
+      logger.debug(`Could not evaluate derived metric '${name}': ${(error as Error).message}`);
     }
   }
 }
@@ -1163,9 +1139,13 @@ async function applyInputTransform(
     return;
   }
 
+  const literalVars = getLiteralVarNames(testCase);
+  // A transform can mutate its input, including nested objects shared with the assigned trial.
+  // Keep the originals for comparison and leave the assignment intact.
+  const inputVars = literalVars?.length ? structuredClone(testCase.vars) : testCase.vars;
   const transformedVars = await transform(
     inputTransform,
-    testCase.vars,
+    inputVars,
     {
       prompt: {},
       uuid: crypto.randomUUID(),
@@ -1177,7 +1157,45 @@ async function applyInputTransform(
     typeof transformedVars === 'object',
     'Transform function did not return a valid object',
   );
-  testCase.vars = { ...testCase.vars, ...transformedVars };
+  const vars = { ...inputVars, ...transformedVars };
+  if (literalVars?.length) {
+    // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
+    // may still be interpreted as files, scripts or templates, including on replay.
+    const names = new Set(literalVars);
+    for (const [name, value] of Object.entries(vars)) {
+      if (
+        !Object.hasOwn(testCase.vars ?? {}, name) ||
+        !isDeepStrictEqual(testCase.vars?.[name], value)
+      ) {
+        // On replay the schema resolver follows $ref before variable loading, and
+        // names from literalVars occur as strings in config metadata. Secret-looking
+        // names are redacted there, leaving the corresponding vars key unprotected.
+        invariant(
+          InputsSchema.keyType.safeParse(name).success &&
+            !Object.hasOwn(Object.prototype, name) &&
+            !looksLikeSecret(name) &&
+            !hasConfigRef(value),
+          'Cannot replay transformVars output with an unsafe variable name or a $ref. Keep the generated content as a literal string under a short, fixed variable name.',
+        );
+        names.add(name);
+      }
+    }
+    testCase.metadata = {
+      ...testCase.metadata,
+      __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
+    };
+  }
+  testCase.vars = vars;
+}
+
+function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (value === null || typeof value !== 'object' || seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  return (
+    Object.hasOwn(value, '$ref') || Object.values(value).some((child) => hasConfigRef(child, seen))
+  );
 }
 
 async function buildRunEvalOptions({
@@ -1336,7 +1354,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+      : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1584,13 +1602,30 @@ function createRunEvalTest(
     options: testOptions,
   };
 
+  // Each dispatch (including prompt/provider columns and repeats) needs a fresh receipt.
+  // Bind the nonce to the persisted assignment too so deferred grading can match it.
+  if (testCase.metadata?.agentOutcome) {
+    const assigned = AgentOutcomeCaseSchema.safeParse(testCase.metadata.agentOutcome);
+    if (assigned.success) {
+      const caseId = crypto.randomUUID();
+      baseTest.metadata = {
+        ...testCase.metadata,
+        agentOutcome: { ...assigned.data, caseId },
+      };
+      const sent = AgentOutcomeCaseSchema.safeParse(vars?.agentOutcome);
+      if (sent.success && sent.data.caseId === assigned.data.caseId) {
+        baseTest.vars = { ...vars, agentOutcome: { ...sent.data, caseId } };
+      }
+    }
+  }
+
   if (!isTracingEnabledForTest(testSuite, testCase)) {
     return baseTest;
   }
   return {
     ...baseTest,
     metadata: {
-      ...testCase.metadata,
+      ...baseTest.metadata,
       tracingEnabled: true,
       evaluationId: evalId,
     },
@@ -1965,6 +2000,7 @@ interface EvalProcessingContext {
   concurrency: number;
   deferredGradingAbortSignal?: AbortSignal;
   derivedMetrics: PreparedDerivedMetrics;
+  metaTicketRevisions?: MetaTicketRevisions;
   numComplete: number;
   options: InternalEvaluateOptions;
   promptEvalCounts: number[];
@@ -2058,7 +2094,12 @@ function trackComparisonRowsForEvalStep(
 function createPromptEvalCounts(prompts: CompletedPrompt[]) {
   return prompts.map((prompt) => {
     const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
+    // Retried rows replace the saved errors and will reserve their own counts.
+    return metrics
+      ? metrics.testPassCount +
+          metrics.testFailCount +
+          (cliState.retryMode ? 0 : metrics.testErrorCount)
+      : 0;
   });
 }
 
@@ -2453,7 +2494,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     if (derivedMetrics) {
-      updateDerivedMetrics(metrics, derivedMetrics, promptEvalCount, evalStep);
+      updateDerivedMetrics(metrics, derivedMetrics, promptEvalCount, { evalStep });
     }
 
     updatePromptResultCounts(metrics, row);
@@ -2577,7 +2618,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       // the hook's mutations don't need to be applied first. If future changes add
       // namedScores tracking here, move afterEach above this call.
       this.trackCompletedRow(evalStep, row, context);
-      context.numComplete++;
 
       // Apply afterEach hook mutations before persisting. Pass a shallow copy
       // so in-place mutations don't corrupt the row on hook failure.
@@ -2618,7 +2658,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         }
       }
 
+      // A target or replay can supply metadata with the same name. Only the
+      // current scheduler can attest to a proposal decision for this attempt.
+      if (evalStep.test.metadata?.agentOutcome?.metaTicketRevision && row.metadata) {
+        delete row.metadata.metaTicketRevisionDecision;
+      }
+      const proposed =
+        context.metaTicketRevisions &&
+        (await context.metaTicketRevisions.decide(index, evalStep, row, rows.length === 1));
       await this.persistEvalRow(row);
+      context.numComplete++;
+      if (proposed && !this.store.hasResultPersistenceFailure(row)) {
+        context.runEvalOptionsLength++;
+      }
 
       const metrics = context.prompts[row.promptIdx].metrics;
       invariant(metrics, 'Expected prompt.metrics to be set');
@@ -2828,6 +2880,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     processedIndices,
     progressBarManager,
     prompts,
+    runEvalOptions,
     serialRunEvalOptions,
     shouldGroupGradingByProvider,
   }: {
@@ -2845,6 +2898,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     processedIndices: Set<number>;
     progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
+    runEvalOptions: RunEvalOptions[];
     serialRunEvalOptions: RunEvalOptions[];
     shouldGroupGradingByProvider: boolean;
   }): Promise<TEvaluation | undefined> {
@@ -2879,6 +2933,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         });
       }
       checkAbort();
+      const children = processingContext.metaTicketRevisions?.ready(
+        (index) => !this.store.hasResultPersistenceFailure(runEvalOptions[index]),
+      );
+      if (children?.length) {
+        for (const child of children) {
+          checkAbort();
+          // Record only children whose step actually started. A deadline during
+          // the seed phase must not manufacture timeouts for hypothetical retries.
+          const index = runEvalOptions.push(child) - 1;
+          await this.processEvalStepWithTimeout(child, index, {}, processingContext);
+          processedIndices.add(index);
+        }
+        checkAbort();
+      }
     } catch (err) {
       if (!combinedAbortSignal.aborted) {
         cleanupProgressAfterError(progressBarManager, ciProgressReporter, err);
@@ -3101,9 +3169,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       concurrentRunEvalOptions,
       processingContext.concurrency,
       async (evalStep) => {
+        // forEachOfLimit short-circuits on the first rejection. When cancelled
+        // during a proposal, drain in-flight grades before saving the eval.
+        const revisionSignal = processingContext.metaTicketRevisions?.signal;
+        if (revisionSignal?.aborted) {
+          return;
+        }
         checkAbort();
         const idx = evalStepIndexMap.get(evalStep)!;
-        await this.processEvalStepWithTimeout(evalStep, idx, {}, processingContext);
+        try {
+          await this.processEvalStepWithTimeout(evalStep, idx, {}, processingContext);
+        } catch (error) {
+          if (revisionSignal?.aborted) {
+            return;
+          }
+          throw error;
+        }
         processedIndices.add(idx);
         const now = Date.now();
         if (now - lastPromptsFlush >= PROMPTS_FLUSH_INTERVAL_MS) {
@@ -4004,16 +4085,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (recovery) {
       testSuite = { ...testSuite, prompts: recovery.hookPrompts };
     }
+    const operatorArms = testSuite.extensions?.length
+      ? MetaTicketRevisions.operatorArms(testSuite.redteam)
+      : undefined;
     const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
     if (cliState.retryMode) {
+      const retryError = ticketRevisionRetryError(this.store.config.redteam, testSuite.redteam);
+      if (retryError) {
+        throw new Error(retryError);
+      }
       // Cleanup uses the effective formulas even when a hook returns a new suite.
       this.configuredSuite.derivedMetrics = testSuite.derivedMetrics;
     }
-    const derivedMetrics = prepareDerivedMetrics(
-      testSuite.derivedMetrics,
-      cliState.retryMode ? 'retry' : undefined,
-    );
+    const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
       !restorePromptColumns &&
       !(await maybeAddGeneratedPrompts(testSuite, options, providerAbortSignal))
@@ -4041,14 +4126,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       isProviderAllowed,
       recovery,
     );
-    if (derivedMetrics?.omitted.size) {
-      // Clear saved values even from columns with no rows to retry.
-      for (const { metrics } of prompts) {
-        if (metrics) {
-          omitDerivedScores(metrics, derivedMetrics.omitted);
-        }
-      }
-    }
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
@@ -4100,11 +4177,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     concurrency = concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;
 
+    const revisions = new MetaTicketRevisions(runEvalOptions, combinedAbortSignal, operatorArms);
     const processingContext: EvalProcessingContext = {
       assertionTypes,
       concurrency,
       deferredGradingAbortSignal,
       derivedMetrics,
+      metaTicketRevisions: revisions.enabled ? revisions : undefined,
       numComplete: 0,
       options,
       promptEvalCounts: createPromptEvalCounts(prompts),
@@ -4137,7 +4216,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       progressBarManager = new ProgressBarManager(isWebUI);
     }
 
+    let previousTotal = runEvalOptions.length;
     this.options.progressCallback = (completed, total, index, evalStep, metrics) => {
+      if (total > previousTotal) {
+        progressBarManager?.updateTotalCount(total - previousTotal);
+        ciProgressReporter?.updateTotalTests(total);
+        previousTotal = total;
+      }
       if (originalProgressCallback) {
         originalProgressCallback(completed, total, index, evalStep, metrics);
       }
@@ -4156,9 +4241,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         // CI progress reporter update
         ciProgressReporter.update(processingContext.numComplete);
       } else {
-        logger.debug(
-          `Eval #${index + 1} complete (${processingContext.numComplete} of ${runEvalOptions.length})`,
-        );
+        logger.debug(`Eval #${index + 1} complete (${processingContext.numComplete} of ${total})`);
       }
     };
 
@@ -4222,6 +4305,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       processedIndices,
       progressBarManager,
       prompts,
+      runEvalOptions,
       serialRunEvalOptions,
       shouldGroupGradingByProvider,
     });

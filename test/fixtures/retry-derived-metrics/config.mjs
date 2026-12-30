@@ -4,8 +4,8 @@ const configFile = new URL(import.meta.url);
 configFile.pathname = configFile.pathname.replace(/\.mjs$/, '.json');
 const config = JSON.parse(readFileSync(configFile, 'utf8'));
 const functions = new Map([
-  ['FunctionScore', (scores) => scores.Hits * 10],
-  ['LaterFunction', () => 7],
+  ['Fn', (scores) => scores.Hits * 10],
+  ['Rows', (scores) => scores.__count],
 ]);
 
 export default {

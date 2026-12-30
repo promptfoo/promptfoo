@@ -16,6 +16,7 @@ import Eval from '../../src/models/eval';
 import { getErrorResultIds, recalculatePromptMetrics, retryCommand } from '../../src/node/retry';
 import { EchoProvider } from '../../src/providers/echo';
 import { ResultFailureReason } from '../../src/types/index';
+import { createDefaultPromptMetrics } from '../../src/util/eval/promptMetrics';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -67,7 +68,7 @@ describe('retry CLI derived metrics', () => {
 
   const fixtures = new URL('../fixtures/retry-derived-metrics/', import.meta.url);
 
-  function hook(name: 'beforeAll' | 'afterAll') {
+  function hook(name: 'beforeAll' | 'afterEach' | 'afterAll') {
     return `file://${path.join(directory, 'hooks.mjs')}:${name}`;
   }
 
@@ -147,7 +148,10 @@ describe('retry CLI derived metrics', () => {
     'matches a clean evaluation through %s',
     async (entry) => {
       writeFileSync(path.join(directory, 'formulas.json'), JSON.stringify(formulas));
-      const { cli, run, call, failNext } = setup(undefined, [hook('beforeAll')]);
+      const { cli, run, call, failNext } = setup(
+        [{ name: 'Mean', value: '0' }],
+        [hook('beforeAll')],
+      );
       await run();
       const clean = (await Eval.latest())!;
       const cleanScores = clean.prompts.map((p) => p.metrics?.namedScores);
@@ -202,10 +206,7 @@ describe('retry CLI derived metrics', () => {
     async (entry) => {
       const explicitConfig = entry.endsWith(' -c');
       const { cli, run, file, failNext, afterAllScores } = setup(
-        [
-          { name: 'Doubled', value: 'Hits * 2' },
-          ...(explicitConfig ? [{ name: 'FunctionScore' }] : []),
-        ],
+        [{ name: 'Doubled', value: 'Hits * 2' }, ...(explicitConfig ? [{ name: 'Rows' }] : [])],
         [hook('afterAll')],
       );
       failNext();
@@ -215,87 +216,146 @@ describe('retry CLI derived metrics', () => {
       expect(afterAllScores()[0]).toEqual({
         Hits: 1,
         Doubled: 2,
-        ...(explicitConfig && { FunctionScore: 10 }),
+        ...(explicitConfig && { Rows: 2 }),
       });
       await (entry === 'eval --retry-errors'
         ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
         : cli('retry', failed.id, '--no-share', ...(explicitConfig ? ['-c', file] : [])));
+      if (explicitConfig) {
+        expect(
+          (await Eval.findById(failed.id))!.prompts.map((p) => p.metrics?.namedScores.Rows),
+        ).toEqual([2, 2]);
+      }
       expect(afterAllScores()[0]).toEqual({
         Hits: 2,
         Doubled: 4,
-        ...(explicitConfig && { FunctionScore: 20 }),
+        ...(explicitConfig && { Rows: 2 }),
       });
     },
   );
 
-  it.each(['eval', 'retry', 'retry -c'])(
-    'keeps independent scores when %s skips a function metric',
-    async (entry) => {
-      const functionMetrics = [
-        { name: 'Downstream', value: 'Dependent + 1' },
-        { name: 'FunctionScore' },
-        { name: 'Dependent', value: 'FunctionScore + 1' },
-        { name: 'ForwardDependent', value: 'LaterFunction + 1' },
-        { name: 'LaterFunction' },
-      ];
-      const definitions = [...functionMetrics, ...formulas];
-      const { cli, run, failNext, afterAllScores } = setup(definitions, [hook('afterAll')]);
-      failNext();
-      await run();
-      const failed = (await Eval.latest())!;
-      expect(failed.config.derivedMetrics?.[1]).toEqual({ name: 'FunctionScore' });
-      expect(failed.prompts[0].metrics?.namedScores.FunctionScore).toBe(10);
-      expect(await getErrorResultIds(failed.id)).toHaveLength(1);
-      const debug = vi.spyOn(logger, 'debug');
-      let overrideArgs: string[] = [];
-      if (entry === 'retry -c') {
-        writeFileSync(
-          path.join(directory, 'formulas.json'),
-          JSON.stringify([{ name: 'Offset', value: 'Scaled + 1' }]),
-        );
-        const override = writeConfig(
-          'override',
-          definitions.map((metric) =>
-            metric.name === 'Scaled' ? { name: 'Scaled', value: 'Mean * 3' } : metric,
-          ),
-          [hook('beforeAll'), hook('afterAll')],
-        );
-        overrideArgs = ['-c', override];
-      }
-      await (entry === 'eval'
-        ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
-        : cli('retry', failed.id, '--no-share', ...overrideArgs));
-      expect(process.exitCode).toBeUndefined();
-      expect(await getErrorResultIds(failed.id)).toEqual([]);
-      const hookScores = afterAllScores();
-      expect(hookScores[0]).toMatchObject({ Hits: 2, Recovers: 2 });
-      if (entry === 'retry -c') {
-        expect(hookScores[0]).toMatchObject({ FunctionScore: 20, Dependent: 21 });
+  it('preserves both columns across a generated sequence of retries', async () => {
+    const { cli, run, file, call, failNext } = setup(
+      [{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }],
+      [hook('afterEach')],
+    );
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    expect(saved.config.derivedMetrics?.[0]).toStrictEqual({ name: 'Fn' });
+    const log = vi.spyOn(logger, 'error');
+    const retry = () => cli('retry', saved.id, '--no-share', '-c', file);
+    const scores = async () =>
+      (await Eval.findById(saved.id))!.prompts.map((p) => p.metrics?.namedScores);
+    const a = { Hits: 1, ProviderError: 1, Fn: 10, Dep: 11 };
+    const b = { Hits: 2, Fn: 20, Dep: 21 };
+    expect(await scores()).toEqual([a, b]);
+
+    // Shuffle rejected attempts and unsuccessful replacements before recovery.
+    const steps = ['eval', 'retry', 'retry', 'override', 'override'];
+    let seed = 1230;
+    while (steps.length) {
+      seed = (seed * 16807) % 2147483647;
+      const [step] = steps.splice(seed % steps.length, 1);
+      const errors = await getErrorResultIds(saved.id);
+      expect(errors).toHaveLength(1);
+      const calls = call.mock.calls.length;
+      if (step === 'override') {
+        failNext();
+        await retry();
+        expect(process.exitCode).toBeTruthy();
       } else {
-        for (const scores of hookScores) {
-          for (const { name } of functionMetrics) {
-            expect(scores).not.toHaveProperty(name);
-          }
+        const message = /Fn.*-c/;
+        if (step === 'eval') {
+          await expect(cli('eval', '--retry-errors', '--no-cache', '--no-table')).rejects.toThrow(
+            message,
+          );
+        } else {
+          await cli('retry', saved.id, '--no-share');
+          expect(process.exitCode).toBe(1);
+          expect(log).toHaveBeenLastCalledWith(expect.any(String), {
+            error: expect.objectContaining({ message: expect.stringMatching(message) }),
+            evalId: saved.id,
+          });
         }
+        expect(call).toHaveBeenCalledTimes(calls);
+        expect(await getErrorResultIds(saved.id)).toEqual(errors);
       }
-      expect(debug).toHaveBeenCalledWith('Skipping JavaScript derived metrics during retry', {
-        metrics: ['FunctionScore', 'LaterFunction'],
-      });
-      const retried = (await Eval.findById(failed.id))!;
-      expect(retried.prompts[0].metrics?.namedScores).toEqual({
-        Hits: 2,
-        Mean: 1,
-        Scaled: entry === 'retry -c' ? 3 : 2,
-        Recovers: 2,
-        ...(entry === 'retry -c' && { Offset: 4 }),
-      });
-    },
-  );
+      expect(await scores()).toEqual([a, b]);
+    }
+    await retry();
+    expect(process.exitCode).toBeUndefined();
+    expect(await getErrorResultIds(saved.id)).toEqual([]);
+    expect(await scores()).toEqual([b, b]);
+  });
 
-  it.each(['eval', 'retry'])(
+  it('keeps a function score introduced by a retry override', async () => {
+    const { cli, run, failNext } = setup();
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [{ name: 'Fn' }]);
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    expect((await Eval.findById(saved.id))!.prompts[0].metrics?.namedScores).toEqual({
+      Hits: 2,
+      Fn: 20,
+    });
+  });
+
+  it('warns once about retained scores for removed or renamed metrics', async () => {
+    const { cli, run, failNext } = setup(formulas.slice(0, 2));
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [{ name: 'NewMean', value: 'Hits / __count' }]);
+    const warn = vi.spyOn(logger, 'warn');
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('Mean'))).toEqual([
+      ['Retained previous scores for derived metrics omitted by -c: Mean, Scaled'],
+    ]);
+    expect((await Eval.findById(saved.id))!.prompts[0].metrics?.namedScores).toEqual({
+      Hits: 2,
+      Mean: 0.5,
+      Scaled: 1,
+      NewMean: 1,
+    });
+  });
+
+  it('keeps scores when an override omits a metric or returns a non-finite value', async () => {
+    const { cli, run, failNext } = setup([{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }]);
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [
+      { name: 'Rows', value: '__count' },
+      { name: 'Dep', value: 'Hits / 0' },
+    ]);
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    expect(process.exitCode).toBeUndefined();
+    expect((await Eval.findById(saved.id))!.prompts.map((p) => p.metrics?.namedScores)).toEqual([
+      { Hits: 2, Fn: 10, Dep: 11, Rows: 2 },
+      { Hits: 2, Fn: 20, Dep: 21, Rows: 2 },
+    ]);
+  });
+
+  it('recomputes a changed formula from the untouched column’s function score', async () => {
+    const { cli, run, failNext } = setup([{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }]);
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 2' }]);
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    expect((await Eval.findById(saved.id))!.prompts[1].metrics?.namedScores).toEqual({
+      Hits: 2,
+      Fn: 20,
+      Dep: 22,
+    });
+  });
+
+  it.each(['eval', 'retry', 'override'])(
     'keeps serialized metrics byte-identical without formulas via %s',
     async (entry) => {
-      const { cli, run, failNext } = setup();
+      const { cli, run, failNext, file } = setup(undefined, [hook('afterEach')]);
       await run();
       const clean = (await Eval.latest())!;
       vi.setSystemTime(Date.now() + 1000);
@@ -305,7 +365,7 @@ describe('retry CLI derived metrics', () => {
       expect(await getErrorResultIds(failed.id)).toHaveLength(1);
       await (entry === 'eval'
         ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
-        : cli('retry', failed.id, '--no-share'));
+        : cli('retry', failed.id, '--no-share', ...(entry === 'override' ? ['-c', file] : [])));
       expect(await getErrorResultIds(failed.id)).toEqual([]);
       const retried = (await Eval.findById(failed.id))!;
       expect(JSON.stringify(retried.prompts.map((p) => p.metrics))).toBe(
@@ -323,17 +383,18 @@ describe('retry CLI derived metrics', () => {
     expect(errors).toHaveLength(1);
     const override = writeConfig('invalid', [{ name: 'Mean', value: '1 ? Hits : sqrt(9)' }]);
     const log = vi.spyOn(logger, 'error');
+    call.mockClear();
     await cli('retry', failed.id, '-c', override, '--no-share');
     expect(process.exitCode).toBe(1);
     expect(log).toHaveBeenCalledWith(expect.any(String), {
       error: expect.objectContaining({ message: expect.stringContaining('Invalid formula') }),
       evalId: failed.id,
     });
-    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).not.toHaveBeenCalled();
     expect(await getErrorResultIds(failed.id)).toEqual(errors);
   });
 
-  it('falls back to zero when a final formula cannot use earlier derived scores', async () => {
+  it('keeps the last available values when final formulas fail', async () => {
     const { cli, run, failNext } = setup([
       { name: 'LastValid', value: '__count == 2 ? missing : Hits' },
       { name: 'Running', value: '__count == 1 ? Hits : Running + Hits' },
@@ -350,8 +411,8 @@ describe('retry CLI derived metrics', () => {
     expect(await getErrorResultIds(failed.id)).toEqual([]);
     expect((await Eval.findById(failed.id))!.prompts[0].metrics?.namedScores).toEqual({
       Hits: 2,
-      LastValid: 0,
-      Running: 0,
+      LastValid: 1,
+      Running: 4,
     });
   });
 });
@@ -372,7 +433,7 @@ describe('retry artifact repair', () => {
       derivedMetrics,
     };
     const evaluation = await Eval.create({ ...config, outputPath: [jsonl, json] }, [prompt], {
-      completedPrompts: [prompt],
+      completedPrompts: [{ ...prompt }],
     });
     const stale = await insert(
       evaluation,
@@ -566,16 +627,30 @@ describe('retry artifact repair', () => {
 describe('metrics reconstructed from stored results', () => {
   async function recalculate(
     rows: Partial<Row>[],
-    prompts = [prompt],
+    prompts: Eval['prompts'] = [prompt],
     derivedMetrics?: { name: string; value: string }[],
   ) {
     const evaluation = await Eval.create({ derivedMetrics }, prompts);
-    await evaluation.addPrompts(prompts);
+    await evaluation.addPrompts(structuredClone(prompts));
     await insert(evaluation, rows);
     await recalculatePromptMetrics(evaluation);
     const persisted = await Eval.findById(evaluation.id);
     return persisted!.prompts.map((p) => p.metrics);
   }
+  it('replaces stale totals before evaluating formulas', async () => {
+    const metrics = createDefaultPromptMetrics();
+    metrics.namedScores = { Hits: 9, Double: 18, ProviderError: 1 };
+    const [column] = await recalculate(
+      [{ namedScores: { Hits: 2 } }],
+      [{ ...prompt, metrics }],
+      [
+        { name: 'Double', value: 'Hits * 2' },
+        { name: 'Missing', value: 'ProviderError + 1' },
+      ],
+    );
+    expect(column?.namedScores).toEqual({ Hits: 2, Double: 4, Missing: 0 });
+  });
+
   it('keeps columns independent across sparse batches and the 999/1000 boundary', async () => {
     const metrics = await recalculate(
       [
