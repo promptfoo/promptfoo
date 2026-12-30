@@ -10,7 +10,11 @@ import {
   runProviderCallWithAbort,
 } from '../scheduler/providerCallExecutionContext';
 import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
-import { isProviderTypeMap, isTypedProviderValue } from '../util/gradingProvider';
+import {
+  isProviderTypeMap,
+  isTypedProviderValue,
+  providerDeclarations,
+} from '../util/gradingProvider';
 
 import type {
   ApiProvider,
@@ -168,7 +172,7 @@ function invalidGradingProvider(type: ProviderType) {
   );
 }
 
-function implicitGrader(type: ProviderType, candidate: unknown) {
+async function implicitGrader(type: ProviderType, candidate: unknown) {
   if (!candidate) {
     return undefined;
   }
@@ -181,15 +185,25 @@ function implicitGrader(type: ProviderType, candidate: unknown) {
   if (!isTypedProviderValue(entry)) {
     throw invalidGradingProvider(type);
   }
-  const id =
-    typeof entry === 'string' ? entry : typeof entry.id === 'function' ? entry.id() : entry.id;
-  if (id === 'promptfoo:simulated-user') {
-    logger.debug('[Grading] Skipping promptfoo:simulated-user as an implicit grader fallback');
+  // Skip known simulators before loading or validating their target configuration.
+  const simulator = 'promptfoo:simulated-user';
+  if ((typeof entry === 'string' ? entry : entry.id) === simulator) {
     return undefined;
   }
 
   // Keep the selected role wrapped so file-based graders receive evaluation overrides.
-  return typed ? { [type]: entry } : entry;
+  const grader = await getGradingProvider(type, typed ? { [type]: entry } : entry, null);
+  if (!grader) {
+    return undefined;
+  }
+  // Files and templates can resolve to a simulator with a different runtime ID.
+  const id = grader.id();
+  if (id === simulator || providerDeclarations.get(grader)?.ids[0] === simulator) {
+    logger.debug('[Grading] Skipping promptfoo:simulated-user as an implicit grader fallback');
+    return undefined;
+  }
+  logger.debug('[Grading] Using provider from defaultTest fallback', { providerId: id });
+  return grader;
 }
 
 export async function getGradingProvider(
@@ -243,23 +257,14 @@ export async function getGradingProvider(
     }
   } else {
     const defaults = cliState.config?.defaultTest;
-    const cfg =
-      typeof defaults === 'object'
-        ? (implicitGrader(type, defaults?.provider) ??
-          implicitGrader(type, defaults?.options?.provider))
-        : undefined;
-
-    if (cfg) {
-      // Recursively call getGradingProvider to handle all provider types (string, object, etc.)
-      finalProvider = await getGradingProvider(type, cfg, defaultProvider);
-      if (finalProvider) {
-        logger.debug('[Grading] Using provider from defaultTest fallback', {
-          providerId: finalProvider.id(),
-        });
-      }
-    } else {
-      finalProvider = defaultProvider;
+    if (defaults && typeof defaults === 'object') {
+      return (
+        (await implicitGrader(type, defaults.provider)) ??
+        (await implicitGrader(type, defaults.options?.provider)) ??
+        defaultProvider
+      );
     }
+    return defaultProvider;
   }
   return finalProvider;
 }

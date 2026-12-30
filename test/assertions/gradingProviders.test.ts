@@ -52,11 +52,14 @@ it('uses the assertion grader before the default provider and its options', asyn
 it.each([
   ['absent', undefined],
   ['a simulated user ID', simulated],
+  ['a simulated user template', '{{env.DEFAULT_JUDGE}}'],
   ['simulated user options', { id: simulated }],
+  ['a redacted simulated user', { id: simulated, config: { apiKey: '[REDACTED]' } }],
   ['a live simulated user', createMockProvider({ id: simulated })],
 ] as const)(
   'sends the fallback rubric to its Azure deployment when the default provider is %s',
   async (_, provider) => {
+    vi.stubEnv('DEFAULT_JUDGE', simulated);
     const text = {
       id: 'azureopenai:chat:custom-judge',
       config: { apiHost: 'tenant.openai.azure.com', apiKey: 'tenant-key', temperature: 0 },
