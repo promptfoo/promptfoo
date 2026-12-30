@@ -37,15 +37,6 @@ export interface SlackProviderOptions {
   };
 }
 
-interface SlackMessage {
-  type: string;
-  user?: string;
-  text?: string;
-  ts?: string;
-  thread_ts?: string;
-  bot_id?: string;
-}
-
 const responseMetadataSchema = z.object({
   warnings: z.array(z.string()).optional(),
   messages: z.array(z.string()).optional(),
@@ -255,9 +246,9 @@ export class SlackProvider implements ApiProvider {
           limit: 10,
         });
 
-        if (result.messages && result.messages.length > 0) {
+        if (result.messages?.length) {
           // Find first non-bot message after our message
-          const response = (result.messages as unknown as SlackMessage[])
+          const response = result.messages
             .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && !msg.bot_id)
             .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
 
@@ -293,8 +284,8 @@ export class SlackProvider implements ApiProvider {
           limit: 20,
         });
 
-        if (result.messages && result.messages.length > 0) {
-          const response = (result.messages as unknown as SlackMessage[])
+        if (result.messages?.length) {
+          const response = result.messages
             .filter((msg) => msg.ts !== afterTs && msg.type === 'message' && msg.user === userId)
             .sort((a, b) => parseFloat(a.ts || '0') - parseFloat(b.ts || '0'))[0];
 
@@ -330,8 +321,8 @@ export class SlackProvider implements ApiProvider {
           limit: 50,
         });
 
-        if (result.messages && result.messages.length > 0) {
-          const newResponses = (result.messages as unknown as SlackMessage[])
+        if (result.messages?.length) {
+          const newResponses = result.messages
             .filter(
               (msg) => !seenTimestamps.has(msg.ts || '') && msg.type === 'message' && !msg.bot_id,
             )
