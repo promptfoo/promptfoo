@@ -12,6 +12,7 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { isHttpRateLimitError } from '../util/fetch/errors';
 import { fetchWithProxy } from '../util/fetch/index';
+import { sanitizeObject } from '../util/sanitizer';
 import { ellipsize } from '../util/text';
 import { sleepWithAbort } from '../util/time';
 import { getRequestTimeoutMs, throwIfAborted } from './shared';
@@ -245,6 +246,35 @@ export class ImagineArtProvider implements ApiProvider {
         throw err;
       }
       const message = err instanceof Error ? err.message : String(err);
+      if (isHttpRateLimitError(err)) {
+        // Preserve the structured throttling evidence for the scheduler:
+        // folding it into the message alone loses Retry-After, so adaptive
+        // scheduling would fall back to its default reset and could submit
+        // again before the server's backoff expires.
+        const headers = sanitizeObject(err.headers ?? {}, { context: 'response headers' });
+        const hasRetryHint = Object.keys(headers).some((key) =>
+          ['retry-after', 'retry-after-ms'].includes(key.toLowerCase()),
+        );
+        const retryAfterMs =
+          err.retryAfterMs ??
+          (err.resetAt === undefined ? undefined : Math.max(0, err.resetAt - Date.now()));
+        return {
+          error: `ImagineArt API call error: ${message}`,
+          metadata: {
+            rateLimitKind: err.kind,
+            rateLimitRetryable: err.kind === 'rate_limit',
+            http: {
+              status: err.status,
+              statusText: err.statusText,
+              headers: {
+                ...headers,
+                ...(!hasRetryHint &&
+                  retryAfterMs !== undefined && { 'retry-after-ms': String(retryAfterMs) }),
+              },
+            },
+          },
+        };
+      }
       return { error: `ImagineArt API call error: ${message}` };
     } finally {
       clearTimeout(deadlineTimer);

@@ -4,6 +4,7 @@ import { clearCache } from '../../src/cache';
 import { materializeImageOutputsForGrading } from '../../src/matchers/rubric';
 import { ImagineArtProvider } from '../../src/providers/imagineart';
 import { loadApiProvider } from '../../src/providers/index';
+import { createProviderRateLimitOptions } from '../../src/scheduler/providerWrapper';
 
 const api = 'https://api.imagine.art/v1';
 const fetch = vi.fn<typeof globalThis.fetch>();
@@ -337,6 +338,53 @@ it('surfaces a fatal quota 429 immediately instead of polling until timeout', as
   expect(result.error).not.toContain('timed out');
   // Submit plus the single throttled poll: no retry, no further polling.
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('preserves submission throttling metadata for scheduler retries', async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0');
+    // Four throttled submissions are retried by the shared fetch layer; the
+    // fifth exhausts it. Only the final response asks for the long backoff,
+    // so the scheduler must recover 120s from the returned metadata rather
+    // than applying its shorter default reset.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      fetch.mockResolvedValueOnce(
+        Response.json(
+          { error: { code: 'rate_limit_exceeded', message: 'slow down' } },
+          { status: 429, headers: { 'retry-after': '1' } },
+        ),
+      );
+    }
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'rate_limit_exceeded', message: 'slow down' } },
+        {
+          status: 429,
+          headers: { 'retry-after': '120', 'set-cookie': 'session=sensitive' },
+        },
+      ),
+    );
+
+    const resultPromise = provider.callApi('a cat');
+    await vi.advanceTimersByTimeAsync(30_000);
+    const result = await resultPromise;
+
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(result.error).toContain('429');
+    expect(result.metadata).toMatchObject({
+      rateLimitKind: 'rate_limit',
+      rateLimitRetryable: true,
+      http: { status: 429, headers: { 'retry-after': '120' } },
+    });
+    expect(JSON.stringify(result.metadata)).not.toContain('sensitive');
+    const scheduler = createProviderRateLimitOptions();
+    expect(scheduler.isRateLimited?.(result, undefined)).toBe(true);
+    expect(scheduler.getRetryAfter?.(result, undefined)).toBe(120_000);
+    expect(scheduler.getHeaders?.(result)).toMatchObject({ 'retry-after': '120' });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('does not treat a 401 mentioning 429 as poll throttling', async () => {
