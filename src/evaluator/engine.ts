@@ -1514,6 +1514,7 @@ function createRunEvalOption({
     abortSignal: providerAbortSignal,
     evalId,
     rateLimitRegistry,
+    lockIntegrity: options.lockIntegrity,
   };
 }
 
@@ -2500,6 +2501,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       {
         abortSignal: deferredGradingAbortSignal,
         pauseSignal: this.options.pauseSignal,
+        isolateProviderContext: this.options.isolateProviderContext,
         evaluationPersisted: this.store.persisted,
         completedWork,
       },
