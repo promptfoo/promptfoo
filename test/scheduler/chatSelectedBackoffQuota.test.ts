@@ -151,9 +151,34 @@ describe('Chat fetch backoff and queued requests', () => {
     { provider: 'openrouter:fixture', kind: 'bare 429 choice' },
     { provider: 'openrouter:fixture', kind: 'numeric 429 top-level' },
     { provider: 'openai:chat:gpt-4o-mini', kind: 'string 429 top-level' },
+    {
+      provider: 'openai:chat:gpt-4o-mini',
+      kind: 'named code top-level',
+      error: { code: 'rate_limit_exceeded', message: 'Too many requests' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named code choice',
+      error: { code: 'rate_limit_error', message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named error type top-level',
+      error: { metadata: { error_type: 'too_many_requests' }, message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named type top-level',
+      error: { type: 'rate_limit_error', message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named upstream code top-level',
+      error: { metadata: { provider_code: 'too_many_requests' }, message: 'Slow down' },
+    },
   ])(
     'waits for Retry-After before granting a slot on $provider ($kind error)',
-    async ({ provider, kind }) => {
+    async ({ provider, kind, error: suppliedError }) => {
       const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 0 }, provider);
       const { call, registry } = bypass(target, createRegistry(2));
       const companion = createDeferred<Response>();
@@ -177,7 +202,7 @@ describe('Chat fetch backoff and queued requests', () => {
       expectPool(registry, { activeRequests: 1, queueDepth: 1 });
 
       // The restored token balance must not wake C before B's error is classified.
-      const error = {
+      const error = suppliedError ?? {
         code: kind.startsWith('string') ? '429' : 429,
         message: 'Slow down',
         ...(kind.includes('429') ? {} : { metadata: { error_type: 'rate_limit_exceeded' } }),
@@ -208,6 +233,31 @@ describe('Chat fetch backoff and queued requests', () => {
       await advanceTo(60_150);
       expectSent([0, 'A'], [0, 'B'], [60_150, 'C']);
       await expect(queued).resolves.toMatchObject({ output: 'answer C' });
+    },
+  );
+
+  it.each(['openrouter:fixture', 'openai:chat:gpt-4o-mini'])(
+    'does not retry competing choices or permanent errors with a throttle code on %s',
+    async (id) => {
+      const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 1 }, id);
+      const { call } = bypass(target);
+      const error = { code: 'rate_limit_exceeded', message: 'Slow down' };
+      responses.push(
+        Response.json({
+          choices: [{ message: { role: 'assistant', content: 'answer' } }],
+          error,
+        }),
+        Response.json({
+          error: { ...error, metadata: { error_type: 'authentication' } },
+        }),
+        Response.json({
+          error: { ...error, type: 'billing_hard_limit_reached' },
+        }),
+      );
+      expect((await call('A')).metadata?.rateLimitKind).toBeUndefined();
+      expect((await call('B')).metadata?.rateLimitKind).toBeUndefined();
+      expect((await call('C')).metadata?.rateLimitKind).toBe('quota');
+      expect(sent.map(([, prompt]) => prompt)).toEqual(['A', 'B', 'C']);
     },
   );
 

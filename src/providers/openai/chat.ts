@@ -4,6 +4,7 @@ import logger from '../../logger';
 import {
   DEFINITIVE_BILLING_ERROR_CODES,
   formatRateLimitErrorMessage,
+  HARD_QUOTA_ERROR_CODES,
   HttpRateLimitError,
   isRateLimitOrQuotaMessage,
 } from '../../util/fetch/errors';
@@ -97,6 +98,16 @@ export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
 >;
 
+// A 200 envelope needs an explicit throttle signal. The transport's broader
+// transient code list also includes non-throttle failures such as overloaded_error.
+const GATEWAY_THROTTLE_CODES = new Set([
+  'rate_limit_exceeded',
+  'rate_limit_error',
+  'rate_limit',
+  'rate_limited',
+  'too_many_requests',
+]);
+
 export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_limit' | undefined {
   const codes = getOpenAiGatewayErrorCodes(data);
   if (
@@ -107,13 +118,33 @@ export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_li
   ) {
     return 'quota';
   }
-  if (
-    getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ||
-    (isOpenAiErrorOnlyResponse(data) && codes.some((code) => code === 429 || code === '429'))
-  ) {
+  const errorType = getOpenAiGatewayErrorType(data);
+  if (errorType === 'rate_limit_exceeded') {
     return 'rate_limit';
   }
-  return undefined;
+  if (isOpenAiErrorOnlyResponse(data)) {
+    if (codes.some((code) => code === 429 || code === '429')) {
+      return 'rate_limit';
+    }
+  } else {
+    // Never infer a retry from a competing response or partial generation.
+    const choice = getOpenAiChatChoiceError(data);
+    if (!choice || choice.partialOutput || (typeof data === 'object' && data && 'error' in data)) {
+      return undefined;
+    }
+  }
+  if (
+    codes.some((code) => typeof code === 'string' && HARD_QUOTA_ERROR_CODES.has(code.toLowerCase()))
+  ) {
+    return undefined;
+  }
+  // Prefer the gateway's explicit classification over conflicting upstream codes.
+  const signals = errorType ? [errorType] : codes;
+  return signals.some(
+    (code) => typeof code === 'string' && GATEWAY_THROTTLE_CODES.has(code.toLowerCase()),
+  )
+    ? 'rate_limit'
+    : undefined;
 }
 
 export function isChatErrorThrottle(data: unknown): boolean {
