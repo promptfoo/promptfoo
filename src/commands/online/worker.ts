@@ -33,9 +33,11 @@ async function move(id: string, from: string, to: string): Promise<boolean> {
 
 const remove = (file: string) => retryWhileLocked(() => fs.rm(file, { force: true }));
 
-/** Prompts whose turn never finished and temporary files of interrupted writes. */
-async function removeStale(folder: string, pattern: RegExp): Promise<void> {
-  for (const file of (await fs.readdir(folder)).filter((name) => pattern.test(name))) {
+/** Removes messages whose turn never finished and temporary files of interrupted writes. */
+async function removeStale(folder: string): Promise<void> {
+  // `--dir` can name a folder with other files in it, so match only the names that capture gives.
+  const names = /^[a-f0-9]{64}(-|\.json\.)/;
+  for (const file of (await fs.readdir(folder)).filter((name) => names.test(name))) {
     const stat = await fs.stat(path.join(folder, file)).catch(() => undefined);
     if (stat && Date.now() - stat.mtimeMs > STALE_MS) {
       await remove(path.join(folder, file));
@@ -57,8 +59,8 @@ export async function runOnlineWorker(options: {
   const [events, processing, failed, prompts] = await Promise.all(
     ['events', 'processing', 'failed', 'prompts'].map((name) => queueFolder(directory, name)),
   );
-  await removeStale(prompts, /./);
-  await removeStale(events, /\.tmp$/);
+  await removeStale(prompts);
+  await removeStale(events);
 
   /** Turns in processing/ that have to be graded. An interrupted run leaves some there. */
   const claimed = new Set(await turnsIn(processing));

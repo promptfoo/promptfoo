@@ -5,6 +5,7 @@ import * as timers from 'node:timers/promises';
 
 import { DrizzleQueryError } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureEvent } from '../../../src/commands/online/capture';
 import { gradeTurns } from '../../../src/commands/online/evaluate';
 import { enqueue, turnKey } from '../../../src/commands/online/store';
 import { runOnlineWorker } from '../../../src/commands/online/worker';
@@ -311,24 +312,30 @@ describe('online worker', () => {
     expect(await folder('events')).toEqual([]);
   });
 
-  it('removes prompts and temporary files that were abandoned a week ago', async () => {
+  it('removes what capture abandoned a week ago, and no file of anyone else', async () => {
+    const turn = `${await queue('a')}.json`;
+    const event = { hook_event_name: 'UserPromptSubmit', session_id: 's', turn_id: 't' };
+    await captureEvent(directory, 'codex', { ...event, prompt: 'abandoned' });
+    await captureEvent(directory, 'codex', { ...event, prompt: 'waiting' });
+    const [abandoned, waiting] = (await folder('prompts')).sort();
     const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-    // A turn waits for a worker as long as it takes.
-    await fs.utimes(path.join(directory, 'events', `${await queue('a')}.json`), old, old);
     for (const [name, mtime] of [
-      ['prompts/stale.json', old],
-      ['prompts/waiting.json', new Date()],
-      ['events/stale.json.tmp', old],
-      ['events/fresh.json.tmp', new Date()],
+      [`prompts/${abandoned}`, old],
+      [`prompts/${abandoned}.x.tmp`, old],
+      [`events/${turn}`, old], // A turn waits for a worker as long as it takes.
+      [`events/${turn}.x.tmp`, old],
+      [`events/${turn}.y.tmp`, new Date()],
+      // `--dir` can name a project that has a prompts folder of its own.
+      ['prompts/support.txt', old],
+      ['events/notes.tmp', old],
     ] as const) {
-      await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true, mode: 0o700 });
-      await fs.writeFile(path.join(directory, name), '{}');
+      await fs.appendFile(path.join(directory, name), '');
       await fs.utimes(path.join(directory, name), mtime, mtime);
     }
     await runOnlineWorker(options());
     expect((await rows()).map((row) => row.vars.input)).toEqual(['task a']);
-    expect(await folder('prompts')).toEqual(['waiting.json']);
-    expect(await folder('events')).toEqual(['fresh.json.tmp']);
+    expect((await folder('prompts')).sort()).toEqual([waiting, 'support.txt']);
+    expect((await folder('events')).sort()).toEqual([`${turn}.y.tmp`, 'notes.tmp']);
   });
 
   it('does not touch the queue when the configuration has no assertions', async () => {
