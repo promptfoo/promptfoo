@@ -1,7 +1,8 @@
 ---
 title: SinoGate
 sidebar_label: SinoGate
-description: Evaluate SinoGate chat models in promptfoo using the OpenAI-compatible provider with a custom base URL and API key variable.
+sidebar_position: 60
+description: Evaluate SinoGate chat models in promptfoo using the OpenAI-compatible provider with a custom base URL, a dedicated API key variable, and output token limits.
 ---
 
 # SinoGate
@@ -30,18 +31,26 @@ providers:
     config:
       apiBaseUrl: https://api.sinogate.ai/v1
       apiKeyEnvar: SINOGATE_API_KEY
+      headers:
+        OpenAI-Organization: ''
   - id: openai:chat:glm-5.4
     config:
       apiBaseUrl: https://api.sinogate.ai/v1
       apiKeyEnvar: SINOGATE_API_KEY
+      headers:
+        OpenAI-Organization: ''
   - id: openai:chat:deepseek-v4-1-flash-261017
     config:
       apiBaseUrl: https://api.sinogate.ai/v1
       apiKeyEnvar: SINOGATE_API_KEY
+      headers:
+        OpenAI-Organization: ''
   - id: openai:chat:kimi-k3.1-pro
     config:
       apiBaseUrl: https://api.sinogate.ai/v1
       apiKeyEnvar: SINOGATE_API_KEY
+      headers:
+        OpenAI-Organization: ''
 
 tests:
   - vars:
