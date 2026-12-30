@@ -7,7 +7,7 @@ import path from 'path';
 import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
 import cliState from '../cliState';
-import { getEnvString, getProcessEnv } from '../envars';
+import { getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
 import {
@@ -260,6 +260,8 @@ export interface OpenCodeSDKConfig {
    * Falls back to provider-specific environment variables
    */
   apiKey?: string;
+  /** Require a key visible to Promptfoo before starting the eval. */
+  apiKeyRequired?: boolean;
 
   /**
    * LLM provider ID (e.g., 'anthropic', 'openai', 'google', 'ollama')
@@ -877,6 +879,21 @@ function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfi
   }
 }
 
+// Provider config templates render as strings. Never silently drop a requested key check.
+function resolveApiKeyRequired(value: unknown = false): boolean {
+  if (typeof value === 'boolean' || value === 'true' || value === 'false') {
+    return value === true || value === 'true';
+  }
+  throw new Error('OpenCode apiKeyRequired must be true or false');
+}
+
+function credentialNames({ provider_id }: OpenCodeSDKConfig) {
+  const provider = provider_id?.toLowerCase();
+  return provider === 'anthropic' || provider === 'openai' || provider === 'google'
+    ? [`${provider.toUpperCase()}_API_KEY`]
+    : ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
+}
+
 export class OpenCodeSDKProvider implements ApiProvider {
   config: OpenCodeSDKConfig;
   env?: EnvOverrides;
@@ -903,8 +920,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       env?: EnvOverrides;
     } = {},
   ) {
-    const { config, env, id } = options;
-    this.config = config ?? {};
+    const { config = {}, env, id } = options;
+    const apiKeyRequired = resolveApiKeyRequired(config.apiKeyRequired);
+    // OpenCode can use stored credentials. When preflight is requested, name a
+    // credential we actually check instead of suggesting OPENCODE_API_KEY.
+    this.config = {
+      ...config,
+      apiKeyRequired,
+      ...(apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
+    };
     this.env = env;
     this.providerId = id ?? this.providerId;
   }
@@ -917,42 +941,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
    * Get API key based on provider_id or common environment variables
    */
   getApiKey(config: OpenCodeSDKConfig = this.config): string | undefined {
-    if (config?.apiKey) {
-      return config.apiKey;
+    if (config.apiKey) {
+      return config.apiKey.trim() ? config.apiKey : undefined;
     }
 
-    let env = this.env;
-    if (os.platform() === 'win32' && env) {
-      // Match the alias ordering used when building the spawned server environment.
-      // Preflight must recognize the winning credential before the server starts.
-      const configuredEnv = env;
-      env = {};
-      for (const key of Object.keys(configuredEnv).sort()) {
-        if (configuredEnv[key] !== undefined) {
-          env[key.toUpperCase()] = configuredEnv[key];
-        }
-      }
-    }
-
-    // Check provider-specific env vars based on provider_id
-    const providerId = config?.provider_id?.toLowerCase();
-    if (providerId === 'anthropic') {
-      return env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
-    }
-    if (providerId === 'openai') {
-      return env?.OPENAI_API_KEY || getEnvString('OPENAI_API_KEY');
-    }
-    if (providerId === 'google') {
-      return env?.GOOGLE_API_KEY || getEnvString('GOOGLE_API_KEY');
-    }
-
-    // Fall back to common env vars
-    return (
-      env?.ANTHROPIC_API_KEY ||
-      getEnvString('ANTHROPIC_API_KEY') ||
-      env?.OPENAI_API_KEY ||
-      getEnvString('OPENAI_API_KEY')
-    );
+    const { serverEnv, envKey } = this.getServerEnvironment();
+    return credentialNames(config)
+      .map((name) => serverEnv[envKey(name)])
+      .find((value) => value?.trim());
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {
@@ -1129,43 +1125,35 @@ export class OpenCodeSDKProvider implements ApiProvider {
     });
   }
 
+  // Use the same overrides, empty values and Windows aliases for preflight and launch.
+  private getServerEnvironment() {
+    const serverEnv: Record<string, string | undefined> = Object.create(null);
+    const aliases = os.platform() === 'win32' ? new Map<string, string>() : undefined;
+    const envKey = (key: string) => aliases?.get(key.toUpperCase()) ?? key;
+    for (const source of [getProcessEnv(), this.env]) {
+      if (!source) {
+        continue;
+      }
+      const keys = Object.keys(source);
+      // On Windows preserve the first spelling and resolve provider aliases deterministically.
+      for (const key of aliases && source === this.env ? keys.sort() : keys) {
+        const value = source[key];
+        if (value !== undefined) {
+          const name = envKey(key);
+          aliases?.set(key.toUpperCase(), name);
+          serverEnv[name] = value;
+        }
+      }
+    }
+    return { serverEnv, envKey };
+  }
+
   /** An undefined value removes a variable while the server starts. */
   private buildServerEnv(
     config: OpenCodeSDKConfig,
     traceparent?: string,
   ): Record<string, string | undefined> {
-    const serverEnv: Record<string, string | undefined> = {};
-    const processEnv = getProcessEnv();
-    const isWindows = os.platform() === 'win32';
-    const canonicalKeys = new Map<string, string>();
-    const envKey = (key: string): string => {
-      if (!isWindows) {
-        return key;
-      }
-      const normalized = key.toUpperCase();
-      const existing = canonicalKeys.get(normalized);
-      if (existing) {
-        return existing;
-      }
-      canonicalKeys.set(normalized, key);
-      return key;
-    };
-
-    for (const [key, value] of Object.entries(processEnv)) {
-      if (value !== undefined) {
-        serverEnv[envKey(key)] = value;
-      }
-    }
-
-    if (this.env) {
-      for (const key of Object.keys(this.env).sort()) {
-        const value = this.env[key];
-        if (value !== undefined) {
-          serverEnv[envKey(key)] = value;
-        }
-      }
-    }
-
+    const { serverEnv, envKey } = this.getServerEnvironment();
     if (config.log_level?.toUpperCase() === 'DEBUG' || isDebugMode()) {
       const debugKey = envKey('DEBUG');
       serverEnv[debugKey] = serverEnv[debugKey] || 'opencode:*';

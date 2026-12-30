@@ -1197,7 +1197,9 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol, and GPT-6.3 Astra default to `us-east-1`. GPT-6.2 Astra Ultrafast also requires this Region on Mantle. For Runtime, use the inference profile ID from the model card.
+
+Promptfoo estimates [GPT-6.3 Astra Standard costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing) for Mantle and US or global Runtime profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request.
 
 To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 
@@ -1261,6 +1263,12 @@ providers:
 ```
 
 This selector calls the regional Mantle Responses API. For Chat Completions, use `bedrock:mantle:openai.gpt-5.6-cyber` with the same region. Both use in-region inference and default to Ohio (`us-east-2`) if you omit the region from your configuration and environment. See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html) for availability and pricing.
+
+#### Daybreak Blue on GPT-6
+
+With Daybreak Blue or Red approval, use `bedrock:openai.gpt-daybreak-blue-6-sol` or `bedrock:openai.gpt-daybreak-blue-6-luna` for Mantle Responses in `us-east-1`. Use `bedrock:mantle:` for Chat Completions. The model ID selects Blue on Bedrock.
+
+On Runtime, select a US or global profile, such as `bedrock:runtime:responses:us.openai.gpt-daybreak-blue-6-sol`. Promptfoo estimates Standard token costs for either profile and for Mantle. See the AWS model cards for [Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-sol.html) and [Luna](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-luna.html) for regional availability and data retention requirements.
 
 #### Open-weight models (GPT OSS)
 

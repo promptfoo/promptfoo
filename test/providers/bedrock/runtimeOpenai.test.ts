@@ -208,20 +208,26 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
-  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
-    'preserves %s without applying OpenAI prices',
-    async (model) => {
-      serveUsage();
-      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
-      const body = await lastRequest().json();
-      expect(body).toMatchObject({
-        model,
-        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
-      });
-      expect(body).not.toHaveProperty('temperature');
-      expect(result.cost).toBeUndefined();
-    },
-  );
+  it.each([
+    ['global.openai.gpt-6.3-astra', 'eu-west-1', 0.04668],
+    ['us.openai.gpt-6.3-astra', 'ca-central-1', 0.051348],
+    ['us.openai.gpt-6.3-astra', 'eu-west-1', undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.3-astra',
+      'us-west-2',
+      undefined,
+    ],
+  ] as const)('prices %s on supported Runtime routes from %s', async (model, region, cost) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, cost);
+  });
 
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
@@ -325,6 +331,7 @@ describe.each([
       ['us.openai.gpt-6.1-sol', ''],
       ['us.openai.gpt-6.1-sol', 'unknown'],
       ['us.openai.gpt-6-sol', 'ultrafast'],
+      ['us.openai.gpt-daybreak-blue-6-sol', 'priority'],
       ['us.openai.gpt-6-luna', 'ultrafast'],
       ['us.openai.gpt-5.6-terra', 'ultrafast'],
       ['us.openai.gpt-6-astra', 'priority'],
@@ -342,6 +349,27 @@ describe.each([
     ] as const)('uses manual rates %j for an unsupported GPT tier', async (rates, expected) => {
       serveUsage({ tier: 'priority' });
       expectCost((await call('us.openai.gpt-6.1-sol', rates)).cost, expected);
+    });
+
+    it.each([
+      ['us.openai.gpt-daybreak-blue-6-sol', 'ca-central-1', 0.012859],
+      ['global.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', 0.0005845],
+      [
+        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-daybreak-blue-6-luna',
+        'us-west-2',
+        undefined,
+      ],
+      ['us.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', undefined],
+      ['us.openai.gpt-6-luna', 'eu-west-1', undefined],
+    ] as const)('sends %s with reasoning disabled in %s', async (model, region, expected) => {
+      serveUsage();
+      const result = await call(model, { region, reasoning_effort: 'none', temperature: 0.4 });
+      expect(await lastRequest().json()).toMatchObject({
+        model,
+        temperature: 0.4,
+        ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+      });
+      expectCost(result.cost, expected);
     });
 
     it('charges each request to the bearer-authenticated endpoint', async () => {

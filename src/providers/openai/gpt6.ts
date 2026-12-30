@@ -26,11 +26,18 @@ function getGpt6BaseModelName(modelName: string): string {
   return name === 'ft' ? (fineTuneBase ?? '') : (name ?? '');
 }
 
+// Only these Daybreak variants share the base model's profiles, capabilities and prices.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+// Normalize for lookups, never for requests.
+export function normalizeGpt6DaybreakAlias(id: string): string {
+  return id.replace(/(^|\.)gpt-daybreak-blue-6-(sol|luna)$/, '$1gpt-6-$2');
+}
+
 export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
   if (typeof modelName !== 'string') {
     return undefined;
   }
-  const baseModel = getGpt6BaseModelName(modelName);
+  const baseModel = normalizeGpt6DaybreakAlias(getGpt6BaseModelName(modelName));
   const versioned =
     /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
       baseModel,
