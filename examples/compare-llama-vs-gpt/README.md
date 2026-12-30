@@ -1,6 +1,6 @@
 # compare-llama-vs-gpt (Compare Llama and GPT)
 
-This example sends the same prompt to GPT-5.4 and GPT-5.4 mini on OpenAI and Llama 4 Maverick on Replicate. The OpenAI providers use Responses with reasoning disabled so the 128-token budget is available for the answer.
+This example sends the same prompt to GPT-5.4 and GPT-5.4 mini on OpenAI and Llama 3 70B Instruct on Replicate. The OpenAI providers use Responses with reasoning disabled so the 128-token budget is available for the answer.
 
 You can run this example with:
 

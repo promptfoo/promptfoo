@@ -25,6 +25,8 @@ providers:
       multiline: true
 ```
 
+Save the editor's file as UTF-8. If its encoding is unsupported, the prompt displays an error; press Enter to reopen the editor and save the response as UTF-8.
+
 ## Usage
 
 To make manual input easier on the command line, set concurrency to 1 and disable progress bars:

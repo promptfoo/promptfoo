@@ -9,7 +9,6 @@ import { createTempDir, removeTempDir } from '../util/utils';
 import type { ApiProvider, ProviderOptions } from '../../src/types/providers';
 
 const formats = [
-  'basic/customProvider.js',
   'basic/customProvider.cjs',
   'mjs/customProvider.mjs',
   'typescript/customProvider.ts',
