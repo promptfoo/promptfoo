@@ -44,6 +44,7 @@ import {
 import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
+import { comparePairedScores } from '../util/eval/pairedScores';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
 import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
@@ -1514,6 +1515,13 @@ export default class Eval {
     );
 
     return stats;
+  }
+
+  getPairedScores(left: number, right: number) {
+    const batches = this.useOldResults()
+      ? [this.oldResults?.results ?? []]
+      : this.fetchResultsBatched();
+    return comparePairedScores(batches, left, right);
   }
 
   async getRepeatStability(): Promise<RepeatStabilitySummary | undefined> {
