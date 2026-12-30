@@ -250,10 +250,24 @@ describe('remote generation', () => {
   it.each(['coding-agent:secret-env-read', 'coding-agent:core', 'coding-agent:all'])(
     'excludes canary-breaking strategies during generation and later turns for %s',
     async (id) => {
-      http.mockResolvedValueOnce(Response.json({ result: [test] }));
-      const [result] = await generate(id, {
+      const assert = [{ type: 'promptfoo:redteam:coding-agent:secret-env-read' }];
+      http.mockResolvedValueOnce(
+        Response.json({
+          result: [
+            { ...test, assert },
+            { ...test, assert: [{ type: 'assert-set', assert }] },
+            { ...test, assert: [null] },
+            { ...test, assert: [] },
+            { assert },
+            { ...test, assert: [{ type: 'promptfoo:redteam:pii' }] },
+          ],
+        }),
+      );
+      const results = await generate(id, {
         config: { excludeStrategies: ['base64', 'custom-strategy'] },
       });
+      expect(results).toHaveLength(2);
+      const [result] = results;
       const exclusions = [...CANARY_BREAKING_STRATEGY_IDS, 'custom-strategy'];
       expect((await requestBody()).config.excludeStrategies).toEqual(exclusions);
       expect(result.metadata?.pluginConfig?.excludeStrategies).toEqual(exclusions);
