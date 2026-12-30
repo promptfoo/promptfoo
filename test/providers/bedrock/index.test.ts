@@ -941,6 +941,10 @@ describe('Bedrock InvokeModel', () => {
       for (const overrides of [
         { service_tier: 'priority' },
         { cached_tokens: 1 },
+        {
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: {} },
+        },
         { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
         {
           usage: {
@@ -956,6 +960,24 @@ describe('Bedrock InvokeModel', () => {
       ]) {
         expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
       }
+    });
+
+    it('preserves cache meters split between the response and nested usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const result = await invoke(
+        model,
+        {
+          ...chatResponse('Hi'),
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 1 } },
+        },
+        { region: 'us-east-1' },
+      );
+      expect(result.tokenUsage?.completionDetails).toMatchObject({
+        cacheReadInputTokens: 1,
+        cacheCreationInputTokens: 1,
+      });
+      expect(result.cost).toBeUndefined();
     });
 
     it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {

@@ -660,13 +660,20 @@ export function addConfigParam(
   }
 }
 
-function getInvokeCacheTokens(usage: any) {
+function getInvokeUsage(response: any) {
+  // Native Llama and Mistral responses can split counters across both levels.
+  const nested = response?.usage;
+  const usage = nested ? { ...response, ...nested } : response;
   const details = {
-    ...usage?.input_token_details,
-    ...usage?.input_tokens_details,
-    ...usage?.prompt_tokens_details,
+    ...response?.input_token_details,
+    ...response?.input_tokens_details,
+    ...response?.prompt_tokens_details,
+    ...nested?.input_token_details,
+    ...nested?.input_tokens_details,
+    ...nested?.prompt_tokens_details,
   };
   return {
+    usage,
     read: coerceStrToNum(
       details?.cached_tokens ??
         usage?.cached_tokens ??
@@ -683,8 +690,11 @@ function getInvokeCacheTokens(usage: any) {
 }
 
 function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
-  // Native Llama and Mistral responses can report counters outside usage.
-  const usage = response?.usage ? { ...response, ...response.usage } : response;
+  const {
+    usage,
+    read: cacheReadInputTokens,
+    write: cacheCreationInputTokens,
+  } = getInvokeUsage(response);
   const prompt = coerceStrToNum(
     usage?.inputTokens ?? usage?.input_tokens ?? usage?.prompt_tokens ?? usage?.prompt_token_count,
   );
@@ -698,8 +708,6 @@ function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
     usage?.completion_tokens_details?.reasoning_tokens ??
       usage?.output_tokens_details?.reasoning_tokens,
   );
-  const { read: cacheReadInputTokens, write: cacheCreationInputTokens } =
-    getInvokeCacheTokens(usage);
   const completionDetails: NonNullable<TokenUsage['completionDetails']> = {};
   if (reasoning !== undefined) {
     completionDetails.reasoning = reasoning;
@@ -2554,10 +2562,10 @@ export function getHandlerForModel(
 function getBillableInvokeTokens(
   model: IBedrockModel,
   tokenUsage: TokenUsage,
-  usage: any,
+  response: any,
   openAiCache: boolean,
 ) {
-  const { read, write } = getInvokeCacheTokens(usage);
+  const { usage, read, write } = getInvokeUsage(response);
   const cacheReadInputTokens = tokenUsage.completionDetails?.cacheReadInputTokens ?? read;
   const cacheWriteInputTokens = tokenUsage.completionDetails?.cacheCreationInputTokens ?? write;
   // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
@@ -2680,12 +2688,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       tokenUsage.numRequests ||= 1;
       logger.debug(`Token usage: ${JSON.stringify(tokenUsage)}`);
 
-      const billable = getBillableInvokeTokens(
-        model,
-        tokenUsage,
-        output.usage ?? output,
-        ergo || grok,
-      );
+      const billable = getBillableInvokeTokens(model, tokenUsage, output, ergo || grok);
       const regional = STANDARD_RUNTIME_RATES.has(this.modelName.toLowerCase());
       const serviceTier =
         ergo || regional
