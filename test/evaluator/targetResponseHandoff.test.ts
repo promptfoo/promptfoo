@@ -34,7 +34,7 @@ describe('completed target handoff', () => {
 
   it.each(cases)('handles cancellation after delivery: %s', async (_, response, expected) => {
     const controller = new AbortController();
-    const target: ApiProvider = { id: () => 'target', callApi: vi.fn() };
+    const target: ApiProvider = { id: () => 'target', callApi: vi.fn<ApiProvider['callApi']>() };
     const onTargetResponse = vi.fn();
     await withProviderCallExecutionContext(
       { targetProvider: target, onTargetResponse },
