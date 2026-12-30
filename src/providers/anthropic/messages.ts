@@ -1289,11 +1289,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
       const api = err instanceof APIError ? err : undefined;
-      // A gateway's error body may not nest its details under `error`.
-      const details = (api?.error as { error?: { message: string; type: string } } | undefined)
-        ?.error;
-      if (details) {
-        error = `API call error: ${details.message}, status ${api?.status}, type ${details.type}`;
+      // A gateway's error body may not nest a message under `error`.
+      if (api?.apiMessage) {
+        error = `API call error: ${api.apiMessage}, status ${api.status}, type ${api.type}`;
       }
       const lastResponse = responses[responses.length - 1];
       const metadata: Record<string, unknown> = toolCalls.length > 0 ? { toolCalls } : {};
@@ -1308,8 +1306,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         metadata.rateLimitKind = 'rate_limit';
         const { retryAfterMs } = rateLimitTimingFromHeaders(Object.fromEntries(api.headers ?? []));
         // The scheduler holds every queued call for the wait it is given, so only pass on a
-        // wait within its own limit.
-        if (retryAfterMs !== undefined && retryAfterMs <= MAX_SCHEDULER_WAIT_MS) {
+        // wait within its own limit. It would retry at once on a wait of zero.
+        if (retryAfterMs && retryAfterMs <= MAX_SCHEDULER_WAIT_MS) {
           metadata.headers = { 'retry-after-ms': String(retryAfterMs) };
         }
       }

@@ -602,10 +602,16 @@ describe('AnthropicMessagesProvider', () => {
 
   describe('request errors', () => {
     it.each([
-      ['passes on a wait the scheduler can make', '60', { 'retry-after-ms': '60000' }],
-      ['keeps a longer wait from the scheduler', '61', undefined],
-    ])('%s', async (_, seconds, headers) => {
-      http.mockImplementation(async () => throttled({ 'retry-after': seconds }));
+      ['passes on a wait in seconds', { 'retry-after': '60' }, { 'retry-after-ms': '60000' }],
+      [
+        'passes on a wait in milliseconds',
+        { 'retry-after-ms': '1500' },
+        { 'retry-after-ms': '1500' },
+      ],
+      ['keeps a longer wait from the scheduler', { 'retry-after': '61' }, undefined],
+      ['keeps a zero wait from the scheduler', { 'retry-after': '0' }, undefined],
+    ])('%s', async (_, sent, headers) => {
+      http.mockImplementation(async () => throttled(sent));
 
       const result = await createProvider(undefined, { config: { maxRetries: 0 } }).callApi('hi');
 
@@ -613,17 +619,17 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.metadata).toEqual({ rateLimitKind: 'rate_limit', ...(headers && { headers }) });
     });
 
-    it('tells the scheduler nothing about an error that is not a 429', async () => {
+    it.each([401, 529])('tells the scheduler nothing about a %d', async (status) => {
       http.mockImplementation(async () =>
         Response.json(
-          { message: 'Bad key' },
-          { status: 401, headers: { 'retry-after': '7', 'x-should-retry': 'false' } },
+          { error: 'Refused' },
+          { status, headers: { 'retry-after': '7', 'x-should-retry': 'false' } },
         ),
       );
 
       const result = await createProvider().callApi('hi');
 
-      expect(result.error).toContain('Bad key');
+      expect(result.error).toContain(`API call error: ${status} {"error":"Refused"}`);
       expect(result.metadata).toBeUndefined();
     });
 
