@@ -11,7 +11,11 @@ import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
-import { getSessionId } from '../redteam/util';
+import {
+  getSelectedGradingEvidence,
+  getSessionId,
+  withSelectedGradingEvidence,
+} from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,
@@ -252,6 +256,7 @@ interface RenderedRunEvalPrompt {
 }
 
 interface ProviderCallResult {
+  selectedGrade: ReturnType<typeof sanitizeResponseMetadata>;
   latencyMs: number;
   response: ProviderResponse;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
@@ -628,9 +633,10 @@ async function callProviderForRunEval({
       });
     }
 
-    sanitizeResponseMetadata(response);
+    const selectedGrade = sanitizeResponseMetadata(response);
 
     return {
+      selectedGrade,
       // Results store whole milliseconds. Shared results land in integer columns, and
       // servers reject fractional values.
       latencyMs: Math.round(performance.now() - startTime),
@@ -940,8 +946,17 @@ function sanitizeResponseMetadata(response: ProviderResponse) {
   if (!response.metadata) {
     return;
   }
+  // JSON sanitization intentionally drops the non-serializable evidence on the
+  // strategy grade. Keep it scoped to this call, never the saved result.
+  const evidence = getSelectedGradingEvidence(
+    response.metadata.storedGraderResult as GradingResult | undefined,
+  );
   const sanitizedMetadata = safeJsonStringify(response.metadata);
   response.metadata = sanitizedMetadata ? JSON.parse(sanitizedMetadata) : {};
+  const grade = response.metadata?.storedGraderResult as GradingResult | undefined;
+  if (grade && evidence) {
+    return { grade, evidence };
+  }
 }
 
 function updateConversationHistory({
@@ -1112,6 +1127,7 @@ async function applyRunEvalResponseOutcome({
   renderedPrompt,
   response,
   ret,
+  selectedGrade,
   test,
   testIdx,
   testSuite,
@@ -1131,6 +1147,7 @@ async function applyRunEvalResponseOutcome({
   renderedPrompt: string;
   response: ProviderResponse;
   ret: EvaluateResult;
+  selectedGrade: ProviderCallResult['selectedGrade'];
   test: AtomicTestCase;
   testIdx: number;
   testSuite?: TestSuite;
@@ -1173,6 +1190,7 @@ async function applyRunEvalResponseOutcome({
     renderedPrompt,
     response,
     ret,
+    selectedGrade,
     test,
     testIdx,
     testSuite,
@@ -1195,6 +1213,7 @@ async function gradeRunEvalResponse({
   renderedPrompt,
   response,
   ret,
+  selectedGrade,
   test,
   testIdx,
   testSuite,
@@ -1214,6 +1233,7 @@ async function gradeRunEvalResponse({
   renderedPrompt: string;
   response: ProviderResponse;
   ret: EvaluateResult;
+  selectedGrade: ProviderCallResult['selectedGrade'];
   test: AtomicTestCase;
   testIdx: number;
   testSuite?: TestSuite;
@@ -1241,6 +1261,18 @@ async function gradeRunEvalResponse({
 
   const assertionProviderResponse = {
     ...processedResponse,
+    // Only restore evidence on the assertion copy of the same sanitized
+    // grade. The redteam assertion still checks the turn and assertion hashes.
+    ...(selectedGrade &&
+      processedResponse.metadata?.storedGraderResult === selectedGrade.grade && {
+        metadata: {
+          ...processedResponse.metadata,
+          storedGraderResult: withSelectedGradingEvidence(
+            { ...selectedGrade.grade },
+            selectedGrade.evidence,
+          ),
+        },
+      }),
     // Keep generated audio available to graders after persistence replaces its
     // inline bytes with a blob reference in the saved result.
     ...(response.audio?.data ? { audio: response.audio } : {}),
@@ -1634,6 +1666,7 @@ export async function runEvalInternal(
             renderedPrompt: rendered.renderedPrompt,
             response,
             ret,
+            selectedGrade: providerCall.selectedGrade,
             test,
             testIdx: testIndex,
             testSuite,

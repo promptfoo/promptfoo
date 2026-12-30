@@ -930,6 +930,7 @@ export async function runCompareAssertion(
 
 // These exports are used by the node.js package (index.ts)
 export default {
+  supportsStructuredRubric: true,
   runAssertion,
   runAssertions,
   matchesSimilarity,

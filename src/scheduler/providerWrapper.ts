@@ -191,8 +191,10 @@ export function wrapProviderWithRateLimiting(
 
   const wrappedProvider: ApiProvider = {
     ...provider,
-    // Explicitly delegate id() since prototype methods aren't copied by spread
+    // Spread omits prototype methods. Graders need the original provider's media formats.
     id: () => provider.id(),
+    getImageInputFormat: provider.getImageInputFormat?.bind(provider),
+    getAudioInputFormat: provider.getAudioInputFormat?.bind(provider),
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,

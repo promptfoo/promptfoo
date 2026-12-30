@@ -1,5 +1,6 @@
 import dedent from 'dedent';
 import { z } from 'zod';
+import { GradingCategoryOverridesSchema } from '../contracts/gradingTaxonomy';
 import {
   AIUC_1_MAPPING,
   ALIASED_PLUGIN_MAPPINGS,
@@ -292,6 +293,28 @@ export const RedteamConfigSchema = z
       .describe('Security contexts for testing multiple states - each context has its own purpose'),
     plugins: z
       .array(RedteamPluginSchema)
+      .superRefine((plugins, ctx) => {
+        plugins.forEach((plugin, index) => {
+          // Other plugins (e.g. HarmBench) use categories for dataset filters.
+          if (
+            typeof plugin === 'string' ||
+            plugin.config?.categories === undefined ||
+            (plugin.id !== 'pii' && !PII_PLUGINS.some((id) => id === plugin.id))
+          ) {
+            return;
+          }
+          const parsed = GradingCategoryOverridesSchema.safeParse(plugin.config.categories);
+          if (!parsed.success) {
+            for (const issue of parsed.error.issues) {
+              ctx.addIssue({
+                code: 'custom',
+                path: [index, 'config', 'categories', ...issue.path],
+                message: issue.message,
+              });
+            }
+          }
+        });
+      })
       .describe('Plugins to use for redteam generation')
       .prefault(['default']),
     strategies: z

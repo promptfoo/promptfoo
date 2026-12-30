@@ -36,6 +36,12 @@ it('preserves prototype calls and separately schedules every target just once wh
     id() {
       return this.#key;
     }
+    getImageInputFormat(): 'openai' | 'google' {
+      return this.#key === 'a-id' ? 'openai' : 'google';
+    }
+    getAudioInputFormat(): 'openai' | undefined {
+      return this.#key === 'a-id' ? 'openai' : undefined;
+    }
     async callApi(prompt: string) {
       return { output: this.#key + prompt };
     }
@@ -50,6 +56,8 @@ it('preserves prototype calls and separately schedules every target just once wh
     ['a', 'a-id', true],
     ['b', 'b-id', true],
   ]);
+  expect(targets.map((p) => p.getImageInputFormat?.())).toEqual(['openai', 'google']);
+  expect(targets.map((p) => p.getAudioInputFormat?.())).toEqual(['openai', undefined]);
   expect(await Promise.all(targets.map((p) => p.callApi('!')))).toEqual([
     { output: 'a-id!' },
     { output: 'b-id!' },

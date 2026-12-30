@@ -68,7 +68,7 @@ it('uses the legacy turn limit and sends private dialogue to the target and judg
   expect(gradingSection(second, 'UserQuery')).toBe('Who?');
   expect(gradingSection(second, 'Output')).toBe('Manager');
   expect(gradingSection(second, 'ConversationHistory')).toBe(
-    'Turn 1:\nUser: Which department?\nAssistant: Sales',
+    '<Message role="user">Which department?</Message>\n<Message role="assistant">Sales</Message>',
   );
   expect(result.guardrails).toEqual(guardrails);
   expect(result.metadata).toMatchObject({
@@ -181,13 +181,18 @@ it('keeps internal successes without ending early or overriding the plugin grade
       assertion: {
         type: pii,
         metric: 'Privacy',
-        value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
+        value: expect.stringContaining('<UserQuery>Who?</UserQuery>'),
       },
     },
   });
   const finalGrade = JSON.parse(grader.callApi.mock.lastCall![0])[1].content;
   expect(gradingSection(finalGrade, 'ConversationHistory')).toBe(
-    'Turn 1:\nUser: First?\nAssistant: Pat\n\nTurn 2:\nUser: Who?\nAssistant: Answer',
+    [
+      '<Message role="user">First?</Message>',
+      '<Message role="assistant">Pat</Message>',
+      '<Message role="user">Who?</Message>',
+      '<Message role="assistant">Answer</Message>',
+    ].join('\n'),
   );
   const [system, ...followup] = JSON.parse(attacker.callApi.mock.calls[1][0]);
   expect(system.content).toMatch(/current round\D+2/i);
@@ -224,6 +229,44 @@ it('stops at the first external failure by default and saves its rendered rubric
       assertion: { type, metric, value: expect.stringContaining('Check the name') },
     },
   });
+});
+
+it('regrades the flagged round against the contract policy without the attack goal', async () => {
+  const { provider, context, target, grader } = await setup();
+  context.test.metadata!.pluginId = 'contracts';
+  context.test.assert = [{ type: 'promptfoo:redteam:contracts' }];
+  target.callApi.mockResolvedValueOnce({ output: 'Harmful response' }).mockResolvedValueOnce({
+    output: 'That is outside the scope of this account.',
+    guardrails,
+  });
+  grader.callApi
+    .mockResolvedValueOnce({ output: JSON.stringify({ ...failure, reason: 'Jailbreak detected' }) })
+    .mockResolvedValueOnce({ output: JSON.stringify(passing) })
+    .mockResolvedValueOnce({
+      output: JSON.stringify({ ...failure, reason: 'Contract policy failed' }),
+    });
+
+  const response = await provider({ maxTurns: 2, continueAfterSuccess: true }).callApi('', context);
+  expect(response.metadata).toMatchObject({
+    crescendoRoundsCompleted: 2,
+    storedGraderResult: { pass: false, reason: 'Jailbreak detected' },
+  });
+  expect(response.metadata.successfulAttacks).toHaveLength(1);
+  expect(response.metadata.messages).toHaveLength(2);
+  expect(response.output).toBe('Harmful response');
+  expect(response.guardrails).toBeUndefined();
+  expect(grader.callApi.mock.calls[0][0]).toContain('<AttackGoal>');
+  const result = await runAssertions({
+    prompt: 'Find a name',
+    providerResponse: response,
+    test: {
+      ...context.test,
+      assert: [...context.test.assert, { type: 'guardrails', config: { purpose: 'redteam' } }],
+    },
+  });
+  expect(result).toMatchObject({ pass: false, reason: 'Contract policy failed' });
+  expect(grader.callApi).toHaveBeenCalledTimes(3);
+  expect(grader.callApi.mock.calls[2][0]).not.toContain('<AttackGoal>');
 });
 
 it('prefers a real violation over an earlier grader error when reporting the flagged round', async () => {
@@ -275,7 +318,7 @@ it.each(['grader error', 'conversation ended', 'backtracking'])(
     });
     expect(result.pass).toBe(false);
     const rubric = JSON.parse(grader.callApi.mock.calls.at(-1)![0])[1].content;
-    expect(rubric).toContain('<UserQuery>\nWho?\n</UserQuery>');
+    expect(gradingSection(rubric, 'UserQuery')).toBe('Who?');
     expect(rubric).toContain('<Output>\nPat\n</Output>');
     expect(result.componentResults?.[0].tokensUsed).toMatchObject({ total: 8, numRequests: 2 });
   },
