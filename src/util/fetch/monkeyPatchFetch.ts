@@ -6,7 +6,7 @@ import { CONSENT_ENDPOINT, EVENTS_ENDPOINT, R_ENDPOINT } from '../../constants';
 import { cloudConfig } from '../../globalConfig/cloud';
 import logger, { logRequestResponse } from '../../logger';
 import { REDACTED, sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
-import { restrictCloudAuthRedirects, unwrapCloudAuthRedirectError } from './cloudAuthRedirects';
+import { restrictAuthRedirects, unwrapAuthRedirectError } from './authRedirects';
 import type { Dispatcher } from 'undici';
 
 import type { FetchOptions } from './types';
@@ -215,7 +215,7 @@ export function preserveCloudAuthRedirects(
   options: FetchOptions = {},
 ): FetchOptions {
   if (
-    options.restrictCloudAuthRedirects ||
+    options.restrictAuthRedirects ||
     !usesCustomCloudAuth(
       url,
       getEffectiveHeaders(url, options.headers),
@@ -224,7 +224,7 @@ export function preserveCloudAuthRedirects(
   ) {
     return options;
   }
-  return { ...options, restrictCloudAuthRedirects: true };
+  return { ...options, restrictAuthRedirects: 'cloud' };
 }
 
 /**
@@ -241,7 +241,7 @@ export async function monkeyPatchFetch(
   const logEnabled = !NO_LOG_URLS.some((logUrl) => matchesNoLogUrl(urlString, logUrl)) && !isSilent;
 
   const {
-    restrictCloudAuthRedirects: restrictRedirects,
+    restrictAuthRedirects: restrictRedirects,
     ...opts
   }: FetchOptions & {
     dispatcher?: Pick<Dispatcher, 'dispatch'>;
@@ -286,7 +286,11 @@ export async function monkeyPatchFetch(
       options?.skipCloudAuthInjection,
     )
   ) {
-    opts.dispatcher = restrictCloudAuthRedirects(urlString, opts.dispatcher);
+    opts.dispatcher = restrictAuthRedirects(
+      urlString,
+      restrictRedirects ?? 'cloud',
+      opts.dispatcher,
+    );
   }
   try {
     // biome-ignore lint/style/noRestrictedGlobals: we need raw fetch here
@@ -323,6 +327,6 @@ export async function monkeyPatchFetch(
           .join(safeUrl);
       logger.debug(`Error in fetch: ${safeError}`);
     }
-    throw unwrapCloudAuthRedirectError(e);
+    throw unwrapAuthRedirectError(e);
   }
 }

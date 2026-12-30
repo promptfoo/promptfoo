@@ -324,6 +324,8 @@ it.each(['openai.gpt-6.3-astra', 'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
 
 it.each([
   ['openai.gpt-6-astra', 'us-west-2'],
+  ['openai.gpt-6.2-cyber', 'us-east-1'],
+  ['openai.gpt-6-cyber', 'us-east-1'],
   ['openai.gpt-6.1-sol', 'us-east-1'],
   ['openai.gpt-6.1-terra', 'us-east-1'],
   ['openai.gpt-6-sol', 'us-east-1'],
@@ -331,6 +333,8 @@ it.each([
   ['openai.gpt-5.5', 'us-east-1'],
   ['openai.gpt-5.4', 'us-east-1'],
   ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2'],
+  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1'],
+  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1'],
 ])('sends %s through its published Chat endpoint', async (model, region) => {
   const provider = create(model, {
     config: { apiKey: 'test', reasoning_effort: 'high' },

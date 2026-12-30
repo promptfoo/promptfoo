@@ -277,23 +277,21 @@ export function checkProviderApiKeys(
         ? p.requiresApiKey()
         : p.config?.apiKeyRequired !== false;
 
-    let apiKey: string | undefined;
+    if (!requiresKey) {
+      continue;
+    }
     try {
-      apiKey = p.getApiKey();
+      if (p.getApiKey()) {
+        continue;
+      }
     } catch {
-      apiKey = undefined;
+      // Providers may throw instead of returning an empty key.
     }
 
-    if (requiresKey && !apiKey) {
-      const envVar = p.config?.apiKeyEnvar || getDefaultEnvVar(provider.id());
-      const providerIdentifier = options.useDescriptions
-        ? getProviderDescription(provider)
-        : provider.id();
-      if (!missingApiKeys.has(envVar)) {
-        missingApiKeys.set(envVar, []);
-      }
-      missingApiKeys.get(envVar)!.push(providerIdentifier);
-    }
+    const envVar = p.config?.apiKeyEnvar || getDefaultEnvVar(provider.id());
+    const missing = missingApiKeys.get(envVar) ?? [];
+    missing.push(options.useDescriptions ? getProviderDescription(provider) : provider.id());
+    missingApiKeys.set(envVar, missing);
   }
 
   return missingApiKeys;

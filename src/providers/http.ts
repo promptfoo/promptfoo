@@ -22,7 +22,6 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
-import { withSensitiveQueryKey } from '../util/fetch/monkeyPatchFetch';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -2471,16 +2470,17 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
     const { url, authKey } = this.requestUrl(request.url, request.vars);
-    const send = () =>
-      fetchWithCache<string>(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
-        this.config.maxRetries,
-      );
-    return authKey === undefined ? send() : withSensitiveQueryKey(authKey, send);
+    return fetchWithCache<string>(
+      url,
+      fetchOptions,
+      getRequestTimeoutMs(),
+      'text',
+      {
+        bust: (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
+        sensitiveQueryKey: authKey,
+      },
+      this.config.maxRetries,
+    );
   }
 
   async callApi(

@@ -77,7 +77,8 @@ export function getBedrockModelRouteError(
     /^(?:[^:/]+\.)?xai\.grok-4\.[67]$/.test(profileModel) &&
     (isFoundationModelArn || !NATIVE_GROK_PROFILE_MODELS.has(profileModel))
   ) {
-    return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
+    const grok = profileModel.slice(profileModel.lastIndexOf('xai.'));
+    return `Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.${grok} or global.${grok}.`;
   }
   // Leave opaque ARNs alone. Without a prefix, slice(0) keeps the bare ID.
   const gpt = /[:/]/.test(profileModel)
@@ -96,7 +97,8 @@ export function getBedrockModelRouteError(
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
     (knownGpt && (isFoundationModelArn || !supportedGptProfile))
   ) {
-    return 'Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol.';
+    const example = knownGpt ? gpt : 'gpt-5.6-sol';
+    return `Closed OpenAI GPT models on Bedrock Runtime require a system inference profile, such as us.openai.${example} or global.openai.${example}.`;
   }
   return undefined;
 }

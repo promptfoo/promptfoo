@@ -19,6 +19,7 @@ import {
   getRequestUrlForLog,
   PROMPTFOO_TEAM_ID_HEADER,
   preserveCloudAuthRedirects,
+  withSensitiveQueryKey,
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
@@ -922,7 +923,21 @@ async function prepareFetchResponse(
  * @see withCacheNamespace for cache isolation
  * @see enableCache / disableCache for cache control
  */
-export async function fetchWithCache<T = unknown>(
+export function fetchWithCache<T = unknown>(
+  ...args: Parameters<typeof fetchWithCacheInternal<T>>
+): Promise<FetchWithCacheResult<T>> {
+  const options = args[4];
+  // Scope the credential name around cache reads, retries and response handling.
+  // Keep it out of the wire options and preserve the original URL in the cache key.
+  if (typeof options === 'object' && options?.sensitiveQueryKey !== undefined) {
+    return withSensitiveQueryKey(options.sensitiveQueryKey, () =>
+      fetchWithCacheInternal<T>(...args),
+    );
+  }
+  return fetchWithCacheInternal<T>(...args);
+}
+
+async function fetchWithCacheInternal<T>(
   url: RequestInfo,
   options: FetchOptions = {},
   timeout: number | `${number}` = getRequestTimeoutMs(),
@@ -967,9 +982,9 @@ export async function fetchWithCache<T = unknown>(
     );
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
-  // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
+  // Caller-provided keys must not reuse responses accepted without the same redirect protection.
+  const providedKeyPrefix = fetchOptions.restrictAuthRedirects
+    ? `fetch:${fetchOptions.restrictAuthRedirects}-auth:v3`
     : 'fetch:v3';
   const cacheKey =
     cacheEnabled && !bust
