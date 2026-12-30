@@ -981,6 +981,8 @@ and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](ht
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 model cards list available profiles and in-region endpoints.
 
+For in-region Runtime Messages, use a bare model ID such as `bedrock:messages:anthropic.claude-sonnet-5-5` and set `config.region` to `eu-west-2` for any of the three models or `ap-northeast-2` for Opus. Regional profiles also include `in.anthropic.claude-haiku-5-5`, `ca.anthropic.claude-sonnet-5-5`, and `jp.anthropic.claude-sonnet-5-5`.
+
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
 effort `high` or below. For Sonnet, promptfoo converts disabled thinking to
@@ -1001,8 +1003,8 @@ temperatures are preserved; set `temperature: 0` only if that model supports sam
 [Claude Fable 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5-2.html),
 [Claude Mythos 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-2.html),
 and their 5.1 counterparts support InvokeModel, Converse, and the Anthropic-compatible
-Messages API on **Bedrock Runtime**. Use a `us.` or `global.` inference profile; the base model
-ID has no on-demand route:
+Messages API on **Bedrock Runtime**. Use an inference profile. All four support
+`us.` and `global.` profiles. Fable 5.2 and Mythos 5.2 also support `eu.` profiles from the EU source Regions listed in their model cards.
 
 ```yaml
 providers:
@@ -1014,13 +1016,15 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
+Geographic profiles keep requests within their listed destination Regions. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
 Set `config.apiBaseUrl` when AWS provides a custom Anthropic endpoint.
+For Fable 5.1, Fable 5.2, and Mythos 5.2, Promptfoo uses AWS's GovCloud rates
+when estimating costs in GovCloud, including prompt cache reads and writes.
 
 [Claude Fable 5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html)
 supports Bedrock Runtime and Converse through its base `anthropic.claude-fable-5`
