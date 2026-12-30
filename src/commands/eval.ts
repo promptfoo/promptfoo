@@ -17,8 +17,8 @@ import type { InternalEvaluateOptions } from '../types/internal';
 
 export function evalCommand(
   program: Command,
-  defaultConfig: Partial<UnifiedConfig>,
-  defaultConfigPath: string | undefined,
+  defaultConfig: Partial<UnifiedConfig> = {},
+  defaultConfigPath?: string,
 ) {
   const evaluateOptions: InternalEvaluateOptions = {};
   if (defaultConfig.evaluateOptions) {

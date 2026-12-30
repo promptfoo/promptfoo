@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { Command, CommanderError } from 'commander';
 import { getGlobalDispatcher } from 'undici';
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
 import { closeDbIfOpen } from './database/index';
@@ -10,7 +11,6 @@ import { providerRegistry } from './providers/providerRegistry';
 import telemetry from './telemetry';
 import { clearAgentCache } from './util/fetch/index';
 import { setupEnv } from './util/index';
-import type { Command } from 'commander';
 
 // Tracks the last env path loaded to prevent double-loading.
 // setupEnvFilesFromArgv() runs early (before Commander parses) with shouldLog=false,
@@ -102,7 +102,11 @@ export function setupEnvFilesFromArgv(argv: string[] = process.argv.slice(2)): v
   telemetry.initialize();
 }
 
-export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.slice(2)): boolean {
+export function shouldSkipDefaultConfigLoading(
+  argv: string[],
+  registerEval: (program: Command) => Command,
+): boolean {
+  let redteam = false;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
 
@@ -116,7 +120,7 @@ export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.sli
     }
 
     if (
-      arg === '-v' ||
+      /^-v+$/.test(arg) ||
       arg === '--verbose' ||
       arg.startsWith('--env-file=') ||
       arg.startsWith('--env-path=')
@@ -124,7 +128,31 @@ export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.sli
       continue;
     }
 
-    return arg === 'code-scans';
+    if (!redteam && arg === 'redteam') {
+      redteam = true;
+      continue;
+    }
+
+    if (arg !== 'eval') {
+      return !redteam && arg === 'code-scans';
+    }
+
+    // Parse without running actions. Using the real option definitions distinguishes
+    // attached flags like -cfile.yaml from values like --description -custom.
+    const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+    const evalCmd = registerEval(program);
+    addCommonOptionsRecursively(program);
+    try {
+      const { unknown } = program.parseOptions(argv.slice(index + 1));
+      evalCmd.parseOptions(unknown);
+      return evalCmd.getOptionValueSource('config') === 'cli';
+    } catch (error) {
+      if (error instanceof CommanderError) {
+        // Leave diagnostics to the real parse and avoid imports for malformed options.
+        return true;
+      }
+      throw error;
+    }
   }
 
   return false;

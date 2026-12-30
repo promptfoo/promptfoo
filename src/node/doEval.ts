@@ -10,7 +10,7 @@ import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
-import { clearCjsModuleCache } from '../esm';
+import { clearCjsModuleCache, ensureTypescriptLoader } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
 import {
@@ -344,6 +344,12 @@ async function doEvalWithEnv(
       ? [cmdObj.config]
       : [];
   const uuidConfigArgs = configArgs.filter((configArg) => isUuid(configArg));
+
+  if (isCliInvocation && configArgs.length > 0) {
+    // Explicit eval configs skip discovery, which normally registers tsx while
+    // probing TypeScript candidates. JS configs can rely on it for extensionless imports.
+    await ensureTypescriptLoader();
+  }
 
   if (configArgs.length > 1 && uuidConfigArgs.length > 0) {
     throw new Error(
