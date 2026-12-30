@@ -49,7 +49,7 @@ function mergeMetadata(
   };
 }
 
-function normalizeAssertionTokenUsage(result: Pick<GradingResult, 'tokensUsed' | 'metadata'>) {
+export function normalizeAssertionTokenUsage(result: GradingResult) {
   const tokensUsed = result.tokensUsed;
   if (!tokensUsed) {
     return undefined;
@@ -102,17 +102,6 @@ function accumulateNormalizedAssertionTokenUsage(
       target.incurredTokenUsage,
       update.incurredTokenUsage ?? cloneAssertionTokenUsage(update),
     );
-  }
-}
-
-/** Add the logical and incurred usage for one assertion result. */
-export function accumulateAssertionResultTokenUsage(
-  target: NonNullable<GradingResult['tokensUsed']>,
-  result: Pick<GradingResult, 'tokensUsed' | 'metadata'>,
-): void {
-  const tokensUsed = normalizeAssertionTokenUsage(result);
-  if (tokensUsed) {
-    accumulateNormalizedAssertionTokenUsage(target, tokensUsed);
   }
 }
 
@@ -306,7 +295,10 @@ export class AssertionsResult {
       });
     }
 
-    accumulateAssertionResultTokenUsage(this.tokensUsed, result);
+    const tokensUsed = normalizeAssertionTokenUsage(result);
+    if (tokensUsed) {
+      accumulateNormalizedAssertionTokenUsage(this.tokensUsed, tokensUsed);
+    }
 
     if (result.pass) {
       return;

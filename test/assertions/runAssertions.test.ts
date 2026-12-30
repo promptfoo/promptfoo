@@ -281,7 +281,7 @@ it.each([
       similarity: reference === 'near' ? 1 : reference === 'closer' ? 0.5 : 0,
       tokenUsage:
         reference === 'far'
-          ? { total: 3, prompt: 3, numRequests: 1 }
+          ? { total: 3, prompt: 3, numRequests: 1, generation: { prompt: 1 } }
           : { total: 5, prompt: 5, cached: 2, numRequests: 1 },
     }));
     const provider = Object.assign(createMockProvider(), { callSimilarityApi });
@@ -298,7 +298,9 @@ it.each([
     expect(callSimilarityApi.mock.calls.map(([reference]) => reference)).toEqual(refs.slice(0, 2));
     const tokensUsed = { total: 8, prompt: 8, cached: 2, numRequests: 2 };
     expect(result).toMatchObject({ pass, score, tokensUsed });
-    expect(result.componentResults?.[0]).toMatchObject({ tokensUsed });
+    expect(result.componentResults?.[0]).toMatchObject({
+      tokensUsed: { ...tokensUsed, generation: { total: 1, prompt: 1 } },
+    });
   },
 );
 
