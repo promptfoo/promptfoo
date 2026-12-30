@@ -106,15 +106,13 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `promptfoo.usage.cached_response_tokens` - Tokens associated with a cached Promptfoo response
 - `promptfoo.usage.accepted_prediction_tokens` - Accepted prediction tokens, when available
 - `promptfoo.usage.rejected_prediction_tokens` - Rejected prediction tokens, when available
-- `promptfoo.request.body` - The request body sent to the provider (truncated to 4KB)
+- `promptfoo.request.body` - The request body sent to the provider (truncated to 4KB). For a [local rubric](/docs/configuration/expected-outputs/model-graded/llm-rubric/#customizing-the-rubric-prompt), verify that the grader receives the trailing zero in `0.50`.
 - `promptfoo.response.body` - The response body from the provider (truncated to 4KB)
 
 Grading spans describe each assertion with `gen_ai.evaluation.name`,
 `gen_ai.evaluation.score.value`, and `gen_ai.evaluation.score.label`. When a grader supplies a
 reason, `gen_ai.evaluation.explanation` records a sanitized, shortened version. Any model call used
 by the grader appears in a child span. See [`is-refusal`](/docs/configuration/expected-outputs/deterministic/#is-refusal) for how provider-reported refusals and output transforms affect grading.
-
-When debugging a [custom rubric prompt](/docs/configuration/expected-outputs/model-graded/llm-rubric/), check the grader’s request body. Local templates keep scalar output such as `0.50` as text and expose JSON objects and arrays for field access.
 
 ### Example Trace Output
 

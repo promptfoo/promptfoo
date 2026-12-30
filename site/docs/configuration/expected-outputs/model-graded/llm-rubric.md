@@ -200,7 +200,7 @@ for the full metric list.
 
 ## Customizing the rubric prompt
 
-In a local rubric template, `{{ output }}` preserves scalar text such as `0.50`, `"Paris"`, or `null`. JSON objects and arrays still support property and index access.
+In a local rubric template, `{{ output }}` preserves scalar text such as `0.50`, `"Paris"`, or `null`. To read a field such as `{{ output.text }}`, [enable object property access](#object-handling-in-rubric-prompts).
 
 For more control over the `llm-rubric` evaluation, you can set a custom prompt using the `rubricPrompt` property:
 
