@@ -9,7 +9,7 @@ cd provider-custom/basic
 
 ## Usage
 
-This example uses a custom API provider in `customProvider.js`. It also uses CSV test cases.
+This example uses a custom API provider in `customProvider.cjs`. It also uses CSV test cases.
 
 Run:
 
@@ -20,5 +20,5 @@ promptfoo eval
 Full command-line equivalent:
 
 ```bash
-promptfoo eval --prompts prompts.txt --tests vars.csv --providers openai:chat --output output.json --providers customProvider.js
+promptfoo eval --prompts file://prompts.txt --tests file://vars.csv --providers file://customProvider.cjs
 ```

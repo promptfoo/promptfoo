@@ -148,6 +148,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
@@ -455,7 +457,9 @@ Deletes a specific resource.
 
 ## `promptfoo retry <evalId>`
 
-Retry all ERROR results from a specific eval. This command finds test cases that resulted in errors (e.g., from network issues, rate limits, or API failures) and re-runs only those test cases. The results are updated in place in the original eval.
+Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
 | Option                       | Description                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------- |
@@ -630,7 +634,7 @@ Examples:
 promptfoo validate target -c promptfooconfig.yaml
 
 # Test one provider by ID or cloud UUID
-promptfoo validate target -t openai:gpt-5-mini
+promptfoo validate target -t openai:gpt-5.4-mini
 ```
 
 ## `promptfoo scan-model`
@@ -762,7 +766,7 @@ promptfoo auth teams set engineering
 promptfoo auth teams set team_12345
 ```
 
-Your team selection is remembered across CLI sessions and applies to all promptfoo operations including evals and red team testing.
+Your team selection persists across CLI sessions and is the default when sharing local results. Saved cloud scans use the [team assigned by the server](/docs/enterprise/authentication/#checking-current-team).
 
 If your saved team is no longer accessible, promptfoo falls back to the oldest team in your current organization. It never switches organizations on its own. To use another organization, run `promptfoo auth login --api-key <apiKey>` with a key from that organization.
 
@@ -934,7 +938,7 @@ Run the complete red teaming process (init, generate, and evaluate).
 | `--remote`                                         | Force remote inference wherever possible                                         | false                |
 | `--force`                                          | Force generation even if no changes are detected                                 | false                |
 | `--no-progress-bar`                                | Do not show progress bar                                                         |                      |
-| `--strict`                                         | Fail if any plugins fail to generate test cases                                  | false                |
+| `--strict`                                         | Fail if any plugin fails or no final test cases are generated                    | false                |
 | `--filter-prompts <pattern>`                       | Only run tests with prompts whose id or label matches the regex pattern          |                      |
 | `--filter-providers, --filter-targets <providers>` | Only run tests with these providers (regex match)                                |                      |
 | `-t, --target <id>`                                | Cloud provider target ID to run the scan on                                      |                      |
@@ -986,8 +990,10 @@ Generate adversarial test cases to challenge your prompts and models.
 | `--remote`                       | Force remote inference wherever possible                             | false                |
 | `--force`                        | Force generation even if no changes are detected                     | false                |
 | `--no-progress-bar`              | Do not show progress bar                                             |                      |
-| `--strict`                       | Fail if any plugins fail to generate test cases                      | false                |
+| `--strict`                       | Fail if any plugin fails or no final test cases are generated        | false                |
 | `--burp-escape-json`             | Escape special characters in .burp output for JSON payloads          | false                |
+
+If generation yields no final tests, any previous output file stays unchanged. In CI, use `--force --strict` to require fresh cases and only run the evaluation if generation succeeds.
 
 For example, let's suppose we have the following `promptfooconfig.yaml`:
 
@@ -996,8 +1002,8 @@ prompts:
   - 'Act as a trip planner and help the user plan their trip'
 
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
 ```
 
 This command will generate adversarial test cases and write them to `redteam.yaml`.
@@ -1063,7 +1069,7 @@ Example:
 prompts:
   - Write a funny tweet about {{topic}}
 providers:
-  - openai:o3-mini
+  - openai:gpt-5.4-mini
 tests:
   - file://test_cases.csv
 

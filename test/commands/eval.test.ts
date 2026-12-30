@@ -915,6 +915,24 @@ describe('watch mode', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('recovers when a scenario rerun report is fixed between watch edits', async () => {
+    const { change } = observeWatch();
+    const test = { vars: { name: 'case' } };
+    const config = file('config.yaml', { ...base, scenarios: [{ config: [{}], tests: [test] }] });
+    const previous = { results: { results: [{ ...test, success: false }] } };
+    const filterFailing = file('previous.json', previous);
+    await run({ watch: true, config: [config], filterFailing });
+    const error = vi.spyOn(logger, 'error');
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    file('previous.json', '{');
+    await change(config);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(filterFailing));
+    expect(target).not.toHaveBeenCalled();
+    file('previous.json', previous);
+    await change(config);
+    expect(target).toHaveBeenCalledOnce();
+  });
+
   it('blocks a watch edit on email validation and evaluates the next valid edit', async () => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
@@ -1657,5 +1675,22 @@ it.each([false, true])(
     for (const text of [description, 'Results:', 'Duration:']) {
       expect(info).toHaveBeenCalledWith(expect.stringContaining(text));
     }
+  },
+);
+
+it.each(['caller', 'suite', 'restricted'] as const)(
+  'preserves worker revision permissions for %s settings',
+  async (source) => {
+    const inspect = vi.spyOn(await import('../../src/evaluator'), 'evaluate');
+    const envPath = [file('host.env', 'TICKET_FIXTURE=1')];
+    const evaluateOptions = { allowedMetaTicketRevisions: ['public'], showProgressBar: false };
+    await run(
+      { write: false, ...(source === 'caller' && { envPath }) },
+      { evaluateOptions, ...(source !== 'restricted' && { commandLineOptions: { envPath } }) },
+      { allowedMetaTicketRevisions: source === 'restricted' ? [] : ['blind'] },
+    );
+    expect(inspect.mock.lastCall![2]?.allowedMetaTicketRevisions).toEqual(
+      source === 'caller' ? ['blind'] : [],
+    );
   },
 );
