@@ -28,7 +28,6 @@ import {
   getConfigFromCloud,
   getPluginSeverityOverridesFromCloud,
   isCloudProvider,
-  resolveTeamId,
 } from '../../util/cloud';
 import {
   ConfigResolutionError,
@@ -37,7 +36,6 @@ import {
 } from '../../util/config/load';
 import { writePromptfooConfig } from '../../util/config/writer';
 import { pathExists } from '../../util/file';
-import { getCustomPolicies } from '../../util/generation';
 import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
@@ -58,8 +56,9 @@ import {
 } from '../constants';
 import { extractA2AAgentCardInfo } from '../extraction/a2aAgentCard';
 import { extractMcpToolsInfo } from '../extraction/mcpTools';
+import { MCP_GENERATION_INSTRUCTIONS } from '../extraction/providerPath';
 import { MAX_MAX_CONCURRENCY, synthesize } from '../index';
-import { determinePolicyTypeFromId, isValidPolicyObject } from '../plugins/policy/utils';
+import { resolveReusablePolicies } from '../plugins/index';
 import { neverGenerateRemote, shouldGenerateRemote } from '../remoteGeneration';
 import { getRedteamGenerationContextFromProviders } from '../remoteGenerationContextFromProviders';
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
@@ -68,7 +67,6 @@ import type { Command } from 'commander';
 import type { ApiProvider, TestSuite, TokenUsage, UnifiedConfig } from '../../types/index';
 import type {
   FailedPluginInfo,
-  PolicyObject,
   RedteamCliGenerateOptions,
   RedteamFileConfig,
   RedteamPluginObject,
@@ -531,45 +529,7 @@ async function doGenerateRedteamInternal(
     logger.info(`Applied ${intersectionCount} custom plugin severity levels`);
   }
 
-  // Resolve policy references.
-  // Each reference is an id of the policy record stored in Promptfoo Cloud; load their respective texts.
-  // Only reusable policies (with UUID ids) need to be fetched; inline policies already have their text.
-  const policyPluginsWithRefs = plugins.filter(
-    (plugin) =>
-      plugin.config?.policy &&
-      isValidPolicyObject(plugin.config?.policy) &&
-      determinePolicyTypeFromId(plugin.config.policy.id) === 'reusable',
-  );
-  if (policyPluginsWithRefs.length > 0) {
-    // Always use the calling user's team id for fetching policies.
-    // The server will return:
-    // 1. Policies owned by the user's team
-    // 2. Org-scoped policies (accessible to all teams in the org)
-    // This allows users to run scans with org-scoped templates that reference
-    // org-scoped policies, even if those policies are owned by a different team.
-    const teamId = (await resolveTeamId()).id;
-
-    const policiesById = await getCustomPolicies(policyPluginsWithRefs, teamId);
-
-    // Assign, in-place, the policy texts and severities to the plugins
-    for (const policyPlugin of policyPluginsWithRefs) {
-      const policyId = (policyPlugin.config!.policy! as PolicyObject).id;
-      const policyData = policiesById.get(policyId);
-      if (policyData) {
-        // Set the policy details
-        policyPlugin.config!.policy = {
-          id: policyId,
-          name: policyData.name,
-          text: policyData.text,
-        } as PolicyObject;
-        // Set the plugin severity if it hasn't been set already; this allows the user to override the severity
-        // on a per-config basis if necessary.
-        if (policyPlugin.severity == null) {
-          policyPlugin.severity = policyData.severity;
-        }
-      }
-    }
-  }
+  await resolveReusablePolicies(plugins);
 
   let strategies: (string | { id: string })[] =
     redteamConfig?.strategies ?? DEFAULT_STRATEGIES.map((s) => ({ id: s }));
@@ -664,7 +624,7 @@ async function doGenerateRedteamInternal(
     if (mcpToolsInfo) {
       purposeDetails += mcpToolsInfo;
       logger.info('Added MCP tools information to red team purpose');
-      augmentedTestGenerationInstructions += `\nGenerate every test case prompt as a json string encoding the tool call and parameters, and choose a specific function to call. The specific format should be: {"tool": "function_name", "args": {...}}.`;
+      augmentedTestGenerationInstructions += MCP_GENERATION_INSTRUCTIONS;
     }
   } catch (error) {
     logger.warn(

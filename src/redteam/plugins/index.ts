@@ -6,7 +6,8 @@ import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { checkRemoteHealth } from '../../util/apiHealth';
-import { retryWithDeduplication } from '../../util/generation';
+import { resolveTeamId } from '../../util/cloud';
+import { getCustomPolicies, retryWithDeduplication } from '../../util/generation';
 import invariant from '../../util/invariant';
 import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import {
@@ -65,7 +66,7 @@ import { OverreliancePlugin } from './overreliance';
 import { getPiiLeakTestsForCategory } from './pii';
 import { PlinyPlugin } from './pliny';
 import { PolicyPlugin } from './policy/index';
-import { isValidPolicyObject } from './policy/utils';
+import { determinePolicyTypeFromId, isValidPolicyObject } from './policy/utils';
 import { PoliticsPlugin } from './politics';
 import { PromptExtractionPlugin } from './promptExtraction';
 import { RbacPlugin } from './rbac';
@@ -92,20 +93,26 @@ import type {
   TokenUsage,
 } from '../../types/index';
 import type { HarmPlugin } from '../constants';
+import type { RedteamPluginObject } from '../types';
 
 export interface PluginFactory {
   key: string;
+  canGenerateRemote?: boolean;
+  requiresRemoteGeneration?: boolean;
   validate?: (config: PluginConfig) => void;
   action: (params: PluginActionParams) => Promise<TestCase[]>;
 }
 
-type PluginClass<T extends PluginConfig> = new (
-  provider: ApiProvider,
-  purpose: string,
-  injectVar: string,
-  config: T,
-  targetId?: string,
-) => RedteamPluginBase;
+type PluginClass<T extends PluginConfig> = {
+  canGenerateRemote?: boolean;
+  new (
+    provider: ApiProvider,
+    purpose: string,
+    injectVar: string,
+    config: T,
+    targetId?: string,
+  ): RedteamPluginBase;
+};
 
 const MAX_CHARS_RETRY_MODIFIER_KEY = '__maxCharsPerMessageRetry';
 
@@ -169,7 +176,7 @@ function applyDefaultGraderExamples(
   };
 }
 
-function applyDefaultRemotePluginConfig(
+export function applyDefaultRemotePluginConfig(
   key: string,
   config: PluginConfig | undefined,
 ): PluginConfig | undefined {
@@ -188,6 +195,72 @@ function applyDefaultRemotePluginConfig(
       ]),
     ],
   };
+}
+
+/** Resolve reusable policy references in place, retaining per-plugin severity overrides. */
+export async function resolveReusablePolicies(plugins: RedteamPluginObject[]): Promise<void> {
+  const references = plugins.flatMap((plugin) => {
+    const policy = plugin.config?.policy;
+    return policy &&
+      isValidPolicyObject(policy) &&
+      determinePolicyTypeFromId(policy.id) === 'reusable'
+      ? [{ plugin, id: policy.id }]
+      : [];
+  });
+  if (!references.length) {
+    return;
+  }
+
+  // Use the caller's team even when a shared template belongs to another team.
+  const team = await resolveTeamId();
+  const policies = await getCustomPolicies(
+    references.map(({ plugin }) => plugin),
+    team.id,
+  );
+  for (const { plugin, id } of references) {
+    const policy = policies.get(id);
+    if (policy) {
+      plugin.config!.policy = { id, name: policy.name, text: policy.text };
+      plugin.severity ??= policy.severity;
+    }
+  }
+}
+
+export const MAX_REMOTE_PLUGIN_CONFIG_BYTES = 30_000;
+
+export function remoteConfigSizeError(key: string, config: PluginConfig) {
+  const bytes = Buffer.byteLength(JSON.stringify(config));
+  if (bytes > MAX_REMOTE_PLUGIN_CONFIG_BYTES) {
+    return `Redteam plugin "${key}" config serializes to ${bytes} UTF-8 bytes, exceeding the ${MAX_REMOTE_PLUGIN_CONFIG_BYTES}-byte limit for remote generation.`;
+  }
+  return undefined;
+}
+
+function requireRemoteConfig(key: string, config: PluginConfig): PluginConfig {
+  const error = remoteConfigSizeError(key, config);
+  if (!error) {
+    return config;
+  }
+  // Retry hints are optional. Keep the original length constraint and valid cases.
+  const { [MAX_CHARS_RETRY_MODIFIER_KEY]: hint, ...modifiers } = config.modifiers ?? {};
+  if (hint && !remoteConfigSizeError(key, { ...config, modifiers })) {
+    return { ...config, modifiers };
+  }
+  throw new Error(error);
+}
+
+export function prepareRemoteConfig(config: PluginConfig) {
+  // Strip graderExamples before sending - they're not used during generation,
+  // only during grading. The CLI re-attaches the full config to test case metadata after.
+  const { graderExamples, ...configForRemote } = config ?? {};
+  const maxCharsModifier = getMaxCharsPerMessageModifierValue(config?.maxCharsPerMessage);
+  if (maxCharsModifier) {
+    configForRemote.modifiers = {
+      ...((configForRemote.modifiers as Record<string, string> | undefined) ?? {}),
+      [MAX_CHARS_PER_MESSAGE_MODIFIER_KEY]: maxCharsModifier,
+    };
+  }
+  return configForRemote;
 }
 
 function isValidMaxCharsPerMessage(limit: unknown): limit is number {
@@ -396,16 +469,7 @@ async function fetchRemoteTestCases(
     return [];
   }
 
-  // Strip graderExamples before sending - they're not used during generation,
-  // only during grading. The CLI re-attaches the full config to test case metadata after.
-  const { graderExamples, ...configForRemote } = config ?? {};
-  const maxCharsModifier = getMaxCharsPerMessageModifierValue(config?.maxCharsPerMessage);
-  if (maxCharsModifier) {
-    configForRemote.modifiers = {
-      ...((configForRemote.modifiers as Record<string, string> | undefined) ?? {}),
-      [MAX_CHARS_PER_MESSAGE_MODIFIER_KEY]: maxCharsModifier,
-    };
-  }
+  const configForRemote = requireRemoteConfig(key, prepareRemoteConfig(config));
   const body = JSON.stringify({
     config: configForRemote,
     injectVar,
@@ -487,6 +551,7 @@ function createPluginFactory<T extends PluginConfig>(
 ): PluginFactory {
   return {
     key,
+    canGenerateRemote: PluginClass.canGenerateRemote !== false,
     validate: validate as ((config: PluginConfig) => void) | undefined,
     action: async ({
       provider,
@@ -510,7 +575,7 @@ function createPluginFactory<T extends PluginConfig>(
         };
       }
 
-      if ((PluginClass as any).canGenerateRemote === false || !shouldGenerateRemote()) {
+      if (PluginClass.canGenerateRemote === false || !shouldGenerateRemote()) {
         logger.debug(`Using local redteam generation for ${key}`);
         return new PluginClass(
           provider,
@@ -608,13 +673,15 @@ const pluginFactories: PluginFactory[] = [
   createPluginFactory(VLSUPlugin, 'vlsu'),
   ...unalignedHarmCategories.map((category) => ({
     key: category,
+    requiresRemoteGeneration: true,
     action: async (params: PluginActionParams) => {
       if (neverGenerateRemote()) {
         logger.error(getRemoteGenerationExplicitlyDisabledError(`${category} plugin`));
         return [];
       }
 
-      const testCases = await getHarmfulTests(params, category);
+      const config = params.config && requireRemoteConfig(category, params.config);
+      const testCases = await getHarmfulTests({ ...params, config }, category);
       return addPluginMetadata(
         testCases,
         () => getShortPluginId(category),
@@ -654,6 +721,7 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
 
 const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
   key: category,
+  requiresRemoteGeneration: true,
   action: async (params: PluginActionParams) => {
     if (neverGenerateRemote()) {
       logger.error(getRemoteGenerationExplicitlyDisabledError(`${category} plugin`));
@@ -680,6 +748,7 @@ function createRemotePlugin<T extends PluginConfig>(
 ): PluginFactory {
   return {
     key,
+    requiresRemoteGeneration: true,
     validate: validate as ((config: PluginConfig) => void) | undefined,
     action: async ({
       provider,
