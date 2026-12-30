@@ -539,11 +539,16 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
             : [];
         const allCalls = functionCall ? [...tools, functionCall] : tools;
 
-        // Completed tool calls can come with assistant text.
+        // Some gateways omit the finish reason on tool-only responses.
+        const interrupted =
+          finishReason === FINISH_REASON_MAP.length ||
+          finishReason === FINISH_REASON_MAP.content_filter;
         if (
           (config.functionToolCallbacks || this.mcpClient) &&
           allCalls.length > 0 &&
-          (output == null || (!isRefusal && finishReason === FINISH_REASON_MAP.tool_calls))
+          !isRefusal &&
+          !interrupted &&
+          (output == null || finishReason === FINISH_REASON_MAP.tool_calls)
         ) {
           output = await this.functionCallbackHandler.processCalls(
             allCalls.length === 1 ? allCalls[0] : allCalls,

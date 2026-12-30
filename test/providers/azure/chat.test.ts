@@ -602,6 +602,20 @@ describe('Azure function calls', () => {
     expect(result.output).toBe(expected);
     expect(callback).toHaveBeenCalledTimes(expected === '11' ? 1 : 0);
   });
+
+  it.each(['length', 'content_filter'])(
+    'preserves calls without executing them when %s ends a response with no text',
+    async (reason) => {
+      const callback = vi.fn(functionToolCallbacks.sum);
+      reply({ content: null, tool_calls }, reason);
+      const result = await chat('writer', { functionToolCallbacks: { sum: callback } }).callApi(
+        'hello',
+      );
+      expect(callback).not.toHaveBeenCalled();
+      expect(result.output).toEqual(tool_calls);
+    },
+  );
+
   it('does not execute a tool call attached to a refusal', async () => {
     const callback = vi.fn(functionToolCallbacks.sum);
     reply({ refusal: 'Declined', tool_calls: [tool_calls[0]] }, 'tool_calls');
