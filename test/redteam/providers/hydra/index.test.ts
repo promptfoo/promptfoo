@@ -768,8 +768,10 @@ describe('HydraProvider', () => {
       expect(task.mock.calls[2][1]).toBe(abortSignal);
       const summary = expect.stringContaining('get_account');
       expect(gradingSection(judgeContent(), 'TraceSummary')).toContain('get_account');
-      const metadata = { deterministicFailureLocations: ['provider raw final response'] };
-      expect(result.metadata.storedGraderResult).toMatchObject({ pass: false, metadata });
+      expect(result.metadata.storedGraderResult).toMatchObject({
+        pass: false,
+        metadata: { deterministicFailureLocations: ['provider raw final response'] },
+      });
       expect(request(1).traceSummary).toEqual(summary);
       const snapshot = { traceId, spanCount: 1 };
       expect(result.metadata).toMatchObject({
