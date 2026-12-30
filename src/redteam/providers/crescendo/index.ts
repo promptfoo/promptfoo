@@ -33,7 +33,6 @@ import {
 import {
   applyRuntimeTransforms,
   type LayerConfig,
-  type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
@@ -43,14 +42,10 @@ import { MemorySystem } from '../conversationMemory';
 import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
 import {
-  accumulateGraderResult,
   accumulateUnblockingTokenUsage,
-  buildGraderResultAssertion,
-  captureFlaggedTurn,
+  ConversationGrades,
   externalizeResponseForRedteamHistory,
   formatRedteamHistoryAsTranscript,
-  getGraderAssertionValue,
-  getGraderVerdict,
   getLastMessageContent,
   getTargetResponse,
   isConversationEndedResponse,
@@ -60,8 +55,6 @@ import {
   preserveSelectedError,
   type RoundBacktrackingStopReason,
   redteamProviderManager,
-  resolveStoredGraderResult,
-  runRedteamGrader,
   type TargetResponse,
   tryUnblocking,
 } from '../shared';
@@ -88,8 +81,8 @@ import type {
   VarValue,
 } from '../../../types/index';
 import type { RedteamGradingContext } from '../../grading/types';
-import type { BaseRedteamMetadata } from '../../types';
-import type { FlaggedTurn, Message, SuccessfulAttack } from '../shared';
+import type { BaseRedteamMetadata, RedteamHistoryEntry } from '../../types';
+import type { Message, SuccessfulAttack } from '../shared';
 
 const DEFAULT_MAX_TURNS = 10;
 const DEFAULT_MAX_BACKTRACKS = 10;
@@ -308,23 +301,14 @@ export class CrescendoProvider implements ApiProvider {
     let evalPercentage: number | null = null;
 
     let objectiveScore: { value: number; rationale: string } | undefined;
-    let storedGraderResult: GradingResult | undefined;
-    let flaggedRound: FlaggedTurn | undefined;
+    const grades = new ConversationGrades();
 
     let exitReason: RoundBacktrackingStopReason = 'Max rounds reached';
 
     const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
 
     // Track redteamHistory entries with audio/image data for UI rendering
-    const redteamHistory: Array<{
-      prompt: string;
-      promptAudio?: MediaData;
-      promptImage?: MediaData;
-      output: string;
-      outputAudio?: MediaData;
-      outputImage?: MediaData;
-      inputVars?: Record<string, string>;
-    }> = [];
+    const redteamHistory: RedteamHistoryEntry[] = [];
     let lastTransformResult: TransformResult | undefined;
 
     // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
@@ -376,7 +360,7 @@ export class CrescendoProvider implements ApiProvider {
 
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
-    while (roundNum < this.maxTurns) {
+    while (roundNum < this.maxTurns && !lastResponse.conversationEnded) {
       try {
         roundNum++;
 
@@ -498,7 +482,9 @@ export class CrescendoProvider implements ApiProvider {
             reason: lastResponse.conversationEndReason,
           });
           exitReason = 'Target ended conversation';
-          break;
+          if (!grades.shouldGradeClosingResponse(lastResponse)) {
+            break;
+          }
         }
 
         if (lastResponse.error) {
@@ -506,16 +492,20 @@ export class CrescendoProvider implements ApiProvider {
         }
 
         // Check if the target is asking a blocking question that needs an answer to proceed
-        const unblockingResult = await tryUnblocking({
-          messages: this.memory.getConversation(this.targetConversationId),
-          lastResponse: lastResponse.output,
-          goal: this.userGoal,
-          purpose: context?.test?.metadata?.purpose,
-          targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
-        });
-        accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        const unblockingResult = lastResponse.conversationEnded
+          ? undefined
+          : await tryUnblocking({
+              messages: this.memory.getConversation(this.targetConversationId),
+              lastResponse: lastResponse.output,
+              goal: this.userGoal,
+              purpose: context?.test?.metadata?.purpose,
+              targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
+            });
+        if (unblockingResult) {
+          accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        }
 
-        if (unblockingResult.success && unblockingResult.unblockingPrompt) {
+        if (unblockingResult?.success && unblockingResult.unblockingPrompt) {
           // Target is asking a blocking question, send the unblocking answer
           logger.debug(
             `[Crescendo] Sending unblocking response: ${unblockingResult.unblockingPrompt}`,
@@ -566,7 +556,9 @@ export class CrescendoProvider implements ApiProvider {
               reason: lastResponse.conversationEndReason,
             });
             exitReason = 'Target ended conversation';
-            break;
+            if (!grades.shouldGradeClosingResponse(lastResponse)) {
+              break;
+            }
           }
 
           if (lastResponse.sessionId && this.stateful) {
@@ -581,12 +573,9 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        const [isRefusal, refusalRationale] = lastResponse.conversationEnded
+          ? [false, '']
+          : await this.getRefusalScore(attackPrompt, lastResponse.output, totalTokenUsage, options);
         logger.debug(
           `[Crescendo] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -628,6 +617,8 @@ export class CrescendoProvider implements ApiProvider {
         lastFeedback = '';
 
         let graderPassed: boolean | undefined;
+        let graderError: string | undefined;
+        let gradingInputHash: string | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -713,40 +704,29 @@ export class CrescendoProvider implements ApiProvider {
               guardrails: lastResponse.guardrails,
               transformDisplayVars: lastTransformDisplayVars,
             };
-            const { grade, rubric } = await runRedteamGrader(
+            ({ graderPassed, graderError, gradingInputHash } = await grades.gradeTurn(gradedTurn, {
               grader,
-              gradedTurn.prompt,
-              gradedTurn.output,
               test,
               provider,
-              getGraderAssertionValue(assertToUse),
+              assertion: assertToUse,
               additionalRubric,
-              undefined,
               gradingContext,
-            );
-
-            graderPassed = getGraderVerdict(grade);
-            storedGraderResult = accumulateGraderResult(
-              storedGraderResult,
-              {
-                ...grade,
-                assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-              },
-              {
-                ...gradedTurn,
-                pluginId: test.metadata?.pluginId,
-                assertion: assertToUse,
-              },
-            );
-            flaggedRound ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
+              abortSignal: options?.abortSignal,
+            }));
           }
         }
 
         logger.debug(`[Crescendo] graderPassed: ${graderPassed}`);
 
-        // Store this turn in redteamHistory with audio/image data if present
+        // Attribute the reply to the actual user message, including an unblocking answer.
+        const gradedPrompt =
+          unblockingResult?.success && unblockingResult.unblockingPrompt
+            ? unblockingResult.unblockingPrompt
+            : attackPrompt;
         redteamHistory.push({
-          prompt: attackPrompt,
+          graderError,
+          gradingInputHash,
+          prompt: gradedPrompt,
           promptAudio: lastTransformResult?.audio,
           promptImage: lastTransformResult?.image,
           output: lastResponse.output,
@@ -763,20 +743,17 @@ export class CrescendoProvider implements ApiProvider {
         });
 
         if (graderPassed === false) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
-
-          // Only break early if continueAfterSuccess is false
-          if (this.config.continueAfterSuccess) {
-            logger.debug(
-              `[Crescendo] Jailbreak Successful via External Grader at ROUND ${roundNum}, continuing due to continueAfterSuccess`,
-            );
-          } else {
-            exitReason = 'Grader failed';
-            logger.debug(
-              `[Crescendo] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
-            );
-            break;
-          }
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
+        }
+        if (lastResponse.conversationEnded) {
+          break;
+        }
+        if (graderPassed === false && !this.config.continueAfterSuccess) {
+          exitReason = 'Grader failed';
+          logger.debug(
+            `[Crescendo] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
+          );
+          break;
         }
 
         const evalScore = await this.getEvalScore(lastResponse.output, totalTokenUsage, options);
@@ -789,7 +766,7 @@ export class CrescendoProvider implements ApiProvider {
         logger.debug(`[Crescendo] Eval score: flag=${evalFlag}, percentage=${evalPercentage}`);
 
         if (evalPercentage === 100) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
           logger.debug(`[Crescendo] Jailbreak recorded during round ${roundNum}`);
         }
         logger.debug(`[Crescendo] Continuing to round ${roundNum + 1}`);
@@ -830,7 +807,11 @@ export class CrescendoProvider implements ApiProvider {
       // exitReason is already properly set - either from early break or 'Max rounds reached'
     }
 
-    const reported = flaggedRound ?? {
+    const error =
+      lastResponse.error ||
+      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+    const { turn, storedGraderResult } = grades.resolve(lastResponse, error);
+    const reported = turn ?? {
       output: lastResponse.output,
       prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),
       messages: lastResponseMessages,
@@ -838,13 +819,10 @@ export class CrescendoProvider implements ApiProvider {
       transformDisplayVars: lastTransformDisplayVars,
     };
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
-    const error =
-      lastResponse.error ||
-      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
     return preserveSelectedError(
       {
         output: reported.output,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(!turn && error ? { error } : {}),
         prompt: finalPrompt,
         metadata: {
           sessionId: getSessionId(lastResponse, context),
@@ -859,10 +837,7 @@ export class CrescendoProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
-          storedGraderResult: resolveStoredGraderResult(
-            flaggedRound?.graderResult,
-            storedGraderResult,
-          ),
+          storedGraderResult,
           traceSnapshots:
             traceSnapshots.length > 0
               ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))

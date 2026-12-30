@@ -76,7 +76,11 @@ describe('GoatProvider', () => {
     expect(result.metadata).toMatchObject({
       totalSuccessfulAttacks: 0,
       stopReason: 'Max turns reached',
-      storedGraderResult: { pass: true },
+      storedGraderResult: {
+        pass: false,
+        reason: 'grader unavailable',
+        metadata: { graderError: true },
+      },
     });
   });
 

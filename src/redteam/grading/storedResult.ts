@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 
-import type { GradingResult } from '../../types/index';
+import type { GradingResult, TokenUsage } from '../../types/index';
 
 /** Opaque runtime values cannot safely identify a reusable assertion configuration. */
 export function getGradingAssertionHash(assertion: unknown): string | undefined {
@@ -95,4 +95,34 @@ export function withGradingUsage(
     return { ...result, metadata, tokensUsed };
   }
   return { ...result, tokensUsed };
+}
+
+/** Count a fresh grading task once, even when the provider omits request counts. */
+export function normalizeGradingTaskUsage(result: GradingResult): TokenUsage | undefined {
+  if (!result.tokensUsed) {
+    return undefined;
+  }
+
+  const reportedTotal =
+    result.tokensUsed.total ??
+    (result.tokensUsed.prompt ?? 0) + (result.tokensUsed.completion ?? 0);
+  const cachedTokens = result.tokensUsed.cached ?? 0;
+  const cachedResponse =
+    result.metadata?.cachedResponse === true ||
+    (result.tokensUsed.numRequests === 0 && reportedTotal <= cachedTokens);
+
+  if (cachedResponse) {
+    return {
+      total: 0,
+      prompt: 0,
+      completion: 0,
+      cached: Math.max(cachedTokens, reportedTotal),
+      numRequests: 0,
+    };
+  }
+
+  return {
+    ...result.tokensUsed,
+    numRequests: 1,
+  };
 }

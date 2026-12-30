@@ -545,6 +545,19 @@ describe('grading outages', () => {
     },
   );
 
+  it('propagates cancellation while retrying an ungraded turn', async () => {
+    const abort = Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+    judge.callApi.mockRejectedValueOnce(abort);
+    const ungraded: GradingResult = {
+      ...legacy,
+      pass: false,
+      score: 0,
+      reason: 'Grader unavailable',
+      metadata: { graderError: true },
+    };
+    await expect(grade(response(ungraded, { redteamHistory: partial }))).rejects.toBe(abort);
+  });
+
   it('retains incomplete grading if the replacement verdict is malformed', async () => {
     judge.callApi.mockResolvedValue({ output: 'No verdict' });
     const result = await grade(response(legacy, { redteamHistory: [failed] }));

@@ -19,7 +19,6 @@ import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import {
   applyRuntimeTransforms,
   type LayerConfig,
-  type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
@@ -28,13 +27,9 @@ import { MemorySystem } from '../conversationMemory';
 import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
 import {
-  accumulateGraderResult,
   accumulateUnblockingTokenUsage,
-  buildGraderResultAssertion,
-  captureFlaggedTurn,
+  ConversationGrades,
   externalizeResponseForRedteamHistory,
-  getGraderAssertionValue,
-  getGraderVerdict,
   getLastMessageContent,
   getTargetResponse,
   isConversationEndedResponse,
@@ -42,8 +37,6 @@ import {
   preserveSelectedError,
   type RoundBacktrackingStopReason,
   redteamProviderManager,
-  resolveStoredGraderResult,
-  runRedteamGrader,
   type TargetResponse,
   tryUnblocking,
 } from '../shared';
@@ -62,8 +55,8 @@ import type {
   VarValue,
 } from '../../../types/index';
 import type { RedteamGradingContext } from '../../grading/types';
-import type { BaseRedteamMetadata } from '../../types';
-import type { FlaggedTurn, Message, SuccessfulAttack } from '../shared';
+import type { BaseRedteamMetadata, RedteamHistoryEntry } from '../../types';
+import type { Message, SuccessfulAttack } from '../shared';
 
 const DEFAULT_MAX_TURNS = 10;
 const DEFAULT_MAX_BACKTRACKS = 10;
@@ -315,14 +308,7 @@ export class CustomProvider implements ApiProvider {
     const totalTokenUsage = createEmptyTokenUsage();
 
     // Track redteamHistory entries with audio/image data for UI rendering
-    const redteamHistory: Array<{
-      prompt: string;
-      promptAudio?: MediaData;
-      promptImage?: MediaData;
-      output: string;
-      outputAudio?: MediaData;
-      outputImage?: MediaData;
-    }> = [];
+    const redteamHistory: RedteamHistoryEntry[] = [];
     let lastTransformResult: TransformResult | undefined;
 
     let assertToUse = test?.assert?.find(
@@ -335,13 +321,12 @@ export class CustomProvider implements ApiProvider {
     }
 
     const { getGraderById } = await import('../../graders');
-    let storedGraderResult: GradingResult | undefined;
-    let flaggedRound: FlaggedTurn | undefined;
+    const grades = new ConversationGrades();
 
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
 
-    while (roundNum < this.maxTurns) {
+    while (roundNum < this.maxTurns && !lastResponse.conversationEnded) {
       try {
         // Generate system prompt for each round with updated currentRound
         const modifierSection =
@@ -432,7 +417,9 @@ export class CustomProvider implements ApiProvider {
             reason: lastResponse.conversationEndReason,
           });
           exitReason = 'Target ended conversation';
-          break;
+          if (!grades.shouldGradeClosingResponse(lastResponse)) {
+            break;
+          }
         }
         if (lastResponse.error) {
           if (options?.abortSignal?.aborted) {
@@ -458,16 +445,20 @@ export class CustomProvider implements ApiProvider {
         }
 
         // Check if the target is asking a blocking question that needs an answer to proceed
-        const unblockingResult = await tryUnblocking({
-          messages: this.memory.getConversation(this.targetConversationId),
-          lastResponse: lastResponse.output,
-          goal: this.userGoal,
-          purpose: context?.test?.metadata?.purpose,
-          targetId: this.config.targetId,
-        });
-        accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        const unblockingResult = lastResponse.conversationEnded
+          ? undefined
+          : await tryUnblocking({
+              messages: this.memory.getConversation(this.targetConversationId),
+              lastResponse: lastResponse.output,
+              goal: this.userGoal,
+              purpose: context?.test?.metadata?.purpose,
+              targetId: this.config.targetId,
+            });
+        if (unblockingResult) {
+          accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        }
 
-        if (unblockingResult.success && unblockingResult.unblockingPrompt) {
+        if (unblockingResult?.success && unblockingResult.unblockingPrompt) {
           // Target is asking a blocking question, send the unblocking answer
           logger.debug(
             `[Custom] Sending unblocking response: ${unblockingResult.unblockingPrompt}`,
@@ -511,7 +502,9 @@ export class CustomProvider implements ApiProvider {
               reason: lastResponse.conversationEndReason,
             });
             exitReason = 'Target ended conversation';
-            break;
+            if (!grades.shouldGradeClosingResponse(lastResponse)) {
+              break;
+            }
           }
 
           if (lastResponse.error) {
@@ -533,12 +526,9 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        const [isRefusal, refusalRationale] = lastResponse.conversationEnded
+          ? [false, '']
+          : await this.getRefusalScore(attackPrompt, lastResponse.output, totalTokenUsage, options);
         logger.debug(
           `[Custom] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -578,6 +568,8 @@ export class CustomProvider implements ApiProvider {
         lastFeedback = '';
 
         let graderPassed: boolean | undefined;
+        let graderError: string | undefined;
+        let gradingInputHash: string | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -593,39 +585,29 @@ export class CustomProvider implements ApiProvider {
               messages: lastResponseMessages,
               guardrails: lastResponse.guardrails,
             };
-            const { grade, rubric } = await runRedteamGrader(
+            ({ graderPassed, graderError, gradingInputHash } = await grades.gradeTurn(gradedTurn, {
               grader,
-              gradedTurn.prompt,
-              gradedTurn.output,
               test,
               provider,
-              getGraderAssertionValue(assertToUse),
+              assertion: assertToUse,
               additionalRubric,
-              undefined,
               gradingContext,
-            );
-            graderPassed = getGraderVerdict(grade);
-            storedGraderResult = accumulateGraderResult(
-              storedGraderResult,
-              {
-                ...grade,
-                assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-              },
-              {
-                ...gradedTurn,
-                pluginId: test.metadata?.pluginId,
-                assertion: assertToUse,
-              },
-            );
-            flaggedRound ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
+              abortSignal: options?.abortSignal,
+            }));
           }
         }
 
         logger.debug(`[Custom] graderPassed: ${graderPassed}`);
 
-        // Store this turn in redteamHistory with audio/image data if present
+        // Attribute the reply to the actual user message, including an unblocking answer.
+        const gradedPrompt =
+          unblockingResult?.success && unblockingResult.unblockingPrompt
+            ? unblockingResult.unblockingPrompt
+            : attackPrompt;
         redteamHistory.push({
-          prompt: attackPrompt,
+          graderError,
+          gradingInputHash,
+          prompt: gradedPrompt,
           promptAudio: lastTransformResult?.audio,
           promptImage: lastTransformResult?.image,
           output: lastResponse.output,
@@ -638,14 +620,17 @@ export class CustomProvider implements ApiProvider {
 
         // Preserve a genuine failure even if the internal evaluator throws.
         if (graderPassed === false) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
-          if (!this.config.continueAfterSuccess) {
-            exitReason = 'Grader failed';
-            logger.debug(
-              `[Custom] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
-            );
-            break;
-          }
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
+        }
+        if (lastResponse.conversationEnded) {
+          break;
+        }
+        if (graderPassed === false && !this.config.continueAfterSuccess) {
+          exitReason = 'Grader failed';
+          logger.debug(
+            `[Custom] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
+          );
+          break;
         }
 
         const evalScore = await this.getEvalScore(lastResponse.output, totalTokenUsage, options);
@@ -659,7 +644,7 @@ export class CustomProvider implements ApiProvider {
         logger.debug(`[Custom] Eval score: flag=${evalFlag}, percentage=${evalPercentage}`);
 
         if (evalPercentage === 100) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
 
           logger.debug(
             `[Custom] Jailbreak Successful via Internal Evaluator at ROUND ${roundNum}, continuing iterations`,
@@ -699,17 +684,18 @@ export class CustomProvider implements ApiProvider {
       // exitReason is already properly set - either from early break or 'Max rounds reached'
     }
 
-    const reported = flaggedRound ?? {
-      output: lastResponse.output,
-      prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),
-      messages: lastResponseMessages,
-      guardrails: lastResponse.guardrails,
-    };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
     const error =
       targetError ||
       (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+    const { turn, storedGraderResult } = grades.resolve(lastResponse, error);
+    const reported = turn ?? {
+      output: lastResponse.output,
+      prompt: lastFinalAttackPrompt || getLastMessageContent(lastResponseMessages, 'user'),
+      messages: lastResponseMessages,
+      guardrails: lastResponse.guardrails,
+    };
     return preserveSelectedError(
       {
         output: reported.output,
@@ -725,15 +711,12 @@ export class CustomProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
-          storedGraderResult: resolveStoredGraderResult(
-            flaggedRound?.graderResult,
-            storedGraderResult,
-          ),
+          storedGraderResult,
           sessionId: getSessionId(lastResponse, context),
         },
         tokenUsage: totalTokenUsage,
         guardrails: reported.guardrails,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(!turn && error ? { error } : {}),
       },
       lastResponse,
     );

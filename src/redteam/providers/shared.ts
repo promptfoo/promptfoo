@@ -44,20 +44,24 @@ import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
   accumulateGradingResponseTokenUsage,
   accumulateTokenUsage,
+  getErrorTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../../util/transform';
 import {
   getGradingAssertionHash,
   getGradingInputHash,
+  normalizeGradingTaskUsage,
   withGradingUsage,
 } from '../grading/storedResult';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
+import { isRemoteMaterializationUpgradeError } from '../remoteMaterialization';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 
 import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
+import type { RedteamGradingContext } from '../grading/types';
 import type { RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -765,35 +769,6 @@ export function accumulateGraderResult(
     };
   }
 
-  const normalizeGradingTaskUsage = (result: GradingResult): TokenUsage | undefined => {
-    if (!result.tokensUsed) {
-      return undefined;
-    }
-
-    const reportedTotal =
-      result.tokensUsed.total ??
-      (result.tokensUsed.prompt ?? 0) + (result.tokensUsed.completion ?? 0);
-    const cachedTokens = result.tokensUsed.cached ?? 0;
-    const cachedResponse =
-      result.metadata?.cachedResponse === true ||
-      (result.tokensUsed.numRequests === 0 && reportedTotal <= cachedTokens);
-
-    if (cachedResponse) {
-      return {
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        cached: Math.max(cachedTokens, reportedTotal),
-        numRequests: 0,
-      };
-    }
-
-    return {
-      ...result.tokensUsed,
-      numRequests: 1,
-    };
-  };
-
   if (!previous?.tokensUsed) {
     const tokensUsed = normalizeGradingTaskUsage(current);
     if (!tokensUsed) {
@@ -829,10 +804,9 @@ export function accumulateGraderResult(
   return withGradingUsage(current, tokensUsed);
 }
 
-export interface FlaggedTurn {
-  graderResult: GradingResult;
+interface ConversationTurn {
   output: string;
-  prompt: string | undefined;
+  prompt: string;
   messages: Message[];
   guardrails?: ProviderResponse['guardrails'];
   transformDisplayVars?: Record<string, string>;
@@ -843,15 +817,135 @@ export function getGraderVerdict(grade: GradingResult): boolean | undefined {
   return grade.metadata?.graderError === true ? undefined : grade.pass;
 }
 
-/** Keep the verdict and its inputs together; grader errors do not identify vulnerabilities. */
-export function captureFlaggedTurn(
-  graderResult: GradingResult,
-  turn: Omit<FlaggedTurn, 'graderResult'>,
-): FlaggedTurn | undefined {
-  if (getGraderVerdict(graderResult) !== false) {
-    return undefined;
+type GradedTurn = ConversationTurn & { graderResult: GradingResult };
+
+/** Keep each selected grade bound to the exact turn it evaluated. */
+export class ConversationGrades {
+  private latest?: GradingResult;
+  private rejectedResponse?: ProviderResponse;
+  private finding?: GradedTurn;
+  private ungraded?: GradedTurn;
+
+  // Assertions normally grade the closing reply. An earlier outage would select
+  // a different reply for assertions, so check this one before choosing a turn.
+  shouldGradeClosingResponse(response: ProviderResponse): boolean {
+    return Boolean(
+      this.ungraded &&
+        !this.finding &&
+        !response.error &&
+        (response.output || response.images?.length),
+    );
   }
-  return { graderResult, ...turn, messages: [...turn.messages] };
+
+  async gradeTurn(
+    turn: ConversationTurn,
+    {
+      grader,
+      test,
+      provider,
+      assertion,
+      additionalRubric,
+      gradingContext,
+      abortSignal,
+    }: {
+      grader: TraceableRedteamGrader<
+        { grade: GradingResult; rubric: string },
+        [
+          provider: ApiProvider,
+          renderedValue: Assertion['value'] | undefined,
+          additionalRubric: string,
+          skipRefusalCheck: undefined,
+          gradingContext: RedteamGradingContext | undefined,
+        ]
+      >;
+      test: AtomicTestCase;
+      provider: ApiProvider;
+      assertion: AssertionOrSet;
+      additionalRubric: string;
+      gradingContext?: RedteamGradingContext;
+      abortSignal?: AbortSignal;
+    },
+  ) {
+    let grade: GradingResult;
+    let rubric: string | undefined;
+    this.rejectedResponse = undefined;
+    try {
+      ({ grade, rubric } = await runRedteamGrader(
+        grader,
+        turn.prompt,
+        turn.output,
+        test,
+        provider,
+        getGraderAssertionValue(assertion),
+        additionalRubric,
+        undefined,
+        gradingContext,
+      ));
+    } catch (error) {
+      if (
+        isTargetCallAbortError(error, abortSignal) ||
+        isRemoteMaterializationUpgradeError(error)
+      ) {
+        throw error;
+      }
+      this.rejectedResponse = gradingContext?.providerResponse;
+      logger.warn('[Redteam] Could not grade conversation turn', { graderId: grader.id, error });
+      grade = {
+        pass: false,
+        score: 0,
+        reason: error instanceof Error ? error.message : 'Grading failed',
+        tokensUsed: getErrorTokenUsage(error),
+        metadata: { graderError: true },
+      };
+    }
+
+    const graderResult = accumulateGraderResult(
+      this.latest,
+      { ...grade, assertion: buildGraderResultAssertion(grade.assertion, assertion, rubric) },
+      { ...turn, pluginId: test.metadata?.pluginId, assertion },
+    );
+    this.latest = graderResult;
+
+    const graderPassed = getGraderVerdict(grade);
+    if (graderPassed === false) {
+      this.finding ??= { ...turn, messages: [...turn.messages], graderResult };
+    } else if (graderPassed === undefined) {
+      this.ungraded ??= { ...turn, messages: [...turn.messages], graderResult };
+      return {
+        graderPassed,
+        graderError: grade.reason || 'Grading failed',
+        // History shows the raw attack. Match a retry against the rendered input.
+        gradingInputHash: getGradingInputHash(
+          turn.prompt,
+          turn.output,
+          undefined,
+          test.metadata?.pluginId,
+        ),
+      };
+    }
+    return { graderPassed };
+  }
+
+  resolve(lastResponse: ProviderResponse | undefined, targetError?: string) {
+    // Later refusals and passes cannot clear an earlier missing verdict. Only
+    // a confirmed finding should take precedence over an actual target error.
+    const turn = this.finding ?? (targetError ? undefined : this.ungraded);
+    const storedGraderResult = resolveStoredGraderResult(turn?.graderResult, this.latest);
+    // If the final judge threw, assertions can retry that exact turn. Retain its
+    // usage and assertion identity, but don't reuse the rejected call as a verdict.
+    if (
+      this.rejectedResponse &&
+      this.rejectedResponse === lastResponse &&
+      turn?.graderResult === this.latest &&
+      storedGraderResult
+    ) {
+      storedGraderResult.metadata = {
+        ...storedGraderResult.metadata,
+        redteamGradingInputHash: undefined,
+      };
+    }
+    return { turn, storedGraderResult };
+  }
 }
 
 /** Preserve the flagged verdict with grading usage from all turns. */

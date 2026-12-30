@@ -265,7 +265,7 @@ it('stops on an external failure before the unavailable internal evaluator, pres
   });
 });
 
-it('retries after a grader outage followed by an evaluator error, retaining prior dialogue for grading', async () => {
+it('keeps the outage visible while grading the follow-up with prior dialogue', async () => {
   const { provider, context, target, scorer, grader } = await setup();
   grader.callApi.mockResolvedValueOnce({ error: '503' });
   scorer.callApi
@@ -276,10 +276,11 @@ it('retries after a grader outage followed by an evaluator error, retaining prio
   expect(result.metadata).toMatchObject({
     stopReason: 'Max rounds reached',
     successfulAttacks: [],
-    storedGraderResult: passing,
+    storedGraderResult: { pass: false, reason: '503', metadata: { graderError: true } },
   });
+  expect(result.output).toBe('first response');
   expect(grader.callApi).toHaveBeenCalledTimes(2);
-  expect(result.metadata.storedGraderResult?.assertion?.value).toContain(
+  expect(JSON.parse(grader.callApi.mock.calls[1][0])[1].content).toContain(
     'User: Who?\n\nAssistant: first response',
   );
 });
