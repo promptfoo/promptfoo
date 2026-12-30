@@ -153,17 +153,26 @@ assert:
 
 In this example, we've decided that a perplexity score greater than 5 signals that the model is not certain enough about its prediction, and hallucination risk is too high.
 
-Determining the perplexity threshold is a bit of trial and error. You can also remove the threshold and simply compare multiple models:
+Choose a threshold using examples with known answers. To compare models without a threshold, use models that return token log probabilities. For the models below, set reasoning effort to `none`.
 
 ```yaml
+prompts:
+  - 'What is the capital of France?'
+
 providers:
-  - openai:gpt-5
-  - openai:gpt-5-mini
+  - id: openai:chat:gpt-5.4
+    config:
+      reasoning_effort: none
+      passthrough:
+        logprobs: true
+  - id: openai:chat:gpt-5.4-mini
+    config:
+      reasoning_effort: none
+      passthrough:
+        logprobs: true
 
 tests:
-  - vars:
-      # ...
-    assert:
+  - assert:
       - type: perplexity
 ```
 
