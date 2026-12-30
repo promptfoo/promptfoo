@@ -462,7 +462,7 @@ Grade queued turns and save them as evals.
 | `-c, --config <path>` | Configuration whose `defaultTest` grades every turn  |                       |
 | `--dir <path>`        | Private local queue directory                        | `~/.promptfoo/online` |
 | `--once`              | Grade the turns that are queued now and exit         |                       |
-| `--retry-errors`      | First queue again the turns that could not be graded |                       |
+| `--retry-errors`      | Also grade the turns that could not be graded before |                       |
 | `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
 
 The captured prompt is available to assertions as `{{input}}` and is used as text: a prompt that looks like a `file://` reference or contains template syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as written and read the prompt from `context.vars.input`.
