@@ -3,6 +3,7 @@ import {
   calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
   extractOpenAIBillingUsage,
+  getBedrockGptInferenceProfile,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
 import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
@@ -666,6 +667,7 @@ describe('Bedrock OpenAI model card rates', () => {
   it.each([
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
     ['gpt-6.2-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
+    ['gpt-6.3-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
     ['gpt-6.2-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
@@ -693,6 +695,14 @@ describe('Bedrock OpenAI model card rates', () => {
   );
   it.each([
     ['gpt-6.2-sol', 'us-east-1', 'ultrafast'],
+    ['gpt-6.2-astra', 'us-west-2', 'ultrafast'],
+    ['gpt-6.2-sol', 'us-east-2', 'default'],
+    ['gpt-6.3-astra', 'us-west-2', 'default'],
+    ['gpt-6.1-terra', 'us-east-2', 'default'],
+    ['gpt-6-sol', 'us-east-1', 'priority'],
+    ['gpt-6-luna', 'us-west-2', 'default'],
+    ['gpt-6.3-astra', 'us-east-1', 'ultrafast'],
+    ['gpt-6.3-astra-healthcare', 'us-east-1', 'default'],
     ['gpt-6.2-astra', 'us-gov-west-1', 'default'],
     ['gpt-6.2-astra', 'cn-north-1', 'default'],
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-1', 'default'],
@@ -1150,4 +1160,11 @@ it.each([
   expect(extractOpenAIBillingUsage(usage).cachedInputTokens).toBe(expected);
   expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
   expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
+});
+
+it.each([
+  ['us-gov', 'us-west-2'],
+  ['global', 'us-gov-east-1'],
+])('rejects profile %s in a different partition (%s)', (scope, region) => {
+  expect(getBedrockGptInferenceProfile(scope + '.openai.gpt-5.6-luna', region)).toBeNull();
 });

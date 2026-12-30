@@ -16,7 +16,7 @@ import {
   getCloudAuthHeaderName,
   getCloudBearerToken,
   getCloudTaskTeamId,
-  getRequestUrlString,
+  getRequestUrlForLog,
   PROMPTFOO_TEAM_ID_HEADER,
   preserveCloudAuthRedirects,
 } from './util/fetch/monkeyPatchFetch';
@@ -24,7 +24,7 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import { isSecretField, looksLikeSecret } from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
 
@@ -786,7 +786,7 @@ async function fetchAndReadBody(
       // credential-bearing userinfo / query params are not leaked into logs.
       throw new FetchResponseError(
         resp,
-        `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
+        `Error reading response body from ${getRequestUrlForLog(url)}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
         err,
@@ -807,7 +807,7 @@ function parseFetchResponse(
   try {
     return format === 'json' ? JSON.parse(responseText) : responseText;
   } catch (err) {
-    const message = `Error parsing response from ${sanitizeUrlForLogging(getRequestUrlString(url))}:`;
+    const message = `Error parsing response from ${getRequestUrlForLog(url)}:`;
     if (sanitizeResponse) {
       // Malformed JSON cannot pass through the sanitizer. Body text, parser excerpts,
       // and statusText can all contain escaped credentials, so omit them entirely.
@@ -871,7 +871,7 @@ async function prepareFetchResponse(
   if (responseError) {
     if (logEnabled) {
       logger.debug(
-        `Not caching ${sanitizeUrlForLogging(getRequestUrlString(url))} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
+        `Not caching ${getRequestUrlForLog(url)} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
       );
     }
     return { receivedAt, response: serializedResponse, cacheable: false };
@@ -879,7 +879,7 @@ async function prepareFetchResponse(
 
   if (logEnabled) {
     logger.debug(
-      `Storing ${sanitizeUrlForLogging(getRequestUrlString(url))} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
+      `Storing ${getRequestUrlForLog(url)} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
     );
   }
   return { receivedAt, response: serializedResponse, cacheable: true };
@@ -1057,9 +1057,7 @@ export async function fetchWithCache<T = unknown>(
             result.latencyMs,
           )
         : cachedResponse;
-      logger.debug(
-        `Returning cached response for ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${loggedResponse}`,
-      );
+      logger.debug(`Returning cached response for ${getRequestUrlForLog(url)}: ${loggedResponse}`);
     }
     return result;
   }

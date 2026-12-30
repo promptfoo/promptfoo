@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { promisify } from 'util';
 import { gzip } from 'zlib';
 
 import { CONSENT_ENDPOINT, EVENTS_ENDPOINT, R_ENDPOINT } from '../../constants';
 import { cloudConfig } from '../../globalConfig/cloud';
 import logger, { logRequestResponse } from '../../logger';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
+import { REDACTED, sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { restrictCloudAuthRedirects, unwrapCloudAuthRedirectError } from './cloudAuthRedirects';
 import type { Dispatcher } from 'undici';
 
@@ -47,8 +48,28 @@ function matchesNoLogUrl(url: string, noLogUrl: string): boolean {
   }
 }
 
-function getSafeUrlForConnectionLog(url: string | URL | Request): string {
-  return sanitizeUrl(getRequestUrlString(url));
+// Caller-defined auth parameter names can be indistinguishable from ordinary query
+// fields. Scope only the key name to this request, including retries and cache reads.
+const sensitiveQueryKey = new AsyncLocalStorage<string>();
+
+export function withSensitiveQueryKey<T>(name: string, fetchRequest: () => Promise<T>): Promise<T> {
+  return sensitiveQueryKey.run(name, fetchRequest);
+}
+
+export function getRequestUrlForLog(url: string | URL | Request): string {
+  const raw = getRequestUrlString(url);
+  const key = sensitiveQueryKey.getStore();
+  if (key === undefined) {
+    return sanitizeUrlForLogging(raw);
+  }
+  if (!URL.canParse(raw)) {
+    return REDACTED;
+  }
+  const target = new URL(raw);
+  if (target.searchParams.has(key)) {
+    target.searchParams.set(key, REDACTED);
+  }
+  return sanitizeUrlForLogging(target.href);
 }
 
 function getSafeProxyForConnectionLog(): string {
@@ -273,7 +294,7 @@ export async function monkeyPatchFetch(
 
     if (logEnabled) {
       void logRequestResponse({
-        url: urlString,
+        url: getRequestUrlForLog(urlString),
         requestBody: originalBody,
         requestMethod: opts.method || 'GET',
         response,
@@ -284,18 +305,18 @@ export async function monkeyPatchFetch(
   } catch (e) {
     if (logEnabled) {
       void logRequestResponse({
-        url: urlString,
+        url: getRequestUrlForLog(urlString),
         requestBody: opts.body,
         requestMethod: opts.method || 'GET',
         response: null,
       });
       if (isConnectionError(e as Error)) {
         logger.debug(
-          `Connection error, please check your network connectivity to the host: ${getSafeUrlForConnectionLog(url)} ${getSafeProxyForConnectionLog()}`,
+          `Connection error, please check your network connectivity to the host: ${getRequestUrlForLog(url)} ${getSafeProxyForConnectionLog()}`,
         );
         throw e;
       }
-      const safeUrl = sanitizeUrlForLogging(urlString);
+      const safeUrl = getRequestUrlForLog(urlString);
       const safeError =
         `${JSON.stringify(e, Object.getOwnPropertyNames(e), 2)} ${e instanceof Error ? e.stack : ''}`
           .split(urlString)

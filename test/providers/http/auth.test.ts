@@ -413,6 +413,34 @@ it('identifies missing JavaScript files and exports before dispatch', async () =
 });
 
 it.each(['structured', 'raw'])(
+  'redacts custom query credentials in %s request logs without changing the wire URL',
+  async (mode) => {
+    const { origin, host, requests } = await receiveHttp();
+    const provider = await load(origin, {
+      ...(mode === 'raw' ? raw(host) : {}),
+      auth: { type: 'api_key', keyName: '{{keyName}}', value: '{{secret}}', placement: 'query' },
+    });
+    const debug = vi.spyOn(logger, 'debug');
+    await Promise.all(
+      ['X-Custom', 'X-Other'].map((keyName) =>
+        provider.callApi('input', context({ keyName, secret: 'fixture&key' })),
+      ),
+    );
+    expect(requests.map(({ url }) => url).sort()).toEqual([
+      '/api?X-Custom=fixture%26key',
+      '/api?X-Other=fixture%26key',
+    ]);
+    // The transport logs a clone of the response asynchronously.
+    await vi.waitFor(() => {
+      const logs = JSON.stringify(debug.mock.calls);
+      expect(logs).toContain('X-Custom=%5BREDACTED%5D');
+      expect(logs).toContain('X-Other=%5BREDACTED%5D');
+    });
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/fixture(?:&|%26)key/);
+  },
+);
+
+it.each(['structured', 'raw'])(
   'sends configured bearer, Basic and API-key credentials in %s mode',
   async (mode) => {
     const { origin, host, requests } = await receiveHttp();

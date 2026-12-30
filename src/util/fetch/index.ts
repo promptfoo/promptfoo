@@ -13,7 +13,7 @@ import { parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
+import { sanitizeUrl } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
 import { createDecompressionInterceptor } from './decompress';
 import {
@@ -23,7 +23,11 @@ import {
   HttpRateLimitError,
   type SystemError,
 } from './errors';
-import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
+import {
+  getRequestUrlForLog,
+  monkeyPatchFetch,
+  preserveCloudAuthRedirects,
+} from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
 import { getFetchRetryContextMaxRetries } from './retryContext';
@@ -688,18 +692,6 @@ export function isTransientError(response: Response): boolean {
  */
 export type { FetchOptions } from './types';
 
-/**
- * Returns a string form of a {@link RequestInfo} suitable for log output.
- * Strips basic-auth credentials and known sensitive query parameters (api_key,
- * token, password, signature, …) via {@link sanitizeUrl} so providers that
- * embed credentials in the URL (e.g. n8n webhooks, HTTP providers with
- * `?api_key=…`) do not leak them into retry diagnostics.
- */
-function urlForLog(url: RequestInfo): string {
-  const raw = typeof url === 'string' ? url : url.url;
-  return sanitizeUrlForLogging(raw);
-}
-
 /** Classify HTTP throttling and either fail or wait to retry. */
 async function handleRateLimitedResponse(
   response: Response,
@@ -710,7 +702,7 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  const safeUrl = urlForLog(url);
+  const safeUrl = getRequestUrlForLog(url);
 
   // Classify the 429 body and Retry-After before deciding whether to retry.
   let rateLimitError: HttpRateLimitError | undefined;
@@ -759,7 +751,7 @@ function formatFetchErrorMessage(error: unknown, url: RequestInfo): string {
   }
   const typedError = error as SystemError;
   const rawUrl = typeof url === 'string' ? url : url.url;
-  const redactUrl = (value: string) => value.split(rawUrl).join(urlForLog(url));
+  const redactUrl = (value: string) => value.split(rawUrl).join(getRequestUrlForLog(url));
   let message = `${typedError.name}: ${redactUrl(typedError.message)}`;
   if (typedError.cause) {
     message += ` (Cause: ${redactUrl(String(typedError.cause))})`;
@@ -840,7 +832,7 @@ export async function fetchWithRetries(
 
       if (logEnabled) {
         logger.debug(
-          `Request to ${urlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
+          `Request to ${getRequestUrlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
         );
       }
       if (i < maxRetries) {

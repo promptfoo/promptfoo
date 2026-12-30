@@ -22,6 +22,7 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { withSensitiveQueryKey } from '../util/fetch/monkeyPatchFetch';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -2263,7 +2264,7 @@ export class HttpProvider implements ApiProvider {
     // Raw requests carry their query in the request line.
     const params = Object.entries(request ? {} : (queryParams ?? {}));
     if (!params.length && !queryAuth) {
-      return url;
+      return { url };
     }
     const target = new URL(url);
     const engine = getNunjucksEngine();
@@ -2271,12 +2272,11 @@ export class HttpProvider implements ApiProvider {
       target.searchParams.append(name, engine.renderString(value, vars));
     }
     if (queryAuth) {
-      target.searchParams.set(
-        engine.renderString(queryAuth.keyName, vars),
-        engine.renderString(queryAuth.value, vars),
-      );
+      const authKey = engine.renderString(queryAuth.keyName, vars);
+      target.searchParams.set(authKey, engine.renderString(queryAuth.value, vars));
+      return { url: target.href, authKey };
     }
-    return target.toString();
+    return { url: target.href };
   }
 
   private async prepareRequest(
@@ -2470,14 +2470,17 @@ export class HttpProvider implements ApiProvider {
     if (httpsAgent) {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
-    return fetchWithCache<string>(
-      this.requestUrl(request.url, request.vars),
-      fetchOptions,
-      getRequestTimeoutMs(),
-      'text',
-      (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
-      this.config.maxRetries,
-    );
+    const { url, authKey } = this.requestUrl(request.url, request.vars);
+    const send = () =>
+      fetchWithCache<string>(
+        url,
+        fetchOptions,
+        getRequestTimeoutMs(),
+        'text',
+        (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
+        this.config.maxRetries,
+      );
+    return authKey === undefined ? send() : withSensitiveQueryKey(authKey, send);
   }
 
   async callApi(
