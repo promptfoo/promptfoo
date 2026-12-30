@@ -4,7 +4,7 @@ import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tra
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
-import { callTargetDelegate } from './targetResponse';
+import { callTargetDelegate, getTargetResponseHandler } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -173,6 +173,7 @@ abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOp
       signal,
       context,
     }: { accept?: string; signal?: AbortSignal; context?: CallApiContextParams } = {},
+    onPrepared?: (result: FetchWithCacheResult<T>) => void,
   ) {
     signal?.throwIfAborted();
     const apiKey = this.getApiKey();
@@ -191,6 +192,8 @@ abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOp
       getRequestTimeoutMs(),
       'json',
       shouldBustProviderCache(context),
+      undefined,
+      onPrepared,
     );
   }
 }
@@ -317,13 +320,10 @@ export class HuggingfaceTextGenerationProvider
       [0]?: { generated_text?: string };
     }
 
-    let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
-    try {
-      response = await this.post(params, { context, signal, accept: 'application/json' });
-
-      logger.debug('Huggingface Inference API response', { data: response.data });
-
-      const data = response.data;
+    const normalize = ({
+      data,
+      cached,
+    }: FetchWithCacheResult<HuggingfaceTextGenerationResponse>): ProviderResponse => {
       if (data?.error) {
         return {
           error: `API call error: ${data.error}`,
@@ -336,7 +336,29 @@ export class HuggingfaceTextGenerationProvider
         };
       }
 
-      return withResponseCacheMetadata({ output }, response.cached);
+      return withResponseCacheMetadata({ output }, cached);
+    };
+
+    let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
+    const onTargetResponse = getTargetResponseHandler(this);
+    try {
+      response = await this.post<HuggingfaceTextGenerationResponse>(
+        params,
+        { context, signal, accept: 'application/json' },
+        onTargetResponse
+          ? (result) => {
+              if (result.status >= 200 && result.status < 300) {
+                const completed = normalize(result);
+                if (!completed.error) {
+                  onTargetResponse(prompt, completed);
+                }
+              }
+            }
+          : undefined,
+      );
+      signal?.throwIfAborted();
+      logger.debug('Huggingface Inference API response', { data: response.data });
+      return normalize(response);
     } catch (err) {
       signal?.throwIfAborted();
       return {

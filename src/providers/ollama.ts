@@ -14,6 +14,7 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -455,6 +456,7 @@ async function fetchOllamaGeneration(
   env?: EnvOverrides,
   context?: CallApiContextParams,
   signal?: AbortSignal,
+  onPrepared?: (result: FetchWithCacheResult<string>) => void,
 ): Promise<FetchWithCacheResult<string> | { error: string }> {
   const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
   let response: FetchWithCacheResult<string>;
@@ -473,6 +475,8 @@ async function fetchOllamaGeneration(
       getRequestTimeoutMs(),
       'text',
       shouldBustProviderCache(context),
+      undefined,
+      onPrepared,
     );
   } catch (err) {
     throwIfAborted(signal);
@@ -577,17 +581,36 @@ abstract class OllamaGenerationProvider implements ApiProvider {
 
     logger.debug(chat ? '[Ollama Chat] Calling Ollama API' : 'Calling Ollama API', { params });
 
+    const onTargetResponse = getTargetResponseHandler(this);
+    let prepared: ProviderResponse | undefined;
     const response = await fetchOllamaGeneration(
       chat ? 'chat' : 'generate',
       params,
       this.env,
       context,
       signal,
+      onTargetResponse
+        ? (result) => {
+            if (getOllamaResponseError(result)) {
+              return;
+            }
+            prepared = this.normalizeGeneration(result, chat);
+            if (!prepared.error) {
+              onTargetResponse(prompt, prepared);
+            }
+          }
+        : undefined,
     );
     if ('error' in response) {
       return response;
     }
+    return prepared ?? this.normalizeGeneration(response, chat);
+  }
 
+  private normalizeGeneration(
+    response: FetchWithCacheResult<string>,
+    chat: boolean,
+  ): ProviderResponse {
     try {
       const frames: OllamaGenerationFrame[] = response.data
         .split('\n')

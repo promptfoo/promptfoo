@@ -9,6 +9,7 @@ import {
   OllamaCompletionProvider,
   OllamaEmbeddingProvider,
 } from '../../src/providers/ollama';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import * as util from '../../src/util/index';
 import { createDeferred } from '../util/utils';
@@ -227,6 +228,37 @@ describe.each([
     expect(signal.aborted).toBe(true);
     expect(http).toHaveBeenCalledOnce();
   });
+
+  it.each([true, false])(
+    'records delivered generation only for its own target (%s)',
+    async (target) => {
+      const provider = new Provider(model);
+      const controller = new AbortController();
+      const onTargetResponse = vi.fn(() => controller.abort(new Error('pause after delivery')));
+      stream({ ...text('answer'), done: true, prompt_eval_count: 2, eval_count: 3 });
+      const call = withProviderCallExecutionContext(
+        { targetProvider: target ? provider : undefined, onTargetResponse },
+        () =>
+          cache.withCacheEnabled(false, () =>
+            provider.callApi('hi', undefined, { abortSignal: controller.signal }),
+          ),
+      );
+      if (target) {
+        await expect(call).rejects.toMatchObject({ name: 'AbortError' });
+        expect(onTargetResponse).toHaveBeenCalledOnce();
+        expect(onTargetResponse).toHaveBeenCalledWith(
+          'hi',
+          expect.objectContaining({
+            output: 'answer',
+            tokenUsage: expect.objectContaining({ total: 5 }),
+          }),
+        );
+      } else {
+        await expect(call).resolves.toMatchObject({ output: 'answer' });
+        expect(onTargetResponse).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('honors cancellation as the response arrives', async () => {
     const controller = new AbortController();

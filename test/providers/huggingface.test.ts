@@ -154,6 +154,28 @@ it.each(['text-classification', 'token-classification'])(
 
 describe('Hugging Face text generation', () => {
   it.each([true, false])(
+    'retains delivered inference only for its own target (%s)',
+    async (target) => {
+      const provider = await loadApiProvider('huggingface:text-generation:fixture/generator');
+      const controller = new AbortController();
+      const onTargetResponse = vi.fn(() => controller.abort(new Error('pause after delivery')));
+      reply([{ generated_text: 'answer' }]);
+      const call = withProviderCallExecutionContext(
+        { targetProvider: target ? provider : undefined, onTargetResponse },
+        () => provider.callApi('hi', undefined, { abortSignal: controller.signal }),
+      );
+      if (target) {
+        await expect(call).rejects.toThrow('pause after delivery');
+        expect(onTargetResponse).toHaveBeenCalledOnce();
+        expect(onTargetResponse).toHaveBeenCalledWith('hi', { output: 'answer', cached: false });
+      } else {
+        await expect(call).resolves.toMatchObject({ output: 'answer' });
+        expect(onTargetResponse).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([true, false])(
     'forwards only its own target scope to chat (target=%s)',
     async (target) => {
       const provider = await loadApiProvider('hf:text-generation:model', {

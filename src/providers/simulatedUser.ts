@@ -344,7 +344,7 @@ export class SimulatedUser implements ApiProvider {
       if (published !== 0) {
         return;
       }
-      if (!response.error && response.cost === undefined) {
+      if (!response.error && (response.cost === undefined || response.incurredCost === undefined)) {
         completedTargetResponses = targetResponses.slice();
       } else if (response.error && targetResponses.length > 0) {
         completedErrorResponses = targetResponses.slice();

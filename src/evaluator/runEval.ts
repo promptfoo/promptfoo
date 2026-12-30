@@ -790,7 +790,7 @@ function preserveKnownTargetCosts(
   response: ProviderResponse,
   previous: CompletedTargetResponse[],
 ): ProviderResponse {
-  if (response.cost !== undefined) {
+  if (response.cost !== undefined && response.incurredCost !== undefined) {
     return response;
   }
   let cost: number | undefined;
@@ -809,7 +809,7 @@ function preserveKnownTargetCosts(
   }
   return {
     ...response,
-    ...(cost !== undefined && { cost }),
+    ...(response.cost === undefined && cost !== undefined && { cost }),
     ...(response.incurredCost === undefined && incurredCost !== undefined && { incurredCost }),
   };
 }
@@ -857,7 +857,7 @@ function createTargetResponseRecorder(completedTargets: CompletedTargetResponse[
           );
         })
       : [];
-    // Keep known child costs when the aggregate only reports token usage.
+    // Fill missing logical and incurred costs independently from child snapshots.
     // The provider's actual successful response remains unchanged.
     const accountedResponse = additionalUsage
       ? { tokenUsage: additionalUsage.tokenUsage, cached: additionalUsage.cached }

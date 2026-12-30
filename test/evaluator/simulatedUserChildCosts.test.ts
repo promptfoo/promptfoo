@@ -29,6 +29,7 @@ interface Fixture {
   cached?: 'all' | 'first';
   knownCosts?: 'first' | 'incurred-only' | 'none';
   explicitCost?: number;
+  explicitIncurredCost?: number;
   nested?: boolean;
   expectedCost?: number;
   expectedIncurredCost?: number;
@@ -73,8 +74,17 @@ const fixtures: Fixture[] = [
     name: 'explicit aggregate costs',
     pauseAt: 'later-step',
     explicitCost: 0.75,
+    explicitIncurredCost: 0.75,
     expectedCost: 0.75,
     expectedIncurredCost: 0.75,
+  },
+  {
+    name: 'priced aggregate with mixed cached children',
+    pauseAt: 'delay',
+    cached: 'first',
+    explicitCost: 0.5,
+    expectedCost: 0.5,
+    expectedIncurredCost: 0.25,
   },
   {
     name: 'only incurred child costs',
@@ -175,7 +185,9 @@ describeCancellationEvaluator(
               tokenUsage,
               ...(fixture.explicitCost !== undefined && {
                 cost: fixture.explicitCost,
-                incurredCost: fixture.explicitCost,
+              }),
+              ...(fixture.explicitIncurredCost !== undefined && {
+                incurredCost: fixture.explicitIncurredCost,
               }),
             };
             if (fixture.pauseAt === 'same-turn') {
