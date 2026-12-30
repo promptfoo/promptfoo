@@ -66,6 +66,23 @@ describe('paired score comparison', () => {
     expect(reverse.bootstrap.right).toBe(result.bootstrap.left);
   });
 
+  it('excludes migrated execution errors without discarding graded failures', async () => {
+    const rows = [
+      ...equal,
+      { ...row(2, 0, 0), error: 'timeout', success: false },
+      row(2, 1, 1),
+      { ...row(3, 0, 0), response: { error: 'unavailable' } },
+      row(3, 1, 1),
+      { ...row(4, 0, 0), error: 'mismatch', success: false, gradingResult: { pass: false } },
+      { ...row(4, 1, 0, ResultFailureReason.ASSERT), error: 'mismatch', success: false },
+    ];
+    await expect(comparePairedScores([rows], 0, 1)).resolves.toMatchObject({
+      count: 3,
+      invalid: 2,
+      gap: 0,
+    });
+  });
+
   it('rejects ambiguous pairs, even if the first result failed', async () => {
     await expect(
       comparePairedScores(batches([row(0, 0, 0, ResultFailureReason.ERROR)], equal), 0, 1),
