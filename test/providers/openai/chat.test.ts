@@ -54,6 +54,27 @@ aroundEach(withoutCache);
 beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'chat-key' }));
 
 describe('Chat requests', () => {
+  it('keeps typed binary instructions for Nova behind an OpenAI gateway', async () => {
+    const { runAssertion } = await import('../../../src/assertions/index');
+    const provider = chat({ apiBaseUrl: proxy }, 'amazon.nova-pro-v1:0');
+    const content = [{ type: 'text', text: 'Check the answer' }];
+    const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+    for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+      reply(answer({ content: '{"pass":true,"reason":"Bird"}' }));
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider, rubricPrompt } },
+        providerResponse: { output: 'robin' },
+      });
+      expect(result.pass).toBe(type === 'llm-rubric');
+      const body = await request().json();
+      expect(body.messages[0].content).toEqual([
+        ...content,
+        { type: 'text', text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    }
+  });
+
   it.each(['stop', undefined])(
     'preserves prepared HTTP metadata for stream ending %s',
     (finish_reason) =>

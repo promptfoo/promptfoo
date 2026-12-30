@@ -2526,6 +2526,11 @@ function getBillableInvokeTokens(
 }
 
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  get usesNativeNovaContent(): boolean {
+    const handler = getHandlerForModel(this.modelName, this.config);
+    return handler === BEDROCK_MODEL.AMAZON_NOVA || handler === BEDROCK_MODEL.AMAZON_NOVA_2;
+  }
+
   getImageInputFormat(): 'anthropic' | 'openai' {
     return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
       ? 'anthropic'
