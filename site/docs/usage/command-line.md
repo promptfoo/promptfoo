@@ -461,7 +461,7 @@ Retry only the ERROR results in a specific eval and update the original eval in 
 
 For sampled evals, a replacement config must preserve the tests, scenarios, defaults, and expanded variable order. If the original run used `--var`, retry without `-c` to reuse the saved values.
 
-When an extension uses `beforeEach` to add a session ID or other temporary values, Promptfoo compares the inputs from before the hook ran. Older evals with extensions may lack this information.
+If `transformVars` or a `beforeEach` hook generates a fresh session ID, Promptfoo checks the original inputs and the selected array or file values. Older evals with transforms or extensions may lack this information.
 
 If Promptfoo cannot match a saved error to the planned input or to a replacement left by an interrupted retry, it stops and keeps the original error. Start a new eval if the saved input cannot be verified.
 
