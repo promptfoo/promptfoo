@@ -31,9 +31,9 @@ The shared daily trial and personal API keys have different limits; see the
 
 ## Environment Variables
 
-| Variable                     | Description                                                                               |
-| ---------------------------- | ----------------------------------------------------------------------------------------- |
-| `ABLITERATEDAI_API_KEY`      | API key sent as the bearer token. Required unless `apiKey` is set in the provider config. |
+| Variable                     | Description                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `ABLITERATEDAI_API_KEY`      | API key sent as the bearer token. Required unless `apiKey` is set in the provider config.  |
 | `ABLITERATEDAI_API_BASE_URL` | Override for the Chat Completions base URL. Defaults to `https://api.abliteratedai.io/v1`. |
 
 Provider config values take precedence over environment variables. Use
