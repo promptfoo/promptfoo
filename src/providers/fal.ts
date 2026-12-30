@@ -32,52 +32,51 @@ interface FalResult<T = unknown> {
 
 const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v2';
 
-function sortObject(value: unknown, ancestors = new WeakSet<object>()): unknown {
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  if (ancestors.has(value)) {
-    return '[Circular]';
-  }
-
-  ancestors.add(value);
-  const result = Array.isArray(value)
-    ? value.map((item) => sortObject(item, ancestors))
-    : Object.fromEntries(
-        Object.keys(value)
-          .sort()
-          .map((key) => [key, sortObject((value as Record<string, unknown>)[key], ancestors)]),
-      );
-  ancestors.delete(value);
-  return result;
-}
-
-function omitFalSecretConfigFields(config: FalProviderOptions): Record<string, unknown> {
-  const { apiKey, ...rest } = config;
-  return rest;
-}
-
 function getFalModelInput(config: FalProviderOptions): Record<string, unknown> {
   const { apiKey, client, ...input } = config;
   return input;
 }
 
-function generateConfigHash(config: FalProviderOptions): string {
-  return generateInputHash(omitFalSecretConfigFields(config));
-}
+function getFalCacheKey(model: string, apiKey: string, request: unknown): string | undefined {
+  const ancestors = new WeakSet<object>();
+  let cacheable = true;
 
-function getAuthCacheNamespace(apiKey: string | undefined): string {
-  if (!apiKey) {
-    return 'no-api-key';
+  function sortObject(value: unknown): unknown {
+    if (value === null || typeof value !== 'object') {
+      return value;
+    }
+    if (ancestors.has(value)) {
+      throw new TypeError('Circular FAL input cannot be serialized');
+    }
+    // The SDK uploads blobs before submission. Their enumerable properties
+    // cannot distinguish the files, so only cache plain JSON inputs.
+    const prototype = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      cacheable = false;
+      return;
+    }
+
+    ancestors.add(value);
+    const result = Array.isArray(value)
+      ? value.map(sortObject)
+      : Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, sortObject((value as Record<string, unknown>)[key])]),
+        );
+    ancestors.delete(value);
+    return result;
   }
 
-  return createHmac('sha256', apiKey).update(`${FAL_CACHE_KEY_HMAC_KEY}:auth`).digest('hex');
-}
-
-function generateInputHash(input: unknown): string {
-  return createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
-    .update(JSON.stringify(sortObject(input)))
+  const sorted = sortObject(request);
+  if (!cacheable) {
+    return;
+  }
+  const auth = createHmac('sha256', apiKey).update(`${FAL_CACHE_KEY_HMAC_KEY}:auth`).digest('hex');
+  const hash = createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
+    .update(JSON.stringify(sorted))
     .digest('hex');
+  return `fal:${model}:${auth}:${hash}`;
 }
 
 class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
@@ -141,12 +140,10 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
       ...getFalModelInput((context?.prompt?.config ?? {}) as FalProviderOptions),
     };
 
-    const cacheEnabled = isCacheEnabled();
-    let cacheKey: string | undefined;
-    if (cacheEnabled) {
-      cacheKey = `fal:${this.modelName}:${generateConfigHash(this.config)}:${getAuthCacheNamespace(
-        this.apiKey,
-      )}:${generateInputHash(input)}`;
+    const cacheKey = isCacheEnabled()
+      ? getFalCacheKey(this.modelName, this.apiKey, { client: this.clientConfig, input })
+      : undefined;
+    if (cacheKey) {
       cache = getCache();
       const cachedResponse = await cache.get<string>(cacheKey);
       response = cachedResponse ? JSON.parse(cachedResponse) : undefined;
@@ -157,7 +154,7 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
       response = await this.runInference(input);
     }
 
-    if (!cached && cacheEnabled && cache && cacheKey) {
+    if (!cached && cache && cacheKey) {
       try {
         await cache.set(cacheKey, JSON.stringify(response));
       } catch (err) {
