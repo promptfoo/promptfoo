@@ -41,7 +41,7 @@ defaultTest:
     - type: latency
       threshold: 5000
   options:
-    provider: openai:o4-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 ### External defaultTest (new approach)
