@@ -13,10 +13,34 @@ import {
   WARNING_THRESHOLD,
 } from './adaptiveConcurrency';
 import { sleepWithAbort, throwIfAborted } from './cancellation';
-import { parseRateLimitHeaders } from './headerParser';
+import {
+  getQuotaResetAt,
+  type ParsedRateLimitHeaders,
+  parseRateLimitHeaders,
+} from './headerParser';
 import { DEFAULT_RETRY_POLICY, getRetryDelay, type RetryPolicy, shouldRetry } from './retryPolicy';
 import { SlotQueue } from './slotQueue';
 import { isRateLimitError, type RateLimitExecuteOptions } from './types';
+
+interface ObservedHeaders {
+  headers: Record<string, string>;
+  receivedAt: number;
+}
+
+// An explicit zero extra wait prevents a fallback after a quota has already
+// expired or recovered. Only a standalone clock is a response-wide hold.
+function getResponseBackoff(parsed: ParsedRateLimitHeaders, now: number): number | undefined {
+  if (parsed.resetAtRequests !== undefined || parsed.resetAtTokens !== undefined) {
+    return getQuotaResetAt(parsed) === undefined ? undefined : now;
+  }
+  if (
+    parsed.resetAt !== undefined &&
+    (parsed.remainingRequests === 0 || parsed.remainingTokens === 0)
+  ) {
+    return now;
+  }
+  return parsed.resetAt;
+}
 
 export class RateLimitExhaustedError extends Error {
   constructor(
@@ -98,6 +122,7 @@ export class ProviderRateLimitState extends EventEmitter {
       onSlotAcquired: (queueDepth) => {
         this.emit('slot:acquired', { rateLimitKey: this.rateLimitKey, queueDepth });
       },
+      onQuotaUpdated: () => this.applyProactiveThrottling(),
       onSlotReleased: (queueDepth) => {
         this.emit('slot:released', { rateLimitKey: this.rateLimitKey, queueDepth });
       },
@@ -136,12 +161,13 @@ export class ProviderRateLimitState extends EventEmitter {
         // A result can release its slot before retry backoff. Only this owner may
         // release it, including aborts between the grant and callFn invocation.
         let ownsSlot = true;
-        let observedHeaders: Record<string, string> | undefined;
+        let observed: ObservedHeaders | undefined;
         const onResponseHeaders = createResponseHeadersObserver(
           this,
           ([headers, backoff], alreadyObserved) => {
             if (ownsSlot) {
               if (backoff) {
+                observed = undefined;
                 if (!alreadyObserved) {
                   // The lower target fetch selected this deadline before its wait.
                   // Replaying relative headers when a consumer joins would extend it.
@@ -149,9 +175,9 @@ export class ProviderRateLimitState extends EventEmitter {
                   this.handleRateLimit(undefined, backoff.resetAt);
                 }
               } else {
-                observedHeaders = headers;
+                observed = { headers, receivedAt: headerReceiptTimes.get(headers) ?? Date.now() };
                 if (!alreadyObserved) {
-                  this.updateFromHeaders(headers, false);
+                  this.updateFromHeaders(headers, false, undefined, observed.receivedAt);
                 }
               }
               return true;
@@ -196,14 +222,16 @@ export class ProviderRateLimitState extends EventEmitter {
           isRetryableResult =
             ownsRetry && !isObserverError && (options.isRetryableResult?.(result) ?? false);
           retryAfterMs = options.getRetryAfter?.(result, undefined);
+          if (retryAfterMs !== undefined && (!Number.isFinite(retryAfterMs) || retryAfterMs < 0)) {
+            retryAfterMs = undefined;
+          }
 
           // Observer diagnostics may carry another service's headers. Keep the
           // actual wire quota already learned by onResponseHeaders instead.
-          if (!isObserverError && headers && (headers !== observedHeaders || isRateLimited)) {
-            this.updateFromHeaders(headers, isRateLimited);
-          }
           if (isRateLimited && ownsRetry) {
-            this.handleRateLimit(retryAfterMs);
+            this.handleResponseLimit(retryAfterMs, observed, headers);
+          } else if (!isObserverError && headers && headers !== observed?.headers) {
+            this.updateFromHeaders(headers, false);
           }
           // Completed calls retain their result and quota even if cancellation arrived
           // during completion. Cancellation still prevents another attempt.
@@ -257,8 +285,11 @@ export class ProviderRateLimitState extends EventEmitter {
             options.canRetry?.() !== false &&
             (options.isRateLimited?.(undefined, retryError) ?? isRateLimitError(retryError));
           retryAfterMs = options.getRetryAfter?.(undefined, retryError);
+          if (retryAfterMs !== undefined && (!Number.isFinite(retryAfterMs) || retryAfterMs < 0)) {
+            retryAfterMs = undefined;
+          }
           if (isRateLimited) {
-            this.handleRateLimit(retryAfterMs);
+            this.handleResponseLimit(retryAfterMs, observed);
           }
           if (options.abortSignal?.aborted) {
             throw error;
@@ -346,25 +377,39 @@ export class ProviderRateLimitState extends EventEmitter {
     headers: Record<string, string>,
     isRateLimited: boolean,
     selectedResetAt?: number,
-  ): void {
-    const parsed = parseRateLimitHeaders(headers, headerReceiptTimes.get(headers));
-    if (
-      !isRateLimited &&
-      selectedResetAt === undefined &&
-      parsed.resetAt !== undefined &&
-      parsed.resetAt <= Date.now()
-    ) {
-      // A slow body or coalesced subscriber can outlive the quota window.
-      return;
+    receivedAt = headerReceiptTimes.get(headers),
+  ): number | undefined {
+    const parsed = parseRateLimitHeaders(headers, receivedAt);
+    const now = Date.now();
+    if (!isRateLimited && selectedResetAt === undefined && parsed.resetAt !== undefined) {
+      // A slow response can span one budget's reset but not the other's.
+      // Do not replace fresher balances with an expired observation.
+      if (Math.max(parsed.resetAt, parsed.resetAtRequests ?? 0, parsed.resetAtTokens ?? 0) <= now) {
+        return undefined;
+      }
+      if (parsed.resetAtRequests !== undefined && parsed.resetAtRequests <= now) {
+        delete parsed.remainingRequests;
+        delete parsed.limitRequests;
+        delete parsed.resetAtRequests;
+      }
+      if (parsed.resetAtTokens !== undefined && parsed.resetAtTokens <= now) {
+        delete parsed.remainingTokens;
+        delete parsed.limitTokens;
+        delete parsed.resetAtTokens;
+      }
     }
-    if (selectedResetAt !== undefined) {
-      const existingResetAt = this.slotQueue.getResetAt();
-      // A selected backoff must not shorten quota learned by a concurrent call.
-      // Fresh successful responses still replace quota through the normal path.
-      parsed.resetAt =
-        existingResetAt !== null && existingResetAt > Date.now()
-          ? Math.max(existingResetAt, selectedResetAt)
-          : selectedResetAt;
+    // The selected wait applies to the whole response. The queue enforces it
+    // separately from each budget's own receipt-anchored clock.
+    if (selectedResetAt !== undefined && Number.isFinite(selectedResetAt)) {
+      parsed.resetAt = selectedResetAt;
+      // Without the original receipt time, a late observer may have reparsed
+      // a relative delay. It cannot extend the transport's absolute deadline.
+      if (receivedAt === undefined && parsed.resetAtRequests !== undefined) {
+        parsed.resetAtRequests = Math.min(parsed.resetAtRequests, selectedResetAt);
+      }
+      if (receivedAt === undefined && parsed.resetAtTokens !== undefined) {
+        parsed.resetAtTokens = Math.min(parsed.resetAtTokens, selectedResetAt);
+      }
     }
 
     // Emit ratelimit:learned only once per provider when we first see limit headers
@@ -381,16 +426,44 @@ export class ProviderRateLimitState extends EventEmitter {
     }
 
     // Update slot queue with new state (remaining counts, limits, reset times)
-    this.slotQueue.updateRateLimitState(parsed);
+    this.slotQueue.updateRateLimitState(
+      parsed,
+      isRateLimited || selectedResetAt !== undefined,
+      receivedAt ?? now,
+    );
 
-    // Only apply retry-after as a rate limit enforcement when the response is actually
-    // rate-limited. This prevents incorrectly blocking the queue if a provider or proxy
-    // includes retry-after headers in successful (200) responses.
-    if (isRateLimited && parsed.retryAfterMs !== undefined) {
-      this.slotQueue.markRateLimited(parsed.retryAfterMs);
+    if (!isRateLimited) {
+      return undefined;
     }
+    const backoff = getResponseBackoff(parsed, now);
+    return parsed.retryAfterMs === undefined
+      ? backoff
+      : Math.max(backoff ?? 0, now + parsed.retryAfterMs);
+  }
 
-    // Check for proactive throttling
+  // Some providers report a clock through the observer and then throw or
+  // return an error without headers. Reclassify only this attempt's headers,
+  // preserving their original receipt time for relative resets.
+  private handleResponseLimit(
+    retryAfterMs: number | undefined,
+    observed: ObservedHeaders | undefined,
+    headers = observed?.headers,
+  ): void {
+    const resetAt =
+      headers &&
+      this.updateFromHeaders(
+        headers,
+        true,
+        undefined,
+        headers === observed?.headers ? observed.receivedAt : undefined,
+      );
+    this.handleRateLimit(
+      retryAfterMs,
+      resetAt === undefined ? undefined : Math.max(resetAt, Date.now() + (retryAfterMs ?? 0)),
+    );
+  }
+
+  private applyProactiveThrottling(): void {
     const ratios = this.slotQueue.getRemainingRatio();
     const minRatio = Math.min(ratios.requests ?? 1, ratios.tokens ?? 1);
 

@@ -143,6 +143,155 @@ function expectIdle(registry: RateLimitRegistry, completed: number, failed: numb
 }
 
 describe('Chat fetch backoff and queued requests', () => {
+  it.each([
+    { provider: 'openai:chat:gpt-4o-mini', kind: 'choice' },
+    { provider: 'openai:chat:gpt-4o-mini', kind: 'top-level' },
+    { provider: 'openrouter:fixture', kind: 'choice' },
+    { provider: 'openrouter:fixture', kind: 'top-level' },
+    { provider: 'openrouter:fixture', kind: 'bare 429 choice' },
+    { provider: 'openrouter:fixture', kind: 'numeric 429 top-level' },
+    { provider: 'openai:chat:gpt-4o-mini', kind: 'string 429 top-level' },
+    {
+      provider: 'openai:chat:gpt-4o-mini',
+      kind: 'named code top-level',
+      error: { code: 'rate_limit_exceeded', message: 'Too many requests' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named code choice',
+      error: { code: 'rate_limit_error', message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named error type top-level',
+      error: { metadata: { error_type: 'too_many_requests' }, message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named type top-level',
+      error: { type: 'rate_limit_error', message: 'Slow down' },
+    },
+    {
+      provider: 'openrouter:fixture',
+      kind: 'named upstream code top-level',
+      error: { metadata: { provider_code: 'too_many_requests' }, message: 'Slow down' },
+    },
+  ])(
+    'waits for Retry-After before granting a slot on $provider ($kind error)',
+    async ({ provider, kind, error: suppliedError }) => {
+      const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 0 }, provider);
+      const { call, registry } = bypass(target, createRegistry(2));
+      const companion = createDeferred<Response>();
+      responses.push(
+        success('answer A', {
+          'x-ratelimit-remaining-tokens': '0',
+          'x-ratelimit-reset-tokens': '1h',
+        }),
+        companion.promise,
+      );
+      const observer = vi.fn();
+      const first = call('A');
+      const wrapped = wrapProviderWithRateLimiting(target, registry);
+      const second = withCacheEnabled(false, () =>
+        wrapped.callApi('B', undefined, { onResponseHeaders: observer }),
+      );
+      const queued = call('C');
+      await first;
+      await advanceTo(150);
+      expectSent([0, 'A'], [0, 'B']);
+      expectPool(registry, { activeRequests: 1, queueDepth: 1 });
+
+      // The restored token balance must not wake C before B's error is classified.
+      const error = suppliedError ?? {
+        code: kind.startsWith('string') ? '429' : 429,
+        message: 'Slow down',
+        ...(kind.includes('429') ? {} : { metadata: { error_type: 'rate_limit_exceeded' } }),
+      };
+      const body = kind.endsWith('top-level')
+        ? { error }
+        : { choices: [{ finish_reason: 'error', error }] };
+      companion.resolve(
+        Response.json(body, {
+          headers: {
+            'x-ratelimit-remaining-tokens': '20',
+            'retry-after': '60',
+            'set-cookie': 'session=private',
+          },
+        }),
+      );
+      const result = await second;
+      expect(result.metadata?.rateLimitKind).toBe('rate_limit');
+      if (provider.startsWith('openrouter:') && kind.endsWith('top-level')) {
+        expect(JSON.stringify(result)).not.toContain('session=private');
+      }
+      expect(observer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ 'retry-after': '60' }),
+      );
+      await advanceTo(60_149);
+      expectSent([0, 'A'], [0, 'B']);
+      expectPool(registry, { queueDepth: 1, rateLimitHits: 1 });
+      await advanceTo(60_150);
+      expectSent([0, 'A'], [0, 'B'], [60_150, 'C']);
+      await expect(queued).resolves.toMatchObject({ output: 'answer C' });
+    },
+  );
+
+  it.each(['openrouter:fixture', 'openai:chat:gpt-4o-mini'])(
+    'does not retry competing choices or permanent errors with a throttle code on %s',
+    async (id) => {
+      const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 1 }, id);
+      const { call } = bypass(target);
+      const error = { code: 'rate_limit_exceeded', message: 'Slow down' };
+      responses.push(
+        Response.json({
+          choices: [{ message: { role: 'assistant', content: 'answer' } }],
+          error,
+        }),
+        Response.json({
+          error: { ...error, metadata: { error_type: 'authentication' } },
+        }),
+        Response.json({
+          error: { ...error, type: 'billing_hard_limit_reached' },
+        }),
+      );
+      expect((await call('A')).metadata?.rateLimitKind).toBeUndefined();
+      expect((await call('B')).metadata?.rateLimitKind).toBeUndefined();
+      expect((await call('C')).metadata?.rateLimitKind).toBe('quota');
+      expect(sent.map(([, prompt]) => prompt)).toEqual(['A', 'B', 'C']);
+    },
+  );
+
+  it.each(['openrouter:fixture', 'openai:chat:gpt-4o-mini'])(
+    'never retries a billing refusal disguised as a transient throttle on %s',
+    async (id) => {
+      const target = await loadChat({ apiBaseUrl, apiKey: 'fixture', maxRetries: 1 }, id);
+      const { call } = bypass(target);
+      responses.push(
+        Response.json({
+          error: {
+            type: 'billing_hard_limit_reached',
+            code: 429,
+            message: 'Quota exceeded: billing limit',
+            metadata: { error_type: 'rate_limit_exceeded' },
+          },
+        }),
+        Response.json({
+          error: {
+            code: 'credit_balance_exhausted',
+            message: 'Rate limit exceeded',
+            metadata: { provider_code: '429', error_type: 'rate_limit_exceeded' },
+          },
+        }),
+      );
+      for (const prompt of ['A', 'B']) {
+        const pending = call(prompt);
+        await vi.advanceTimersByTimeAsync(65_000);
+        expect((await pending).metadata?.rateLimitKind).toBe('quota');
+      }
+      expect(sent.map(([, prompt]) => prompt)).toEqual(['A', 'B']);
+    },
+  );
+
   const variants = [
     { name: '429 Retry-After', response: () => limited({ 'retry-after': '2' }) },
     { name: '403 exhausted requests', response: headerLimit },

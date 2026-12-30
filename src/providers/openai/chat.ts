@@ -4,11 +4,14 @@ import logger from '../../logger';
 import {
   DEFINITIVE_BILLING_ERROR_CODES,
   formatRateLimitErrorMessage,
+  HARD_QUOTA_ERROR_CODES,
   HttpRateLimitError,
+  isRateLimitOrQuotaMessage,
 } from '../../util/fetch/errors';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
+  notifyResponseHeadersCaller,
   preserveResponseHeadersObserverError,
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
@@ -66,8 +69,8 @@ import {
   formatOpenAiError,
   getOpenAiChatChoiceError,
   getOpenAiEffectiveServiceTier,
+  getOpenAiGatewayErrorCodes,
   getOpenAiGatewayErrorType,
-  getOpenAiGatewayProviderCode,
   getOpenAiPartialOutput,
   getOpenAiPolicyRefusal,
   getTokenUsage,
@@ -95,12 +98,79 @@ export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
 >;
 
+// A 200 envelope needs an explicit throttle signal. The transport's broader
+// transient code list also includes non-throttle failures such as overloaded_error.
+const GATEWAY_THROTTLE_CODES = new Set([
+  'rate_limit_exceeded',
+  'rate_limit_error',
+  'rate_limit',
+  'rate_limited',
+  'too_many_requests',
+]);
+
 export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_limit' | undefined {
-  const providerCode = getOpenAiGatewayProviderCode(data);
-  if (providerCode && DEFINITIVE_BILLING_ERROR_CODES.has(providerCode.toLowerCase())) {
+  const codes = getOpenAiGatewayErrorCodes(data);
+  if (
+    codes.some(
+      (code) => typeof code === 'string' && DEFINITIVE_BILLING_ERROR_CODES.has(code.toLowerCase()),
+    ) ||
+    (isOpenAiErrorOnlyResponse(data) && data.error.message.includes('Quota exceeded:'))
+  ) {
     return 'quota';
   }
-  return getOpenAiGatewayErrorType(data) === 'rate_limit_exceeded' ? 'rate_limit' : undefined;
+  const errorType = getOpenAiGatewayErrorType(data);
+  if (errorType === 'rate_limit_exceeded') {
+    return 'rate_limit';
+  }
+  if (isOpenAiErrorOnlyResponse(data)) {
+    if (codes.some((code) => code === 429 || code === '429')) {
+      return 'rate_limit';
+    }
+  } else {
+    // Never infer a retry from a competing response or partial generation.
+    const choice = getOpenAiChatChoiceError(data);
+    if (!choice || choice.partialOutput || (typeof data === 'object' && data && 'error' in data)) {
+      return undefined;
+    }
+  }
+  if (
+    codes.some((code) => typeof code === 'string' && HARD_QUOTA_ERROR_CODES.has(code.toLowerCase()))
+  ) {
+    return undefined;
+  }
+  // Prefer the gateway's explicit classification over conflicting upstream codes.
+  const signals = errorType ? [errorType] : codes;
+  return signals.some(
+    (code) => typeof code === 'string' && GATEWAY_THROTTLE_CODES.has(code.toLowerCase()),
+  )
+    ? 'rate_limit'
+    : undefined;
+}
+
+export function isChatErrorThrottle(data: unknown): boolean {
+  return isOpenAiErrorOnlyResponse(data) && isRateLimitOrQuotaMessage(formatOpenAiError(data));
+}
+
+// A gateway can return HTTP 200 with a throttle in the body. A caller can
+// observe its headers immediately, but the scheduler must apply the backoff
+// before making any replenished balance available to queued calls.
+export function notifyChatHeaders(
+  observer: CallApiOptionsParams['onResponseHeaders'],
+  headers: Record<string, string> | undefined,
+  data: unknown,
+) {
+  if (!observer || !headers) {
+    return;
+  }
+  const kind = getOpenAiGatewayRateLimitKind(data);
+  if (kind === 'quota') {
+    return;
+  }
+  if (kind || getOpenAiChatChoiceError(data) || isChatErrorThrottle(data)) {
+    notifyResponseHeadersCaller(observer, headers);
+  } else {
+    observer(headers);
+  }
 }
 
 export function getOpenAiRateLimitResponse(
@@ -1014,9 +1084,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             statusText = response.statusText;
             responseHeaders = response.headers;
             if (response.status >= 200 && response.status < 300) {
-              if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
-                callApiOptions?.onResponseHeaders?.(response.headers);
-              }
+              notifyChatHeaders(callApiOptions?.onResponseHeaders, response.headers, response.data);
               const completion = prepareCompletion(response.data);
               completion.refusal = getRefusalResponse(
                 completion.data,
@@ -1206,6 +1274,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // A completed error-only envelope is independent of caller cancellation.
       // Nonempty choices retain their existing success/refusal precedence.
       if (isOpenAiErrorOnlyResponse(data)) {
+        const rateLimitKind = this.usesGatewayErrorFormat()
+          ? getOpenAiGatewayRateLimitKind(data)
+          : undefined;
         return {
           error: formatOpenAiError({
             ...data,
@@ -1213,6 +1284,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           }),
           ...this.getChatResponseErrorAccounting(data.error, config, data),
           metadata: {
+            ...(rateLimitKind ? { rateLimitKind } : {}),
             http: { status, statusText, headers: responseHeaders ?? {} },
           },
         };
