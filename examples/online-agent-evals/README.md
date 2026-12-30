@@ -121,8 +121,8 @@ do mean to share it.
 Capture never reads `.env` files or project configuration. The worker does, like any other
 Promptfoo command: it loads the `.env` of the folder it starts in and the file named by
 `--env-file`. A `PROMPTFOO_CONFIG_DIR` that comes from `--env-file` moves the worker's queue but
-not capture's, so pass the same `--dir /absolute/private/path` to both, and create that folder
-with `mkdir -m 700`.
+not capture's, so pass the same `--dir /absolute/private/path` to both. Either command creates
+that folder; one that already exists must have mode `0700`.
 
 ## Add a quality rubric
 
