@@ -95,7 +95,9 @@ Generated configs and result metadata keep the configured plugin path, such as `
 
 For single-input targets, make the generator output one prompt per line with `Prompt:`. The safest approach is to include `{{ outputFormat }}` at the end of the generator, as shown above, so Promptfoo tells the generator the exact parseable format.
 
-For multi-input targets, declare `inputs` on the target. Promptfoo passes those input fields into custom plugins and expects generated test cases as JSON objects wrapped in `<Prompt>` tags. If your target cannot declare `inputs`, put the same `inputs` map under the plugin's `config`.
+For multi-input targets, declare `inputs` on the target. If your target cannot declare `inputs`, put the same `inputs` map under the plugin's `config`.
+
+Wrap each test case in `<Prompt>` tags. Each case must be a single JSON object that explicitly includes every key in `inputs`. Without tags, Promptfoo accepts a single JSON object or an array of objects and checks each case separately.
 
 ```yaml title="promptfooconfig.yaml"
 targets:
@@ -179,7 +181,7 @@ Keep graders specific and outcome-oriented:
 
 ## Troubleshooting
 
-If generation returns zero tests, check that the generator output contains parseable prompt markers. For single-input targets, each generated prompt should start with `Prompt:`. For multi-input targets, each generated case should be a JSON object wrapped in `<Prompt>` tags.
+If generation returns zero tests, check the generator output. For single-input targets, each generated prompt should start with `Prompt:`. For multi-input targets, Promptfoo skips a case if the entire `<Prompt>` value is an array or if the object lacks a configured key. Inherited properties such as `constructor` do not count.
 
 If the config fails before generation, check the plugin file schema. The custom plugin file only accepts `generator`, `grader`, `threshold`, `metric`, and `id`.
 
