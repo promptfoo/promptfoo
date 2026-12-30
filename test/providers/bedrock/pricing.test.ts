@@ -8,6 +8,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
   it.each([
     ['us.openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
     ['global.openai.gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
+    ['us.openai.gpt-6.3-astra', 8.8, 0.44, 11, 44],
+    ['global.openai.gpt-6.3-astra', 8, 0.4, 10, 40],
     ['us.openai.gpt-6.2-astra', 8.8, 0.44, 11, 44],
     ['global.openai.gpt-6.2-sol', 2, 0.1, 2.5, 10],
     ['us.openai.gpt-6.2-cyber', 44, 2.2, 55, 220],
@@ -69,6 +71,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [globalLuna, 'cn-north-1'],
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
+    ['global.openai.gpt-6.3-astra', 'me-south-1'],
+    ['global.openai.gpt-6.3-astra', 'ap-east-1'],
   ] as const)('leaves an incompatible billing route unpriced: %s / %s', (model, region) => {
     expect(calculateBedrockCost(model, 1000, 100, 0, 0, region)).toBeUndefined();
   });
@@ -110,6 +114,13 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
 });
 
 describe('Bedrock GovCloud OpenAI inference profiles', () => {
+  it('requires the source region to match an inference profile ARN', () => {
+    const id = 'us-gov.openai.gpt-5.6-terra';
+    const arn = `arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/${id}`;
+    expect(calculateBedrockCost(id, 1000, 0)).toBeCloseTo(0.0027, 8);
+    expect(calculateBedrockCost(arn, 1000, 0, 0, 0, 'us-gov-west-1')).toBeUndefined();
+  });
+
   it.each([
     ['us-gov.openai.gpt-5.6-terra', 2.7, 16.2],
     [
@@ -125,11 +136,7 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      const west = model.replace('us-gov-east-1', 'us-gov-west-1');
-      if (west !== model) {
-        expect(calculateBedrockCost(model, 1000, 100, 0, 0, 'us-gov-west-1')).toBeUndefined();
-      }
-      expect(calculateBedrockCost(west, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-east-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );
