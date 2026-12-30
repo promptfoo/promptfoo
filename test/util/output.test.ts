@@ -1052,7 +1052,7 @@ it('reserves variable names and existing suffixes in Sheets exports', async () =
   const prompts = ['same', 'same', 'same (3)'].map((label) =>
     createCompletedPrompt('Template', { label, provider: 'echo' }),
   );
-  const vars = { '[echo] same': 'base', '[echo] same (2)': 'suffix' };
+  const vars = { ['__proto__']: 'literal', '[echo] same': 'base', '[echo] same (2)': 'suffix' };
   const record = new Eval({}, { prompts, vars: Object.keys(vars) });
   for (const [promptIdx, prompt] of prompts.entries()) {
     await add(record, {
@@ -1070,9 +1070,9 @@ it('reserves variable names and existing suffixes in Sheets exports', async () =
     [
       {
         ...vars,
-        '[echo] same (3)': expect.stringContaining('value-0'),
-        '[echo] same (4)': expect.stringContaining('value-1'),
-        '[echo] same (3) (2)': expect.stringContaining('value-2'),
+        '[echo] same (4)': expect.stringContaining('value-0'),
+        '[echo] same (5)': expect.stringContaining('value-1'),
+        '[echo] same (3)': expect.stringContaining('value-2'),
       },
     ],
     destination,

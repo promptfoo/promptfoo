@@ -313,13 +313,14 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
 
 /** Name one Google Sheets column per prompt, numbering repeats such as a provider listed twice. */
 function getSheetOutputColumns({ prompts, vars }: EvaluateTable['head']): string[] {
-  // A key reserves a column. Its value skips suffixes already tried for that name.
+  const names = prompts.map((prompt) => `[${prompt.provider}] ${prompt.label}`);
+  // A generated suffix must not claim a literal header that appears later.
+  const literalNames = new Set(names);
   const nextSuffix = new Map<string, number>(vars.map((name) => [name, 2]));
-  return prompts.map((prompt) => {
-    const name = `[${prompt.provider}] ${prompt.label}`;
+  return names.map((name) => {
     let column = name;
     let suffix = nextSuffix.get(name) ?? 2;
-    while (nextSuffix.has(column)) {
+    while (nextSuffix.has(column) || (column !== name && literalNames.has(column))) {
       column = `${name} (${suffix++})`;
     }
     nextSuffix.set(column, 2);
@@ -578,10 +579,9 @@ async function writeReport(
     const table = await evalRecord.getTable();
     const outputColumns = getSheetOutputColumns(table.head);
     const rows = table.body.map((row) => {
-      const csvRow: CsvRow = {};
-      table.head.vars.forEach((varName, index) => {
-        csvRow[varName] = row.vars[index];
-      });
+      const csvRow: CsvRow = Object.fromEntries(
+        table.head.vars.map((name, index) => [name, row.vars[index]]),
+      );
       outputColumns.forEach((column, index) => {
         // Tests limited to some providers or prompts have no output for the others.
         const output = row.outputs[index];
