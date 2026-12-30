@@ -1053,7 +1053,7 @@ providers:
 
 Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
 
-Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
+Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. `claude-opus-5-6` needs the [Hosted on Anthropic](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry#hosting-options) option and 30-day data retention.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1092,7 +1092,9 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-See the [Foundry model catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) for availability by region and deployment type. Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` for deployments migrating from Sonnet 4.5.
+Azure AI Foundry model IDs include `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`. Anthropic hosts `claude-opus-5-6` and `claude-fable-5-2`, and requires approval for `claude-mythos-5-2`.
+
+Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` when migrating from Sonnet 4.5.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,

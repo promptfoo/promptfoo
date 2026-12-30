@@ -595,9 +595,11 @@ Both models use a 1M-token context window and support up to 128K output tokens. 
 
 ### Claude Opus 5.6 and Sonnet 5.6 notes
 
-Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Check Anthropic’s [data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements) before sending prompts.
+Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Opus 5.6 requires [30-day data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements); Sonnet 5.6 does not.
 
-Both models always use adaptive thinking. Set `effort: low` to reduce thinking or `thinking: { type: adaptive, display: summarized }` to see progress between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices. Keep the messages preceding each signed thinking block unchanged when replaying a conversation. If Claude reports [`schema_enforcement_failed`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting#schema-enforcement-failed), Promptfoo returns an error with usage and cost and skips tool execution for that response.
+Both models always use adaptive thinking, and effort defaults to `medium`. Set `effort: low` to reduce thinking, or `thinking: { type: adaptive, display: summarized }` to get summaries of Claude's reasoning and of the progress notes it writes between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices.
+
+When you replay a conversation, keep the system prompt, the tool definitions and every message before a signed thinking block unchanged, or the API returns a 400. If Claude reports [`schema_enforcement_failed`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting#schema-enforcement-failed), Promptfoo returns an error with usage and cost and skips tool execution for that response.
 
 ### Claude Opus 5.5 notes
 
@@ -816,7 +818,7 @@ or `budget_tokens`. At `xhigh` or `max`, Promptfoo omits it so the model uses ad
 
 #### Thinking `display`
 
-With `display: omitted`, the thinking block contains a signature and no text. Thinking still counts toward token usage. The default display [depends on the model](https://platform.claude.com/docs/en/build-with-claude/thinking).
+With `display: omitted`, the thinking block contains a signature and no text. Thinking still counts toward token usage. The default display [depends on the model](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#display-defaults-by-model).
 
 Set `display: summarized` to request a readable summary:
 
