@@ -13,6 +13,7 @@ export class IncompleteResponsesStreamError extends Error {
 type ResponsesStreamEvent = {
   type?: string;
   response?: any;
+  item?: { type?: string };
   delta?: string;
   output_index?: number;
   content_index?: number;
@@ -127,6 +128,7 @@ export async function readResponsesStream(
   let latestResponse: any;
   let hasTerminalResponse = false;
   let binaryComplete = false;
+  let needsSnapshot = false;
   let outputText = '';
   const textByOutputIndex = new Map<number, Map<number, string>>();
   let pendingError:
@@ -136,13 +138,17 @@ export async function readResponsesStream(
   const processChunk = (chunk: string) => {
     const event = parseSseEvent(chunk, providerName, logger);
     if (event === '[DONE]') {
-      binaryComplete = binaryComplete || !latestResponse;
+      binaryComplete ||= !latestResponse && !needsSnapshot;
       return;
     }
     if (!event) {
       return;
     }
 
+    // A message synthesized from text deltas would lose pending tool calls.
+    if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
+      needsSnapshot ||= event.item?.type !== 'message' && event.item?.type !== 'reasoning';
+    }
     binaryComplete =
       event.type === 'response.completed' &&
       event.response != null &&

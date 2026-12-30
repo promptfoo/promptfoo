@@ -553,6 +553,21 @@ describe('streamed xAI Responses', () => {
     });
   }
 
+  it.each(['added', 'done'])(
+    'requires a snapshot for tool items in binary streams (%s)',
+    async (phase) => {
+      const verdict = '{"pass":false,"reason":"Needs lookup"}';
+      const item = { type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' };
+      const events = [delta(verdict), { type: 'response.output_item.' + phase, item }];
+      expect((await stream([...events, '[DONE]'], {}, true)).error).toContain(
+        'terminal response event',
+      );
+      expect((await stream([...events, '[DONE]'])).output).toBe(verdict);
+      const final = completed(message(verdict));
+      expect((await stream([...events, final], {}, true)).output).toBe(verdict);
+    },
+  );
+
   it('requires completion before grading streamed binary verdicts', async () => {
     const verdict = '{"pass":false,"reason":"partial answer"}';
     expect((await stream([delta(verdict)], {}, true)).error).toContain('terminal response event');
