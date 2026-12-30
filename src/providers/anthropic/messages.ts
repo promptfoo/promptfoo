@@ -867,9 +867,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,
     cached: boolean,
+    binaryRubric = false,
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
-    let output = outputFromMessage(message, config.showThinking ?? true);
+    const hasToolUse = message.content.some((block) => block.type === 'tool_use');
+    let output =
+      binaryRubric && message.finalText !== undefined && !hasToolUse
+        ? message.finalText
+        : outputFromMessage(message, config.showThinking ?? true);
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
@@ -882,7 +887,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // A reply with a tool call is parsed whole, so its text never replaces the call.
       // Only a finished turn tries its last block alone: the tail of a cut-off document can
       // be valid JSON by itself.
-      const candidates = message.content.some((block) => block.type === 'tool_use')
+      const candidates = hasToolUse
         ? [output]
         : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
           ? [last, text]
@@ -1190,6 +1195,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
               config,
               processedOutputFormat,
               true,
+              context?.binaryRubric,
             );
             setResponseSpanAttributes(span, cachedMessage);
             return response;
@@ -1287,6 +1293,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         config,
         processedOutputFormat,
         false,
+        context?.binaryRubric,
       );
       return mcpMetadata
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }

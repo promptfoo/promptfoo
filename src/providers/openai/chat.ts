@@ -1451,6 +1451,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           return {
             output: results.join('\n'),
             ...responseFields(),
+            // Compatible servers can label a tool call as stop or omit the reason.
+            ...(context?.binaryRubric && { finishReason: FINISH_REASON_MAP.tool_calls }),
           };
         }
       }

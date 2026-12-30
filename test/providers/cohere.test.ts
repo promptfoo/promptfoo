@@ -109,9 +109,15 @@ describe('Cohere chat', () => {
     'handles v1 %s in binary grading',
     async (finish_reason) => {
       const { runAssertion } = await import('../../src/assertions/index');
-      const provider = chat({}, command);
+      const provider = chat({ showDocuments: true, showSearchQueries: true }, command);
       fetch.mockImplementation(async () =>
-        Response.json({ ...v1, text: '{"pass":false,"reason":"partial"}', finish_reason }),
+        Response.json({
+          ...v1,
+          documents: [{ title: 'Birds' }],
+          search_queries: [{ text: 'robin' }],
+          text: '{"pass":false,"reason":"partial"}',
+          finish_reason,
+        }),
       );
       for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
         const result = await runAssertion({
@@ -604,6 +610,16 @@ describe('Cohere chat', () => {
         cohere: { citations },
       },
     });
+  });
+
+  it('keeps v2 citations separate from binary verdict text', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ message: cited }));
+    const result = await chat({ showDocuments: true }).callApi('Search', {
+      prompt: { raw: 'Search', label: 'rubric' },
+      vars: {},
+      binaryRubric: true,
+    });
+    expect(result).toMatchObject({ output: 'Hello world', metadata: { cohere: { citations } } });
   });
 
   it('appends unique cited documents when the prompt enables showDocuments', async () => {

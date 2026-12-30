@@ -1230,6 +1230,21 @@ describe('Chat function callbacks', () => {
     expect(result.tokenUsage).toEqual(freshUsage);
   });
 
+  it.each(['stop', undefined])(
+    'marks callback output as non-final for binary grading after %s',
+    async (finish_reason) => {
+      const output = '{"pass":false,"reason":"tool result"}';
+      const lookup = async () => output;
+      const call = message('tools', completeArgs);
+      reply({ choices: [{ message: call, finish_reason }], usage });
+      const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Weather?', {
+        ...context({}),
+        binaryRubric: true,
+      });
+      expect(result).toMatchObject({ output, finishReason: 'tool_calls' });
+    },
+  );
+
   it.each([undefined, '', null])('returns unhandled calls for content %j', async (content) => {
     const tool_calls = [toolCall()];
     reply(answer({ tool_calls, content }));

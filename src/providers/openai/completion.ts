@@ -6,6 +6,7 @@ import {
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { fetchProviderApi } from '../fetch';
+import { getFinishFields } from '../finishReason';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -190,6 +191,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       const tokenLogProbs: unknown = data.choices[0].logprobs?.token_logprobs;
       return {
         output: data.choices[0].text,
+        ...getFinishFields(data.choices[0].finish_reason),
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,

@@ -1551,6 +1551,21 @@ describe('AnthropicMessagesProvider', () => {
       200,
     );
 
+    it('uses only the resumed answer for live and cached binary grading', async () => {
+      enableCache();
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
+      replyWithTurns(false, [pausedTurn, finishedTurn]);
+      const prompt = 'What leads new power capacity?';
+      const context = { prompt: { raw: prompt, label: 'rubric' }, vars: {}, binaryRubric: true };
+      expect((await provider.callApi(prompt, context)).output).toBe('Solar leads new capacity.');
+      await expect(provider.callApi(prompt, context)).resolves.toMatchObject({
+        cached: true,
+        output: 'Solar leads new capacity.',
+      });
+      expect((await provider.callApi(prompt)).output).toContain('Searching for sources.');
+      expect(http).toHaveBeenCalledTimes(2);
+    });
+
     it.each([false, true])(
       'resumes a paused turn and reports the whole turn (stream: %s)',
       async (stream) => {
