@@ -10,10 +10,11 @@ import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
 import {
-  GEMINI_4_LIVE_MODEL,
+  GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
   isLiveOnlyModel,
   isLiveTranslateModel,
+  isUnifiedLiveModel,
 } from './liveModels';
 import { GOOGLE_MODELS } from './shared';
 import { GEMINI_LIVE_TRANSCRIPTION_MODELS, isGeminiTranscribe1 } from './transcription';
@@ -384,7 +385,7 @@ const formatContentMessages = (
 };
 
 function getModalityTokenCounts(details: unknown) {
-  const counts = { AUDIO: 0, IMAGE: 0, DOCUMENT: 0, VIDEO: 0, hasDetails: false };
+  const counts = { AUDIO: 0, IMAGE: 0, DOCUMENT: 0, VIDEO: 0, hasDetails: false, hasVideo: false };
   if (!Array.isArray(details)) {
     return counts;
   }
@@ -400,6 +401,7 @@ function getModalityTokenCounts(details: unknown) {
         modality === 'DOCUMENT' ||
         modality === 'VIDEO')
     ) {
+      counts.hasVideo ||= modality === 'VIDEO';
       counts[modality] += Math.max(count, 0);
     }
   }
@@ -422,6 +424,7 @@ function getLiveUsage(turns: Record<string, unknown>[], isLiveTranslate: boolean
     audioCompletion: 0,
     imagePrompt: 0,
     videoPrompt: 0,
+    hasVideoPrompt: false,
     cached: 0,
     cachedAudio: 0,
     cachedImage: 0,
@@ -473,6 +476,7 @@ function getLiveUsage(turns: Record<string, unknown>[], isLiveTranslate: boolean
     totals.audioCompletion += isLiveTranslate && !output.hasDetails ? response : output.AUDIO;
     totals.imagePrompt =
       totals.imagePrompt + input.IMAGE + tool.IMAGE + input.DOCUMENT + tool.DOCUMENT;
+    totals.hasVideoPrompt ||= input.hasVideo || tool.hasVideo;
     totals.videoPrompt = totals.videoPrompt + input.VIDEO + tool.VIDEO;
     totals.cachedAudio += cache.AUDIO;
     totals.cachedImage = totals.cachedImage + cache.IMAGE + cache.DOCUMENT;
@@ -512,7 +516,7 @@ function getLiveDialogueConfigError(
   if (modelName === 'gemini-3.8-live' && thinking) {
     return 'gemini-3.8-live does not support thinkingConfig. Use gemini-3.8-live-extended-thinking instead.';
   }
-  const unified = modelName === GEMINI_4_LIVE_MODEL;
+  const unified = isUnifiedLiveModel(modelName);
   const supportedLevels = unified ? 'MINIMAL, LOW, MEDIUM, or HIGH' : 'LOW, MEDIUM, or HIGH';
   if (thinking?.thinkingBudget !== undefined) {
     return `${modelName} does not support thinkingBudget. Use thinkingLevel ${supportedLevels}.`;
@@ -525,7 +529,12 @@ function getLiveDialogueConfigError(
   ) {
     return `${modelName} supports thinkingLevel ${supportedLevels}.`;
   }
-  const name = unified ? 'Gemini 4 Live' : 'Gemini 3.8 Live';
+  const name =
+    modelName === GEMINI_LIVE_1_MODEL
+      ? 'Gemini Live 1'
+      : unified
+        ? 'Gemini 4 Live'
+        : 'Gemini 3.8 Live';
   if (generationConfig?.enableAffectiveDialog !== undefined) {
     return `${name} does not support enableAffectiveDialog.`;
   }
@@ -646,7 +655,7 @@ export class GoogleLiveProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const isUnifiedLive = this.modelName === GEMINI_4_LIVE_MODEL;
+    const isUnifiedLive = isUnifiedLiveModel(this.modelName);
     const isExtendedThinking = this.modelName === 'gemini-3.8-live-extended-thinking';
     const isLiveDialogue =
       isUnifiedLive || isExtendedThinking || this.modelName === 'gemini-3.8-live';
@@ -1200,9 +1209,12 @@ export class GoogleLiveProvider implements ApiProvider {
           const usage = getLiveUsage(usageMetadata, isLiveTranslate);
           const videoInputPerSecond = GOOGLE_MODELS.find((model) => model.id === this.modelName)
             ?.cost?.videoInputPerSecond;
+          // Live 1's price per minute estimates visual tokens at 1 FPS. Prefer
+          // metered tokens (including cached tokens) whenever Google reports them.
           const billVideoPerSecond =
             videoFrameCount > 0 &&
             videoInputPerSecond !== undefined &&
+            (this.modelName !== GEMINI_LIVE_1_MODEL || !usage.hasVideoPrompt) &&
             (usage.videoPrompt > 0 || usage.imagePrompt === 0);
           const billableVideoFrameCount =
             usage.videoPrompt > 0

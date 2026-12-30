@@ -115,21 +115,22 @@ describe('token cache', () => {
       expect(cache.size).toBe(1);
     });
 
-    it('fails the originating call and shares a single retry among its waiters', async () => {
+    it.each(['retry-token', null])('limits waiters to one retry returning %s', async (token) => {
       const first = createDeferred<string | null>();
-      const issue = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue('retry-token');
+      const issue = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(token);
       const { send, failure } = setup(kind, issue);
       const origin = send('alice');
       await vi.waitFor(() => expect(issue).toHaveBeenCalledOnce());
-      const waiters = [send('alice'), send('alice')];
+      const waiters = Promise.allSettled([send('alice'), send('alice')]);
       first.resolve(null);
       await expect(origin).rejects.toThrow(failure);
-      await expect(Promise.all(waiters)).resolves.toEqual([
-        'Bearer retry-token',
-        'Bearer retry-token',
-      ]);
+      for (const result of await waiters) {
+        expect(result).toMatchObject(
+          token ? { status: 'fulfilled', value: 'Bearer retry-token' } : { status: 'rejected' },
+        );
+      }
       expect(issue).toHaveBeenCalledTimes(2);
-      expect(http).toHaveBeenCalledTimes(4);
+      expect(http).toHaveBeenCalledTimes(token ? 4 : 2);
     });
 
     it('returns each refreshed token to its caller even when the 256-entry cache evicts it', async () => {
@@ -438,6 +439,34 @@ it('identifies missing JavaScript files and exports before dispatch', async () =
 });
 
 it.each(['structured', 'raw'])(
+  'redacts custom query credentials in %s request logs without changing the wire URL',
+  async (mode) => {
+    const { origin, host, requests } = await receiveHttp();
+    const provider = await load(origin, {
+      ...(mode === 'raw' ? raw(host) : {}),
+      auth: { type: 'api_key', keyName: '{{keyName}}', value: '{{secret}}', placement: 'query' },
+    });
+    const debug = vi.spyOn(logger, 'debug');
+    await Promise.all(
+      ['X-Custom', 'X-Other'].map((keyName) =>
+        provider.callApi('input', context({ keyName, secret: 'fixture&key' })),
+      ),
+    );
+    expect(requests.map(({ url }) => url).sort()).toEqual([
+      '/api?X-Custom=fixture%26key',
+      '/api?X-Other=fixture%26key',
+    ]);
+    // The transport logs a clone of the response asynchronously.
+    await vi.waitFor(() => {
+      const logs = JSON.stringify(debug.mock.calls);
+      expect(logs).toContain('X-Custom=%5BREDACTED%5D');
+      expect(logs).toContain('X-Other=%5BREDACTED%5D');
+    });
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/fixture(?:&|%26)key/);
+  },
+);
+
+it.each(['structured', 'raw'])(
   'sends configured bearer, Basic and API-key credentials in %s mode',
   async (mode) => {
     const { origin, host, requests } = await receiveHttp();
@@ -453,9 +482,13 @@ it.each(['structured', 'raw'])(
       value: '{{secret}}',
       placement: 'header',
     });
-    await key.callApi('input', context({ headerName: 'X-Acme-Key', secret: 'first-key' }));
+    const response = await key.callApi('input', {
+      ...context({ headerName: 'X-Acme', secret: 'first-key' }),
+      debug: true,
+    });
+    expect(JSON.stringify(response.metadata)).not.toContain('first-key');
     await key.callApi('input', context({ headerName: 'Authorization', secret: 'second-key' }));
-    expect(requests.map(({ headers }) => [headers.authorization, headers['x-acme-key']])).toEqual([
+    expect(requests.map(({ headers }) => [headers.authorization, headers['x-acme']])).toEqual([
       ['Bearer caller-token', undefined],
       ['Basic w7xzZXI6cDp3b3Jk', undefined],
       [undefined, 'first-key'],

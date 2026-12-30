@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
+import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
 import { type OpenAiTtsOptions, OpenAiTtsProvider } from '../../../src/providers/openai/tts';
 import { mockHttp } from '../mockHttp';
 
@@ -41,6 +42,71 @@ afterEach(async () => {
 });
 
 describe('speech requests and playback', () => {
+  it.each([
+    { format: 'mp3' },
+    { speed: 2 },
+    { speed: 0.2 },
+    { voice: 'nova' },
+    { passthrough: { audio: {} } },
+  ])('rejects incompatible native Realtime options %j', async (config) => {
+    const p = await loadApiProvider('openai:speech', {
+      options: { config: { apiKey: 'test', ...config } },
+    });
+    expect((await p.callApi(prompt)).error).toMatch(/Realtime/);
+    expect(fetchSpeech).not.toHaveBeenCalled();
+  });
+
+  it('does not cache empty or JSON speech bodies on successful HTTP status', async () => {
+    fetchSpeech
+      .mockResolvedValueOnce(new Response(null))
+      .mockResolvedValueOnce(Response.json({ error: 'unavailable' }));
+    await withCacheEnabled(true, async () => {
+      const provider = create();
+      for (let i = 0; i < 2; i++) {
+        expect((await provider.callApi(prompt)).error).toContain('no binary audio');
+      }
+      expect((await provider.callApi(prompt)).audio?.data).toBeTruthy();
+    });
+  });
+
+  it('caches only successful Realtime audio and accounts for replayed tokens', async () => {
+    const turn = vi
+      .spyOn(OpenAiRealtimeProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ output: 'text without speech' })
+      .mockResolvedValueOnce({ audio: { format: 'wav', data: 'AQ==' }, cost: 0.02 })
+      .mockResolvedValue({
+        audio: { format: 'wav', data: 'AQ==', transcript: prompt },
+        output: prompt,
+        tokenUsage: { total: 11, numRequests: 1 },
+        cost: 0.01,
+      });
+    const p = create({}, 'gpt-realtime-2.1-mini');
+    await withCacheEnabled(true, async () => {
+      expect((await p.callApi(prompt)).error).toMatch(/no audio/);
+      expect(await p.callApi(prompt)).toMatchObject({
+        error: expect.stringMatching(/no transcript/),
+        cost: 0.02,
+      });
+      expect(await p.callApi(prompt)).toMatchObject({ cost: 0.01 });
+      expect(await p.callApi(prompt)).toMatchObject({
+        audio: { data: 'AQ==' },
+        cached: true,
+        tokenUsage: { cached: 11, numRequests: 0 },
+        cost: 0,
+      });
+      expect(turn).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it('keeps the HTTP Speech default on a custom gateway', async () => {
+    const p = await loadApiProvider('openai:tts', {
+      env: { OPENAI_API_BASE_URL: gateway, OPENAI_API_KEY: 'gateway-key' },
+    });
+    await p.callApi(prompt);
+    expect(request().url).toBe(gateway + '/audio/speech');
+    expect(await request().json()).toMatchObject({ model: mini });
+  });
+
   it.each([
     ['gpt-4o-mini-tts-2025-12-15', undefined],
     ['tts-1-1106', 0.000075],
@@ -217,7 +283,9 @@ describe('speech caching', () => {
   it('isolates voices, tenants and ordered options across credential rotations', async () => {
     fetchSpeech.mockImplementation(async (req) => {
       const { voice, vendor } = await req.json();
-      return new Response([req.headers.get('x-tenant-id'), voice.id, ...vendor.beta].join(' '));
+      return new Response(
+        Buffer.from([req.headers.get('x-tenant-id'), voice.id, ...vendor.beta].join(' ')),
+      );
     });
     const first = {
       voice,
@@ -259,7 +327,9 @@ describe('speech caching', () => {
       expect(request().headers.has('authorization')).toBe(false);
       const read = vi.spyOn(getCache(), 'get');
       const write = vi.spyOn(getCache(), 'set');
-      fetchSpeech.mockImplementation(async (req) => new Response(req.headers.get('authorization')));
+      fetchSpeech.mockImplementation(
+        async (req) => new Response(Buffer.from(req.headers.get('authorization')!)),
+      );
       const [alice, bob] = await Promise.all([speak('Bearer alice'), speak('Bearer bob')]);
       expect(Buffer.from(alice.audio!.data!, 'base64').toString()).toBe('Bearer alice');
       expect(Buffer.from(bob.audio!.data!, 'base64').toString()).toBe('Bearer bob');
@@ -294,6 +364,7 @@ describe('speech caching', () => {
     [{ voice, organization: 'shared-org' }],
     [{ passthrough: { voice } }],
     [{ apiBaseUrl: gateway }],
+    [{ apiBaseUrl: 'https://api.openai.com:8443/v1' }],
     [{ headers: { 'X-Tenant-Id': key } }],
     [{}, 'Read this link: https://files.example/report?access_token=tenant-a'],
     [{}, `Read this key: ${key}`],
@@ -331,6 +402,26 @@ describe('speech cancellation and failures', () => {
       message: 'caller cancelled',
     });
     expect(fetchSpeech).not.toHaveBeenCalled();
+  });
+
+  it('discards a Realtime result when cancelled before it reaches the cache', async () => {
+    const controller = new AbortController();
+    const audio = { format: 'wav', data: 'AQ==', transcript: prompt };
+    const turn = vi
+      .spyOn(OpenAiRealtimeProvider.prototype, 'callApi')
+      .mockImplementationOnce(async () => {
+        controller.abort(new Error('caller cancelled'));
+        return { audio };
+      })
+      .mockResolvedValue({ audio });
+    const provider = create({}, 'gpt-realtime-2.1-mini');
+    await withCacheEnabled(true, async () => {
+      await expect(
+        provider.callApi(prompt, undefined, { abortSignal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError', message: 'caller cancelled' });
+      expect(await provider.callApi(prompt)).toMatchObject({ cached: false });
+      expect(turn).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('keeps independently cancellable calls separate during a concurrent body read', async () => {

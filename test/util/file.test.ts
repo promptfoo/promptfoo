@@ -505,7 +505,7 @@ describe('parsePathOrGlob', () => {
     });
   });
 
-  it('keeps literal Python and Go filenames with selector-like punctuation', () => {
+  it('keeps literal Python filenames with selector-like punctuation', () => {
     const python = write('prompt#1.py', '');
     expect(parsePathOrGlob(base, 'file://prompt#1.py:create_prompt')).toEqual({
       extension: '.py',
@@ -513,14 +513,20 @@ describe('parsePathOrGlob', () => {
       isPathPattern: false,
       filePath: python,
     });
-    const go = write('provider.cjs:backup.go', '');
-    expect(parsePathOrGlob(base, 'file://provider.cjs:backup.go:CallApi')).toEqual({
-      extension: '.go',
-      functionName: 'CallApi',
-      isPathPattern: false,
-      filePath: go,
-    });
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps literal Go filenames with selector-like punctuation',
+    () => {
+      const go = write('provider.cjs:backup.go', '');
+      expect(parsePathOrGlob(base, 'file://provider.cjs:backup.go:CallApi')).toEqual({
+        extension: '.go',
+        functionName: 'CallApi',
+        isPathPattern: false,
+        filePath: go,
+      });
+    },
+  );
 
   it('preserves a relative base and empty extension for a literal path', () => {
     expect(parsePathOrGlob('relative/base', 'file://./nested/file')).toEqual({
