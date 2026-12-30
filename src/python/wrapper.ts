@@ -1,4 +1,4 @@
-import { runTemporaryScript } from '../util/runTemporaryScript';
+import { runTemporaryScript } from '../integrations/runTemporaryScript';
 import { runPython } from './pythonUtils';
 
 export function runPythonCode<T = unknown>(
