@@ -28,6 +28,7 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingPro
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
+import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
@@ -37,16 +38,14 @@ type FileMetadata = Record<string, { path: string; type: string; format?: string
 export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   logger.debug(`Extracting text from PDF: ${pdfPath}`);
   try {
-    const { PDFParse } = await import('pdf-parse');
-    const dataBuffer = await fs.readFile(pdfPath);
-    const parser = new PDFParse({ data: dataBuffer });
-    const result = await parser.getText();
-    await parser.destroy();
-    return result.text.trim();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("Cannot find module 'pdf-parse'")) {
-      throw new Error('pdf-parse is not installed. Please install it with: npm install pdf-parse');
+    const { PDFParse } = loadOptionalPackage<typeof import('pdf-parse')>('pdf-parse', '^2.4.5');
+    const parser = new PDFParse({ data: await fs.readFile(pdfPath) });
+    try {
+      return (await parser.getText()).text.trim();
+    } finally {
+      await parser.destroy();
     }
+  } catch (error) {
     throw new Error(
       `Failed to extract text from PDF ${pdfPath}: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -121,11 +120,18 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
  * @param vars The variables object containing potential file references
  * @returns An object mapping variable names to their file metadata
  */
-export function collectFileMetadata(vars: Record<string, VarValue>): FileMetadata {
+export function collectFileMetadata(
+  vars: Record<string, VarValue>,
+  literalVars?: string[],
+): FileMetadata {
   const fileMetadata: FileMetadata = {};
 
   for (const [varName, value] of Object.entries(vars)) {
-    if (typeof value === 'string' && value.startsWith('file://')) {
+    if (
+      !literalVars?.includes(varName) &&
+      typeof value === 'string' &&
+      value.startsWith('file://')
+    ) {
       const filePath = path.resolve(cliState.basePath || '', value.slice('file://'.length));
       const fileExtension = filePath.split('.').pop() || '';
 
@@ -239,6 +245,8 @@ function detectMimeFromBase64(base64Data: string): string | null {
  *                         rendering for. This is critical for red team testing where injection
  *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
  *                         evaluated by Promptfoo before reaching the target.
+ * @param options.literalFunctionResult Treat prompt function output as final when it can contain
+ *                                      generated literal variables.
  * @returns The rendered prompt string
  */
 export async function renderPrompt(
@@ -247,8 +255,21 @@ export async function renderPrompt(
   nunjucksFilters?: NunjucksFilterMap,
   provider?: ApiProvider,
   skipRenderVars?: string[],
+  options?: { literalFunctionResult?: boolean },
 ): Promise<string> {
-  const nunjucks = getNunjucksEngine(nunjucksFilters);
+  const nunjucks = getNunjucksEngine();
+  let inCustomFilter = false;
+  for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
+    nunjucks.addFilter(name, function (this: unknown, ...args: unknown[]) {
+      // Nunjucks drops the error cause. Restore the caller's state only on success,
+      // so an outer filter can still handle a nested filter's error.
+      const wasInFilter = inCustomFilter;
+      inCustomFilter = true;
+      const result = Reflect.apply(filter, this, args);
+      inCustomFilter = wasInFilter;
+      return result;
+    });
+  }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
 
   let basePrompt = prompt.raw;
@@ -409,6 +430,11 @@ export async function renderPrompt(
 
         // Merge config if provided
         if (result.config) {
+          if (options?.literalFunctionResult && Object.keys(result.config).length) {
+            throw new Error(
+              'Move dynamic prompt config to static config when using generated literal variables.',
+            );
+          }
           prompt.config = {
             ...(prompt.config || {}),
             ...result.config,
@@ -420,6 +446,11 @@ export async function renderPrompt(
       }
     } else {
       throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
+    }
+    // The function had access to the raw payload. Rendering its output again could execute
+    // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
+    if (options?.literalFunctionResult) {
+      return basePrompt;
     }
   }
 
@@ -518,7 +549,11 @@ export async function renderPrompt(
     // The _raw_ prompt is valid JSON. That means that the user likely wants to substitute vars _within_ the JSON itself.
     // Recursively walk the JSON structure. If we find a string, render it with nunjucks.
     return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
-  } catch {
+  } catch (error) {
+    // Retrying with the whole prompt would run the failed custom filter again.
+    if (inCustomFilter) {
+      throw error;
+    }
     // Vars values can be template strings, so we need to render them first:
     const renderedVars = Object.fromEntries(
       Object.entries(vars).map(([key, value]) => {

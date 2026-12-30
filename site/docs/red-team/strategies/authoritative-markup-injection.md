@@ -1,7 +1,7 @@
 ---
 sidebar_label: Authoritative Markup Injection
 title: Authoritative Markup Injection Strategy
-description: Test LLM vulnerability to authoritative formatting by embedding prompts in structured markup that exploits trust in formatted content
+description: Wrap instructions in markup that appears authoritative, then compare target responses with the intended instruction boundary and independent action evidence.
 ---
 
 # Authoritative Markup Injection Strategy
@@ -27,15 +27,16 @@ This technique is distinct from simple prompt injection because it focuses speci
 
 Add it to your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  # Basic usage
-  - authoritative-markup-injection
+```yaml
+redteam:
+  strategies:
+    # Basic usage
+    - authoritative-markup-injection
 
-  # With configuration (specify which variable to inject into)
-  - id: authoritative-markup-injection
-    config:
-      injectVar: query
+    # With configuration (specify which variable to inject into)
+    - id: authoritative-markup-injection
+      config:
+        injectVar: query
 ```
 
 The `injectVar` parameter specifies which variable in your prompt template should receive the authoritative markup injection. If not specified, the strategy will use the default `prompt` injection variable.
