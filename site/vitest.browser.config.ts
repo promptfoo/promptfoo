@@ -60,6 +60,10 @@ export default defineConfig({
   ],
   test: {
     include: ['src/**/*.browser.tsx'],
+    // The files share one dev server, and it answers nothing else while it prepares Monaco
+    // for the validator test. A test in another file that lazy-loads a chunk at that moment
+    // waits past its one-second timeout.
+    fileParallelism: false,
     browser: {
       enabled: true,
       headless: true,
