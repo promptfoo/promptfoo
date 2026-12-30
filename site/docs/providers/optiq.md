@@ -29,6 +29,8 @@ providers:
     config:
       apiBaseUrl: http://localhost:8080/v1
       apiKey: sk-optiq-local # optiq serve accepts local keys that start with sk-optiq-
+      headers:
+        OpenAI-Organization: ''
 
 tests:
   - vars:
