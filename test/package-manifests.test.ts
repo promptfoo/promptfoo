@@ -248,7 +248,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
   // 2.4.2 fixes GHSA-74fx-4rhc-wgcp, GHSA-v9mf-5f74-gfqh, GHSA-wvx6-97c6-mr3g,
   // and GHSA-6ffx-f875-85xq. Version 2.4.3 completes the GHSA-xchx-7969-4mm4 fix.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.3 || >=2025.1.14 <=2026.8.31'],
+  // 2.5.0 fixes quadratic head and tail reads (GHSA-rppc-7pwm-qf4p).
+  ['@modelcontextprotocol/server-filesystem', '<2.5.0 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
