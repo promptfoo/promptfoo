@@ -563,7 +563,7 @@ export function calculateBedrockCost(
       cacheWriteTokens,
     ].every((count) => Number.isSafeInteger(count) && count >= 0);
   const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
-  if (gptProfile?.scope === 'us-gov' || gptProfile?.model.startsWith('gpt-6')) {
+  if (gptProfile) {
     if (!validProfileUsage) {
       return undefined;
     }

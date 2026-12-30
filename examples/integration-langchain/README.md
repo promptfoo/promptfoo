@@ -9,7 +9,7 @@ cd integration-langchain
 
 ## Usage
 
-This example compares two ways to answer math questions. Promptfoo calls `openai:gpt-5.4` through the Responses API. The Python LangChain Expression Language (LCEL) chain calls `ChatOpenAI(model="gpt-4.1-mini")` through Chat Completions and parses its answer.
+This example compares two ways to answer math questions. Promptfoo calls `openai:gpt-5.4` through the Responses API. The Python LangChain Expression Language (LCEL) chain calls `ChatOpenAI(model="gpt-6-luna")` through Chat Completions and parses its answer.
 
 This example requires Python 3.10 or newer. Create and activate a virtual environment, then
 install the requirements:

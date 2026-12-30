@@ -94,14 +94,12 @@ export function getBedrockModelRouteError(
   const gpt = /[:/]/.test(profileModel)
     ? undefined
     : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
-  if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
-    return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
-  }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
   const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
     profileModel === `us.openai.${gpt}` ||
     profileModel === `global.openai.${gpt}` ||
+    /^us-gov\.openai\.gpt-(?:5\.4|5\.6-cyber)$/.test(profileModel) ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||

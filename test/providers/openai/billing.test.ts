@@ -306,6 +306,13 @@ describe('regional pricing', () => {
   const region = 'us-gov-east-1';
   const gov = { apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/v1' };
   const terra = 'gpt-5.6-terra';
+  it.each([terra, 'gpt-5.6-luna'])('declines unsupported Mantle prices for %s', (model) => {
+    expect(catalogCost(model, mixedCache, { ...bedrock, region: 'eu-central-1' })).toBeUndefined();
+    expect(
+      catalogCost(model, mixedCache, { ...bedrock, region: 'us-east-1', serviceTier: 'flex' }),
+    ).toBeUndefined();
+  });
+
   it('prices the full ledger at GovCloud Mantle rates on either side of the threshold', () => {
     expect(catalogCost('bedrock:gpt-5.6-terra', short, gov)).toBeCloseTo(0.6129, 10);
     expect(
@@ -695,7 +702,7 @@ describe('multimodal catalogs', () => {
 
 describe('Bedrock OpenAI model card rates', () => {
   it.each([
-    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
+    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.52686875, 3.0372485],
     ['openai.gpt-6-sol', 'us-east-1', 'default', 0.6085475, 1.2115994],
     ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 'default', 0.6085475, 1.2115994],
     ['openai.gpt-6-luna', 'us-east-1', 'default', 0.030427375, 0.06057997],
@@ -859,12 +866,15 @@ describe('Bedrock GPT-5.6 Cyber', () => {
           10,
         );
       }
-      expect(
-        catalogCost(model, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
-      ).toBeCloseTo(chatCost, 10);
-      expect(
-        catalogCost(model, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
-      ).toBeUndefined();
+      // The generic OpenAI client sends the wire name to the same Mantle endpoint.
+      for (const id of [model, 'openai.gpt-5.6-cyber']) {
+        expect(
+          catalogCost(id, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
+        ).toBeCloseTo(chatCost, 10);
+        expect(
+          catalogCost(id, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
+        ).toBeUndefined();
+      }
       expect(calculateOpenAIUsageCost(model, { inputCost: 0 }, usage, { apiUrl })).toBeCloseTo(
         outputCost,
         10,
@@ -1224,3 +1234,14 @@ it.each([
     expect(getBedrockGptInferenceProfile(arn)).toBeNull();
   },
 );
+
+it.each([
+  [
+    'arn:aws-us-gov:bedrock:us-east-2:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+    undefined,
+  ],
+  ['us-gov.openai.gpt-5.6-cyber', 'us-east-1'],
+  ['global.openai.gpt-daybreak-blue-5.6-sol', 'us-gov-east-1'],
+] as const)('does not bill cross-partition profiles %s', (profile, region) => {
+  expect(getBedrockGptInferenceProfile(profile, region)).toBeNull();
+});

@@ -494,6 +494,25 @@ describe('OpenAICodexSDKProvider', () => {
       expect(result.metadata).toBeUndefined();
     });
 
+    it('orders skill attempts and successes independently across retries', async () => {
+      const [a, b, c] = ['a', 'b', 'c'].map((name) => ({
+        name,
+        path: '.agents/skills/' + name + '/SKILL.md',
+        source: 'heuristic',
+      }));
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          { ...command('first', a.path, '', 1), status: 'completed' },
+          command('second', b.path),
+          command('retry', a.path),
+          { ...command('third', c.path), status: 'failed' },
+        ]),
+      );
+      const { metadata } = await createProvider().callApi('Read skills');
+      expect(metadata).toEqual({ skillCalls: [b, a], attemptedSkillCalls: [a, b, c] });
+      expect(metadata?.skillCalls[1]).not.toBe(metadata?.attemptedSkillCalls[0]);
+    });
+
     it('reports a failed skill read only as an attempt', async () => {
       const skillPath = '.agents/skills/token-skill/SKILL.md';
       reply.mockReturnValue(
@@ -1212,7 +1231,7 @@ describe('OpenAICodexSDKProvider', () => {
       ['gpt-5.2-codex', {}, undefined, 0.0167125],
       ['openai.gpt-5.4', bedrock, undefined, 0.0207625],
       ['openai.gpt-5.5', bedrockViaCli, undefined, 0.041525],
-      ['openai.gpt-5.6-sol', bedrock, 250, 0.029095],
+      ['openai.gpt-5.6-sol', bedrock, 250, 0.04186875],
       ['gpt-5.6-sol', custom, 250, 0.02645],
       ['gpt-5.6-sol', {}, undefined, 0.0262],
     ] as const)(
