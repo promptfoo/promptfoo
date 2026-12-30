@@ -40,6 +40,7 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
@@ -994,6 +995,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
           )
         : undefined;
 
+    const onTargetResponse = signal && getTargetResponseHandler(this);
+    const finish = (result: ProviderResponse) => {
+      if (signal?.aborted && !result.error) {
+        onTargetResponse?.(prompt, result);
+      }
+      signal?.throwIfAborted();
+      return result;
+    };
     let response;
     let cachedResponse;
     if (cache && cacheKey) {
@@ -1084,7 +1093,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      signal?.throwIfAborted();
+      // Normalize a delivered target before propagating a caller pause.
+      if (!onTargetResponse || interaction) {
+        signal?.throwIfAborted();
+      }
       if (interaction) {
         const result = await interaction.read(data, responseHeaders);
         signal?.throwIfAborted();
@@ -1100,6 +1112,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         const dataWithError = normalizedData as GeminiErrorResponse[];
         const error = dataWithError[0]?.error;
         if (error) {
+          signal?.throwIfAborted();
           return {
             error: `Error ${error.code}: ${error.message}`,
           };
@@ -1133,7 +1146,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
             // - In redteam mode: refusals are successes (model correctly refused harmful content)
             // - In non-redteam mode: allows guardrails/not-guardrails assertions to run
             // The guardrails object (flagged=true) indicates the block, metadata has details
-            return {
+            return finish({
               output: blockReasonMessage,
               tokenUsage,
               guardrails,
@@ -1147,7 +1160,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
                     }
                   : undefined,
               },
-            };
+            });
           }
 
           if (Array.isArray(data) && isNonCandidateStreamChunk(datum)) {
@@ -1179,8 +1192,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
             };
             if (cliState.config?.redteam) {
               // Refusals are not errors during redteams, they're actually successes.
-              return { output: finishReason, tokenUsage, guardrails };
+              return finish({ output: finishReason, tokenUsage, guardrails });
             }
+            signal?.throwIfAborted();
             return { error: finishReason, guardrails };
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
             // MAX_TOKENS is treated as a successful completion with the generated output
@@ -1197,12 +1211,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
           } else if (candidate.finishReason && candidate.finishReason !== 'STOP') {
             logger.error(`Gemini API error due to finish reason: ${candidate.finishReason}.`);
             // e.g. MALFORMED_FUNCTION_CALL
+            signal?.throwIfAborted();
             return {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
           } else if (candidate.content?.parts) {
             output = mergeParts(output, formatCandidateContents(candidate));
           } else if (candidate.finishReason !== 'STOP') {
+            signal?.throwIfAborted();
             return {
               error: `No output found in response: ${JSON.stringify(data)}`,
             };
@@ -1210,6 +1226,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
 
         if (output === undefined || output === '') {
+          signal?.throwIfAborted();
           return {
             error: `No output found in response: ${JSON.stringify(data)}`,
           };
@@ -1294,16 +1311,21 @@ export class VertexChatProvider extends GoogleGenericProvider {
           response.metadata = { ...response.metadata, ...grounding };
         }
 
-        if (cache && cacheKey) {
+        if (cache && cacheKey && !signal?.aborted) {
           await cache.set(cacheKey, JSON.stringify(response));
         }
       } catch (err) {
+        signal?.throwIfAborted();
         return {
           error: `Gemini API response error: ${String(err)}. Response data: ${JSON.stringify(data)}`,
         };
       }
     }
-    signal?.throwIfAborted();
+    if (!onTargetResponse) {
+      signal?.throwIfAborted();
+    }
+    const delivered = response;
+    let partialResponse: ProviderResponse | undefined;
     try {
       response.output = await this.executeFunctionToolCallbacks(
         response.output,
@@ -1312,11 +1334,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
           basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
+        signal,
+        (completed) => {
+          partialResponse = { ...delivered, output: completed };
+        },
       );
     } catch (error) {
+      if (signal?.aborted && partialResponse) {
+        onTargetResponse?.(prompt, partialResponse);
+      }
+      signal?.throwIfAborted();
       return { ...response, output: undefined, error: String(error) };
     }
-    return response;
+    return finish(response);
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

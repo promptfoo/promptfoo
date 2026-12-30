@@ -1,4 +1,4 @@
-import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HuggingfaceChatCompletionProvider,
   HuggingfaceFeatureExtractionProvider,
@@ -7,6 +7,8 @@ import {
   HuggingfaceTokenExtractionProvider,
 } from '../../src/providers/huggingface';
 import { loadApiProvider } from '../../src/providers/index';
+import { getTargetResponseHandler } from '../../src/providers/targetResponse';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { mockProcessEnv } from '../util/utils';
 import { connect } from './mcp/stdio';
@@ -151,6 +153,32 @@ it.each(['text-classification', 'token-classification'])(
 );
 
 describe('Hugging Face text generation', () => {
+  it.each([true, false])(
+    'forwards only its own target scope to chat (target=%s)',
+    async (target) => {
+      const provider = await loadApiProvider('hf:text-generation:model', {
+        options: { config: { apiKey: 'delegate-token', chatCompletion: true } },
+      });
+      const onTargetResponse = vi.fn();
+      const call = vi
+        .spyOn(HuggingfaceChatCompletionProvider.prototype, 'callApi')
+        .mockImplementation(async function (this: HuggingfaceChatCompletionProvider) {
+          getTargetResponseHandler(this)?.('hi', { output: 'completed' });
+          return { output: 'completed' };
+        });
+      try {
+        await withProviderCallExecutionContext(
+          { targetProvider: target ? provider : undefined, onTargetResponse },
+          () => provider.callApi('hi'),
+        );
+        expect(call).toHaveBeenCalledTimes(1);
+        expect(onTargetResponse).toHaveBeenCalledTimes(target ? 1 : 0);
+      } finally {
+        call.mockRestore();
+      }
+    },
+  );
+
   it('detects a chat endpoint and delegates its credentials and parameters', async () => {
     const apiEndpoint = 'https://gateway.example/v1/chat/completions';
     const config = {

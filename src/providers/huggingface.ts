@@ -4,6 +4,7 @@ import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tra
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
+import { callTargetDelegate } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -258,7 +259,8 @@ export class HuggingfaceTextGenerationProvider
   ): Promise<ProviderResponse> {
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
-      return this.getChatProvider().callApi(prompt, context, options);
+      const chat = this.getChatProvider();
+      return callTargetDelegate(this, chat, () => chat.callApi(prompt, context, options));
     }
 
     // Set up tracing context for Inference API
