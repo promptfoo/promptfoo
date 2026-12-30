@@ -1,4 +1,3 @@
-module.exports = {
-  preset: 'ts-jest',
-  testEnvironment: 'node',
-};
+import { createDefaultEsmPreset } from 'ts-jest';
+
+export default createDefaultEsmPreset();
