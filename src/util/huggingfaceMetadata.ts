@@ -20,42 +20,46 @@ export interface HuggingFaceMetadata {
   modelId: string;
 }
 
-/**
- * Check if a path is a HuggingFace model reference
- * @param path - Model path to check
- * @returns true if path refers to a HuggingFace model
- */
+const modelPrefix = /^(?:hf:\/\/|https:\/\/(?:huggingface|hf)\.co\/)/;
+
 export function isHuggingFaceModel(path: string): boolean {
-  return (
-    path.startsWith('hf://') ||
-    path.startsWith('https://huggingface.co/') ||
-    path.startsWith('https://hf.co/')
-  );
+  return modelPrefix.test(path);
 }
 
-/**
- * Parse HuggingFace model path into owner and repo
- * @param path - HuggingFace model path (hf://owner/repo or https://huggingface.co/owner/repo)
- * @returns Owner, repo, and optional revision, or null for an invalid path
- */
+/** Like ModelAudit, accept both a bare repository and an owner/repository pair. */
 export function parseHuggingFaceModel(
   path: string,
 ): { owner: string; repo: string; revision?: string } | null {
-  const prefix = ['hf://', 'https://huggingface.co/', 'https://hf.co/'].find((prefix) =>
-    path.startsWith(prefix),
-  );
-  if (!prefix) {
+  const prefix = modelPrefix.exec(path)?.[0];
+  if (!prefix || /\p{Cc}/u.test(path)) {
     return null;
   }
   try {
+    // Read the raw path before URL normalization can remove a dot segment.
     const parts = path.slice(prefix.length).split(/[?#]/, 1)[0].split('/');
-    const [owner, repo] = parts;
-    if (!owner || !repo) {
+    if (parts.length <= 3 && parts.at(-1) === '') {
+      parts.pop();
+    }
+    const bare = parts.length === 1 || (parts.length >= 4 && parts[1] === 'resolve');
+    const repository = parts.splice(0, bare ? 1 : 2).map(decodeURIComponent);
+    if (!repository.length || repository.some((id) => !/^\w[\w.-]*$/.test(id))) {
       return null;
     }
+    const [owner, repo] = bare ? ['', repository[0]] : repository;
+
     let revision: string | undefined;
-    if (prefix !== 'hf://' && parts[2] === 'resolve') {
-      revision = decodeURIComponent(parts[3] ?? '');
+    if (parts.length) {
+      // ModelAudit requires a filename and rejects ambiguous /resolve/resolve/ paths.
+      if (
+        prefix === 'hf://' ||
+        parts[0] !== 'resolve' ||
+        parts.length < 3 ||
+        parts.includes('') ||
+        (bare && parts[1] === 'resolve' && parts.length > 3)
+      ) {
+        return null;
+      }
+      revision = decodeURIComponent(parts[1]);
     } else {
       const search = new URL(path).search;
       // URLSearchParams tolerates malformed escapes and treats literal plus signs as spaces.
@@ -66,7 +70,11 @@ export function parseHuggingFaceModel(
       }
       revision = revisions[0];
     }
-    if (revision === '' || revision === '.' || revision === '..') {
+    if (
+      revision !== undefined &&
+      (/[\\\p{Cc}]/u.test(revision) ||
+        revision.split('/').some((part) => !part || part === '.' || part === '..'))
+    ) {
       return null;
     }
     return { owner, repo, ...(revision === undefined ? {} : { revision }) };
@@ -148,10 +156,10 @@ export async function getHuggingFaceMetadata(
 
   const parsed = parseHuggingFaceModel(modelPath);
   if (!parsed) {
-    logger.warn(`Failed to parse HuggingFace model path: ${modelPath}`);
+    logger.warn('Failed to parse HuggingFace model path');
     return null;
   }
 
-  const modelId = `${parsed.owner}/${parsed.repo}`;
+  const modelId = parsed.owner ? `${parsed.owner}/${parsed.repo}` : parsed.repo;
   return await fetchHuggingFaceMetadata(modelId, parsed.revision);
 }
