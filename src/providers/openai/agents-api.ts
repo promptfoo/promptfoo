@@ -1,8 +1,4 @@
 import logger from '../../logger';
-import {
-  getProviderCallExecutionContext,
-  withTargetProviderCall,
-} from '../../scheduler/providerCallExecutionContext';
 import { fetchWithRetries, readBoundedText } from '../../util/fetch/index';
 import { renderVarsInObject } from '../../util/render';
 import {
@@ -15,6 +11,7 @@ import {
 } from '../../util/sanitizer';
 import { analyzeTemplateReference } from '../../util/templates';
 import { sleepWithAbort } from '../../util/time';
+import { callTargetDelegate, getTargetResponseHandler } from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { decodeUrlComponent } from '../urlEncoding';
 import { calculateOpenAIUsageCost } from './billing';
@@ -825,10 +822,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const invoke = () => callProvider.runSession(prompt, options);
       return await withGenAISpan(
         { ...spanContext, operationName: 'invoke_agent', agentId: config.agent_id },
-        () =>
-          getProviderCallExecutionContext()?.targetProvider === this
-            ? withTargetProviderCall(callProvider, invoke)
-            : invoke(),
+        () => callTargetDelegate(this, callProvider, invoke),
         (response) => ({
           ...extractProviderResponseAttributes(response),
           responseModel:
@@ -927,9 +921,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     let completed = false;
     const result: ProviderResponse = { cached: false };
     const metadata: Record<string, unknown> = {};
-    const executionContext = getProviderCallExecutionContext();
-    const onCompletedTarget =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onCompletedTarget = getTargetResponseHandler(this);
     let published = false;
     const preserveCompleted = () => {
       if (

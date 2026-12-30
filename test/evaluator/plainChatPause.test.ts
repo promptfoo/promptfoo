@@ -6,6 +6,7 @@ import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
+import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
@@ -50,7 +51,7 @@ class DeliveryPausingChat extends OpenAiChatCompletionProvider {
 }
 
 describeCancellationEvaluator('plain chat delivery pause', () => {
-  let requests: number;
+  let requests = 0;
 
   beforeEach(() => {
     cache.disableCache();
@@ -192,11 +193,18 @@ describeCancellationEvaluator('plain chat delivery pause', () => {
     });
   }
 
-  function geminiTarget(interactions: boolean, callback?: () => Promise<string>) {
+  function geminiTarget(
+    interactions: boolean,
+    callback?: () => Promise<string>,
+    count = 1,
+    vertex = false,
+  ) {
     const model = interactions ? 'gemini-3.8-flash' : 'gemini-2.5-flash';
-    const endpoint = interactions
-      ? 'https://generativelanguage.googleapis.com/v1beta/interactions'
-      : 'https://plain-chat.fixture.test/v1beta/models/gemini-2.5-flash:generateContent';
+    const endpoint = vertex
+      ? 'https://plain-chat.fixture.test/v1/publishers/google/models/gemini-2.5-flash:generateContent'
+      : interactions
+        ? 'https://generativelanguage.googleapis.com/v1beta/interactions'
+        : 'https://plain-chat.fixture.test/v1beta/models/gemini-2.5-flash:generateContent';
     vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
       const url = input instanceof Request ? input.url : String(input);
       expect(url).toBe(endpoint);
@@ -214,20 +222,22 @@ describeCancellationEvaluator('plain chat delivery pause', () => {
               usage: { total_input_tokens: 2, total_output_tokens: 3, total_tokens: 5 },
             }
           : {
-              candidates: [{ content: { role: 'model', parts: [part] } }],
+              candidates: [
+                { content: { role: 'model', parts: Array.from({ length: count }, () => part) } },
+              ],
               usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 },
             },
       );
     });
-    return new AIStudioChatProvider(model, {
-      preferInteractions: interactions,
-      config: {
-        apiKey: 'fixture-key',
-        cost: 0.05,
-        ...(!interactions && { apiHost: 'plain-chat.fixture.test' }),
-        ...(callback && { functionToolCallbacks: { send: callback } }),
-      },
-    });
+    const config = {
+      apiKey: 'fixture-key',
+      cost: 0.05,
+      ...(!interactions && { apiHost: 'plain-chat.fixture.test' }),
+      ...(callback && { functionToolCallbacks: { send: callback } }),
+    };
+    return vertex
+      ? new VertexChatProvider(model, { config: { ...config, expressMode: true } })
+      : new AIStudioChatProvider(model, { preferInteractions: interactions, config });
   }
 
   function responsesTarget() {
@@ -298,6 +308,60 @@ describeCancellationEvaluator('plain chat delivery pause', () => {
     expect(callback).not.toHaveBeenCalled();
     expect(await record.getResults()).toHaveLength(0);
   });
+
+  it.each(
+    ['AI Studio', 'Vertex'].flatMap((provider) =>
+      ['rejects', 'stays pending', 'succeeds'].map((outcome) => ({ provider, outcome })),
+    ),
+  )(
+    'retains the paid $provider callback prefix once when the next callback $outcome during pause',
+    async ({ provider, outcome }) => {
+      const controller = new AbortController();
+      const release = createDeferred<string>();
+      const callback = vi
+        .fn(async () => 'unexpected replay')
+        .mockResolvedValueOnce('first write')
+        .mockImplementationOnce(async () => {
+          controller.abort(new Error('pause during the second callback'));
+          if (outcome === 'rejects') {
+            throw new Error('second callback failed');
+          }
+          return outcome === 'succeeds' ? 'second write' : release.promise;
+        });
+      const target = geminiTarget(false, callback, 3, provider === 'Vertex');
+      const call = vi.spyOn(target, 'callApi');
+      const suite = suiteFor(target);
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      try {
+        await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+        const rows = await record.getResults();
+        const completed = {
+          output: outcome === 'succeeds' ? 'first write\nsecond write' : 'first write',
+          cost: 0.25,
+          tokenUsage: { prompt: 2, completion: 3, total: 5 },
+        };
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          success: false,
+          cost: 0.25,
+          response: {
+            ...completed,
+            incurredCost: 0.25,
+            metadata: { completedTargetResponses: [{ response: completed }] },
+          },
+        });
+        cliState.resume = true;
+        await evaluate(suite, record, { maxConcurrency: 1 });
+        expect(callback).toHaveBeenCalledTimes(2);
+        expect(requests).toBe(1);
+        release.resolve('late result');
+        await Promise.resolve(call.mock.results[0].value).catch(() => {});
+        expect(await record.getResults()).toEqual(rows);
+      } finally {
+        release.resolve('late result');
+      }
+    },
+  );
 
   it('does not publish auxiliary Responses-to-Chat calls as the active target', async () => {
     const controller = new AbortController();

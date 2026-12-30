@@ -40,7 +40,6 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from '../shared';
-import { getTargetResponseHandler } from '../targetResponse';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
@@ -995,14 +994,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
           )
         : undefined;
 
-    const onTargetResponse = signal && getTargetResponseHandler(this);
-    const finish = (result: ProviderResponse) => {
-      if (signal?.aborted && !result.error) {
-        onTargetResponse?.(prompt, result);
-      }
-      signal?.throwIfAborted();
-      return result;
-    };
+    const { onTargetResponse, checkCancellation, runCallbacks } = this.getResponseHandlers(
+      prompt,
+      signal,
+    );
     let response;
     let cachedResponse;
     if (cache && cacheKey) {
@@ -1093,13 +1088,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      // Normalize a delivered target before propagating a caller pause.
-      if (!onTargetResponse || interaction) {
+      // An active target must normalize a received reply before propagating a pause.
+      if (!onTargetResponse) {
         signal?.throwIfAborted();
       }
       if (interaction) {
-        const result = await interaction.read(data, responseHeaders);
-        signal?.throwIfAborted();
+        const result = checkCancellation(await interaction.read(data, responseHeaders));
         if (!result.error && cache && cacheKey) {
           await cache.set(cacheKey, JSON.stringify(result));
         }
@@ -1146,7 +1140,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
             // - In redteam mode: refusals are successes (model correctly refused harmful content)
             // - In non-redteam mode: allows guardrails/not-guardrails assertions to run
             // The guardrails object (flagged=true) indicates the block, metadata has details
-            return finish({
+            return checkCancellation({
               output: blockReasonMessage,
               tokenUsage,
               guardrails,
@@ -1192,10 +1186,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
             };
             if (cliState.config?.redteam) {
               // Refusals are not errors during redteams, they're actually successes.
-              return finish({ output: finishReason, tokenUsage, guardrails });
+              return checkCancellation({ output: finishReason, tokenUsage, guardrails });
             }
-            signal?.throwIfAborted();
-            return { error: finishReason, guardrails };
+            return checkCancellation({ error: finishReason, guardrails });
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
@@ -1210,8 +1203,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
             // Continue processing - do not return error
           } else if (candidate.finishReason && candidate.finishReason !== 'STOP') {
             logger.error(`Gemini API error due to finish reason: ${candidate.finishReason}.`);
-            // e.g. MALFORMED_FUNCTION_CALL
             signal?.throwIfAborted();
+            // e.g. MALFORMED_FUNCTION_CALL
             return {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
@@ -1321,32 +1314,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
     }
-    if (!onTargetResponse) {
+    if (!onTargetResponse || response.cached) {
       signal?.throwIfAborted();
     }
-    const delivered = response;
-    let partialResponse: ProviderResponse | undefined;
-    try {
-      response.output = await this.executeFunctionToolCallbacks(
-        response.output,
-        {
-          ...config,
-          basePath: basePathFor('functionToolCallbacks'),
-        },
-        toolsDisabled,
-        signal,
-        (completed) => {
-          partialResponse = { ...delivered, output: completed };
-        },
-      );
-    } catch (error) {
-      if (signal?.aborted && partialResponse) {
-        onTargetResponse?.(prompt, partialResponse);
-      }
-      signal?.throwIfAborted();
-      return { ...response, output: undefined, error: String(error) };
-    }
-    return finish(response);
+    return runCallbacks(
+      response,
+      { ...config, basePath: basePathFor('functionToolCallbacks') },
+      toolsDisabled,
+    );
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

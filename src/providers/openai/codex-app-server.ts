@@ -9,7 +9,6 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
@@ -29,6 +28,7 @@ import { clearRepositoryEnv, isAgentWorkspace } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
 import { providerRegistry } from '../providerRegistry';
 import { getCallerAbortError, isCallerAbortError } from '../shared';
+import { getTargetResponseHandler, isRecordingTargets } from '../targetResponse';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
   buildCodexSpanContext,
@@ -1402,7 +1402,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
 
     if (callOptions?.abortSignal?.aborted) {
-      if (getProviderCallExecutionContext()?.onTargetResponse) {
+      if (isRecordingTargets()) {
         throw getCallerAbortError(callOptions.abortSignal);
       }
       return { error: 'OpenAI Codex app-server call aborted before it started' };
@@ -1515,11 +1515,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
                 await this.waitForTurnCompletion(state, callOptions);
                 return this.buildProviderResponse(state, threadHandle);
               } catch (error) {
-                const executionContext = getProviderCallExecutionContext();
+                const onTargetResponse = getTargetResponseHandler(this);
                 const signal = callOptions?.abortSignal;
                 if (
-                  executionContext?.targetProvider === this &&
-                  executionContext.onTargetResponse &&
+                  onTargetResponse &&
                   signal &&
                   isCallerAbortError(error, signal) &&
                   state.turnId &&
@@ -1529,10 +1528,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
                 ) {
                   // The abort arm can win after this turn's terminal result was
                   // delivered. Preserve it before unregistering the active turn.
-                  executionContext.onTargetResponse(
-                    prompt,
-                    this.buildProviderResponse(state, threadHandle),
-                  );
+                  onTargetResponse(prompt, this.buildProviderResponse(state, threadHandle));
                 }
                 throw error;
               } finally {
@@ -1560,14 +1556,13 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         cleanupGeneration,
       );
     } catch (error: unknown) {
-      const executionContext = getProviderCallExecutionContext();
+      const recording = isRecordingTargets();
       const signal = callOptions?.abortSignal;
-      if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+      if (recording && signal && isCallerAbortError(error, signal)) {
         throw getCallerAbortError(signal);
       }
       const isAbort =
-        (error instanceof Error && error.name === 'AbortError') ||
-        (!executionContext?.onTargetResponse && signal?.aborted);
+        (error instanceof Error && error.name === 'AbortError') || (!recording && signal?.aborted);
 
       if (isAbort) {
         logger.warn('OpenAI Codex app-server call aborted');

@@ -12,7 +12,6 @@ import {
   shouldBustProviderCache,
   withResponseCacheMetadata,
 } from '../shared';
-import { getTargetResponseHandler } from '../targetResponse';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
 import { CHAT_MODELS } from './shared';
@@ -350,14 +349,10 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     let cached = false;
     let responseHeaders: unknown;
     let responseTimestamp: number | undefined;
-    const onTargetResponse = signal && getTargetResponseHandler(this);
-    const checkCancellation = (response: ProviderResponse) => {
-      if (signal?.aborted && !response.error) {
-        onTargetResponse?.(prompt, response);
-      }
-      signal?.throwIfAborted();
-      return response;
-    };
+    const { onTargetResponse, checkCancellation, runCallbacks } = this.getResponseHandlers(
+      prompt,
+      signal,
+    );
     try {
       const apiBase = this.getApiBaseUrl();
       const interaction = await this.prepareTextInteraction(
@@ -525,28 +520,11 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         },
         cached,
       );
-      let partialResponse: ProviderResponse | undefined;
-      try {
-        response.output = await this.executeFunctionToolCallbacks(
-          output,
-          {
-            ...config,
-            basePath: basePathFor('functionToolCallbacks'),
-          },
-          toolsDisabled,
-          signal,
-          (completed) => {
-            partialResponse = { ...response, output: completed };
-          },
-        );
-      } catch (error) {
-        if (signal?.aborted && partialResponse) {
-          onTargetResponse?.(prompt, partialResponse);
-        }
-        signal?.throwIfAborted();
-        return { ...response, output: undefined, error: String(error) };
-      }
-      return checkCancellation(response);
+      return runCallbacks(
+        response,
+        { ...config, basePath: basePathFor('functionToolCallbacks') },
+        toolsDisabled,
+      );
     } catch (err) {
       signal?.throwIfAborted();
       return {

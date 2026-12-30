@@ -4,10 +4,6 @@ import path from 'path';
 
 import { z } from 'zod';
 import cliState from '../cliState';
-import {
-  getProviderCallExecutionContext,
-  withTargetProviderCall,
-} from '../scheduler/providerCallExecutionContext';
 import { renderVarsInObject } from '../util/render';
 import {
   CodexAppServerConfigSchema,
@@ -15,6 +11,7 @@ import {
 } from './openai/codex-app-server';
 import { providerRegistry } from './providerRegistry';
 import { getCallerAbortError, isCallerAbortError } from './shared';
+import { callTargetDelegate, isRecordingTargets } from './targetResponse';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -629,11 +626,7 @@ export class OpenInterpreterProvider implements ApiProvider {
       };
       const invokeDelegate = () =>
         this.delegate.callApi(normalized.prompt, mappedContext, callOptions);
-      // Forward target accounting only when this adapter owns the target invocation.
-      const response =
-        getProviderCallExecutionContext()?.targetProvider === this
-          ? await withTargetProviderCall(this.delegate, invokeDelegate)
-          : await invokeDelegate();
+      const response = await callTargetDelegate(this, this.delegate, invokeDelegate);
       if (response.error) {
         const interpreterPath = mappedConfig.codex_path_override ?? '';
         if (
@@ -672,7 +665,7 @@ export class OpenInterpreterProvider implements ApiProvider {
     } catch (error) {
       const signal = callOptions?.abortSignal;
       if (
-        getProviderCallExecutionContext()?.onTargetResponse &&
+        isRecordingTargets() &&
         signal &&
         isCallerAbortError(error, signal, { requireReasonMatch: true })
       ) {

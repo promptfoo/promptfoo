@@ -1,9 +1,7 @@
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import logger from '../../logger';
-import {
-  getProviderCallExecutionContext,
-  runProviderCallWithAbort,
-} from '../../scheduler/providerCallExecutionContext';
+import { runProviderCallWithAbort } from '../../scheduler/providerCallExecutionContext';
+import { getTargetResponseHandler } from '../targetResponse';
 import { loadTransformModule } from '../transformUtils';
 import { McpClientSession } from './session';
 import { createTransformResponse, type MCPTransformResponseContext } from './transforms';
@@ -156,9 +154,7 @@ export class MCPProvider implements ApiProvider {
     context: MCPTransformResponseContext,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
-    const executionContext = getProviderCallExecutionContext();
-    const onTargetResponse =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onTargetResponse = getTargetResponseHandler(this);
     const responseScope = {};
     let completedResponse: ProviderResponse | undefined;
     let settled = false;

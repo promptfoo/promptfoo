@@ -5,7 +5,6 @@ import { type Attributes, type Span, SpanKind, SpanStatusCode, trace } from '@op
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
@@ -33,6 +32,7 @@ import { resolveProviderApiKey } from '../credentials';
 import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { getCallerAbortError, isCallerAbortError } from '../shared';
+import { getTargetResponseHandler, isRecordingTargets } from '../targetResponse';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
   cliState,
@@ -2109,7 +2109,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     // Check abort signal
     if (callOptions?.abortSignal?.aborted) {
-      if (getProviderCallExecutionContext()?.onTargetResponse) {
+      if (isRecordingTargets()) {
         throw getCallerAbortError(callOptions.abortSignal);
       }
       return { error: 'OpenAI Codex SDK call aborted before it started' };
@@ -2137,9 +2137,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       // so test vars can drive a multi-turn conversation on the same thread.
       const promptCacheBasis = context?.prompt?.raw ?? prompt;
       cacheKey = this.generateCacheKey(resolvedConfig, promptCacheBasis, handle.instanceKey);
-      const executionContext = getProviderCallExecutionContext();
-      const onTargetResponse =
-        executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+      const onTargetResponse = getTargetResponseHandler(this);
       const { turn, sessionId } = await this.executeCodexTurn(
         handle,
         cacheKey,
@@ -2159,20 +2157,14 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
       return this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig);
     } catch (error: unknown) {
-      const executionContext = getProviderCallExecutionContext();
+      const recording = isRecordingTargets();
       const signal = callOptions?.abortSignal;
       const cleanupAbort = error instanceof Error && this.compatibilityCleanupErrors.delete(error);
-      if (
-        !cleanupAbort &&
-        executionContext?.onTargetResponse &&
-        signal &&
-        isCallerAbortError(error, signal)
-      ) {
+      if (!cleanupAbort && recording && signal && isCallerAbortError(error, signal)) {
         throw getCallerAbortError(signal);
       }
       const isAbort =
-        (error instanceof Error && error.name === 'AbortError') ||
-        (!executionContext?.onTargetResponse && signal?.aborted);
+        (error instanceof Error && error.name === 'AbortError') || (!recording && signal?.aborted);
 
       if (isAbort) {
         logger.warn('OpenAI Codex SDK call aborted');

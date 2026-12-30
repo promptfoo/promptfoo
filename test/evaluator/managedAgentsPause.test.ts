@@ -203,11 +203,13 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
 
   it.each(
     (['archive', 'usage'] as const).flatMap((stage) =>
-      [false, true].map((slowCleanup) => ({ stage, slowCleanup })),
+      [false, true].flatMap((simulated) =>
+        [false, true].map((slowCleanup) => ({ stage, slowCleanup, simulated })),
+      ),
     ),
   )(
-    'retains a completed answer during $stage cleanup (slow=$slowCleanup)',
-    async ({ stage, slowCleanup }) => {
+    'retains a completed answer during $stage cleanup (slow=$slowCleanup, simulated=$simulated)',
+    async ({ stage, slowCleanup, simulated }) => {
       const controller = new AbortController();
       const started = createDeferred<void>();
       const release = createDeferred<Response>();
@@ -225,7 +227,7 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
         },
       });
       const call = vi.spyOn(fixture.provider, 'callApi');
-      const suite = suiteFor(fixture.provider);
+      const suite = suiteFor(fixture.provider, simulated);
       const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
       const pending = evaluate(suite, record, {
         maxConcurrency: 1,
@@ -256,15 +258,13 @@ describeCancellationEvaluator('Managed Agents pause boundaries', () => {
           toolCalls: [],
         });
         if (slowCleanup) {
-          // The evaluator has stopped collecting before the usage read.
+          // The usage read is still pending when the evaluator saves the row.
           expect(snapshots[0].response.cost).toBeUndefined();
           expect(snapshots[0].response.tokenUsage).toBeUndefined();
         } else {
-          expect(snapshots[0].response).toMatchObject({
-            cost: 1.23,
-            tokenUsage: { prompt: 10, completion: 20, total: 30 },
-          });
-          expect(rows[0].cost).toBeCloseTo(1.23);
+          const billing = { cost: 1.23, tokenUsage: { prompt: 10, completion: 20, total: 30 } };
+          expect(snapshots[0].response).toMatchObject(billing);
+          expect(rows[0]).toMatchObject({ cost: 1.23, response: billing });
         }
         cliState.resume = true;
         await evaluate(suite, record, { maxConcurrency: 1 });

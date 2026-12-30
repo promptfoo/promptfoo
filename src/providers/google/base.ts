@@ -28,6 +28,7 @@ import { resolveCallback } from '../functionCallbackExecutor';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
 import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
@@ -682,6 +683,45 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     }
   }
 
+  /** Keep completed target work across cancellation, including partial tool batches. */
+  protected getResponseHandlers(prompt: string, signal?: AbortSignal) {
+    const onTargetResponse = signal && getTargetResponseHandler(this);
+    let callbackScope: object | undefined;
+    const checkCancellation = (response: ProviderResponse) => {
+      if (signal?.aborted && !response.error) {
+        // A callback completing in the pause turn supersedes its earlier prefix.
+        onTargetResponse?.(prompt, response, callbackScope && { replaces: callbackScope });
+      }
+      signal?.throwIfAborted();
+      return response;
+    };
+
+    const runCallbacks = async (
+      response: ProviderResponse,
+      config: GoogleProviderConfig,
+      toolsDisabled: boolean,
+    ): Promise<ProviderResponse> => {
+      try {
+        response.output = await this.executeFunctionToolCallbacks(
+          response.output,
+          config,
+          toolsDisabled,
+          signal,
+          onTargetResponse &&
+            ((output) => {
+              callbackScope = {};
+              onTargetResponse(prompt, { ...response, output }, { scopes: [callbackScope] });
+            }),
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        return { ...response, output: undefined, error: String(error) };
+      }
+      return checkCancellation(response);
+    };
+    return { onTargetResponse, checkCancellation, runCallbacks };
+  }
+
   /**
    * Execute explicitly configured callbacks from native parts or parseable JSON envelopes.
    */
@@ -690,7 +730,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     config: GoogleProviderConfig,
     toolsDisabled: boolean,
     signal?: AbortSignal,
-    onPartialFailure?: (output: ProviderResponse['output']) => void,
+    onInterrupted?: (output: ProviderResponse['output']) => void,
   ): Promise<ProviderResponse['output']> {
     if (toolsDisabled) {
       return output;
@@ -776,24 +816,34 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       return normalizedOutput;
     }
 
+    // A mapped tool call is unfinished work. Never start it after a pause.
+    signal?.throwIfAborted();
     const results: ProviderResponse['output'][] = [];
-    for (const { functionName, args, callId } of preparedCalls) {
-      try {
-        // A previous callback can pause the evaluation before this one starts.
-        signal?.throwIfAborted();
-        results.push(await this.executeFunctionCallback(functionName, args, config, callId));
-      } catch (error) {
-        if (results.length > 0 && onPartialFailure) {
-          onPartialFailure(this.formatCallbackResults(results));
-        }
-        signal?.throwIfAborted();
-        throw new Error(
-          `Function callback '${functionName}' failed after ${results.length} completed callback(s). ` +
-            `Check for side effects before retrying: ${String(error)}`,
-        );
+    // A later callback may reject or stay pending after the evaluator stops waiting.
+    const preservePrefix = () => {
+      if (results.length > 0) {
+        onInterrupted?.(this.formatCallbackResults(results));
       }
+    };
+    signal?.addEventListener('abort', preservePrefix, { once: true });
+    try {
+      for (const { functionName, args, callId } of preparedCalls) {
+        if (signal?.aborted) {
+          break;
+        }
+        try {
+          results.push(await this.executeFunctionCallback(functionName, args, config, callId));
+        } catch (error) {
+          throw new Error(
+            `Function callback '${functionName}' failed after ${results.length} completed callback(s). ` +
+              `Check for side effects before retrying: ${String(error)}`,
+          );
+        }
+      }
+      return this.formatCallbackResults(results);
+    } finally {
+      signal?.removeEventListener('abort', preservePrefix);
     }
-    return this.formatCallbackResults(results);
   }
 
   private formatCallbackResults(results: ProviderResponse['output'][]): ProviderResponse['output'] {
