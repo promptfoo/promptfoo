@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gradeTurns, loadOnlineConfig } from '../../../src/commands/online/evaluate';
@@ -44,19 +45,21 @@ function evaluated(results: EvaluateResult[]) {
 }
 
 describe('online grading configuration', () => {
-  it('loads an external default test relative to the resolved base path', async () => {
+  it.each([
+    ['file://rubric.yaml', path.resolve('/trusted/assets/rubric.yaml')],
+    // On Windows this URL has a slash in front of the drive letter.
+    [pathToFileURL('/trusted/rubric.yaml').href, path.resolve('/trusted/rubric.yaml')],
+  ])('loads the external default test %s', async (defaultTest, file) => {
     vi.mocked(readConfig).mockResolvedValue({
       prompts: [],
       basePath: path.resolve('/trusted/assets'),
-      defaultTest: 'file://rubric.yaml',
+      defaultTest,
     });
     vi.mocked(maybeLoadFromExternalFile).mockReturnValue({
       assert: [{ type: 'contains', value: 'ok' }],
     });
     const config = await loadOnlineConfig('/trusted/config/grading.yaml');
-    expect(maybeLoadFromExternalFile).toHaveBeenCalledWith(
-      `file://${path.resolve('/trusted/assets', 'rubric.yaml')}`,
-    );
+    expect(maybeLoadFromExternalFile).toHaveBeenCalledWith(`file://${file}`);
     expect(config.grading.assert).toEqual([{ type: 'contains', value: 'ok' }]);
   });
 

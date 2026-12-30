@@ -5,6 +5,7 @@ import { evaluateWithSource } from '../../evaluate';
 import { type GradingResult, ResultFailureReason, TestCaseSchema } from '../../types/index';
 import { readConfig } from '../../util/config/load';
 import { maybeLoadFromExternalFile } from '../../util/file';
+import { localFilePath } from '../../util/functions/loadFunction';
 
 import type { CapturedTurn } from './store';
 
@@ -22,7 +23,7 @@ export async function loadOnlineConfig(configPath: string) {
   const defaultTest =
     typeof config.defaultTest === 'string' && config.defaultTest.startsWith('file://')
       ? await maybeLoadFromExternalFile(
-          `file://${path.resolve(basePath, config.defaultTest.slice('file://'.length))}`,
+          `file://${path.resolve(basePath, localFilePath(config.defaultTest))}`,
         )
       : config.defaultTest;
   const grading = GradingSchema.safeParse(defaultTest ?? {});
