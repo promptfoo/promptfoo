@@ -196,50 +196,88 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
-  it.each(['completed', 'implicit', 'pending', 'root call', 'no root', 'partial answer'])(
-    'grades only a completed root verdict with %s tool history',
-    async (kind) => {
-      const { runAssertion } = await import('../../../../src/assertions/index');
-      const verdict = '{"pass":false,"reason":"No match"}';
-      const lookup = vi.fn(async () => verdict);
-      const judge = responses(
-        { functionToolCallbacks: { lookup }, passthrough: { multi_agent: { enabled: true } } },
-        'gpt-6.2-sol',
-      );
-      const output = [
-        {
-          ...call,
-          agent: kind === 'root call' ? root : child,
-          ...(kind === 'implicit'
-            ? {}
-            : { status: kind === 'pending' ? 'in_progress' : 'completed' }),
-        },
-        { ...createResponseMessage('Checking'), agent: root, phase: 'commentary' },
-        {
-          ...createResponseMessage(verdict),
-          agent: kind === 'no root' ? child : root,
-          phase: 'final_answer',
-          status: kind === 'partial answer' ? 'incomplete' : 'completed',
-        },
-      ];
-      const spy = vi.spyOn(judge, 'callApi');
-      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
-        reply({ output, usage, status: 'completed' });
-        const result = await runAssertion({
-          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
-          test: { options: { provider: judge } },
-          providerResponse: { output: 'cat' },
-        });
-        if (kind === 'completed' || kind === 'implicit') {
-          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
-        } else {
-          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
-        }
+  it.each([
+    ['custom_tool_call', false],
+    ['function_call', true],
+    ['tool_use', true],
+    ['custom_tool_call', true],
+  ] as const)('rejects a pending %s beside verdict text (nested: %s)', async (tool, nested) => {
+    const { runAssertion } = await import('../../../../src/assertions/index');
+    const message = createResponseMessage('{"pass":false,"reason":"needs lookup"}');
+    const pending = { ...call, type: tool, status: 'in_progress' };
+    const output = nested
+      ? [{ ...message, content: [...message.content, pending] }]
+      : [message, pending];
+    const judge = responses({});
+    for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+      reply({ output, usage, status: 'completed' });
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'cat' },
+      });
+      expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+    }
+  });
+
+  it.each([
+    'completed',
+    'implicit',
+    'pending',
+    'root call',
+    'no root',
+    'partial answer',
+    'child custom',
+    'child nested',
+    'child pending',
+    'root nested',
+  ])('grades only a completed root verdict with %s tool history', async (kind) => {
+    const { runAssertion } = await import('../../../../src/assertions/index');
+    const verdict = '{"pass":false,"reason":"No match"}';
+    const lookup = vi.fn(async () => verdict);
+    const judge = responses(
+      { functionToolCallbacks: { lookup }, passthrough: { multi_agent: { enabled: true } } },
+      'gpt-6.2-sol',
+    );
+    const tool = {
+      ...call,
+      type: kind === 'child custom' ? 'custom_tool_call' : 'function_call',
+      ...(kind === 'implicit'
+        ? {}
+        : { status: ['pending', 'child pending'].includes(kind) ? 'in_progress' : 'completed' }),
+    };
+    const agent = kind.startsWith('root') ? root : child;
+    const output = [
+      ['child nested', 'child pending', 'root nested'].includes(kind)
+        ? { ...createResponseMessage(''), agent, content: [tool] }
+        : { ...tool, agent },
+      { ...createResponseMessage('Checking'), agent: root, phase: 'commentary' },
+      {
+        ...createResponseMessage(verdict),
+        agent: kind === 'no root' ? child : root,
+        phase: 'final_answer',
+        status: kind === 'partial answer' ? 'incomplete' : 'completed',
+      },
+    ];
+    const spy = vi.spyOn(judge, 'callApi');
+    for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+      reply({ output, usage, status: 'completed' });
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'cat' },
+      });
+      if (['completed', 'implicit', 'child custom', 'child nested'].includes(kind)) {
+        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
+      } else {
+        expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
       }
-      await expect(spy.mock.results[0].value).resolves.toMatchObject({ raw: { output } });
-      expect(lookup).toHaveBeenCalledTimes(kind === 'pending' ? 0 : 2);
-    },
-  );
+    }
+    await expect(spy.mock.results[0].value).resolves.toMatchObject({ raw: { output } });
+    expect(lookup).toHaveBeenCalledTimes(
+      ['pending', 'child pending', 'child custom'].includes(kind) ? 0 : 2,
+    );
+  });
 
   it('grades the root final answer while running callbacks for subagents', async () => {
     const refusal = { type: 'refusal', refusal: 'Subagent refused' };

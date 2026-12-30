@@ -876,6 +876,32 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
+interface RubricOutputItem {
+  type?: string;
+  status?: string;
+  agent?: { agent_name?: string };
+  content?: RubricOutputItem[];
+}
+
+// Client calls can be siblings of a message or blocks inside it. Only completed
+// subagent activity may accompany an independently completed root answer.
+function hasOutstandingRubricCall(item: RubricOutputItem, completedRoot: boolean): boolean {
+  const child =
+    completedRoot &&
+    typeof item?.agent?.agent_name === 'string' &&
+    item.agent.agent_name.startsWith('/root/') &&
+    (item.status == null || item.status === 'completed');
+  const blocksCall = (part: RubricOutputItem) =>
+    (part?.type === 'function_call' ||
+      part?.type === 'custom_tool_call' ||
+      part?.type === 'tool_use') &&
+    (!child || (part.status != null && part.status !== 'completed'));
+  return (
+    blocksCall(item) ||
+    (item?.type === 'message' && Array.isArray(item.content) && item.content.some(blocksCall))
+  );
+}
+
 function parseBinaryRubricVerdict(
   response: ProviderResponse,
 ): { pass: boolean; reason: string } | undefined {
@@ -890,8 +916,9 @@ function parseBinaryRubricVerdict(
     (status && status !== 'completed') ||
     response.metadata?.status === 'incomplete' ||
     (Array.isArray(items) &&
-      items.some((item) => item?.type === 'function_call') &&
-      response.metadata?.completedRootAnswer !== true)
+      items.some((item) =>
+        hasOutstandingRubricCall(item, response.metadata?.completedRootAnswer === true),
+      ))
   ) {
     return undefined;
   }

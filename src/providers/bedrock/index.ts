@@ -1665,11 +1665,17 @@ ${prompt}
         const choice = responseJson.choices[0];
         if (choice && choice.text) {
           const fullResponse = choice.text;
-          const [thinking, finalResponse] = fullResponse.split('</think>');
-          if (!thinking || !finalResponse) {
+          // The R1 prompt supplies the opening tag. A direct JSON answer can
+          // itself quote </think>, so keep it and only split a reasoning prefix once.
+          if (config.showThinking !== false || fullResponse.trimStart().startsWith('{')) {
             return fullResponse;
           }
-          if (config.showThinking !== false) {
+          const end = fullResponse.indexOf('</think>');
+          if (end <= 0) {
+            return fullResponse;
+          }
+          const finalResponse = fullResponse.slice(end + '</think>'.length);
+          if (!finalResponse) {
             return fullResponse;
           }
           return finalResponse.trim();
@@ -1850,12 +1856,11 @@ ${prompt}
         if (choice?.message?.content) {
           const content = choice.message.content;
 
-          // Check if response contains thinking content
-          if (content.includes('<think>') && content.includes('</think>')) {
-            if (config.showThinking === false) {
-              // Extract only the final response after thinking
-              const parts = content.split('</think>');
-              return parts.length > 1 ? parts[1].trim() : content;
+          // A literal tag inside the final answer is part of the answer.
+          if (config.showThinking === false && typeof content === 'string') {
+            const prefix = content.match(/^\s*<think>[\s\S]*?<\/think>/);
+            if (prefix) {
+              return content.slice(prefix[0].length).trim();
             }
           }
 

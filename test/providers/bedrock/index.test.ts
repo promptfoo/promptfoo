@@ -552,6 +552,45 @@ describe('Bedrock InvokeModel', () => {
     },
   );
 
+  describe.each(['us.deepseek.r1-v1:0', 'qwen.qwen3-32b-v1:0'])('%s literal tags', (model) => {
+    it.each(['', '  <think>Considering...</think>  '])(
+      'preserves literal tags in the verdict after %j',
+      async (prefix) => {
+        const { runAssertion } = await import('../../../src/assertions/index');
+        const reason = 'Contains <think>leaked reasoning</think>.';
+        const verdict = JSON.stringify({ pass: false, reason });
+        const content = prefix + verdict;
+        useCache();
+        send.mockImplementation(async () =>
+          reply({
+            choices: [
+              {
+                ...(model.includes('deepseek') ? { text: content } : { message: { content } }),
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        );
+        const judge = provider({}, model);
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'cat' },
+          });
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason });
+        }
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        expect((await judge.callApi(call.mock.calls[0][0])).output).toBe(content);
+      },
+    );
+  });
   describe.each([
     ['us.deepseek.r1-v1:0', 'think'],
     ['openai.gpt-oss-20b-1:0', 'reasoning'],
