@@ -6,7 +6,6 @@ import {
   maybeLoadToolsFromExternalFile,
   renderVarsInObject,
 } from '../../util/index';
-import invariant from '../../util/invariant';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
@@ -34,7 +33,7 @@ import {
   LONG_RUNNING_MODEL_TIMEOUT_MS,
 } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
-import { AzureGenericProvider } from './generic';
+import { AzureGenericProvider, assertAzureAuthHeaders } from './generic';
 import { calculateAzureCost, isAzureReasoningModel } from './util';
 
 import type {
@@ -307,7 +306,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     await this.ensureInitialized();
-    invariant(this.authHeaders, 'auth headers are not initialized');
+    assertAzureAuthHeaders(this.authHeaders);
 
     // Improved error messages for common configuration issues
     if (!this.getApiBaseUrl()) {

@@ -2,10 +2,9 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { normalizeFinishReason } from '../../util/finishReason';
-import invariant from '../../util/invariant';
 import { getRequestTimeoutMs } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
-import { AzureGenericProvider } from './generic';
+import { AzureGenericProvider, assertAzureAuthHeaders } from './generic';
 import { calculateAzureCost } from './util';
 
 import type {
@@ -21,7 +20,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
     _callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     await this.ensureInitialized();
-    invariant(this.authHeaders, 'auth headers are not initialized');
+    assertAzureAuthHeaders(this.authHeaders);
 
     if (!this.getApiBaseUrl()) {
       throw new Error('Azure API host must be set.');
