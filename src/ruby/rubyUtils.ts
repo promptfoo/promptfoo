@@ -1,16 +1,16 @@
-import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
-import { promisify } from 'util';
 
 import { getEnvString, getProcessEnv } from '../envars';
 import { getWrapperDir } from '../esm';
-import { createInterpreter } from '../integrations/interpreter';
+import { cacheInvocationValidation, createInterpreter } from '../integrations/interpreter';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
-import * as tempFiles from '../util/secureTempFiles';
-
-const execFileAsync = promisify(execFile);
+import {
+  createSecureTempDirectory,
+  removeSecureTempDirectory,
+  writeSecureTempFile,
+} from '../util/secureTempFiles';
 
 function logStderr(stderr: string): void {
   for (const line of stderr.split(/\r?\n/)) {
@@ -38,8 +38,11 @@ function logStderr(stderr: string): void {
       }
     }
 
-    const mentionsFailure = /\b(error|exception|fatal|failed|failure)\b/i.test(message);
-    if (mentionsFailure || /(?:Error|Exception)\b/.test(message) || /^from\s.+:\d+/.test(message)) {
+    if (
+      /\b(error|exception|fatal|failed|failure)\b/i.test(message) ||
+      /(?:Error|Exception)\b/.test(message) ||
+      /^from\s.+:\d+/.test(message)
+    ) {
       logger.error(line);
     } else {
       logger.warn(line);
@@ -47,11 +50,44 @@ function logStderr(stderr: string): void {
   }
 }
 
-const ruby = createInterpreter('Ruby');
-export const { tryPath, getSysExecutable } = ruby;
+const { execFileAsync, getSysExecutable, tryPath } = createInterpreter({
+  name: 'Ruby',
+  matchesVersion: (version) => version.toLowerCase().includes('ruby'),
+  windowsCommands: [['ruby']],
+  unixCommands: [['ruby']],
+  printExecutableArgs: ['-e', 'puts RbConfig.ruby'],
+});
+
+export { getSysExecutable, tryPath };
+
+const validateForInvocation = cacheInvocationValidation(validateExecutable);
 
 export async function validateRubyPath(rubyPath: string, isExplicit: boolean): Promise<string> {
-  return ruby.validateInScope(rubyPath, isExplicit);
+  return validateForInvocation(rubyPath, isExplicit);
+}
+
+async function validateExecutable(rubyPath: string, isExplicit: boolean): Promise<string> {
+  const primaryPath = await tryPath(rubyPath);
+  if (primaryPath) {
+    return primaryPath;
+  }
+
+  const guidance =
+    `Please ensure Ruby is installed and set the PROMPTFOO_RUBY environment variable ` +
+    `to your Ruby executable path (e.g., '${process.platform === 'win32' ? 'C:\\Ruby32\\bin\\ruby.exe' : '/usr/bin/ruby'}').`;
+
+  if (isExplicit) {
+    throw new Error(`Ruby not found. Tried "${rubyPath}" ${guidance}`);
+  }
+
+  const detectedPath = await getSysExecutable();
+  if (detectedPath) {
+    return detectedPath;
+  }
+
+  throw new Error(
+    `Ruby not found. Tried "${rubyPath}", ruby executable detection, and fallback commands. ${guidance}`,
+  );
 }
 
 /**
@@ -83,13 +119,13 @@ export async function runRuby<T = unknown>(
   const wrapperPath = path.join(getWrapperDir('ruby'), 'wrapper.rb');
 
   try {
-    tempDirectory = await tempFiles.createSecureTempDirectory('promptfoo-ruby-');
-    const tempJsonPath = await tempFiles.writeSecureTempFile(
+    tempDirectory = await createSecureTempDirectory('promptfoo-ruby-');
+    const tempJsonPath = await writeSecureTempFile(
       tempDirectory,
       'input.json',
       safeJsonStringify(args) as string,
     );
-    const outputPath = await tempFiles.writeSecureTempFile(tempDirectory, 'output.json', '');
+    const outputPath = await writeSecureTempFile(tempDirectory, 'output.json', '');
     logger.debug('[Ruby] Running script', { scriptPath: absPath, method });
 
     options.abortSignal?.throwIfAborted();
@@ -157,7 +193,7 @@ export async function runRuby<T = unknown>(
   } finally {
     if (tempDirectory) {
       try {
-        await tempFiles.removeSecureTempDirectory(tempDirectory);
+        await removeSecureTempDirectory(tempDirectory);
       } catch (error) {
         logger.error(`Error removing temporary Ruby directory: ${error}`);
       }

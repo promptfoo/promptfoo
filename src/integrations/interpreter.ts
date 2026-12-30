@@ -5,45 +5,30 @@ import cliState from '../cliState';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
 
-const execFileAsync = promisify(execFile);
+type Command = [string, ...string[]];
 
-const interpreters = {
-  Python: {
-    name: 'Python 3',
-    detection: 'sys.executable',
-    args: ['-c', 'import sys; print(sys.executable)'],
-    commands: ['python3', 'python'],
-    launchers: ['py', 'py -3'],
-    windowsPath: 'C:\\Python39\\python.exe',
-    unixPath: '/usr/bin/python3',
-    matches: (version: string) => version.startsWith('Python'),
-  },
-  Ruby: {
-    name: 'Ruby',
-    detection: 'ruby executable',
-    args: ['-e', 'puts RbConfig.ruby'],
-    commands: ['ruby'],
-    launchers: ['ruby'],
-    windowsPath: 'C:\\Ruby32\\bin\\ruby.exe',
-    unixPath: '/usr/bin/ruby',
-    matches: (version: string) => version.toLowerCase().includes('ruby'),
-  },
-};
+interface Interpreter {
+  name: 'Python' | 'Ruby';
+  matchesVersion: (version: string) => boolean;
+  windowsCommands: Command[];
+  unixCommands: Command[];
+  printExecutableArgs: string[];
+  skipWindowsPath?: (path: string) => boolean;
+  normalizeExecutable?: (path: string) => string;
+}
 
-/** Discover an interpreter without sharing results across languages or environments. */
-export function createInterpreter(language: keyof typeof interpreters) {
-  const interpreter = interpreters[language];
-  const command = language.toLowerCase();
-  const validations = new WeakMap<object, Map<string, Promise<string>>>();
+export function createInterpreter(interpreter: Interpreter) {
+  const execFileAsync = promisify(execFile);
+  const { name } = interpreter;
+  const command = name.toLowerCase();
+
+  const probe = (file: string, args: string[]) =>
+    execFileAsync(file, args, { env: getProcessEnv(), timeout: 2500, killSignal: 'SIGKILL' });
 
   async function tryPath(path: string): Promise<string | null> {
     try {
-      const { stdout } = await execFileAsync(path, ['--version'], {
-        env: getProcessEnv(),
-        timeout: 2500,
-        killSignal: 'SIGKILL',
-      });
-      return interpreter.matches(stdout.trim()) ? path : null;
+      const { stdout } = await probe(path, ['--version']);
+      return interpreter.matchesVersion(stdout.trim()) ? path : null;
     } catch {
       return null;
     }
@@ -51,16 +36,16 @@ export function createInterpreter(language: keyof typeof interpreters) {
 
   async function tryWindowsWhere(): Promise<string | null> {
     try {
-      const { stdout } = await execFileAsync('where', [command], { env: getProcessEnv() });
+      const { stdout } = await probe('where', [command]);
       const output = stdout.trim();
       if (!output) {
         logger.debug(`Windows 'where ${command}' returned empty output`);
         return null;
       }
+
       for (const line of output.split('\n')) {
         const path = line.trim();
-        // Only Python discovery skips the Microsoft Store stub.
-        if (!path.endsWith('.exe') || (language === 'Python' && path.includes('WindowsApps'))) {
+        if (!path.toLowerCase().endsWith('.exe') || interpreter.skipWindowsPath?.(path)) {
           continue;
         }
         const validated = await tryPath(path);
@@ -72,34 +57,29 @@ export function createInterpreter(language: keyof typeof interpreters) {
       const message = error instanceof Error ? error.message : String(error);
       logger.debug(`Windows 'where ${command}' failed: ${message}`);
       if (message.includes('Access is denied') || message.includes('EACCES')) {
-        logger.warn(`Permission denied when searching for ${language}: ${message}`);
+        logger.warn(`Permission denied when searching for ${name}: ${message}`);
       }
     }
     return null;
   }
 
-  async function tryCommands(commands: string[]): Promise<string | null> {
-    for (const cmd of commands) {
+  async function tryCommands(commands: Command[]): Promise<string | null> {
+    for (const [cmd, ...args] of commands) {
       try {
-        const { stdout } = await execFileAsync(cmd, interpreter.args, { env: getProcessEnv() });
+        const { stdout } = await probe(cmd, [...args, ...interpreter.printExecutableArgs]);
         const path = stdout.trim();
-        if (!path || path === 'None') {
-          continue;
+        if (path && path !== 'None') {
+          return interpreter.normalizeExecutable?.(path) ?? path;
         }
-        if (
-          language === 'Python' &&
-          process.platform === 'win32' &&
-          !path.toLowerCase().endsWith('.exe') &&
-          (path.includes('\\') || /^[A-Za-z]:/.test(path))
-        ) {
-          return path + '.exe';
-        }
-        return path;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        logger.debug(`${language} command "${cmd}" failed: ${message}`);
-        if (/Access is denied|EACCES|EPERM/.test(message)) {
-          logger.warn(`Permission denied when trying ${language} command "${cmd}": ${message}`);
+        logger.debug(`${name} command "${cmd}" failed: ${message}`);
+        if (
+          message.includes('Access is denied') ||
+          message.includes('EACCES') ||
+          message.includes('EPERM')
+        ) {
+          logger.warn(`Permission denied when trying ${name} command "${cmd}": ${message}`);
         }
       }
     }
@@ -108,59 +88,43 @@ export function createInterpreter(language: keyof typeof interpreters) {
 
   async function getSysExecutable(): Promise<string | null> {
     if (process.platform !== 'win32') {
-      return await tryCommands(interpreter.commands);
+      return tryCommands(interpreter.unixCommands);
     }
-    return (
-      (await tryWindowsWhere()) ??
-      (await tryCommands(interpreter.launchers)) ??
-      (await tryPath(command))
-    );
+    const installed = await tryWindowsWhere();
+    if (installed) {
+      return installed;
+    }
+    const launched = await tryCommands(interpreter.windowsCommands);
+    return launched || (await tryPath(command));
   }
 
-  /** Worker restarts always revalidate. Only implicit defaults permit discovery. */
-  async function validate(path: string, isExplicit: boolean): Promise<string> {
-    const primary = await tryPath(path);
-    if (primary) {
-      return primary;
-    }
-    const { name, windowsPath, unixPath, detection } = interpreter;
-    const example = process.platform === 'win32' ? windowsPath : unixPath;
-    const guidance =
-      `Please ensure ${name} is installed and set the PROMPTFOO_${command.toUpperCase()} environment variable ` +
-      `to your ${name} executable path (e.g., '${example}').`;
-    const failure = `${name} not found. Tried "${path}"`;
-    if (isExplicit) {
-      throw new Error(`${failure} ${guidance}`);
-    }
-    const detected = await getSysExecutable();
-    if (detected) {
-      return detected;
-    }
-    throw new Error(`${failure}, ${detection} detection, and fallback commands. ${guidance}`);
-  }
+  return { execFileAsync, getSysExecutable, tryPath };
+}
 
-  /** One-shot calls share validation within one invocation. Failed probes may be retried. */
-  function validateInScope(path: string, isExplicit: boolean): Promise<string> {
+type Validate = (path: string, isExplicit: boolean) => Promise<string>;
+
+/** Share one-shot probes only within the current invocation. Failures are retryable. */
+export function cacheInvocationValidation(validate: Validate): Validate {
+  const cache = new WeakMap<object, Map<string, Promise<string>>>();
+  return (path, isExplicit) => {
     const scope = cliState.envScope;
     if (!scope) {
       return validate(path, isExplicit);
     }
-    let scoped = validations.get(scope);
-    if (!scoped) {
-      scoped = new Map();
-      validations.set(scope, scoped);
+    let validations = cache.get(scope);
+    if (!validations) {
+      validations = new Map();
+      cache.set(scope, validations);
     }
     const key = JSON.stringify([path, isExplicit]);
-    let pending = scoped.get(key);
-    if (!pending) {
-      pending = validate(path, isExplicit).catch((error) => {
-        scoped.delete(key);
+    let validation = validations.get(key);
+    if (!validation) {
+      validation = validate(path, isExplicit).catch((error) => {
+        validations.delete(key);
         throw error;
       });
-      scoped.set(key, pending);
+      validations.set(key, validation);
     }
-    return pending;
-  }
-
-  return { tryPath, getSysExecutable, validate, validateInScope };
+    return validation;
+  };
 }
