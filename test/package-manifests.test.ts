@@ -202,7 +202,10 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+        return (
+          args.join(' ') !==
+          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
+        );
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';
@@ -238,13 +241,15 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-fc93-c74h-77mv, GHSA-v2xw-v38h-4hcm, GHSA-v58w-qm4h-mqpq,
   // GHSA-v7w6-2782-mvq5, and GHSA-vpwj-rpc9-pr89 are fixed in 2.1.13.
   ['@hono/node-server', '<2.1.13'],
+  ['@isaacs/nonrecursive-glob-match', '<1.1.4'], // GHSA-5r2g-5pfx-4x5m
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
   // 2.4.2 fixes GHSA-74fx-4rhc-wgcp, GHSA-v9mf-5f74-gfqh, GHSA-wvx6-97c6-mr3g,
   // and GHSA-6ffx-f875-85xq. Version 2.4.3 completes the GHSA-xchx-7969-4mm4 fix.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.3 || >=2025.1.14 <=2026.8.31'],
+  // 2.5.0 fixes quadratic head and tail reads (GHSA-rppc-7pwm-qf4p).
+  ['@modelcontextprotocol/server-filesystem', '<2.5.0 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
@@ -252,7 +257,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
   ['cross-spawn', '>=7.0.0 <7.1.1'], // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
-  ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
+  // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j.
+  ['dompurify', '<3.5.2'], // 3.5.2 fixes SAFE_FOR_TEMPLATES bypass via table captions.
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
   // GHSA-hmqc-2jxx-4392, GHSA-mc5p-3gj7-h877, GHSA-2h47-xrv3-xpjm.
   ['es-toolkit', '>=1.19.0 <1.53.1'],
@@ -275,12 +281,14 @@ const KNOWN_BAD_RELEASES = new Map([
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
-  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
+  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.4.1'], // #10356, GHSA-2883-xcg3-v3hh, GHSA-r3ph-w7gj-g6xm
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w,
-  // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8.
-  ['minimatch', '>=11.0.0 <=11.0.11'],
+  // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2,
+  // GHSA-p9q2-3w37-w9wr.
+  ['minimatch', '>=11.0.0 <11.0.25'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
+  ['mongoose', '>=9.0.0 <9.13.5'], // GHSA-5cx5-32j5-vrmm
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.6 || >=7.0.0 <7.1.8'], // GHSA-rj75-hqrm-r3gf, GHSA-67xj-gfww-g738
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
@@ -292,7 +300,7 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.1.1'], // GHSA-hjrx-998g-jwmr and earlier node-tar advisories
+  ['tar', '<8.2.2'], // GHSA-q375-c72j-q2hj, GHSA-h4px-73qx-fmc4 and earlier advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
@@ -305,7 +313,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr.
-  ['ws', '<5.2.9 || >=6.0.0 <6.2.8 || >=7.0.0 <7.5.15 || >=8.0.0 <8.23.2'],
+  // GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+  ['ws', '<5.2.10 || >=6.0.0 <6.2.9 || >=7.0.0 <7.5.16 || >=8.0.0 <8.23.4'],
 ]);
 
 describe('package manifests', () => {
@@ -508,6 +517,8 @@ describe('package manifests', () => {
       'code-scan-action/package.json',
       'examples/config-websockets/basic/test-server/package.json',
       'examples/config-websockets/streaming/server/package.json',
+      'examples/openai-agents-basic/package.json',
+      'examples/openai-agents-advanced/package.json',
       'examples/provider-http/auth-signature/package.json',
       'examples/provider-http/auth-signature-jks/package.json',
       'examples/provider-http/auth-signature-pfx/package.json',
@@ -646,6 +657,7 @@ describe('package manifests', () => {
       'npm ci',
       'npm ci --ignore-scripts --no-ignore-scripts',
       'npm ci --ignore-scripts=false',
+      'npm pkg set optionalDependencies.sharp=latest',
       'npm rebuild esbuild',
       'npm rebuild ./node_modules/*',
       'npm --silent install',
@@ -702,7 +714,6 @@ describe('package manifests', () => {
       '@modelcontextprotocol/sdk',
       'hono',
       'read-excel-file',
-      'sharp',
     ]) {
       expect(packageJson.optionalDependencies, dependency).toHaveProperty(dependency);
       expect(packageJson.dependencies, dependency).not.toHaveProperty(dependency);
@@ -719,7 +730,10 @@ describe('package manifests', () => {
       expect(extra ?? {}).not.toHaveProperty(msal);
     }
 
-    expect(packageJson.devDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.dependencies).not.toHaveProperty('sharp');
+    expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.peerDependencies.sharp).toBe('*');
+    expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');
