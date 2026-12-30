@@ -1094,6 +1094,8 @@ tests:
 
 Without a threshold, both positive forms pass when the provider returns log probabilities. `perplexity` returns a score of `1`, while `perplexity-score` returns the normalized score. The inverse forms, `not-perplexity` and `not-perplexity-score`, require a threshold. The inverse score form reports `1 - score`.
 
+In a compact CSV `__expected` cell, omitting the threshold supplies a default of `0.75`. Both inverse forms always pass at that default for valid token log probabilities. Set an explicit threshold, for example `not-perplexity(3)` or `not-perplexity-score(0.25)`.
+
 ### Python
 
 See [Python assertions](/docs/configuration/expected-outputs/python).
