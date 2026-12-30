@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -134,13 +134,18 @@ export async function deleteErrorResults(resultIds: string[], retried: Eval): Pr
   }
 
   const db = await getDb();
-  const inRetried = eq(evalResultsTable.evalId, retried.id);
+  const { id, testIdx, promptIdx, evalId } = evalResultsTable;
+  // Bind the IDs together so scoping a large retry doesn't exceed SQLite's parameter limit.
+  const selected = (ids: string[]) =>
+    and(
+      eq(evalId, retried.id),
+      inArray(id, sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`),
+    );
   if (retried.resultPersistenceFailed) {
-    const { id, testIdx, promptIdx } = evalResultsTable;
     const previous = await db
       .select({ id, testIdx, promptIdx })
       .from(evalResultsTable)
-      .where(and(inRetried, inArray(id, resultIds)))
+      .where(selected(resultIds))
       .all();
     resultIds = previous
       .filter((row) => !retried.hasResultPersistenceFailure(row))
@@ -149,10 +154,7 @@ export async function deleteErrorResults(resultIds: string[], retried: Eval): Pr
       return;
     }
   }
-  const { rowsAffected } = await db
-    .delete(evalResultsTable)
-    .where(and(inRetried, inArray(evalResultsTable.id, resultIds)))
-    .run();
+  const { rowsAffected } = await db.delete(evalResultsTable).where(selected(resultIds)).run();
 
   if (rowsAffected > 0) {
     notifyEvaluationChanged(retried.id);

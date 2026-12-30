@@ -463,6 +463,20 @@ it.each(['url', 'missing', 'failure', 'disabled'] as const)(
   },
 );
 
+it('scopes large retry batches without exceeding the SQLite parameter limit', async () => {
+  const record = await create();
+  const deleted = await seed(record);
+  const kept = await seed(record, ERROR, 1);
+  // Rows already cleaned up still count towards the parameter limit.
+  const ids = Array.from({ length: 32_765 }, (_, i) => String(i));
+  await deleteErrorResults([...ids, deleted], record);
+  expect(await getErrorResultIds(record.id)).toEqual([kept]);
+
+  record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 1, promptIdx: 0 }));
+  await deleteErrorResults([...ids, kept, await seed(record, ERROR, 2)], record);
+  expect(await getErrorResultIds(record.id)).toEqual([kept]);
+});
+
 it('keeps the old error for a failed replacement when deleting a batch', async () => {
   const record = await create();
   const ids = [];
