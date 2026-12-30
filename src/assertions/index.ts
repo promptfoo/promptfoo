@@ -148,6 +148,22 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:tool-used',
 ]);
 
+/** Resolve static verifier settings before a target can change receipt or configuration files. */
+export function resolveCodingAgentValues<T extends AssertionOrSet>(assertions: T[]): T[] {
+  return assertions.map((assertion) => {
+    if (assertion.type === 'assert-set') {
+      return { ...assertion, assert: resolveCodingAgentValues(assertion.assert) };
+    }
+    const value = assertion.value;
+    return assertion.type.startsWith('promptfoo:redteam:coding-agent:') &&
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      /\.(?:json|ya?ml)$/.test(value)
+      ? { ...assertion, value: processFileReference(value) }
+      : assertion;
+  });
+}
+
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
     return assertion.assert.some(assertionUsesTrace);
