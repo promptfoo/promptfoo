@@ -1651,6 +1651,16 @@ providers:
       max_poll_time_ms: 600000
 ```
 
+### Video cache and costs
+
+The first call after upgrading can start a new billable job. Earlier cache entries lack the request's Azure resource and API version, so promptfoo ignores them. Existing video files remain available.
+
+For a direct Azure resource URL with a resource key and no custom headers, promptfoo can reuse clips across runs. Rotating a key on the same resource preserves that reuse. Changing the resource, API version, deployment, prompt, dimensions, duration or variant count starts a separate job.
+
+Gateways, custom headers, nonstandard API versions and Entra tokens use a random identifier for each request configuration. Equivalent requests can reuse clips within one process. A restart, a token change, 30 minutes of inactivity or eviction from the 256-entry limit can trigger another charge. Credentials and custom headers stay out of stored cache keys.
+
+Each request with `inpaint_items` starts a new job because a file's contents can change under the same name.
+
 ### Supported Dimensions
 
 | Size      | Aspect Ratio     |
