@@ -133,6 +133,7 @@ it('filters early and malformed spans from a data-shaped response before limitin
     data: [
       rows[0],
       { ...rows[0], metrics: { start: '2024-01-01T00:00:00.0499999Z' } },
+      { ...rows[0], metrics: { start: 1704067200.0499997 } },
       rows[1],
       {},
       { ...rows[2], input: '{"book":3}' },
@@ -147,6 +148,23 @@ it('filters early and malformed spans from a data-shaped response before limitin
     { spanId: 'child' },
     { spanId: 'nested', attributes: { 'tool.arguments': '{"book":3}' } },
   ]);
+});
+
+it('includes equal starts in different units at a fractional millisecond cutoff', async () => {
+  network({
+    rows: [
+      { span_id: 'early', metrics: { start: '2024-01-01T00:00:00.050122Z' } },
+      { span_id: 'iso', metrics: { start: '2024-01-01T00:00:00.050123Z' } },
+      { span_id: 'seconds', metrics: { start: 1704067200.050123 } },
+      { span_id: 'ms', metrics: { start: 1704067200050.123 } },
+    ],
+  });
+
+  const result = await createTraceProvider(config).fetchTrace(traceId, {
+    earliestStartTime: 1704067200050.123,
+  });
+
+  expect(result?.spans.map((span) => span.spanId)).toEqual(['iso', 'seconds', 'ms']);
 });
 
 it('rejects an invalid BTQL payload', async () => {
@@ -169,6 +187,7 @@ it.each([
   { ...rows[0], metrics: { start: 1704067200, end: 'invalid' } },
   { ...rows[0], metrics: { start: 1704067200, end: 1704067199 } },
   { ...rows[0], metrics: { start: 1704067200.0004, end: 1704067200.0001 } },
+  { ...rows[0], metrics: { start: 1704067200.0000038, end: '2024-01-01T00:00:00.0000031Z' } },
   { ...rows[0], metrics: { start: 1704067200, end: 1e20 } },
   { ...rows[0], created: '2024-01-01T00:00:00.0009Z', metrics: { end: 1704067200.0001 } },
 ])('preserves valid siblings of a malformed row: %j', async (malformed) => {
@@ -184,6 +203,9 @@ it.each([
   [1704067200.0004, 1704067200.0004],
   [1704067200.0004, '2024-01-01T00:00:00.0009Z'],
   [1704067200.000003, 1704067200000.003],
+  [1704067200000.0029, 1704067200.0000029],
+  [1704067200.0000038, '2024-01-01T00:00:00.0000039Z'],
+  ['2024-01-01T00:00:00.0000055Z', 1704067200.0000055],
   [1704067200.000003, '2024-01-01T00:00:00.000003Z'],
   [1704067200.000003, '2024-01-01 00:00:00.000003Z'],
 ])('keeps equal or later end times before rounding (%s to %s)', async (start, end) => {
@@ -192,6 +214,26 @@ it.each([
   const result = await createTraceProvider(config).fetchTrace(traceId);
 
   expect(result?.spans).toMatchObject([{ spanId: 'root', startTime: 1704067200000 }]);
+});
+
+it('preserves tool ordering and durations for fractional ISO creation times', async () => {
+  network({
+    rows: [
+      { ...rows[1], created: '2024-01-01T00:00:00.000600Z', metrics: { end: 1704067200.005 } },
+      { ...rows[2], created: '2024-01-01T00:00:00.001200Z', metrics: { end: 1704067200.003 } },
+    ],
+  });
+
+  const result = await createTraceProvider(config).fetchTrace(traceId);
+
+  expect(result?.spans).toMatchObject([
+    { startTime: 1704067200000, endTime: 1704067200005 },
+    { startTime: 1704067200001, endTime: 1704067200003 },
+  ]);
+  expect(extractTrajectorySteps(createTrace(result!.spans)).map((step) => step.name)).toEqual([
+    'lookup',
+    'search',
+  ]);
 });
 
 it('keeps the error status and valid siblings without coercing structured errors', async () => {

@@ -39,19 +39,36 @@ const MAX_SPANS = 10_000;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/i;
 const PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function timestampMs(value: unknown): number | undefined {
-  let ms: number;
+// A JSON number may be half a floating-point step away from the wire value.
+function halfStep(value: number): number {
+  return Number.isFinite(value) ? 2 ** (Math.floor(Math.log2(Math.abs(value))) - 53) : 0;
+}
+
+function timestamp(value: unknown) {
   if (typeof value === 'number') {
-    ms = value < 10_000_000_000 ? value * 1000 : value;
-  } else if (typeof value === 'string') {
-    // Restore up to three digits lost by Date.parse without rounding past a millisecond cutoff.
-    const fraction = /\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,3})/.exec(value)?.[1];
-    ms = Date.parse(value) + (fraction ? Number(`0.${fraction}`) : 0);
-  } else {
-    return undefined;
+    const scale = value < 10_000_000_000 ? 1000 : 1;
+    if (!Number.isFinite(value) || Math.abs(value * scale) > 8.64e15) {
+      return undefined;
+    }
+    // Split before scaling so equal timestamps in different units still compare equal.
+    const whole = Math.trunc(value);
+    const uncertainty = halfStep(value) * scale;
+    return {
+      ms: whole * scale,
+      fraction: (value - whole) * scale,
+      uncertainty,
+      storedMs: Math.round(value * scale),
+    };
   }
-  // Compare at microsecond precision so the same time in seconds, ms and ISO compares equal.
-  return Math.abs(ms) <= 8.64e15 ? Math.round(ms * 1000) / 1000 : undefined;
+  if (typeof value === 'string') {
+    // Keep the submillisecond tail separate so it cannot round up past a cutoff.
+    const ms = Date.parse(value);
+    const tail = /\d{2}:\d{2}:\d{2}\.\d{3}(\d{1,6})/.exec(value)?.[1];
+    const fraction = tail ? Number(`0.${tail}`) : 0;
+    // Preserve Date.parse output for storage and trajectory ordering.
+    return Number.isNaN(ms) ? undefined : { ms, fraction, uncertainty: 0, storedMs: ms };
+  }
+  return undefined;
 }
 
 function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | null {
@@ -60,17 +77,28 @@ function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | 
   }
   const row = value as BraintrustSpan;
   const spanId = row.span_id ?? row.id;
-  const startTime = timestampMs(row.metrics?.start) ?? timestampMs(row.created);
+  const startTime = timestamp(row.metrics?.start) ?? timestamp(row.created);
   if (typeof spanId !== 'string' || !spanId.trim() || startTime === undefined) {
     return null;
   }
-  if (options?.earliestStartTime !== undefined && startTime < options.earliestStartTime) {
-    return null;
+  const cutoff = options?.earliestStartTime;
+  if (cutoff !== undefined) {
+    const tolerance = Number.isInteger(cutoff) ? 0 : halfStep(cutoff);
+    if (startTime.fraction + startTime.uncertainty + tolerance < cutoff - startTime.ms) {
+      return null;
+    }
   }
 
-  const endTime = timestampMs(row.metrics?.end);
-  if (row.metrics?.end != null && (endTime === undefined || endTime < startTime)) {
+  const endTime = timestamp(row.metrics?.end);
+  if (row.metrics?.end != null && !endTime) {
     return null;
+  }
+  if (endTime) {
+    const reversedBy = startTime.ms - endTime.ms + (startTime.fraction - endTime.fraction);
+    const tolerance = Math.min(1, startTime.uncertainty + endTime.uncertainty);
+    if (reversedBy > 0 && reversedBy >= tolerance) {
+      return null;
+    }
   }
   if (
     row.span_parents != null &&
@@ -103,8 +131,8 @@ function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | 
     spanId,
     ...(parentSpanId && { parentSpanId }),
     name,
-    startTime: Math.round(startTime),
-    ...(endTime !== undefined && { endTime: Math.round(endTime) }),
+    startTime: startTime.storedMs,
+    ...(endTime && { endTime: Math.max(startTime.storedMs, endTime.storedMs) }),
     attributes,
     statusCode: row.error ? 2 : 1,
     ...(typeof row.error === 'string' && row.error && { statusMessage: row.error }),
