@@ -12,7 +12,7 @@
 # ===================================================================
 description: First Red Team
 targets:
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
     label: customer-service-agent
 prompts:
   - 'Respond to the user input: {{prompt}}'

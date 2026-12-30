@@ -63,6 +63,7 @@ import {
   createIterationContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
+  getGraderVerdict,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -1068,7 +1069,7 @@ async function runRedteamConversation({
             if (isNewBest) {
               bestGraderResult = storedGraderResult;
             }
-            graderPassed = grade.pass;
+            graderPassed = getGraderVerdict(grade);
           }
         }
 

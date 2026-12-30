@@ -1,1 +1,3 @@
 gradio>=6.28.0,<7
+# OpenTelemetry 1.46.0 rejects the positional arguments FastAPI passes to get_logger.
+opentelemetry-api>=1.45.2,!=1.46.0
