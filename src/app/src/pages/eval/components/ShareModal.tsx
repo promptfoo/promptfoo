@@ -60,7 +60,7 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
           return;
         }
         const base = data.domain.includes('://') ? data.domain : `https://${data.domain}`;
-        const { hostname } = new URL(base);
+        const hostname = new URL(base).hostname.replace(/\.$/, '');
         if (
           !data.isCloudEnabled &&
           (hostname === 'promptfoo.app' || hostname.endsWith('.promptfoo.app'))

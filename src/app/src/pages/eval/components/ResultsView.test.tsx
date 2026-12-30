@@ -187,6 +187,25 @@ it('can reopen Share after closing it before sharing', async () => {
   expect(shareRequests()).toEqual([check('current'), check('current')]);
 });
 
+it('reuses an upload when Share is reopened before it finishes', async () => {
+  const upload = deferred<Response>();
+  const domain = () => Response.json({ domain: 'team.example', isCloudEnabled: false });
+  const url = 'https://team.example/current';
+  renderForSharing(domain(), upload.promise, domain());
+  await action('Share');
+  await waitFor(() => expect(shareRequests()).toHaveLength(2));
+  await userEvent.keyboard('{Escape}');
+  await action('Share');
+  await waitFor(() => expect(shareRequests()).toHaveLength(3));
+  upload.resolve(Response.json({ url }));
+  expect(await screen.findByDisplayValue(url)).toBeVisible();
+  expect(shareRequests()).toEqual([
+    check('current'),
+    [sharePath, { id: 'current' }],
+    check('current'),
+  ]);
+});
+
 it('shares the active eval even when saved with sharing disabled', async () => {
   mockDocumentExecCommand().mockReturnValueOnce(false);
   const { promise: pending, resolve } = deferred<Response>();

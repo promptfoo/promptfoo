@@ -42,6 +42,15 @@ describe('ShareModal', () => {
     expect(mockOnShare).toHaveBeenCalledWith(id);
   });
 
+  it('requires login for a public host with a trailing DNS dot', async () => {
+    mockCallApi.mockResolvedValueOnce(
+      Response.json({ domain: 'https://www.promptfoo.app.:443', isCloudEnabled: false }),
+    );
+    render(<ShareModal {...defaultProps} />);
+    expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
+    expect(mockOnShare).not.toHaveBeenCalled();
+  });
+
   it('shows an error instead of waiting indefinitely for an empty link', async () => {
     mockOnShare.mockResolvedValueOnce('');
     render(<ShareModal {...defaultProps} />);
