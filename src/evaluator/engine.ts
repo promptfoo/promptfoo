@@ -751,7 +751,7 @@ type PreparedPromptRecovery = {
   providerOrdinals?: number[];
 };
 
-const clonePromptConfig = Clone({ circles: true });
+const cloneInput = Clone({ circles: true });
 
 function copyPromptDefinition(prompt: Prompt): Prompt {
   return {
@@ -760,7 +760,7 @@ function copyPromptDefinition(prompt: Prompt): Prompt {
     label: prompt.label,
     display: prompt.display,
     template: prompt.template,
-    config: clonePromptConfig(prompt.config),
+    config: cloneInput(prompt.config),
     ...(prompt.function && { function: prompt.function }),
   };
 }
@@ -1081,6 +1081,7 @@ function mergeScenarioTest(
 async function prepareTestVariables(
   tests: AtomicTestCase[],
   testSuite: TestSuite,
+  authoredVars: Map<AtomicTestCase, Vars> | undefined,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
@@ -1094,6 +1095,10 @@ async function prepareTestVariables(
       continue;
     }
 
+    // A transform can mutate its input or inject new values on every invocation.
+    if (authoredVars && (testCase.options?.transformVars || inputTransformDefault)) {
+      authoredVars.set(testCase, cloneInput(testCase.vars));
+    }
     await applyInputTransform(testCase, inputTransformDefault);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
@@ -1130,6 +1135,7 @@ async function applyInputTransform(
 }
 
 async function buildRunEvalOptions({
+  captureInput,
   isProviderAllowed,
   concurrency,
   conversations,
@@ -1153,6 +1159,7 @@ async function buildRunEvalOptions({
   testSuite: TestSuite;
   tests: AtomicTestCase[];
   isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
+  captureInput?: (step: RunEvalOptions, testCase: AtomicTestCase) => void;
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
 
@@ -1160,6 +1167,7 @@ async function buildRunEvalOptions({
   for (let index = 0; index < tests.length; index++) {
     const testCase = tests[index];
     await prepareTestCaseForEval(testSuite, testCase, index);
+    const start = runEvalOptions.length;
     testIdx = appendRunEvalOptionsForTestCase({
       concurrency,
       conversations,
@@ -1179,6 +1187,12 @@ async function buildRunEvalOptions({
       testCaseIndex: index,
       testSuite,
     });
+    // Include steps that can time out before their beforeEach hook even starts.
+    if (captureInput && (testCase.options?.transformVars || testSuite.extensions?.length)) {
+      for (let i = start; i < runEvalOptions.length; i++) {
+        captureInput(runEvalOptions[i], testCase);
+      }
+    }
   }
 
   return runEvalOptions;
@@ -2481,9 +2495,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    if (this.store.persisted && testSuite.extensions?.length) {
-      this.store.capturePreHookInput?.(evalStep);
-    }
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
@@ -3993,7 +4004,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
+    const authoredVars =
+      this.store.persisted && this.store.capturePreHookInput
+        ? new Map<AtomicTestCase, Vars>()
+        : undefined;
+    const varNames = await prepareTestVariables(tests, testSuite, authoredVars);
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {
@@ -4001,6 +4016,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
+      captureInput:
+        authoredVars &&
+        ((step, test) => this.store.capturePreHookInput?.(step, authoredVars.get(test), test.vars)),
       isProviderAllowed,
       concurrency,
       conversations: this.conversations,

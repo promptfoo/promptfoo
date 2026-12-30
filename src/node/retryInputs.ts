@@ -12,8 +12,13 @@ import {
   ResultFailureReason,
   type RunEvalOptions,
   type UnifiedConfig,
+  type Vars,
 } from '../types/index';
 import { sha256 } from '../util/createHash';
+import {
+  buildConfiguredProviderMap,
+  resolveConfiguredProviderReference,
+} from '../util/gradingProvider';
 import { mapTestProviderRefs, REDACTED } from '../util/sanitizer';
 
 import type Eval from '../models/eval';
@@ -45,15 +50,31 @@ function serializedTest(testCase: AtomicTestCase) {
   return sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
 }
 
-// Hooks can replace the test or inject a different session ID on every run.
-// Snapshot the sanitized input before the hook, never the session credentials.
-export function preHookInputHash(step: RunEvalOptions, test = serializedTest(step.test)) {
-  if (JSON.stringify(test.vars ?? {}).includes(REDACTED)) {
+// Hash the authored variables, not transient values from a transform or a hook.
+// Keep the selected array and file values so expansion cannot swap two rows.
+export function preHookInputHash(
+  step: RunEvalOptions,
+  authoredVars?: Vars,
+  transformedVars?: Vars,
+) {
+  const test = serializedTest(authoredVars ? { ...step.test, vars: authoredVars } : step.test);
+  const selected =
+    authoredVars &&
+    sanitizeForDbWithSecrets(
+      Object.fromEntries(
+        Object.entries(step.test.vars ?? {}).filter(([key]) => {
+          const value = transformedVars?.[key];
+          return Array.isArray(value) || (typeof value === 'string' && value.startsWith('file://'));
+        }),
+      ),
+    );
+  if (JSON.stringify([test.vars, selected]).includes(REDACTED)) {
     return null;
   }
   return sha256(
     JSON.stringify([
-      step.evalId,
+      step.repeatIndex,
+      selected,
       sanitizeForDbWithSecrets(step.prompt.raw),
       test.description,
       test.metadata?.conversationId,
@@ -68,11 +89,18 @@ export function withPreHookInput(result: EvaluateResult, hash?: string) {
   return metadata === result.metadata ? result : { ...result, metadata };
 }
 
-function plannedInput(step: RunEvalOptions): Input {
-  const testCase = serializedTest(step.test);
+function plannedInput(step: RunEvalOptions, hash?: string): Input {
+  // Execution resolves grading aliases after beforeEach. Do the same on a copy
+  // here so the hook still receives the configured references.
+  const providers = buildConfiguredProviderMap(step.testSuite?.providers ?? []);
+  const grades = mapTestProviderRefs(
+    { options: step.test.options, assert: step.test.assert },
+    (provider) => resolveConfiguredProviderReference(provider, providers),
+  );
+  const testCase = serializedTest({ ...step.test, ...grades });
   return {
     testCase,
-    preHookInput: step.testSuite?.extensions?.length ? preHookInputHash(step, testCase) : null,
+    preHookInput: hash ?? null,
     promptLabel: step.prompt.label,
     promptRaw: null, // The plan only has the template, not the rendered prompt.
     providerId: step.provider.id(),
@@ -192,6 +220,28 @@ function sameInput(saved: Input, candidate: Input, edit?: { previous: unknown; c
   );
 }
 
+// A synthetic timeout can precede rendering. Verify the exact saved template
+// before omitting it from comparisons with a rendered replacement.
+function normalizeTimeoutPrompt(row: Saved, evaluation: Eval): Saved {
+  if (
+    row.failureReason !== ResultFailureReason.ERROR ||
+    !/^(?:Evaluation timed out after \d+ms: |Evaluation exceeded max duration of \d+ms$)/.test(
+      row.error ?? '',
+    )
+  ) {
+    return row;
+  }
+  const template = evaluation.prompts[row.promptIdx]?.raw;
+  const options = row.testCase?.options;
+  if (
+    template == null ||
+    row.promptRaw !== (options?.prefix ?? '') + template + (options?.suffix ?? '')
+  ) {
+    return row;
+  }
+  return { ...row, promptRaw: null };
+}
+
 export class RetryInputError extends Error {
   constructor() {
     super(
@@ -207,6 +257,7 @@ export function verifiedRetryRows(
   selectedIds: ReadonlySet<string>,
   override?: Partial<UnifiedConfig>,
   steps?: RunEvalOptions[],
+  hashes?: ReadonlyMap<string, string>,
 ) {
   const plan = steps && new Map(steps.map((step) => [getResultIndexKey(step), step]));
   const edits = getTestEdits(evaluation, override, Boolean(steps));
@@ -215,7 +266,7 @@ export function verifiedRetryRows(
   for (const row of rows) {
     const key = getResultIndexKey(row);
     const group = groups.get(key) ?? [];
-    group.push(row);
+    group.push(normalizeTimeoutPrompt(row, evaluation));
     groups.set(key, group);
   }
 
@@ -236,7 +287,8 @@ export function verifiedRetryRows(
     // attempt. Only a single matching row written after every error qualifies.
     if (
       errors.some((row) => !sameInput(first, row)) ||
-      (step && !sameInput(first, plannedInput(step), replacement ? undefined : edit)) ||
+      (step &&
+        !sameInput(first, plannedInput(step, hashes?.get(key)), replacement ? undefined : edit)) ||
       (replacement &&
         (replacements.length !== 1 ||
           replacement !== group.at(-1) ||

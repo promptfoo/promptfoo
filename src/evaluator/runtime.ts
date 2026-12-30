@@ -5,6 +5,7 @@ import type {
   RunEvalOptions,
   TestSuite,
   UnifiedConfig,
+  Vars,
 } from '../types/index';
 
 export type EvaluationStoreResult = Pick<
@@ -48,7 +49,7 @@ export interface EvaluationStore<
   readonly results: TResult[];
   readonly resultPersistenceFailed: boolean;
 
-  capturePreHookInput?(step: RunEvalOptions): void;
+  capturePreHookInput?(step: RunEvalOptions, authoredVars?: Vars, transformedVars?: Vars): void;
   appendResult(result: EvaluateResult): Promise<void>;
   appendPrompts(prompts: CompletedPrompt[]): Promise<void>;
   hasResultPersistenceFailure(result: Pick<EvaluateResult, 'promptIdx' | 'testIdx'>): boolean;

@@ -251,6 +251,7 @@ export default class EvalResult {
           promptIdx,
           testCase,
           failureReason,
+          error: evalResultsTable.error,
           promptRaw: sql<string | null>`json_extract(${prompt}, '$.raw')`,
           preHookInput: sql<
             string | null

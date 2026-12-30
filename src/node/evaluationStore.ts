@@ -8,6 +8,7 @@ import type {
   EvaluateResult,
   RunEvalOptions,
   UnifiedConfig,
+  Vars,
 } from '../types/index';
 
 export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
@@ -39,8 +40,8 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.resultPersistenceFailed;
   }
 
-  capturePreHookInput(step: RunEvalOptions) {
-    const hash = preHookInputHash(step);
+  capturePreHookInput(step: RunEvalOptions, authoredVars?: Vars, transformedVars?: Vars) {
+    const hash = preHookInputHash(step, authoredVars, transformedVars);
     if (hash) {
       this.preHookInputs.set(getResultIndexKey(step), hash);
     }
@@ -78,7 +79,14 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     override?: Partial<UnifiedConfig>,
   ) {
     const rows = await EvalResult.getRetryRows(this.id);
-    return verifiedRetryRows(rows, this.evaluation, selectedIds, override, steps);
+    return verifiedRetryRows(
+      rows,
+      this.evaluation,
+      selectedIds,
+      override,
+      steps,
+      this.preHookInputs,
+    );
   }
 
   readFailedResultsByTestIdx(testIdx: number): Promise<EvalResult[]> {
