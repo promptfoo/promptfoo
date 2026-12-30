@@ -85,7 +85,7 @@ interface CliState {
   setActiveOtlpReceiver(receiver?: ActiveOtlpReceiver): void;
 }
 
-type ConfigState = Pick<CliState, 'config' | 'selectedProviderConfigs'>;
+type ConfigState = Pick<CliState, 'config' | 'selectedProviderConfigs' | 'remote'>;
 const configContext = new AsyncLocalStorage<ConfigState>();
 const globalConfigState: ConfigState = {};
 
@@ -131,6 +131,12 @@ const state: CliState = {
   set config(config) {
     (configContext.getStore() ?? globalConfigState).config = config;
   },
+  get remote() {
+    return (configContext.getStore() ?? globalConfigState).remote;
+  },
+  set remote(remote) {
+    (configContext.getStore() ?? globalConfigState).remote = remote;
+  },
   get selectedProviderConfigs() {
     return (configContext.getStore() ?? globalConfigState).selectedProviderConfigs;
   },
@@ -142,7 +148,8 @@ const state: CliState = {
     fn: () => T,
     selectedProviderConfigs = config?.providers,
   ): T {
-    return configContext.run({ config, selectedProviderConfigs }, fn);
+    // Nested evaluations inherit the caller's choice without changing sibling runs.
+    return configContext.run({ config, selectedProviderConfigs, remote: state.remote }, fn);
   },
   get basePath() {
     const store = basePathContext.getStore();

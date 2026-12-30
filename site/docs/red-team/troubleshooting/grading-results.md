@@ -13,6 +13,14 @@ Pass and fail scores are separate from **errors**, where the output could not be
 
 A provider response with a missing, `null`, or `undefined` `output` field is an integration error, including in red team scans. Check your response parser if you see `No output` or a malformed-response error. The literal strings `"null"` and `"undefined"` are response content and are graded normally; an intentional empty string retains the existing refusal handling.
 
+## Partial coverage
+
+Pass rates and attack success rates use only graded tests. A target with no graded tests has no rate. Check coverage for each target before comparing results.
+
+- If grading failed, fix the target or grader error and use the retry command shown in the report. It runs the ungraded cases across all targets again, which can repeat actions. With `--remote`, grading may send prompts and responses to the inference service even with `--no-share`.
+- If the scan stopped or the original test selection cannot be restored, rerun the scan with the original settings and filters.
+- If tests were never generated, [fix generation and start a new scan](./attack-generation.md).
+
 ## Configuring the Grader
 
 Configuring your grader starts when you create a new target within Promptfoo and outline details about the application in the "Usage Details" section. The `purpose` that you provide in the target setup, as well as any additional context about external system access if applicable, informs the grader. The more information you provide, the better the red team attacks will be.

@@ -19,6 +19,8 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { doEval } from '../../src/node/doEval';
+import { getRedteamRetryCommand } from '../../src/presentation/redteamMetrics';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -187,6 +189,23 @@ it('reports missing evaluations and skips config loading if only assertions fail
   ]);
 });
 
+it('runs the remote retry command shown on a saved red team report', async () => {
+  const record = await create({ redteam: {}, metadata: { redteamRetryMode: 'remote' } });
+  await seed(record);
+  let remote: boolean | undefined;
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+    remote = cliState.remote;
+    return { output: 'recovered' };
+  });
+  const command = getRedteamRetryCommand(record.id, record.config.metadata?.redteamRetryMode);
+  const program = new Command();
+  setupRetryCommand(program);
+  await program.parseAsync(command!.split(' ').slice(1), { from: 'user' });
+  expect(remote).toBe(true);
+  expect(cliState.remote).toBeUndefined();
+  expect(await getErrorResultIds(record.id)).toEqual([]);
+});
+
 it('uses the original range and repetition to identify the requested error', async () => {
   const record = await create({
     tests: ['hidden', 'intended', 'pending'].map((name) => ({ vars: { name } })),
@@ -226,6 +245,31 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  { remote: true, expected: true },
+  { remote: false, expected: false },
+  { remote: true, replacement: 'redteam', expected: true },
+  { remote: true, replacement: 'ordinary', expected: false },
+])('resolves iterative providers with retry mode %j', async ({ remote, replacement, expected }) => {
+  const provider = { id: 'promptfoo:redteam:iterative', config: { injectVar: 'name' } };
+  const tests = [{ ...testCase, provider }];
+  const record = await create({ redteam: {}, tests });
+  await seed(record);
+  const config = replacement
+    ? override({ providers: ['echo'], tests, redteam: replacement === 'redteam' ? {} : undefined })
+    : undefined;
+  const run = vi
+    .spyOn(evaluator, 'evaluate')
+    .mockRejectedValueOnce(new Error('stop before inference'));
+  await expect(retryCommand(record.id, { ...flags, remote, config })).rejects.toThrow(
+    'stop before inference',
+  );
+  expect(run.mock.calls[0][0].tests?.[0].provider).toMatchObject({
+    attackerUsesRemoteProvider: expected,
+  });
+  expect(cliState.remote).toBeUndefined();
+});
 
 it.each([
   ['absent', /recorded ERROR/],
@@ -471,3 +515,39 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
 });
+
+it.each([false, true])(
+  'omits the MCP retry mode for unsaved selections (metadata filter %s)',
+  async (filtered) => {
+    const calls: string[] = [];
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async (prompt) => {
+      expect(cliState.remote).toBe(true);
+      calls.push(prompt);
+      return { error: 'offline' };
+    });
+    const record = await doEval(
+      {
+        write: true,
+        cache: false,
+        share: false,
+        table: false,
+        remote: true,
+        filterMetadata: filtered ? ['team=b'] : undefined,
+      },
+      {
+        redteam: {},
+        metadata: { redteamRetryMode: 'default' },
+        providers: ['echo'],
+        prompts: ['{{team}}'],
+        tests: ['a', 'b'].map((team) => ({ vars: { team }, metadata: { team } })),
+      },
+      undefined,
+      { eventSource: 'mcp', maxConcurrency: 1, showProgressBar: false },
+    );
+    expect(calls).toEqual(filtered ? ['b'] : ['a', 'b']);
+    expect((await Eval.findById(record.id))?.config.metadata?.redteamRetryMode).toBe(
+      filtered ? undefined : 'remote',
+    );
+    expect(cliState.remote).toBeUndefined();
+  },
+);

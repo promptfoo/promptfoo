@@ -460,6 +460,7 @@ export type RedteamGenerateOptions = Partial<RedteamCliGenerateOptions>;
 export interface FailedPluginInfo {
   pluginId: string;
   requested: number;
+  contextId?: string;
 }
 
 /**
