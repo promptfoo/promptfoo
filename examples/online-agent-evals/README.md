@@ -80,13 +80,14 @@ own `PATH`. When `node` is absent or too old there, start the installed script w
 `node` (`npm root -g` prints the `node_modules` folder of a global install):
 
 ```sh
-/path/to/node /path/to/node_modules/promptfoo/dist/src/entrypoint.js online capture --agent codex
+/path/to/node /path/to/node_modules/promptfoo/dist/src/entrypoint.js online capture --agent claude-code
 ```
 
-On Windows, use this form with a plain `node` and forward slashes, because Claude Code runs hooks
-in Git Bash or PowerShell there. Do not use `npx`, `npm run` or a shell background job in a hook,
-and leave `--env-file` out: Node reads that option itself and stops when the file is missing. To
-see the reason, run the hook command in a terminal with an event on stdin.
+Put a path that contains a space in double quotes (`\"` in JSON). On Windows, use this form with a
+plain `node` and forward slashes, because Claude Code runs hooks in Git Bash or PowerShell there.
+Do not use `npx`, `npm run` or a shell background job in a hook, and leave `--env-file` out: Node
+reads that option itself and stops when the file is missing. To see the reason, run the hook
+command in a terminal with an event on stdin.
 
 Some turns are not graded on purpose: those of a subagent or a Claude Code in-process teammate,
 those without a text reply, and those that you interrupt or that end with an API error, because
