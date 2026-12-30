@@ -45,6 +45,10 @@ it('exports formula-like variables as literal text while preserving signed numbe
     '+1+1',
     '-1+1',
     '@SUM(A1)',
+    '\u200B ＝1+1',
+    '＋1+1',
+    '－1+1',
+    '＠SUM(A1)',
     '-Infinity',
     '-1e400',
     '\t=1',
@@ -53,8 +57,10 @@ it('exports formula-like variables as literal text while preserving signed numbe
     '\u200B=1',
     '\u200C@SUM(A1)',
     '\u200D=1',
+    '\u2060＠SUM(A1)',
+    '\0=1',
   ];
-  const literals = ['-1e3', '-5', '+5.25', '5-3', 'a=b', 'user@example.com', '', ' \t'];
+  const literals = ['-1e3', '-5', '+5.25', '5-3', 'a=b', 'x\r=1+1', 'a@b.test', '', ' \t'];
   const head = { vars: ['question'], prompts: [] };
   expect(parse(evalTableToCsv({ head, body: [] }))).toEqual([['question']]);
   const body = [...formulas, ...literals].map((value) =>
@@ -63,6 +69,7 @@ it('exports formula-like variables as literal text while preserving signed numbe
   expect(
     parse(
       evalTableToCsv({ head, body }, { env: { PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING: 'false' } }),
+      { record_delimiter: ['\n', '\r'] },
     ),
   ).toEqual([
     ['question'],

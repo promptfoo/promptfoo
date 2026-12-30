@@ -15,6 +15,8 @@ import {
   DialogTitle,
 } from '@app/components/ui/dialog';
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
+import { downloadCsv } from '@app/utils/csv';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { Link } from 'react-router';
 import type { StandaloneEval } from '@promptfoo/types/standaloneEval';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -59,15 +61,7 @@ export default function History({
 
     const json = JSON.stringify(jsonData, null, 2);
     const blob = new Blob([json], { type: 'text/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'promptfoo-eval-history.json';
-    a.click();
-
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    });
+    downloadBlob(blob, 'promptfoo-eval-history.json');
   };
 
   const handleExportCSV = () => {
@@ -93,28 +87,12 @@ export default function History({
         `[${row.promptId?.slice(0, 6)}]: ${row.raw}`,
         calculatePassRate(row),
         testPassCount,
-        (testFailCount ?? 0) + (row.metrics?.testErrorCount ?? 0),
+        testFailCount + (row.metrics?.testErrorCount ?? 0),
         row.metrics?.score?.toFixed(2) ?? '-',
       ];
     });
 
-    const csvContent =
-      headers.join(',') +
-      '\n' +
-      rows
-        .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-        .join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'promptfoo-eval-history.csv';
-    a.click();
-
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    });
+    downloadCsv('promptfoo-eval-history.csv', [headers, ...rows]);
   };
 
   const columns: ColumnDef<StandaloneEval>[] = useMemo(

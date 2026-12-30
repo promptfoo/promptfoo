@@ -1,5 +1,7 @@
 import { Button } from '@app/components/ui/button';
 import { DownloadIcon } from '@app/components/ui/icons';
+import { stringifyCsv } from '@app/utils/csv';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { formatASRForDisplay } from '@promptfoo/app/src/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
@@ -9,7 +11,6 @@ import {
   riskCategorySeverityMap,
   Severity,
 } from '@promptfoo/redteam/constants';
-import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
   type CategoryStats,
   categorizePlugins,
@@ -107,7 +108,7 @@ function getRows({
 }
 
 function toCsv(rows: FrameworkRow[]) {
-  return stringify([
+  return stringifyCsv([
     [
       'Framework',
       'Category',
@@ -140,17 +141,8 @@ const FrameworkExporter = (props: FrameworkExporterProps) => {
     const rows = getRows(props);
     const content = format === 'csv' ? toCsv(rows) : JSON.stringify(rows, null, 2);
     const type = format === 'csv' ? 'text/csv' : 'application/json';
-    const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8;` }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `framework-compliance-${new Date().toISOString().slice(0, 10)}.${format}`;
-    document.body.appendChild(link);
-    try {
-      link.click();
-    } finally {
-      link.remove();
-      URL.revokeObjectURL(url);
-    }
+    const blob = new Blob([content], { type: `${type};charset=utf-8;` });
+    downloadBlob(blob, `framework-compliance-${new Date().toISOString().slice(0, 10)}.${format}`);
   };
 
   return (
