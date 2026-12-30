@@ -56,6 +56,18 @@ it.each([
   expectStep(name, destination);
 });
 
+it.each([
+  ['Red Teaming', 'Run a red team scan', '/docs/red-team/quickstart/'],
+  ['Evaluations', 'Write your first eval', '/docs/getting-started/'],
+  ['Code Scanning', 'Set up the GitHub Action', '/docs/code-scanning/github-action/'],
+  ['Model Security', 'Scan a model file', '/docs/model-audit/'],
+])('links the %s step to the guide its link names', (step, name, guide) => {
+  render(<Home />);
+  fireEvent.click(screen.getByRole('button', { name: step }));
+  // The arrow after the text is decoration and stays out of the link's name.
+  expect(screen.getByRole('link', { name })).toHaveAttribute('href', guide);
+});
+
 it('follows links to a step, ignores other fragments, and resets when the fragment is cleared', () => {
   const add = vi.spyOn(window, 'addEventListener');
   const remove = vi.spyOn(window, 'removeEventListener');
