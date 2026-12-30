@@ -491,7 +491,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           ...(audio && { audio }),
           tokenUsage,
-          cost,
+          // Lyria 4 bills per song even when the response has no token counts.
+          cost: cost ?? (audio && this.modelName === 'lyria-4' ? 0.1 : undefined),
           raw: data,
           ...(guardrails && { guardrails }),
           ...(gradingReason && { finishReason: gradingReason }),
