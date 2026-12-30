@@ -5,11 +5,12 @@ prompts:
   - 'Respond to the user concisely: {{message}}'
 
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       apiKey: '...'
       temperature: 0.01
-      max_tokens: 512
+      max_completion_tokens: 512
   - id: openai:chat:meta/llama-2-70b-chat
     config:
       apiKey: '...'

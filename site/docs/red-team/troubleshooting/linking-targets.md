@@ -118,7 +118,7 @@ linkedTargetId only works when cloud features are enabled.
 
 **Q: Can I use linkedTargetId with built-in providers (OpenAI, Anthropic, etc.)?**
 
-Yes, linkedTargetId works with any provider type. However, it's most useful for custom providers (Python, JavaScript, HTTP) since they don't have a stable identifier. Built-in providers (like `openai:gpt-4`) already have consistent IDs, so they're less likely to need manual linking.
+Yes, linkedTargetId works with any provider type. However, it's most useful for custom providers (Python, JavaScript, HTTP) since they don't have a stable identifier. Built-in providers (like `openai:gpt-5.5`) already have consistent IDs, so they're less likely to need manual linking.
 
 **Q: What happens if I remove linkedTargetId after using it?**
 

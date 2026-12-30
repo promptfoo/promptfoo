@@ -58,6 +58,7 @@ export {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
 } from './providerConfig/httpAuth.js';
+export { getHttpSignatureType } from './providerConfig/httpSignature.js';
 export {
   type LiteLLMChatConfigInput,
   LiteLLMChatConfigInputJsonSchema,
