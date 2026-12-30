@@ -348,6 +348,12 @@ describe('Claude 5.5 profiles and billing', () => {
     );
   });
 
+  it('names no global profile for a GovCloud region', async () => {
+    await expect(load(`bedrock:messages:${fable51}`, { region: 'us-gov-east-1' })).rejects.toThrow(
+      'use a Runtime inference profile available in us-gov-east-1 (see the model card)',
+    );
+  });
+
   const east = 'us-gov-east-1';
   const west = 'us-gov-west-1';
 
