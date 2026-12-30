@@ -76,6 +76,14 @@ afterEach(() => {
 describe('Azure assistant cache', () => {
   aroundEach(withCompletedCache);
 
+  it('keeps the cached conversation out of the grading answer', async () => {
+    serveRun([], [message('user', 'question'), message('assistant', 'answer')]);
+    const provider = new AzureAssistantProvider('writer', { config: endpoint });
+    const grading = { isGrading: true, prompt: { raw: 'question', label: 'grade' }, vars: {} };
+    expect((await provider.callApi('question')).output).toContain('[User]');
+    expect((await provider.callApi('question', grading)).output).toBe('answer');
+  });
+
   it('recovers from a failed run and reuses the answer only for the same request', async () => {
     vi.useFakeTimers();
     serveRun([failed('server_error', 'offline'), pending, completed]);

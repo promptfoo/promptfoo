@@ -74,7 +74,7 @@ export async function matchesSearchRubric(
     return fail(resp.error || 'No output');
   }
 
-  const { parsed } = parseJsonGradingResponse('Search rubric', resp);
+  const { parsed } = parseJsonGradingResponse('Search rubric', resp, ['pass']);
   if (typeof parsed?.pass !== 'boolean') {
     logger.warn('[search-rubric] Could not parse a grading verdict from provider response');
     return {

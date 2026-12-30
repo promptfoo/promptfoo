@@ -972,6 +972,30 @@ describe('Bedrock InvokeModel', () => {
       expect((await invoke(model, payload, { showThinking: false })).output).toBe('One\nTwo');
     });
 
+    it.each([
+      [r1, { choices: [{ text: 'Plan</think>Yes' }] }],
+      [qwen, chatResponse(thinking)],
+      [writer, chatResponse(thinking)],
+      [gptOss, chatResponse('<reasoning>Plan</reasoning>Yes')],
+    ] as const)('keeps native reasoning out of %s grades', async (model, payload) => {
+      send.mockResolvedValueOnce(reply(payload));
+      const grader = provider({ showThinking: true }, model);
+      const result = await grader.callApi('Hi', { ...context({}), isGrading: true });
+      expect(result.output).toBe('Yes');
+    });
+
+    it.each([
+      [r1, { choices: [{ text: 'Plan</think>Yes</think>No' }] }],
+      [qwen, chatResponse('<think>Plan</think>Yes</think>No')],
+    ] as const)(
+      'preserves the whole %s answer after the reasoning block',
+      async (model, payload) => {
+        expect((await invoke(model, payload, { showThinking: false })).output).toBe(
+          'Yes</think>No',
+        );
+      },
+    );
+
     it('hides Qwen reasoning on request', async () => {
       expect((await invoke(qwen, chatResponse(thinking), { showThinking: false })).output).toBe(
         'Yes',

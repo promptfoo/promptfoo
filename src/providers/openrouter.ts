@@ -481,6 +481,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       };
     }
 
+    const showThinking = !context?.isGrading && this.config.showThinking !== false;
     // Prioritize tool calls over content and reasoning
     let output: string | object = '';
     if (message.functionCall || (message.toolCalls && message.toolCalls.length > 0)) {
@@ -493,10 +494,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     } else if (message.content && message.content.trim()) {
       output = message.content;
       // Add reasoning as thinking content if present and showThinking is enabled
-      if (message.reasoning && (this.config.showThinking ?? true)) {
+      if (message.reasoning && showThinking) {
         output = `Thinking: ${message.reasoning}\n\n${output}`;
       }
-    } else if (message.reasoning && (this.config.showThinking ?? true)) {
+    } else if (message.reasoning && showThinking) {
       // Fallback to reasoning if no content and showThinking is enabled
       output = message.reasoning;
     }

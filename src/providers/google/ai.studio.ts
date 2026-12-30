@@ -474,7 +474,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           continue;
         }
 
-        output = mergeParts(output, formatCandidateContents(candidateForChunk));
+        output = mergeParts(output, formatCandidateContents(candidateForChunk, context?.isGrading));
       }
 
       if (output === undefined || output === '' || candidate === undefined) {

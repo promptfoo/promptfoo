@@ -945,6 +945,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const config: AnthropicMessageOptions = {
       ...this.config,
       ...context?.prompt?.config,
+      ...(context?.isGrading && { showThinking: false }),
     };
 
     const { system, extractedMessages, thinking } = parseMessages(prompt);

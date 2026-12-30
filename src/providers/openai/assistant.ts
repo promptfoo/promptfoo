@@ -388,6 +388,9 @@ export class OpenAiAssistantProvider extends OpenAiGenericProvider {
 
     const outputBlocks = [];
     for (const step of steps.data) {
+      if (context?.isGrading && step.step_details.type !== 'message_creation') {
+        continue;
+      }
       if (step.step_details.type === 'message_creation') {
         logger.debug(`Calling OpenAI API, getting message ${step.id}`);
         let message;
@@ -408,7 +411,11 @@ export class OpenAiAssistantProvider extends OpenAiGenericProvider {
             content.type === 'text' ? content.text.value : `<${content.type} output>`,
           )
           .join('\n');
-        outputBlocks.push(`[${toTitleCase(message.role)}] ${content}`);
+        if (!context?.isGrading) {
+          outputBlocks.push(`[${toTitleCase(message.role)}] ${content}`);
+        } else if (message.role === 'assistant') {
+          outputBlocks.push(content);
+        }
       } else if (step.step_details.type === 'tool_calls') {
         for (const toolCall of step.step_details.tool_calls) {
           if (toolCall.type === 'function') {

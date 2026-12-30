@@ -12,6 +12,84 @@ const call = { type: 'function_call', name: 'lookup', arguments: '{"city":"Paris
 const lookup = async (args: string) => 'Weather for ' + JSON.parse(args).city;
 
 describe('Responses callbacks', () => {
+  const grading = { isGrading: true, prompt: { raw: 'Weather?', label: 'llm-rubric' }, vars: {} };
+
+  const progress = { type: 'output_text', text: 'Checking the answer. ' };
+  it.each([call, { type: 'message', role: 'assistant', content: [progress, call] }])(
+    'keeps the configured grading callback for $type',
+    async (item) => {
+      const verdict = '{"pass":true,"score":1}';
+      const lookup = vi.fn().mockResolvedValue(verdict);
+      reply({ output: [{ type: 'web_search_call' }, createResponseMessage(progress.text), item] });
+      const grader = responses({ functionToolCallbacks: { lookup } });
+      expect((await grader.callApi('Weather?', grading)).output).toBe(verdict);
+      expect(lookup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { output: [call, createResponseMessage(progress.text), call] },
+    { output: [{ type: 'message', role: 'assistant', content: [progress, call, progress, call] }] },
+  ])('preserves competing callback answers for the grader to reject', async ({ output }) => {
+    const lookup = vi
+      .fn()
+      .mockResolvedValueOnce('{"pass":false}')
+      .mockResolvedValueOnce('{"pass":true}');
+    reply({ output });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe(
+      '{"pass":false}\n{"pass":true}',
+    );
+  });
+
+  it.each([
+    ['{"pass":false}', '{"pass":true}'],
+    ['{"pass":true}', '{"pass":false}'],
+    ['(D) Contradiction', '(A) Agreement'],
+  ])('keeps %s alongside a conflicting callback result', async (assistant, verdict) => {
+    const message = createResponseMessage(assistant);
+    const grader = responses({ functionToolCallbacks: { lookup: async () => verdict } });
+    for (const output of [
+      [message, call],
+      [{ ...message, phase: 'final_answer' }, call],
+      [{ ...message, content: [...message.content, call] }],
+    ]) {
+      reply({ output });
+      expect((await grader.callApi('Weather?', grading)).output).toBe(
+        [assistant, verdict].join('\n'),
+      );
+    }
+  });
+
+  it('does not replace a grade with a status update or failed call', async () => {
+    const lookup = vi.fn();
+    const verdict = '{"pass":false}';
+    reply({
+      output: [
+        createResponseMessage(verdict),
+        { ...call, status: 'completed', arguments: '{}' },
+        { ...call, status: 'failed' },
+      ],
+    });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe(verdict);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('ignores unhandled calls when grading the assistant answer', async () => {
+    const verdict = '{"pass":false}';
+    reply({ output: [{ ...call, pass: true }, createResponseMessage(verdict)] });
+    expect((await responses().callApi('Weather?', grading)).output).toBe(verdict);
+  });
+
+  it('does not grade the original call after a callback failure', async () => {
+    const lookup = vi.fn().mockRejectedValue(new Error('failed'));
+    reply({ output: [{ ...call, pass: true }] });
+    const grader = responses({ functionToolCallbacks: { lookup } });
+    expect((await grader.callApi('Weather?', grading)).output).toBe('');
+    expect(lookup).toHaveBeenCalledOnce();
+  });
+
   it('renders callback results between reasoning and assistant text', async () => {
     reply({
       output: [

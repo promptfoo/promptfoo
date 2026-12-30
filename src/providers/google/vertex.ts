@@ -642,8 +642,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     // Between-tool progress is visible even though it needs no up-front thinking budget.
     const showThinking =
-      effectiveConfig.showThinking ??
-      (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
+      !context?.isGrading &&
+      (effectiveConfig.showThinking ??
+        (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools'));
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
@@ -1020,7 +1021,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey =
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
-            `vertex:${this.modelName}`,
+            `vertex:${this.modelName}${context?.isGrading ? ':grade' : ''}`,
             connection
               ? {
                   cacheBody,
@@ -1231,7 +1232,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
-              output = mergeParts(output, formatCandidateContents(candidate));
+              output = mergeParts(output, formatCandidateContents(candidate, context?.isGrading));
             }
             const outputTokens = datum.usageMetadata?.candidatesTokenCount || 0;
             logger.debug(`Gemini API: MAX_TOKENS reached`, {
@@ -1247,7 +1248,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
           } else if (candidate.content?.parts) {
-            output = mergeParts(output, formatCandidateContents(candidate));
+            output = mergeParts(output, formatCandidateContents(candidate, context?.isGrading));
           } else if (candidate.finishReason !== 'STOP') {
             return {
               error: `No output found in response: ${JSON.stringify(data)}`,

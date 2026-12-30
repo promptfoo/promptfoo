@@ -30,6 +30,18 @@ describe('Foundry Responses conversation and accounting', () => {
     vi.useRealTimers();
   });
 
+  it('keeps cached tool activity out of grades', async () => {
+    const response = reply('answer', [
+      { type: 'web_search_call', status: 'completed' },
+      text('done'),
+    ]);
+    respondWith(response, response);
+    const client = createProvider({});
+    const grading = { isGrading: true, prompt: { raw: 'Hi', label: 'grade' }, vars: {} };
+    expect((await client.callApi('Hi')).output).toContain('Web Search');
+    expect((await client.callApi('Hi', grading)).output).toBe('done');
+  });
+
   it('preserves effective instructions, tools, schema, model and generation settings across three turns', async () => {
     respondWith(
       toolTurn(),
