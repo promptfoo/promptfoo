@@ -14,10 +14,11 @@ import {
   HttpRateLimitError,
   isAbortError,
 } from '../../util/fetch/errors';
-import { fetchWithRetries } from '../../util/fetch/index';
+import { fetchWithRetries, readBoundedErrorBody } from '../../util/fetch/index';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
+  recordHeaderReceipt,
 } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
@@ -1633,6 +1634,29 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ...(abortSignal ? { signal: abortSignal } : {}),
       };
 
+      const readStream = async (
+        response: Response,
+        signal: AbortSignal,
+        onResponse?: (snapshot: OpenAIResponsesResponse) => void,
+      ) => {
+        const receivedAt = Date.now();
+        // Keep wire metadata even if reading the body throws before a terminal frame.
+        status = response.status;
+        statusText = response.statusText;
+        responseHeaders = Object.fromEntries(response.headers.entries());
+        recordHeaderReceipt(responseHeaders, receivedAt);
+        const data: OpenAIResponsesResponse = response.ok
+          ? await readResponsesStream(response, 'OpenAI', logger, onResponse, {
+              signal,
+              multiAgent,
+              preserveFailedOutput: this.usesGatewayErrorFormat(),
+              requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
+              classifyError: classifyOpenAiGatewayStreamError,
+            })
+          : await readBoundedErrorBody(response, signal);
+        return { data, status, statusText, headers: responseHeaders };
+      };
+
       if (body.stream && body.background) {
         let backgroundResponseId: string | undefined;
         let streamAccepted = false;
@@ -1703,51 +1727,27 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 body: request.body,
                 ...(request.getAuthHeaders ? { getAuthHeaders: request.getAuthHeaders } : {}),
                 signal: controller.signal,
+                omitResponseBodyFromLogs: true,
               },
               timeout,
               config.maxRetries,
             );
-            let responseData: OpenAIResponsesResponse;
-            if (response.status >= 200 && response.status < 300) {
-              streamAccepted = true;
-              responseData = await readResponsesStream(
-                response,
-                'OpenAI',
-                logger,
-                (streamedResponse) => {
-                  if (typeof streamedResponse.id === 'string') {
-                    backgroundResponseId = streamedResponse.id;
-                    if (abortSignal?.aborted || streamTimedOut) {
-                      controller.abort(abortSignal?.reason);
-                    }
-                  }
-                },
-                {
-                  multiAgent,
-                  preserveFailedOutput: this.usesGatewayErrorFormat(),
-                  requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
-                  classifyError: classifyOpenAiGatewayStreamError,
-                },
-              );
-            } else {
-              const text = await response.text();
-              try {
-                responseData = JSON.parse(text);
-              } catch {
-                responseData = text as OpenAIResponsesResponse;
+            streamAccepted = response.ok;
+            return await readStream(response, controller.signal, (snapshot) => {
+              if (typeof snapshot.id === 'string' && snapshot.id) {
+                backgroundResponseId ??= snapshot.id;
+                if (abortSignal?.aborted || streamTimedOut) {
+                  controller.abort(abortSignal?.reason);
+                }
               }
-            }
-            return {
-              data: responseData,
-              status: response.status,
-              statusText: response.statusText,
-              headers: Object.fromEntries(response.headers.entries()),
-            };
+            });
           } catch (err) {
+            const timedOut = controller.signal.aborted && !abortSignal?.aborted;
+            controller.abort();
             if (backgroundResponseId) {
               await cancelBackgroundResponse(backgroundResponseId, url, request);
             }
-            if (controller.signal.aborted && !abortSignal?.aborted) {
+            if (timedOut) {
               throw new Error(`OpenAI streaming response timed out after ${timeout}ms`);
             }
             throw err;
@@ -1757,55 +1757,47 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
             abortSignal?.removeEventListener('abort', abortStream);
           }
         })();
-        ({
-          data,
-          status,
-          statusText,
-          headers: responseHeaders,
-        } = await Promise.race([streamCompletion, pendingCreationCancellation]));
+        ({ data } = await Promise.race([streamCompletion, pendingCreationCancellation]));
       } else if (body.stream) {
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeout);
         const signal = abortSignal
           ? AbortSignal.any([controller.signal, abortSignal])
           : controller.signal;
+        const [observeResponse, observeBackoff] = observers;
+        let observerFailure: { error: unknown } | undefined;
         try {
-          const response = await fetchWithCache<string>(
+          const fetchStart = Date.now();
+          const response = await fetchWithRetries(
             url,
-            { ...request, signal },
+            { ...request, signal, omitResponseBodyFromLogs: true },
             timeout,
-            'text',
-            true,
             config.maxRetries,
-            ...observers,
+            observeBackoff &&
+              ((backoff) => {
+                try {
+                  observeBackoff(backoff);
+                } catch (error) {
+                  // A caller error is not a failed transport. Stop before the next attempt.
+                  observerFailure = { error };
+                  controller.abort();
+                }
+              }),
           );
-          status = response.status;
-          statusText = response.statusText;
-          responseHeaders = response.headers;
-          if (status >= 200 && status < 300) {
-            data = await readResponsesStream(
-              new Response(response.data),
-              'OpenAI',
-              logger,
-              undefined,
-              {
-                multiAgent,
-                preserveFailedOutput: this.usesGatewayErrorFormat(),
-                requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
-                classifyError: classifyOpenAiGatewayStreamError,
-              },
-            );
-          } else {
-            try {
-              data = JSON.parse(response.data);
-            } catch {
-              data = response.data as OpenAIResponsesResponse;
-            }
+          latencyMs = Date.now() - fetchStart;
+          const result = await readStream(response, signal);
+          data = result.data;
+          if (response.ok) {
+            observeResponse?.({ ...result, cached: false });
           }
         } catch (err) {
+          if (observerFailure) {
+            throw observerFailure.error;
+          }
           if (controller.signal.aborted) {
             throw new Error(`OpenAI streaming response timed out after ${timeout}ms`);
           }
+          controller.abort();
           throw err;
         } finally {
           clearTimeout(timeoutHandle);

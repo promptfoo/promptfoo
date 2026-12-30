@@ -25,10 +25,13 @@ import {
 } from './errors';
 import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
+import { readBoundedText } from './responseBody';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
 import { getFetchRetryContextMaxRetries } from './retryContext';
 
 import type { FetchOptions } from './types';
+
+export { readBoundedErrorBody, readBoundedText } from './responseBody';
 
 export type FetchRateLimitObservation = {
   headers: Record<string, string>;
@@ -505,50 +508,32 @@ export async function handleRateLimit(
   await sleepWithAbort(totalWait, signal);
 }
 
-/**
- * Hard cap on bytes read from a 429 response body during classification.
- * A hostile or buggy upstream could otherwise stream a multi-MB body on
- * every 429, amplifying memory pressure under concurrent eval load. 64 KB
- * is well above any well-formed provider error envelope (typical OpenAI
- * / Anthropic JSON errors are <1 KB).
- */
+// Inspect provider error envelopes without consuming the original response or
+// allowing a large 429 body to amplify memory use across concurrent requests.
 const RATE_LIMIT_BODY_PEEK_BYTES = 64 * 1024;
 
-/**
- * Read the body of a rate-limited response without consuming the original
- * stream. Returns the parsed body (JSON if parseable, else raw text).
- *
- * Why clone: `Response.text()` consumes the underlying stream. The original
- * response may still be observed by upstream wrappers (logging middleware,
- * monkey-patched fetch); cloning preserves their ability to read the body.
- *
- * Clone/read failures return `undefined`
- * unless the caller cancelled the unfinished peek. Losing the body code only
- * widens classification from `quota` to `rate_limit`, which is the safer
- * (retryable) side of the misclassification.
- */
 async function peekRateLimitBody(
   response: Response,
   logEnabled: boolean,
   signal?: AbortSignal | null,
 ): Promise<unknown> {
-  let cloned: Response;
-  try {
-    cloned = response.clone();
-  } catch (err) {
-    if (signal?.aborted) {
-      throw getAbortError(signal);
-    }
-    if (logEnabled) {
-      logger.debug(`[fetch] peekRateLimitBody: clone failed, skipping body code lookup: ${err}`);
-    }
-    return undefined;
-  }
-
+  // A tee can still have buffered chunks when the source closes and the caller
+  // aborts at EOF. Let those microtasks complete, but interrupt a stalled read.
+  const peek = new AbortController();
+  let cancel: NodeJS.Immediate | undefined;
+  const onAbort = () => {
+    cancel = setImmediate(() => peek.abort(signal?.reason));
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   let text: string;
   try {
+    signal?.throwIfAborted();
+    const cloned = response.clone();
     text = await readWithResponseDeadline(response, () =>
-      readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, { requireStream: true }),
+      readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, {
+        requireStream: true,
+        signal: peek.signal,
+      }),
     );
   } catch (err) {
     if (signal?.aborted) {
@@ -558,6 +543,10 @@ async function peekRateLimitBody(
       logger.debug(`[fetch] peekRateLimitBody: body read failed: ${err}`);
     }
     return undefined;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    clearImmediate(cancel);
+    peek.abort();
   }
 
   if (!text) {
@@ -573,59 +562,6 @@ async function peekRateLimitBody(
     }
     return text;
   }
-}
-
-/**
- * Drain a Response's body into a string, but stop reading once `maxBytes`
- * have been collected. Each streamed chunk is bounded to the remaining
- * budget *before* it enters the in-memory buffer, so a single oversized
- * chunk cannot exceed `maxBytes` of retained memory. `requireStream` skips
- * streamless polyfills to guarantee bounded buffering for rate-limit peeking.
- * Other callers retain the legacy text fallback, which buffers before truncation.
- */
-export async function readBoundedText(
-  response: Response,
-  maxBytes: number,
-  options: { requireStream?: boolean } = {},
-): Promise<string> {
-  if (!response.body) {
-    const contentLength = Number.parseInt(response.headers?.get?.('content-length') ?? '', 10);
-    if (options.requireStream || (Number.isFinite(contentLength) && contentLength > maxBytes)) {
-      return '';
-    }
-    const text = await response.text();
-    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      const room = maxBytes - total;
-      // Use `.slice()` (copy), not `.subarray()` (view), so the upstream
-      // buffer for an oversized chunk can be released after this iteration.
-      const bounded = value.byteLength <= room ? value : value.slice(0, room);
-      chunks.push(bounded);
-      total += bounded.byteLength;
-    }
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // Reader cancellation can fail if the stream is already closed; safe to ignore.
-    }
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
 }
 
 /**
