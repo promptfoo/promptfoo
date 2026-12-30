@@ -5,7 +5,7 @@ import logger from '../../logger';
 import { validatePythonPath } from '../../python/pythonUtils';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
-import { resolveProviderApiKey } from '../credentials';
+import { resolveSelectedApiKey } from '../credentials';
 import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
@@ -504,10 +504,18 @@ export class GoogleLiveProvider implements ApiProvider {
     this.modelName = modelName;
     this.config = options.config || {};
     this.env = options.env;
+    const id = options.id;
+    if (id) {
+      this.id = () => id;
+    }
   }
 
   validateFunctionToolCall(output: string | object, vars?: CallApiContextParams['vars']): void {
     validateFunctionCall(output, this.config.tools, vars);
+  }
+
+  getImageInputFormat() {
+    return 'google' as const;
   }
 
   id(): string {
@@ -518,12 +526,9 @@ export class GoogleLiveProvider implements ApiProvider {
     return `[Google Live Provider ${this.modelName}]`;
   }
 
-  getApiKey(): string | undefined {
+  getApiKey(config: CompletionOptions = this.config): string | undefined {
     // Priority aligned with Python SDK: GOOGLE_API_KEY > GEMINI_API_KEY
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'GOOGLE_API_KEY',
-      'GEMINI_API_KEY',
-    ]);
+    return resolveSelectedApiKey(config, this.env, ['GOOGLE_API_KEY', 'GEMINI_API_KEY']);
   }
 
   private async getAccessToken(config: CompletionOptions): Promise<string | undefined> {
@@ -540,7 +545,15 @@ export class GoogleLiveProvider implements ApiProvider {
     // Cloud ADC often lacks Gemini API scopes. Do not let an incidental gcloud
     // login override an API key; explicit OAuth credentials still take priority
     // over environment API keys. Vertex overrides this method and uses only OAuth.
-    const apiKey = config.apiKey || (config.credentials ? undefined : this.getApiKey());
+    const apiKey =
+      config.credentials && !config.apiKey?.trim() ? undefined : this.getApiKey(config);
+    if (
+      !apiKey &&
+      !config.credentials &&
+      (config.apiKey !== undefined || config.apiKeyEnvar !== undefined)
+    ) {
+      throw new Error('The selected Google Live API key is empty or missing.');
+    }
     const accessToken = apiKey ? undefined : await this.getAccessToken(config);
     if (!accessToken && !apiKey) {
       throw new Error(
@@ -555,7 +568,9 @@ export class GoogleLiveProvider implements ApiProvider {
       this.modelName.startsWith('gemini-2.5-flash-native-audio-') ||
       this.modelName.startsWith('gemini-live-2.5-flash-preview-native-audio-');
     const apiVersion = config.apiVersion || (prefersV1beta ? 'v1beta' : 'v1alpha');
-    const auth = accessToken ? `access_token=${accessToken}` : `key=${apiKey}`;
+    const auth = new URLSearchParams([
+      accessToken ? ['access_token', accessToken] : ['key', apiKey!],
+    ]);
     return {
       url: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?${auth}`,
       model: `models/${this.modelName}`,
@@ -931,8 +946,10 @@ export class GoogleLiveProvider implements ApiProvider {
         }
       };
 
+      const isRubricGrading = context?.isGrading && context.prompt?.label === 'llm-rubric';
       // Use one decision for the setup request and the response completion checks.
       const hasOutputTranscription =
+        (isRubricGrading && isAudioExpected) ||
         !!config.generationConfig?.outputAudioTranscription ||
         isLiveDialogue ||
         (this.isVertex && !isLiveTranscribe) ||
@@ -1099,12 +1116,14 @@ export class GoogleLiveProvider implements ApiProvider {
         }
 
         const result: ProviderResponse = {
-          output: {
-            text: outputText,
-            toolCall: { functionCalls: function_calls_total },
-            statefulApiState,
-            ...(thinking && { thinking }),
-          },
+          output: isRubricGrading
+            ? outputText
+            : {
+                text: outputText,
+                toolCall: { functionCalls: function_calls_total },
+                statefulApiState,
+                ...(thinking && { thinking }),
+              },
           metadata: {},
         };
 

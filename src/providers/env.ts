@@ -1,5 +1,13 @@
 import { type EnvVarKey, getEnvOverrides, getEnvString } from '../envars';
-import { getExplicitProviderEnv } from '../envOverrides';
+import { getExplicitProviderEnv, savedProviderKeys } from '../envOverrides';
+
+export function getSavedApiKey(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  name?: string,
+) {
+  const saved = env && savedProviderKeys.get(env);
+  return saved && saved.name === name ? saved.value : undefined;
+}
 
 export function getProviderEnvLayers(
   env: Readonly<Record<string, string | undefined>> | undefined,

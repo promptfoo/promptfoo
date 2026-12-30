@@ -1305,6 +1305,41 @@ describe('Provider Registry', () => {
       expect(await loadApiProvider(path)).toBeInstanceOf(Provider);
     });
 
+    it.each([
+      [
+        'google:image:imagen-4.0-generate-001',
+        'imagen-4.0-generate-001',
+        'google:image:imagen-4.0-generate-001',
+      ],
+      [
+        'palm:image:imagen-4.0-generate-001',
+        'imagen-4.0-generate-001',
+        'google:image:imagen-4.0-generate-001',
+      ],
+      ['google:gemini-3.1-flash-image', 'gemini-3.1-flash-image', 'google:gemini-3.1-flash-image'],
+      ['palm:gemini-3.1-flash-image', 'gemini-3.1-flash-image', 'google:gemini-3.1-flash-image'],
+      [
+        'google:live:gemini-3.1-flash-live-preview',
+        'gemini-3.1-flash-live-preview',
+        'google:live:gemini-3.1-flash-live-preview',
+      ],
+      [
+        'palm:live:gemini-3.1-flash-live-preview',
+        'gemini-3.1-flash-live-preview',
+        'google:live:gemini-3.1-flash-live-preview',
+      ],
+    ])(
+      'preserves custom IDs and model names for %s',
+      async (providerPath, modelName, defaultId) => {
+        for (const id of ['media-eval-label', undefined, '']) {
+          const config = { apiKey: 'test-api-key' };
+          const provider = await loadApiProvider(providerPath, { options: { id, config } });
+          expect(provider.id()).toBe(id || defaultId);
+          expect(provider).toMatchObject({ modelName, config });
+        }
+      },
+    );
+
     it.each(['google:gemini-omni-1.1-flash', 'palm:gemini-omni-1.1-flash'])(
       'preserves explicit provider options for %s',
       async (providerPath) => {

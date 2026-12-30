@@ -193,6 +193,7 @@ export function wrapProviderWithRateLimiting(
     ...provider,
     // Explicitly delegate id() since prototype methods aren't copied by spread
     id: () => provider.id(),
+    getImageInputFormat: provider.getImageInputFormat?.bind(provider),
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,

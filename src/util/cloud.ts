@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import dedent from 'dedent';
 import { CLOUD_PROVIDER_PREFIX } from '../constants';
+import { savedProviderKeys } from '../envOverrides';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import { type UnifiedConfig, UnifiedConfigSchema } from '../types/index';
@@ -109,7 +110,20 @@ export async function getProviderFromCloud(
     const body = await response.json();
     logger.debug(`Provider fetched from cloud: ${id}`);
 
-    return parseCloudProvider(id, body.config);
+    const config: unknown = body.config;
+    const provider = parseCloudProvider(id, config);
+    // Keep a saved credential selected by name without admitting unrelated HTTP env keys.
+    const name = provider.config?.apiKeyEnvar;
+    if (typeof name === 'string' && name) {
+      invariant(/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(name), 'Invalid saved credential name');
+      const env = isRecord(config) && isRecord(config.env) ? config.env : {};
+      // A missing saved key must mask host credentials just like an explicitly blank key.
+      const value = Object.prototype.hasOwnProperty.call(env, name) ? env[name] : '';
+      invariant(typeof value === 'string', 'Invalid saved provider credential');
+      // Custom HTTP names such as PATH must never enter a subprocess or template environment.
+      savedProviderKeys.set((provider.env ??= {}), { name, value });
+    }
+    return provider;
   } catch (e) {
     logger.error(`Failed to fetch provider from cloud: ${id}.`);
     logger.error(String(e));
