@@ -3,7 +3,6 @@ import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
-import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
   formatLegacyCompletionPrompt,
@@ -20,7 +19,7 @@ import {
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
 import { getChatFinishFields } from '../finishReason';
-import { parseChatPrompt, shouldBustProviderCache } from '../shared';
+import { parseChatPrompt, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import {
   AwsBedrockGenericProvider,
   type BedrockOptions,
@@ -75,12 +74,22 @@ function getNovaTokenUsage(responseJson: any): TokenUsage {
     return missingBedrockTokenUsage();
   }
 
-  return {
-    prompt: coerceStrToNum(usage.inputTokens),
+  const input = coerceStrToNum(usage.inputTokens);
+  const cacheReadInputTokens = coerceStrToNum(usage.cacheReadInputTokenCount);
+  const cacheCreationInputTokens = coerceStrToNum(usage.cacheWriteInputTokenCount);
+  const tokens: TokenUsage = {
+    prompt:
+      input === undefined
+        ? undefined
+        : input + (cacheReadInputTokens ?? 0) + (cacheCreationInputTokens ?? 0),
     completion: coerceStrToNum(usage.outputTokens),
     total: coerceStrToNum(usage.totalTokens),
     numRequests: 1,
   };
+  if (cacheReadInputTokens !== undefined || cacheCreationInputTokens !== undefined) {
+    tokens.completionDetails = { cacheReadInputTokens, cacheCreationInputTokens };
+  }
+  return tokens;
 }
 
 function getCohereTokenUsage(responseJson: any): TokenUsage {
@@ -2668,10 +2677,12 @@ function getBillableInvokeTokens(
   const cacheWriteInputTokens =
     tokenUsage.completionDetails?.cacheCreationInputTokens ??
     coerceStrToNum(openAiCache ? details?.cache_write_tokens : usage?.cache_creation_input_tokens);
-  // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
+  // Only uncached input is billed here. Claude and Nova report it separately.
   let prompt = tokenUsage.prompt;
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
     prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
+  } else if (model === BEDROCK_MODEL.AMAZON_NOVA || model === BEDROCK_MODEL.AMAZON_NOVA_2) {
+    prompt = coerceStrToNum(usage?.inputTokens);
   } else if (openAiCache && prompt !== undefined) {
     prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
   }
@@ -2752,36 +2763,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       };
     };
 
-    const cachedResponse = await cache?.get(cacheKey);
-    if (cachedResponse) {
-      try {
-        const output = JSON.parse(cachedResponse as string);
-        return {
-          ...parseOutput(output),
-          tokenUsage: createEmptyTokenUsage(),
-          cached: true,
-        };
-      } catch {
-        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
-      }
-    }
-
-    let response;
-    try {
-      response = await client.invokeModel({
-        modelId: this.modelName,
-        ...guardrailHeaders,
-        accept: 'application/json',
-        contentType: 'application/json',
-        ...(ergoTier ? { serviceTier: ergoTier } : {}),
-        body: JSON.stringify(params),
-      });
-    } catch (err) {
-      return invokeModelError(err);
-    }
-
-    try {
-      const body = await response.body.transformToString();
+    const parseResponse = (body: string, returnedTier?: string): ProviderResponse => {
       const output = JSON.parse(body);
 
       let tokenUsage: Partial<TokenUsage> = {};
@@ -2843,7 +2825,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
       const billable = getBillableInvokeTokens(model, tokenUsage, output.usage, ergo || grok);
       const serviceTier = ergo
-        ? (response.serviceTier ?? output.service_tier ?? ergoTier)
+        ? (returnedTier ?? output.service_tier ?? ergoTier)
         : grok47
           ? (output.service_tier ?? grokTier)
           : undefined;
@@ -2856,13 +2838,38 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
         serviceTier ? { type: serviceTier } : undefined,
+        mergedConfig,
       );
 
-      const result = {
-        ...parseOutput(output),
-        tokenUsage,
-        cost,
-      };
+      return { ...parseOutput(output), tokenUsage, cost };
+    };
+
+    const cachedResponse = await cache?.get(cacheKey);
+    if (cachedResponse) {
+      try {
+        return withResponseCacheMetadata(parseResponse(cachedResponse as string), true);
+      } catch {
+        logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
+      }
+    }
+
+    let response;
+    try {
+      response = await client.invokeModel({
+        modelId: this.modelName,
+        ...guardrailHeaders,
+        accept: 'application/json',
+        contentType: 'application/json',
+        ...(ergoTier ? { serviceTier: ergoTier } : {}),
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      return invokeModelError(err);
+    }
+
+    try {
+      const body = await response.body.transformToString();
+      const result = parseResponse(body, response.serviceTier);
       if (cache && isCacheEnabled() && result.output != null) {
         try {
           await cache.set(cacheKey, body);
