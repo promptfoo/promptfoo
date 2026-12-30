@@ -8,6 +8,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import logger from '../../../logger';
+import { resolveAudioPath } from '../audioPath';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
 import { CostTracker } from '../cost-tracker';
@@ -90,7 +91,7 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
 
     try {
       // Read audio file
-      const audioBuffer = await fs.readFile(audioFile);
+      const audioBuffer = await fs.readFile(resolveAudioPath(audioFile, this.config.basePath));
       const filename = path.basename(audioFile) || 'audio.mp3';
 
       logger.debug('[ElevenLabs Isolation] Uploading audio for isolation', {
@@ -177,6 +178,7 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
     return {
       apiKey: config?.apiKey,
       apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+      basePath: config?.basePath,
       baseUrl: config?.baseUrl,
       timeout: config?.timeout || 120000,
       outputFormat: config?.outputFormat,

@@ -28,7 +28,7 @@ defaultTest:
 tests:
   - description: Isolate speech from sample1 (Armstrong)
     vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample1.mp3
+      audioFile: ../stt/audio/sample1.mp3
     assert:
       - type: javascript
         value: output.includes('isolated successfully')
@@ -37,14 +37,14 @@ tests:
 
   - description: Isolate speech from sample2 (Hello message)
     vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample2.wav
+      audioFile: ../stt/audio/sample2.wav
     assert:
       - type: javascript
         value: output.includes('isolated successfully')
 
   - description: Isolate speech from sample3 (Kennedy)
     vars:
-      audioFile: examples/provider-elevenlabs/stt/audio/sample3_multiple_speakers.mp3
+      audioFile: ../stt/audio/sample3_multiple_speakers.mp3
     assert:
       - type: javascript
         value: output.includes('isolated successfully')

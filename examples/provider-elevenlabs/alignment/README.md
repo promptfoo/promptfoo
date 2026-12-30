@@ -4,9 +4,17 @@ Generate time-aligned subtitles (SRT/VTT) from audio and transcripts using Eleve
 
 ## Quick Start
 
+This example reads recordings from the adjacent STT example. Run both downloads from the same directory. If you already have the STT folder, skip the first command.
+
 ```bash
+npx promptfoo@latest init --example provider-elevenlabs/stt
 npx promptfoo@latest init --example provider-elevenlabs/alignment
 cd provider-elevenlabs/alignment
+```
+
+Check the recordings in `../stt/audio/` before running the eval. If your CLI downloaded them as text, replace them with the [original recordings](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/stt/audio).
+
+```bash
 export ELEVENLABS_API_KEY=your_api_key_here
 npx promptfoo@latest eval
 ```

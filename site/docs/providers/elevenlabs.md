@@ -306,7 +306,9 @@ tests:
 
 ### Audio Processing: Pipeline
 
-Run each stage as a separate eval and pass the saved results to the next stage:
+STT, alignment, and isolation resolve relative audio paths from the directory containing the config file. If you previously used paths relative to the directory where you run promptfoo, update them or use absolute paths. Without a config directory, the providers still use the working directory.
+
+Run each stage as a separate eval and pass the saved results to the next stage.
 
 1. Use `elevenlabs:isolation` with the original audio path in `vars.audioFile`. Save the returned audio to a file such as `audio/cleaned.mp3`.
 2. Use `elevenlabs:stt` with `prompts: ['{{audioFile}}']` and `vars.audioFile: audio/cleaned.mp3`. Save the transcription text from the output.

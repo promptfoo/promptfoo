@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { handleCost } from '../../../../src/assertions/cost';
+import { disableCache, enableCache, isCacheEnabled } from '../../../../src/cache';
 import { ElevenLabsSTTProvider } from '../../../../src/providers/elevenlabs/stt';
 import { mockHttp } from '../../mockHttp';
 import { audioFile, context } from '../fixtures';
@@ -26,6 +27,27 @@ function costAssertion(cost: number | undefined) {
 
 describe('ElevenLabs speech to text', () => {
   const send = mockHttp('ELEVENLABS_');
+
+  it('does not cache a transcript if caching is disabled during upload', async ({
+    onTestFinished,
+  }) => {
+    const wasEnabled = isCacheEnabled();
+    onTestFinished(() => (wasEnabled ? enableCache() : disableCache()));
+    enableCache();
+    const file = audioFile();
+    const provider = new ElevenLabsSTTProvider(id, { config: { apiKey } });
+    send.mockImplementationOnce(async () => {
+      disableCache();
+      return Response.json({ text: 'original' });
+    });
+    expect(await provider.callApi(file)).toMatchObject({ output: 'original', cached: false });
+
+    enableCache();
+    send.mockResolvedValueOnce(Response.json({ text: 'fresh' }));
+    expect(await provider.callApi(file)).toMatchObject({ output: 'fresh', cached: false });
+    expect(await provider.callApi(file)).toMatchObject({ output: 'fresh', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 
   it.each([
     ['mp3', 'audio/mpeg'],
