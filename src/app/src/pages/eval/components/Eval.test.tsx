@@ -388,3 +388,22 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it.each([true, false])(
+  'refreshes a selected comparison without navigating (recents %s)',
+  async (available) => {
+    await visit();
+    act(() =>
+      useResultsViewSettingsStore.setState({
+        inComparisonMode: true,
+        comparisonEvalIds: ['compared'],
+      }),
+    );
+    table.mockClear();
+    recents = available ? ['latest', 'first'] : null;
+    await send({ evalId: 'compared' });
+    expectResults('first');
+    expect(url()).toBe('/eval/first');
+    expect(table).toHaveBeenCalledWith('first', expect.any(URL));
+  },
+);

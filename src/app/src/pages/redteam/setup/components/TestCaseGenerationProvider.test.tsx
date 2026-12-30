@@ -227,7 +227,7 @@ describe('preview generation', () => {
     await idle();
     const media = screen.getByTestId(strategy);
     if (strategy === 'image') {
-      expect(media).toHaveStyle({ backgroundImage: 'url(' + prompt + ')' });
+      expect(media).toHaveAttribute('src', prompt);
     } else {
       const src =
         strategy === 'video' ? 'data:video/mp4;base64,YWJj' : 'data:audio/mp3;base64,ZGVm';

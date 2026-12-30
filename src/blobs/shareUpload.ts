@@ -1,9 +1,10 @@
+import async from 'async';
 import logger from '../logger';
 import { BLOB_SCAN_MAX_DEPTH, BLOB_SCAN_MAX_STRING_LENGTH, collectBlobHashes } from './blobRefs';
 import { getShareAuthorizedBlob } from './index';
-import { uploadBlobRemote } from './remoteUpload';
+import { type RemoteBlobUploadTarget, uploadBlobRemote } from './remoteUpload';
 
-export type RemoteBlobUploadCache = Map<string, Promise<boolean>>;
+const scanOptions = { maxDepth: BLOB_SCAN_MAX_DEPTH, maxStringLength: BLOB_SCAN_MAX_STRING_LENGTH };
 
 interface ShareBlobUploadContext {
   localEvalId: string;
@@ -11,29 +12,10 @@ interface ShareBlobUploadContext {
   promptIdx?: number;
   testIdx?: number;
 }
-
-export function createRemoteBlobUploadCache(): RemoteBlobUploadCache {
-  return new Map();
-}
-
-// Key uploads by result-row coordinates, not just by hash: the remote records the
-// (promptIdx, testIdx) of each upload, so a blob referenced from multiple rows must
-// upload once per row to preserve each row's provenance. Re-uploading the same bytes
-// per row is intentional — the remote dedupes storage by content. Use `?? null` (not
-// `||`) so a falsy index 0 (the first row of every eval) stays distinct from a
-// coordinate-less reference.
-function getUploadCacheKey(hash: string, context: ShareBlobUploadContext): string {
-  return JSON.stringify({
-    hash,
-    remoteEvalId: context.remoteEvalId,
-    promptIdx: context.promptIdx ?? null,
-    testIdx: context.testIdx ?? null,
-  });
-}
-
 async function uploadAuthorizedBlob(
   hash: string,
   context: ShareBlobUploadContext,
+  target?: RemoteBlobUploadTarget,
 ): Promise<boolean> {
   try {
     const blob = await getShareAuthorizedBlob(hash, context.localEvalId);
@@ -41,13 +23,14 @@ async function uploadAuthorizedBlob(
       return false;
     }
 
-    const result = await uploadBlobRemote(blob.data, blob.metadata.mimeType, {
+    const remoteContext = {
       evalId: context.remoteEvalId,
       promptIdx: context.promptIdx,
       testIdx: context.testIdx,
       location: 'share',
       kind: blob.metadata.mimeType.split('/', 1)[0],
-    });
+    };
+    const result = await uploadBlobRemote(blob.data, blob.metadata.mimeType, remoteContext, target);
 
     if (!result) {
       logger.warn('[Share] Failed to upload referenced blob; shared media may be unavailable', {
@@ -70,31 +53,98 @@ async function uploadAuthorizedBlob(
   }
 }
 
-function uploadBlobForShare(
-  hash: string,
-  cache: RemoteBlobUploadCache,
-  context: ShareBlobUploadContext,
-): Promise<boolean> {
-  const cacheKey = getUploadCacheKey(hash, context);
-  let pending = cache.get(cacheKey);
-  if (!pending) {
-    // Cache the whole authorize-and-upload flow synchronously so concurrent and
-    // repeated references that share a cache key (same blob, same row coordinates)
-    // reuse one authorization check and one upload without collapsing row provenance.
-    pending = uploadAuthorizedBlob(hash, context);
-    cache.set(cacheKey, pending);
-  }
-  return pending;
+type MediaRow = Pick<ShareBlobUploadContext, 'promptIdx' | 'testIdx'>;
+type PlannedUpload = MediaRow & { hash: string; inline: boolean };
+
+function coordinate({ promptIdx, testIdx }: MediaRow) {
+  return JSON.stringify([promptIdx, testIdx]);
 }
 
-export async function uploadBlobRefsForShare(
-  value: unknown,
-  cache: RemoteBlobUploadCache,
-  context: ShareBlobUploadContext,
-): Promise<void> {
-  const hashes = collectBlobHashes(value, {
-    maxDepth: BLOB_SCAN_MAX_DEPTH,
-    maxStringLength: BLOB_SCAN_MAX_STRING_LENGTH,
-  });
-  await Promise.all(Array.from(hashes, (hash) => uploadBlobForShare(hash, cache, context)));
+/** Deduplicate each blob by destination row. A result supplies stronger provenance
+ * than a trace and remains the owner when its media is also used by that trace. */
+export class ShareBlobUploads {
+  private readonly traceHashes = new Set<string>();
+  private readonly results = new Map<string, Map<string, PlannedUpload>>();
+
+  trackTraceHashes(traces: readonly unknown[]) {
+    for (const trace of traces) {
+      for (const hash of collectBlobHashes(trace, scanOptions)) {
+        this.traceHashes.add(hash);
+      }
+    }
+  }
+
+  recordResult(result: MediaRow, shared: unknown) {
+    const remaining = collectBlobHashes(shared, scanOptions);
+    const hashes = result === shared ? remaining : collectBlobHashes(result, scanOptions);
+    if (!hashes.size) {
+      return;
+    }
+    const { promptIdx, testIdx } = result;
+    const key = coordinate(result);
+    for (const hash of hashes) {
+      const inline = !remaining.has(hash);
+      if (inline && !this.traceHashes.has(hash)) {
+        continue;
+      }
+      let rows = this.results.get(hash);
+      if (!rows) {
+        rows = new Map();
+        this.results.set(hash, rows);
+      }
+      if (!inline || !rows.has(key)) {
+        rows.set(key, { hash, promptIdx, testIdx, inline });
+      }
+    }
+  }
+
+  async upload(
+    traces: readonly { metadata?: Record<string, unknown> }[],
+    localEvalId: string,
+    remoteEvalId: string,
+    target?: RemoteBlobUploadTarget,
+    inlineCache?: ReadonlyMap<string, unknown> | null,
+  ) {
+    const traceOnly = new Map<string, MediaRow & { hash: string }>();
+    const accepted = new Set<string>();
+    for (const trace of traces) {
+      const { testIdx, promptIdx } = trace.metadata ?? {};
+      const row = {
+        testIdx: typeof testIdx === 'number' ? testIdx : undefined,
+        promptIdx: typeof promptIdx === 'number' ? promptIdx : undefined,
+      };
+      for (const hash of collectBlobHashes(trace, scanOptions)) {
+        if (this.results.has(hash)) {
+          accepted.add(hash);
+        } else {
+          traceOnly.set(hash + coordinate(row), { hash, ...row });
+        }
+      }
+    }
+    const uploads = [...this.results.values()].flatMap((rows) =>
+      [...rows.values()].filter(({ inline, hash }) => !inline || accepted.has(hash)),
+    );
+    const work = [...uploads, ...traceOnly.values()];
+    const outcomes = await async.mapLimit(
+      work,
+      4,
+      async ({ hash, promptIdx, testIdx }: (typeof work)[number]) => {
+        // Never transfer a reference that failed inline authorization.
+        if (inlineCache?.get(hash) === null) {
+          return false;
+        }
+        return uploadAuthorizedBlob(
+          hash,
+          { localEvalId, remoteEvalId, promptIdx, testIdx },
+          target,
+        );
+      },
+    );
+    const failedUploads = outcomes.filter((ok) => !ok).length;
+    if (failedUploads) {
+      logger.warn(
+        `${failedUploads} of ${work.length} referenced media uploads failed. Some shared media may be unavailable.`,
+      );
+    }
+  }
 }

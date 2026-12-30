@@ -9,8 +9,10 @@ import {
   formatMediaDate,
   generateMediaFilename,
   getKindLabel,
+  getMediaRefreshKey,
   hashToNumber,
   isMediaRef,
+  markMediaLoadFailed,
   normalizeMediaText,
   resolveAudioSource,
   resolveBlobUri,
@@ -276,4 +278,107 @@ describe('resolveAudioSource', () => {
     expect(resolveAudioSource({ data: file, format: 'mp3', blobRef: file })).toBeNull();
     expect(resolveAudioSource({}, file)).toBeNull();
   });
+});
+
+it('plays video bytes from an inlined share when the provider supplied only a blob reference', () => {
+  expect(resolveVideoSource({ data: 'AAEC', format: 'webm' })).toMatchObject({
+    src: 'data:video/webm;base64,AAEC',
+    type: 'video/webm',
+  });
+});
+
+describe('evaluation-scoped media URLs', () => {
+  const hash = 'a'.repeat(64);
+  const evalId = 'shared-eval';
+  const expected = `/api/blobs/${hash}?evalId=${evalId}`;
+
+  it('uses the displayed evaluation for blob references and embedded API URLs', () => {
+    expect(resolveBlobUri(`promptfoo://blob/${hash}`, evalId)).toBe(expected);
+    expect(resolveBlobUri(`/api/blobs/${hash}?evalId=private-eval`, evalId)).toBe(expected);
+    expect(normalizeMediaText(`![x](promptfoo://blob/${hash})`, evalId)).toBe(`![x](${expected})`);
+    expect(normalizeMediaText(`![x](/api/blobs/${hash}?evalId=private-eval)`, evalId)).toBe(
+      `![x](${expected})`,
+    );
+  });
+
+  it.each(['/promptfoo', 'https://api.example.com/promptfoo'])(
+    'normalizes complete blob URLs once with API base %s',
+    (apiBase) => {
+      useApiConfig.setState({ apiBaseUrl: apiBase });
+      const normalized = `![x](${apiBase}${expected})`;
+      for (const source of [
+        `promptfoo://blob/${hash}`,
+        `/api/blobs/${hash}?evalId=private-eval`,
+        `${apiBase}/api/blobs/${hash}?evalId=private-eval`,
+      ]) {
+        expect(normalizeMediaText(`![x](${source})`, evalId)).toBe(normalized);
+      }
+      expect(normalizeMediaText(normalized, evalId)).toBe(normalized);
+    },
+  );
+
+  it.each(['PROMPTFOO://BLOB/', 'Promptfoo://Blob/'])(
+    'normalizes mixed-case blob prefix %s',
+    (prefix) => {
+      expect(normalizeMediaText(`![x](${prefix}${hash})`, evalId)).toBe(`![x](${expected})`);
+    },
+  );
+
+  it('leaves ordinary paths and external URLs unchanged alongside blob URLs', () => {
+    const plain = '/docs/providers/openai and https://example.com/api/blobs/example';
+    expect(normalizeMediaText(`${plain} ![x](/api/blobs/${hash})`, evalId)).toBe(
+      `${plain} ![x](${expected})`,
+    );
+  });
+
+  it('carries evaluation context through each media kind', () => {
+    const blobRef = { hash };
+    expect(resolveAudioSource({ blobRef }, undefined, evalId)?.src).toBe(expected);
+    expect(resolveImageSource({ blobRef }, evalId)).toBe(expected);
+    expect(
+      resolveVideoSource({ blobRef, thumbnail: `/api/blobs/${hash}?evalId=other` }, evalId),
+    ).toMatchObject({ src: expected, poster: expected });
+  });
+
+  it('scopes absolute blob URLs on the configured API server', () => {
+    useApiConfig.setState({ apiBaseUrl: 'https://api.example.com' });
+    const url = `https://api.example.com/api/blobs/${hash}?evalId=private-eval`;
+    expect(resolveVideoSource({ url }, evalId)?.src).toBe(`https://api.example.com${expected}`);
+    expect(normalizeMediaText(`![x](${url})`, evalId)).toBe(
+      `![x](https://api.example.com${expected})`,
+    );
+  });
+
+  it('scopes current-origin absolute blob URLs with a relative API base', () => {
+    useApiConfig.setState({ apiBaseUrl: '/promptfoo' });
+    const url = `${window.location.origin}/promptfoo/api/blobs/${hash}?evalId=previous-eval`;
+    const scoped = `/promptfoo${expected}`;
+    expect(resolveBlobUri(url, evalId)).toBe(scoped);
+    expect(resolveImageSource(url, evalId)).toBe(scoped);
+    expect(resolveVideoSource({ url }, evalId)?.src).toBe(scoped);
+    expect(normalizeMediaText(`![x](${url})`, evalId)).toBe(`![x](${scoped})`);
+
+    const external = `https://images.example.test/promptfoo/api/blobs/${hash}`;
+    expect(resolveBlobUri(external, evalId)).toBeUndefined();
+    expect(normalizeMediaText(`![x](${external})`, evalId)).toBe(`![x](${external})`);
+  });
+});
+
+it('discards failed media only when no mounted cell shares the source', () => {
+  const element = document.createElement('img');
+  const shared = '/api/blobs/shared';
+  const mounted = document.createElement('img');
+  mounted.dataset.mediaRefreshKey = getMediaRefreshKey(shared);
+  document.body.append(mounted);
+  markMediaLoadFailed(shared, element);
+
+  const stale = '/api/blobs/stale';
+  markMediaLoadFailed(stale, document.createElement('img'));
+  expect(getMediaRefreshKey(stale)).toBe(`${stale}:1`);
+  for (let i = 0; i < 256; i++) {
+    markMediaLoadFailed(`/api/blobs/detached-${i}`, document.createElement('img'));
+  }
+  mounted.remove();
+  expect(getMediaRefreshKey(stale)).toBe(`${stale}:0`);
+  expect(getMediaRefreshKey(shared)).toBe(`${shared}:1`);
 });

@@ -386,3 +386,17 @@ it.each([
     expect(requests).toHaveBeenCalledTimes(mode === 'unavailable' ? 1 : 2);
   },
 );
+
+it('refetches traces when a row in the same evaluation refreshes', async () => {
+  const fetchTraces = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([trace('Late span')]);
+  const show = () => drawer({ evaluationId: 'current', fetchTraces, traceRefreshToken: {} });
+  const { rerender } = renderWithProviders(show());
+  expect(fetchTraces).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('tab', { name: 'Traces' })).toBeNull();
+  rerender(show());
+  expect(await screen.findByRole('tab', { name: 'Traces' })).toBeVisible();
+  expect(fetchTraces).toHaveBeenCalledTimes(2);
+});

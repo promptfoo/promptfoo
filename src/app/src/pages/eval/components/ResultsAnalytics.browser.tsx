@@ -73,7 +73,7 @@ it('fits media inside conversation bubbles on a phone and enlarges the image on 
     />,
   );
   const image = page.getByRole('img', { name: 'Assistant message image' }).element();
-  expect(getComputedStyle(image).backgroundImage).toContain('data:image/png;base64,' + png);
+  expect(image.getAttribute('src')).toBe('data:image/png;base64,' + png);
   await new Promise(requestAnimationFrame);
   const phone = image.getBoundingClientRect();
   expect(phone.width).toBeGreaterThan(0);

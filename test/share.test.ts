@@ -1,6 +1,7 @@
 import input from '@inquirer/input';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as blobs from '../src/blobs';
+import { ShareBlobUploads } from '../src/blobs/shareUpload';
 import * as envars from '../src/envars';
 import { setUserEmail } from '../src/globalConfig/accounts';
 import { cloudConfig } from '../src/globalConfig/cloud';
@@ -255,12 +256,13 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
     await vi.waitFor(() => expect(requests()).toContainEqual(['POST', blobUrl]));
     expect(requests()).toEqual([
       ['POST', cloudResults],
+      ['POST', cloudResults + '/remote/results'],
       ['POST', blobUrl],
     ]);
-    const headers = send.mock.calls[1][0].headers;
+    const headers = send.mock.calls[2][0].headers;
     expect(headers.get('x-auth')).toBe('Bearer token');
     expect(headers.has('authorization')).toBe(false);
-    expect(await body(1)).toEqual({
+    expect(await body(2)).toEqual({
       data: 'aW1hZ2U=',
       mimeType: 'image/png',
       context: { evalId: 'remote', testIdx: 1, promptIdx: 2, location: 'share', kind: 'image' },
@@ -271,7 +273,25 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
   }
   expect(await sharing).toBe(app + '/eval/remote');
   expect(read.mock.calls).toEqual([[ref.hash]]);
-  expect(await body(2)).toEqual([row]);
+  expect(await body(1)).toEqual([row]);
+});
+
+it('reauthorizes and uploads a reference after a transient inline read failure', async () => {
+  useCloud();
+  vi.stubEnv('PROMPTFOO_SHARE_INLINE_BLOBS', 'true');
+  const store = await prepareBlobStore();
+  const { ref } = await storeImage('image');
+  const lookup = vi.spyOn(blobs, 'getShareAuthorizedBlob');
+  vi.spyOn(store, 'getByHash').mockRejectedValueOnce(new Error('read interrupted'));
+  rows([{ testIdx: 1, promptIdx: 2, response: { output: ref.uri } }]);
+  send.mockImplementation(async () => Response.json({ id: 'remote', ref }));
+  await share();
+  expect(lookup.mock.calls).toEqual([
+    [ref.hash, 'local'],
+    [ref.hash, 'local'],
+  ]);
+  expect(requests().at(-1)).toEqual(['POST', blobUrl]);
+  expect((await body(2)).context).toMatchObject({ evalId: 'remote', testIdx: 1, promptIdx: 2 });
 });
 
 it('inlines imported audio and preserves explicit bytes and copied references', async () => {
@@ -305,9 +325,11 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
     ],
     references,
   });
-  expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual([ref.hash, missing.ref.hash].sort());
+  expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual(
+    [ref.hash, missing.ref.hash, missing.ref.hash].sort(),
+  );
   expect(lookup.mock.calls.map(([hash]) => 'promptfoo://blob/' + hash).sort()).toEqual(
-    [ref.uri, ...references].sort(),
+    [ref.uri, ...references, missing.ref.uri].sort(),
   );
   expect(send).toHaveBeenCalledTimes(2);
 });
@@ -344,7 +366,7 @@ it('shares the complete row and reports each failed blob lookup or upload', asyn
   const warn = vi.spyOn(logger, 'warn');
   expect(await share()).toBe(app + '/eval/remote');
   expect(attempts.sort()).toEqual(['invalid', 'lost', 'ok', 'unavailable', 'unsupported']);
-  expect((await body(6))[0].response.output).toEqual(media);
+  expect((await body(1))[0].response.output).toEqual(media);
   for (const ref of refs.slice(1)) {
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('unavailable'),
@@ -406,9 +428,9 @@ describe('privacy of the shared snapshot and result rows', () => {
       expect(read.mock.calls.map(([hash]) => hash)).toContain(input.hash);
       expect(read.mock.calls.map(([hash]) => hash)).not.toContain(outputHash);
       if (cloud) {
-        expect(await body(1)).toMatchObject({ data: 'aW5wdXQ=' });
+        expect(await body(2)).toMatchObject({ data: 'aW5wdXQ=' });
       }
-      const [uploaded] = await body(cloud ? 2 : 1);
+      const [uploaded] = await body(1);
       expect(uploaded.testCase.vars.input).toBe(
         cloud ? input.uri : 'data:image/png;base64,aW5wdXQ=',
       );
@@ -644,7 +666,7 @@ describe('privacy of the shared snapshot and result rows', () => {
     await share();
     await expectUploadsToExclude(/private-/);
     expect(await body(1)).toHaveLength(1);
-    const [trace] = (await body(0)).traces;
+    const [trace] = await body(2);
     expect(trace.metadata).toBeUndefined();
     expect(trace.spans).toMatchObject([
       { name: 'Generate', attributes: { operation: 'provider-call' } },
@@ -871,4 +893,275 @@ describe('adaptive result upload', () => {
       ['DELETE', localResults + '/remote'],
     ]);
   });
+});
+
+describe('self-hosted trace transfer', () => {
+  const url = localResults + '/remote/traces';
+  const trace = { ...savedTrace, spans: [savedSpan] };
+  function traces(values: Awaited<ReturnType<Eval['getTraces']>>) {
+    vi.spyOn(evaluation, 'getTraces').mockResolvedValue(values);
+  }
+  const batches = () =>
+    Promise.all(send.mock.calls.filter(([r]) => r.url === url).map(([r]) => readUpload(r)));
+
+  it('remaps results, metadata and traceparent without leaking source IDs or secrets', async () => {
+    const traceId = 'a'.repeat(32);
+    const metadata = { evaluationId: 'local', traceId };
+    const suffix = '-' + 'b'.repeat(16) + '-01';
+    rows([
+      { ...metadata, metadata, response: { metadata }, testCase: { metadata } },
+      { evaluationId: 'local' },
+    ]);
+    traces([
+      {
+        ...trace,
+        traceId,
+        metadata: { ...metadata, authorization: 'Bearer secret' },
+        spans: [
+          {
+            ...savedSpan,
+            attributes: {
+              'evaluation.id': 'local',
+              'promptfoo.eval.id': 'local',
+              'promptfoo.trace_id': traceId,
+              traceparent: '00-' + traceId + suffix,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(await share()).toBe(link);
+    const [[sent]] = await batches();
+    const remote = { evaluationId: 'remote', traceId: sent.traceId };
+    expect(sent).toMatchObject({
+      ...remote,
+      metadata: remote,
+      spans: [
+        {
+          attributes: {
+            'evaluation.id': 'remote',
+            'promptfoo.eval.id': 'remote',
+            'promptfoo.trace_id': sent.traceId,
+            traceparent: '00-' + sent.traceId + suffix,
+          },
+        },
+      ],
+    });
+    expect(await body(1)).toMatchObject([
+      {
+        ...remote,
+        metadata: remote,
+        response: { metadata: remote },
+        testCase: { metadata: remote },
+      },
+      { evaluationId: 'remote' },
+    ]);
+    await expectUploadsToExclude(new RegExp(traceId + '|Bearer secret'));
+  });
+
+  it('drops metadata too deeply nested to sanitize', async () => {
+    let metadata: Record<string, unknown> = {};
+    for (let i = 0; i < 3000; i++) {
+      metadata = { next: metadata };
+    }
+    traces([{ ...trace, metadata }]);
+    expect(await share()).toBe(link);
+    expect((await batches())[0][0].metadata).toBeUndefined();
+  });
+
+  it.each([
+    [404, 'No route', false],
+    [405, 'No route', false],
+    [404, 'Eval not found', true],
+    [400, 'secret invalid trace', false],
+  ] as const)(
+    'handles HTTP %i (%s) without logging remote errors',
+    async (status, error, rollback) => {
+      const warn = vi.spyOn(logger, 'warn');
+      traces([trace]);
+      send.mockImplementation(async (request) =>
+        request.url === url
+          ? Response.json({ error }, { status })
+          : Response.json({ id: 'remote' }),
+      );
+      expect(await share()).toBe(rollback ? null : link);
+      expect(requests().some(([method]) => method === 'DELETE')).toBe(rollback);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret invalid trace');
+    },
+  );
+
+  it('does not fan out failed network requests', async () => {
+    traces([trace, { ...trace, traceId: 'another' }]);
+    send.mockImplementation(async (request) => {
+      if (request.url === url) {
+        throw new Error('ETIMEDOUT');
+      }
+      return Response.json({ id: 'remote' });
+    });
+    expect(await share()).toBe(link);
+    expect(await batches()).toHaveLength(1);
+  });
+
+  it.each([0, 600_000])(
+    'only uploads accepted trace media after invalid records (%i bytes of padding)',
+    async (size) => {
+      await prepareBlobStore();
+      const bad = await storeImage('bad');
+      const good = await storeImage('good');
+      traces(
+        [bad, good].map(({ ref }, i) => ({
+          ...trace,
+          traceId: String(i),
+          metadata: { media: ref.uri, padding: 'x'.repeat(size) },
+        })),
+      );
+      send.mockImplementation(async (request) => {
+        if (request.url === url && (await readUpload(request))[0].metadata.media === bad.ref.uri) {
+          return new Response('', { status: 400 });
+        }
+        return Response.json({ id: 'remote', ref: good.ref });
+      });
+      expect(await share()).toBe(link);
+      expect(await batches()).toHaveLength(size ? 2 : 3);
+      expect(requests().filter(([, url]) => url === blobUrl)).toHaveLength(1);
+      expect((await body(send.mock.calls.length - 1)).data).toBe(
+        Buffer.from('good').toString('base64'),
+      );
+    },
+  );
+
+  it.each([
+    [10001, 0],
+    [2, 600_000],
+    [2, 0],
+  ])(
+    'segments %i spans with %i padding bytes and sends metadata only until accepted',
+    async (count, size) => {
+      const spans = Array.from({ length: count }, (_, i) => ({
+        spanId: String(i),
+        name: 's',
+        startTime: 1,
+        attributes: { padding: 'x'.repeat(size) },
+      }));
+      traces([{ ...trace, spans }]);
+      const split = count === 2 && size === 0;
+      if (split) {
+        send.mockImplementation(async (request) => {
+          if (request.url === url && (await readUpload(request))[0].spans.length > 1) {
+            return new Response('', { status: 413 });
+          }
+          return Response.json({ id: 'remote' });
+        });
+      }
+      expect(await share()).toBe(link);
+      const accepted = (await batches()).slice(split ? 1 : 0).flat();
+      expect(accepted.length).toBeGreaterThan(1);
+      expect(accepted.flatMap((t) => t.spans)).toHaveLength(count);
+      expect(accepted[0].metadata).toMatchObject(trace.metadata);
+      expect(accepted.slice(1).every((t) => !t.metadata && t.traceId === accepted[0].traceId)).toBe(
+        true,
+      );
+    },
+  );
+
+  it('bounds span counts and bytes across heterogeneous trace chunks', async () => {
+    const spans = Array.from({ length: 21 }, (_, i) => ({
+      spanId: String(i),
+      name: '',
+      startTime: 0,
+    }));
+    traces(
+      Array.from({ length: 1010 }, (_, i) => ({
+        ...trace,
+        spans,
+        traceId: String(i),
+        metadata: i >= 1000 ? { padding: 'x'.repeat(200_000) } : undefined,
+      })),
+    );
+    expect(await share()).toBe(link);
+    const sent = await batches();
+    expect(sent.flat()).toHaveLength(1010);
+    for (const batch of sent) {
+      expect(batch.length * spans.length).toBeLessThanOrEqual(20_000);
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(0.9 * 1024 * 1024);
+    }
+  });
+
+  it.each([false, true])(
+    'retains result coordinates when inline media is also referenced in multiple traces (cloud %s)',
+    async (cloud) => {
+      if (cloud) {
+        useCloud();
+      }
+      await prepareBlobStore();
+      vi.stubEnv('PROMPTFOO_SHARE_INLINE_BLOBS', 'true');
+      vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'true');
+      const { ref } = await storeImage('inline');
+      rows([{ testIdx: 2, promptIdx: 3, response: { output: ref.uri } }]);
+      traces(
+        ['one', 'two'].map((traceId) => ({ ...trace, traceId, metadata: { media: ref.uri } })),
+      );
+      expect(await share()).toBeTruthy();
+      expect((await body(1))[0].response.output).toMatch(/^data:image/);
+      expect(requests().filter(([, url]) => url === blobUrl)).toHaveLength(1);
+      expect((await body(send.mock.calls.length - 1)).context).toMatchObject({
+        evalId: 'remote',
+        testIdx: 2,
+        promptIdx: 3,
+      });
+    },
+  );
+});
+
+it.each(['result', 'inline with trace', 'trace'])(
+  'bounds concurrent %s uploads after sharing the rows',
+  async (kind) => {
+    await prepareBlobStore();
+    vi.stubEnv('PROMPTFOO_SHARE_INLINE_BLOBS', String(kind === 'inline with trace'));
+    const { ref } = await storeImage('shared');
+    const indexes = [0, 1, 2, 3, 4];
+    if (kind !== 'trace') {
+      rows(indexes.map((testIdx) => ({ testIdx, response: { output: ref.uri } })));
+    }
+    if (kind !== 'result') {
+      vi.spyOn(evaluation, 'getTraces').mockResolvedValue(
+        indexes.map((testIdx) => ({
+          ...savedTrace,
+          traceId: String(testIdx),
+          spans: [],
+          metadata: { media: ref.uri, testIdx },
+        })),
+      );
+    }
+    const gate = createDeferred<void>();
+    let attempted = 0;
+    send.mockImplementation(async (request) => {
+      if (request.url === blobUrl) {
+        attempted++;
+        await gate.promise;
+      }
+      return Response.json({ id: 'remote', ref });
+    });
+    const sharing = share();
+    try {
+      await vi.waitFor(() => expect(attempted).toBe(4), { timeout: 10000 });
+      expect(requests()[1]).toEqual(['POST', localResults + '/remote/results']);
+    } finally {
+      gate.resolve();
+      await sharing;
+    }
+    expect(attempted).toBe(5);
+  },
+);
+
+it('rejects an invalid self-hosted URL before sending a request', async () => {
+  evaluation.config.sharing = { apiBaseUrl: 'not-a-url' };
+  expect(await share()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('retains a shared evaluation if final media transfer fails', async () => {
+  vi.spyOn(ShareBlobUploads.prototype, 'upload').mockRejectedValueOnce(new Error('failed'));
+  expect(await share()).toBe(link);
+  expect(requests().map(([method]) => method)).toEqual(['POST', 'POST']);
 });

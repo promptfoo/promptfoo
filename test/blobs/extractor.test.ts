@@ -289,3 +289,12 @@ it('records both audio and image references when their bytes are identical', asy
     }),
   );
 });
+
+it.each([undefined, {}, { evalId: 'missing' }])(
+  'retains inline data without a persisted owner (%j)',
+  async (owner) => {
+    const response = { output: url, audio: clip };
+    expect(await extractAndStoreBinaryData(response, owner)).toBe(response);
+    expect(provider.store).not.toHaveBeenCalled();
+  },
+);

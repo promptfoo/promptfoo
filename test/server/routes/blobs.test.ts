@@ -16,6 +16,10 @@ import { prepareBlobStore } from '../../blobs/localStore';
 import { clearEvalTables } from '../../util/evalDb';
 import { setupTestServer } from '../../util/testServer';
 
+vi.mock('../../../src/blobs/constants', async (original) => ({
+  ...(await original<typeof import('../../../src/blobs/constants')>()),
+  BLOB_MAX_BASE64_SIZE: 1024,
+}));
 const api = setupTestServer(createApp, runDbMigrations);
 const root = '/api/blobs/';
 const library = root + 'library';
@@ -50,7 +54,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const download = (hash: string) => api.get(root + hash);
+const download = (hash: string) => api.get(root + hash).query({ evalId: 'local' });
 
 async function inline(url: string, mime: string) {
   const res = await api
@@ -63,7 +67,7 @@ async function inline(url: string, mime: string) {
 }
 
 async function save(data: Buffer, mime: string, evalId?: string) {
-  const { ref } = await storeBlob(data, mime, { evalId });
+  const { ref } = await storeBlob(data, mime, { evalId, location: 'import' });
   return ref.hash;
 }
 
@@ -96,12 +100,21 @@ describe('serving stored bytes', () => {
     expect(sign).not.toHaveBeenCalled();
 
     await save(png, 'image/png', 'local');
+    await api.get(root + hash).expect(400);
+    await db.insert(blobReferencesTable).values({ id: 'copied', blobHash: hash, evalId: 'other' });
+    await api
+      .get(root + hash)
+      .query({ evalId: 'other' })
+      .expect(403);
+    expect((await list({ evalId: 'other', hash })).items).toEqual([]);
+    expect((await list({ hash })).items[0].context.evalId).toBe('local');
+    expect(read).not.toHaveBeenCalled();
     const res = await download(hash)
       .set('Range', 'bytes=2-4')
       .expect(200)
       .expect('Content-Type', 'image/png')
       .expect('Content-Length', '68')
-      .expect('Cache-Control', 'public, max-age=31536000, immutable')
+      .expect('Cache-Control', 'private, no-store')
       .expect('Accept-Ranges', 'none')
       .expect('X-Content-Type-Options', 'nosniff');
     expect(res.headers['content-range']).toBeUndefined();
@@ -112,9 +125,10 @@ describe('serving stored bytes', () => {
   it('serves registered MIME with retained bytes when the passive types disagree', async () => {
     await storage.store(png, 'image/jpeg');
     const hash = await save(png, 'image/png', 'local');
+    await db.update(blobAssetsTable).set({ provider: 's3' });
     const sign = vi.spyOn(storage, 'getUrl').mockResolvedValue(signed);
     const read = vi.spyOn(storage, 'getByHash');
-    expect(await inline(root + hash, 'image/png')).toEqual(png);
+    expect(await inline(root + hash + '?evalId=local', 'image/png')).toEqual(png);
     expect(sign).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledExactlyOnceWith(hash);
   });
@@ -132,8 +146,9 @@ describe('serving stored bytes', () => {
   ])('serves registered %s bytes inline or redirects to their signed URL', async (mime) => {
     await storage.store(png, mime.toUpperCase());
     const hash = await save(png, mime, 'local');
-    expect(await inline(root + hash, mime)).toEqual(png);
+    expect(await inline(root + hash + '?evalId=local', mime.toLowerCase())).toEqual(png);
 
+    await db.update(blobAssetsTable).set({ provider: 's3' });
     vi.spyOn(storage, 'getUrl').mockImplementation(async (key) => signed + key);
     const read = vi.spyOn(storage, 'getByHash');
     await download(hash)
@@ -155,10 +170,11 @@ describe('serving stored bytes', () => {
     'audio/wav.html',
   ])('forces a download for %s even when storage can issue a signed URL', async (mime) => {
     const hash = await save(Buffer.from('{}'), mime, 'local');
+    await db.update(blobAssetsTable).set({ provider: 's3' });
     const sign = vi.spyOn(storage, 'getUrl').mockResolvedValue(signed);
     await download(hash)
       .expect(200)
-      .expect('Content-Type', mime === 'audio/wav.html' ? 'application/octet-stream' : mime)
+      .expect('Content-Type', 'application/octet-stream')
       .expect('Content-Disposition', 'attachment')
       .expect('X-Content-Type-Options', 'nosniff');
     expect(sign).not.toHaveBeenCalled();
@@ -174,14 +190,15 @@ describe('serving stored bytes', () => {
     await download(hash).expect(500, { error: 'Failed to serve blob' });
   });
 
-  it('hides signing failures and missing bytes behind the public 404', async () => {
+  it('serves local bytes after signing failure and returns 404 for missing bytes', async () => {
     const hash = await save(png, 'image/png', 'local');
     const sign = vi
       .spyOn(storage, 'getUrl')
       .mockRejectedValueOnce(new Error('private storage details'))
       .mockResolvedValue(signed);
     const missing = { error: 'Blob not found' };
-    await download(hash).expect(404, missing);
+    await db.update(blobAssetsTable).set({ provider: 's3' });
+    expect((await download(hash).expect(200)).body).toEqual(png);
     await storage.deleteByHash(hash);
     await download(hash).expect(404, missing);
     expect(sign).toHaveBeenCalledOnce();
@@ -200,6 +217,7 @@ async function seedLibrary() {
   await save(Buffer.from('orphan'), 'image/png');
   await db.update(blobAssetsTable).set({ createdAt: registeredAt });
   const ref = {
+    kind: 'image' as const,
     blobHash: hash,
     location: 'response',
     testIdx: 0,
@@ -246,7 +264,9 @@ async function registerOld(hash: string) {
   await db
     .insert(blobAssetsTable)
     .values({ hash, sizeBytes: wav.length, mimeType: 'audio/wav', provider: storage.providerId });
-  await db.insert(blobReferencesTable).values({ id: 'legacy', blobHash: hash, evalId: 'local' });
+  await db
+    .insert(blobReferencesTable)
+    .values({ id: 'legacy', kind: 'audio', blobHash: hash, evalId: 'local' });
 }
 
 it('serves uppercase stored hashes and SQL timestamps without a matching result', async () => {
@@ -322,7 +342,7 @@ it('filters by evaluation and joins its matching result, returning heavy fields 
   };
   const item = {
     hash,
-    url: root + hash,
+    url: root + hash + '?evalId=first',
     mimeType: 'image/png',
     sizeBytes: 68,
     kind: 'image',
@@ -389,7 +409,7 @@ it('bounds eval picker results while allowing the 501st item used to detect trun
   await db.insert(evalsTable).values(evals);
   await db
     .insert(blobReferencesTable)
-    .values(evals.map(({ id }) => ({ id, blobHash, evalId: id })));
+    .values(evals.map(({ id }) => ({ id, blobHash, evalId: id, location: 'import' })));
   expect(await list({ limit: 501 }, picker)).toHaveLength(501);
 });
 
@@ -410,4 +430,51 @@ it('returns public errors when a library query fails', async () => {
   vi.spyOn(database, 'getDb').mockRejectedValue(new Error('private database details'));
   await api.get(library).expect(500, { error: 'Failed to list media library' });
   await api.get(picker).expect(500, { error: 'Failed to list evals' });
+});
+
+describe('uploading shared blobs', () => {
+  const context = { evalId: 'local', kind: 'video', location: 'share', promptIdx: 1, testIdx: 2 };
+  const upload = { data: png.toString('base64'), mimeType: 'image/png', context };
+  it.each([
+    ['image/png', 'image/png', 'image'],
+    ['image/svg+xml', 'application/octet-stream', 'other'],
+    ['text/html', 'application/octet-stream', 'other'],
+  ])('stores %s with safe MIME and derived kind', async (mimeType, stored, kind) => {
+    const { body } = await api
+      .post(root)
+      .send({ ...upload, mimeType })
+      .expect(200);
+    expect(body.ref.mimeType).toBe(stored);
+    expect(await db.select().from(blobReferencesTable)).toMatchObject([
+      { ...context, kind, blobHash: body.ref.hash },
+    ]);
+    await download(body.ref.hash).expect(200);
+  });
+  it('rejects missing ownership, invalid encoding, oversized data and disabled storage', async () => {
+    const sign = vi.spyOn(storage, 'store');
+    await api
+      .post(root)
+      .send({ ...upload, data: 'A'.repeat(1025) })
+      .expect(413);
+    await api
+      .post(root)
+      .send({ ...upload, context: undefined })
+      .expect(400);
+    await api
+      .post(root)
+      .send({ ...upload, context: { evalId: 'missing' } })
+      .expect(404);
+    for (const data of ['AB==', '==', '%bad']) {
+      await api
+        .post(root)
+        .send({ ...upload, data })
+        .expect(400);
+    }
+    vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'true');
+    await api
+      .post(root)
+      .send({ ...upload, context: { evalId: 'missing' } })
+      .expect(404);
+    expect(sign).not.toHaveBeenCalled();
+  });
 });

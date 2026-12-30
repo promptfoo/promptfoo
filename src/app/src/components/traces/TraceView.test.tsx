@@ -63,3 +63,21 @@ it.each([
     expect(screen.getByText('No traces available for this test case')).toBeVisible();
   },
 );
+
+it('prefers matching test and prompt IDs over index fallback', () => {
+  renderWithProviders(
+    <TraceView
+      evaluationId="eval"
+      testCaseId="chosen"
+      testIndex={2}
+      promptIndex={1}
+      traces={[
+        { ...trace('direct', 'chosen'), metadata: { promptIdx: 1 } },
+        { ...trace('sibling', 'chosen'), metadata: { promptIdx: 0 } },
+        trace('fallback', '2-1'),
+      ]}
+    />,
+  );
+  expect(screen.getByText('Trace ID: direct')).toBeVisible();
+  expect(screen.queryByText(/Trace ID: (sibling|fallback)/)).toBeNull();
+});

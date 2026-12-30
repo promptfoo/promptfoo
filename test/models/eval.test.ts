@@ -1,6 +1,7 @@
 import { parse as parseCsv } from 'csv-parse/sync';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { isBlobAllowedForShare, storeBlob } from '../../src/blobs';
 import { getDb } from '../../src/database/index';
 import { evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
@@ -20,6 +21,7 @@ import {
 import { updateResult, writeResultsToDatabase } from '../../src/util/database';
 import { streamEvalCsv } from '../../src/util/eval/evalTableUtils';
 import { redactAzureBlobSasTokens } from '../../src/util/sanitizer';
+import { prepareBlobStore } from '../blobs/localStore';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
@@ -600,6 +602,22 @@ describe('evaluator', () => {
   });
 
   describe('copy', () => {
+    it('copies trusted blob references to the new owner', async () => {
+      await prepareBlobStore();
+      const owner = await EvalFactory.create();
+      const { ref } = await storeBlob(Buffer.from('copy'), 'image/png', {
+        kind: 'image',
+        evalId: owner.id,
+      });
+      const mentioned = await storeBlob(Buffer.from('untrusted'), 'image/png', {
+        location: 'response.output',
+        evalId: owner.id,
+      });
+      const copy = await owner.copy();
+      expect(await isBlobAllowedForShare(ref.hash, copy.id)).toBe(true);
+      expect(await isBlobAllowedForShare(mentioned.ref.hash, copy.id)).toBe(false);
+    });
+
     it('drops trace linkage from copied results without copied trace records', async () => {
       const eval_ = await EvalFactory.createEmpty();
       await EvalResult.createFromEvaluateResult(

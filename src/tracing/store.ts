@@ -6,7 +6,7 @@ import { sanitizeTraceAttributes } from './sanitizeAttributes';
 import { isRelevantSpan, matchesSpanFilter } from './spanFilter';
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
-import type { TraceData } from '../types/tracing';
+import type { TraceData, TraceSpan } from '../types/tracing';
 
 interface StoreTraceData extends Omit<TraceData, 'spans'> {
   evaluationId: string;
@@ -14,16 +14,7 @@ interface StoreTraceData extends Omit<TraceData, 'spans'> {
   metadata?: Record<string, any>;
 }
 
-export interface SpanData {
-  spanId: string;
-  parentSpanId?: string;
-  name: string;
-  startTime: number;
-  endTime?: number;
-  attributes?: Record<string, any>;
-  statusCode?: number;
-  statusMessage?: string;
-}
+export type SpanData = TraceSpan;
 
 export interface ParsedTrace {
   traceId: string;
@@ -46,6 +37,9 @@ export interface AddSpansOptions {
   skipTraceCheck?: boolean;
   warnIfMissingTrace?: boolean;
 }
+
+// Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+const SPAN_INSERT_BATCH_SIZE = 90;
 
 type StoredSpan = typeof spansTable.$inferSelect | SpanData;
 
@@ -121,6 +115,63 @@ function computeDepth(
   return depth;
 }
 
+// Imported spans may use nested OTel status instead of the flat storage fields.
+type WritableSpan = SpanData & {
+  status?: { code?: number | 'unset' | 'ok' | 'error'; message?: string };
+};
+
+// Explicit flat status fields take precedence over imported nested status.
+function normalizeSpanStatus(span: WritableSpan): {
+  statusCode?: number;
+  statusMessage?: string;
+} {
+  const importedCode = span.status?.code;
+  const statusCode =
+    span.statusCode ??
+    (typeof importedCode === 'number'
+      ? importedCode
+      : importedCode === 'ok'
+        ? 1
+        : importedCode === 'error'
+          ? 2
+          : importedCode === 'unset'
+            ? 0
+            : undefined);
+  return { statusCode, statusMessage: span.statusMessage ?? span.status?.message };
+}
+
+function buildSpanRecord(traceId: string, span: WritableSpan) {
+  const { statusCode, statusMessage } = normalizeSpanStatus(span);
+  return {
+    id: crypto.randomUUID(),
+    traceId,
+    spanId: span.spanId,
+    parentSpanId: span.parentSpanId,
+    name: span.name,
+    startTime: span.startTime,
+    endTime: span.endTime,
+    attributes: attributesForStorage(span),
+    statusCode,
+    statusMessage,
+  };
+}
+
+function buildTraceRecord(
+  traceId: string,
+  evaluationId: string,
+  testCaseId: string,
+  metadata?: Record<string, any>,
+) {
+  return {
+    id: crypto.randomUUID(),
+    traceId,
+    evaluationId,
+    testCaseId,
+    createdAt: Date.now(),
+    metadata,
+  };
+}
+
 export class TraceStore {
   private db: Awaited<ReturnType<typeof getDb>> | null = null;
 
@@ -176,20 +227,60 @@ export class TraceStore {
       );
       await (await this.getDatabase())
         .insert(tracesTable)
-        .values({
-          id: crypto.randomUUID(),
-          traceId: trace.traceId,
-          evaluationId: trace.evaluationId,
-          testCaseId: trace.testCaseId,
-          createdAt: Date.now(),
-          metadata: trace.metadata,
-        })
+        .values(
+          buildTraceRecord(trace.traceId, trace.evaluationId, trace.testCaseId, trace.metadata),
+        )
         .onConflictDoNothing({ target: tracesTable.traceId })
         .run();
       logger.debug(`[TraceStore] Successfully created or found existing trace ${trace.traceId}`);
     } catch {
       // Drizzle includes bound parameters (including test variables) in its error.
       throw new Error('Failed to create trace');
+    }
+  }
+
+  async importTraces(evaluationId: string, traces: TraceData[]): Promise<boolean> {
+    const db = await this.getDatabase();
+
+    const ownershipConflict = new Error('Trace ID already exists');
+    try {
+      return await db.transaction(async (tx) => {
+        for (const trace of traces) {
+          await tx
+            .insert(tracesTable)
+            .values(buildTraceRecord(trace.traceId, evaluationId, trace.testCaseId, trace.metadata))
+            .onConflictDoNothing({ target: tracesTable.traceId })
+            .run();
+          const stored = await tx
+            .select({ evaluationId: tracesTable.evaluationId, testCaseId: tracesTable.testCaseId })
+            .from(tracesTable)
+            .where(eq(tracesTable.traceId, trace.traceId))
+            .get();
+          if (stored?.evaluationId !== evaluationId || stored.testCaseId !== trace.testCaseId) {
+            throw ownershipConflict;
+          }
+
+          // The unique index preserves existing spans across retries and segmented imports.
+          for (let offset = 0; offset < trace.spans.length; offset += SPAN_INSERT_BATCH_SIZE) {
+            await tx
+              .insert(spansTable)
+              .values(
+                trace.spans
+                  .slice(offset, offset + SPAN_INSERT_BATCH_SIZE)
+                  .map((span) => buildSpanRecord(trace.traceId, span)),
+              )
+              .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
+              .run();
+          }
+        }
+
+        return true;
+      });
+    } catch (error) {
+      if (error === ownershipConflict) {
+        return false;
+      }
+      throw error;
     }
   }
 
@@ -236,39 +327,28 @@ export class TraceStore {
         logger.debug(`[TraceStore] Trace ${traceId} found, proceeding with span insertion`);
       }
 
-      const spanRecords = spans.map((span) => {
-        return {
-          id: crypto.randomUUID(),
-          traceId,
-          spanId: span.spanId,
-          parentSpanId: span.parentSpanId,
-          name: span.name,
-          startTime: span.startTime,
-          endTime: span.endTime,
-          attributes: attributesForStorage(span),
-          statusCode: span.statusCode,
-          statusMessage: span.statusMessage,
-        };
-      });
+      const spanRecords = spans.map((span) => buildSpanRecord(traceId, span));
 
       if (spanRecords.length === 0) {
         return { stored: true };
       }
 
-      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
-      const batchSize = 90;
       const insert = (offset: number) =>
         db
           .insert(spansTable)
-          .values(spanRecords.slice(offset, offset + batchSize))
+          .values(spanRecords.slice(offset, offset + SPAN_INSERT_BATCH_SIZE))
           .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
 
-      if (spanRecords.length <= batchSize) {
+      if (spanRecords.length <= SPAN_INSERT_BATCH_SIZE) {
         await insert(0).run();
       } else {
         // libSQL batches are atomic and retain the connection's lock retry policy.
         const rest = [];
-        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+        for (
+          let offset = SPAN_INSERT_BATCH_SIZE;
+          offset < spanRecords.length;
+          offset += SPAN_INSERT_BATCH_SIZE
+        ) {
           rest.push(insert(offset));
         }
         await db.batch([insert(0), ...rest]);

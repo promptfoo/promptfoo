@@ -7,8 +7,134 @@ import { FileIcon, ImageIcon, Music, Video } from 'lucide-react';
 
 const BLOB_URI_PREFIX = 'promptfoo://blob/';
 const STORAGE_REF_PREFIX = 'storageRef:';
-const BLOB_URI_REGEX = /promptfoo:\/\/blob\/([a-f0-9]{32,64})/gi;
+const MEDIA_URL_REGEX = /promptfoo:\/\/blob\/[a-f0-9]{32,64}|(?:https?:\/\/|\/)[^\s)'"`<>]+/gi;
 const STORAGE_REF_REGEX = /storageRef:\/?([^\s)'"`]+)/gi;
+
+// Keep retries for every mounted source, including sources shared by several cells.
+type Refresh = { version: number; failed: number };
+const refreshes = new Map<string, Refresh>();
+let updatesUntilSweep = 256;
+
+function rememberRefresh(source: string, refresh: Refresh) {
+  if (--updatesUntilSweep === 0) {
+    const mounted = new Set(
+      Array.from(document.querySelectorAll<HTMLElement>('[data-media-refresh-key]'), (node) =>
+        node.dataset.mediaRefreshKey?.replace(/:\d+$/, ''),
+      ),
+    );
+    for (const url of refreshes.keys()) {
+      if (!mounted.has(url)) {
+        refreshes.delete(url);
+      }
+    }
+    updatesUntilSweep = 256;
+  }
+  refreshes.set(source, refresh);
+}
+const retries = new WeakMap<RetryableMediaElement, { refresh: Refresh; timer: number }>();
+const BLOB_MEDIA_RETRY_DELAY_MS = 250;
+
+type RetryableMediaElement = HTMLImageElement | HTMLSourceElement;
+
+function isBlobMediaSource(source: string | undefined): source is string {
+  return Boolean(source?.includes('/api/blobs/'));
+}
+
+function getRetriedMediaSource(source: string): string {
+  const separator = source.includes('?') ? '&' : '?';
+  return `${source}${separator}promptfoo_media_retry=${Date.now()}`;
+}
+
+/**
+ * Returns a stable DOM key for a media source. Blob load failures advance the source version so
+ * the next eval refresh remounts only media that previously failed.
+ */
+export function getMediaRefreshKey(source: string | undefined): string {
+  if (!isBlobMediaSource(source)) {
+    return 'stable';
+  }
+  const version = refreshes.get(source)?.version ?? 0;
+  // Include the source so React never reuses a failed node for a different content hash while a
+  // bounded retry is still pending for the old source.
+  return `${source}:${version}`;
+}
+
+/**
+ * Records a failed blob load and schedules one bounded retry. The retry closes the race where the
+ * blob-arrival signal renders before an older in-flight request reports its 404. A later eval
+ * refresh remains the normal retry path when the blob has not arrived yet.
+ */
+export function markMediaLoadFailed(
+  source: string | undefined,
+  element: RetryableMediaElement,
+): void {
+  if (!isBlobMediaSource(source) || retries.has(element)) {
+    return;
+  }
+  // Siblings mounted with the same key share a retry. A failed replacement starts a
+  // new group so callbacks from the old one cannot undo its version change.
+  let refresh = refreshes.get(source);
+  if (!refresh?.failed || element.dataset.mediaRefreshKey === getMediaRefreshKey(source)) {
+    refresh = { version: (refresh?.version ?? 0) + 1, failed: 0 };
+    rememberRefresh(source, refresh);
+  }
+  refresh.failed++;
+  const timer = window.setTimeout(() => {
+    if (!element.isConnected) {
+      retries.delete(element);
+      return;
+    }
+    element.src = getRetriedMediaSource(source);
+    if (element instanceof HTMLSourceElement) {
+      (element.parentElement as HTMLMediaElement | null)?.load();
+    }
+  }, BLOB_MEDIA_RETRY_DELAY_MS);
+  retries.set(element, { refresh, timer });
+}
+
+export function markMediaLoadSucceeded(
+  source: string | undefined,
+  loadedElement: HTMLImageElement | HTMLMediaElement,
+): void {
+  if (!isBlobMediaSource(source)) {
+    return;
+  }
+
+  const element =
+    loadedElement instanceof HTMLMediaElement
+      ? loadedElement.querySelector<HTMLSourceElement>('source')
+      : loadedElement;
+  const retry = element && retries.get(element);
+  if (!element || !retry) {
+    return;
+  }
+  window.clearTimeout(retry.timer);
+  retries.delete(element);
+  const { refresh } = retry;
+  if (--refresh.failed === 0 && refreshes.get(source) === refresh) {
+    // Keep the original key only when every failed sibling recovered in place.
+    if (--refresh.version === 0) {
+      refreshes.delete(source);
+    }
+  }
+}
+
+// A source must carry the version it mounted with so an in-place retry keeps its key.
+export function getMediaRetryProps(source: string | undefined) {
+  return {
+    'data-media-refresh-key': getMediaRefreshKey(source),
+    onError: (event: { currentTarget: RetryableMediaElement }) =>
+      markMediaLoadFailed(source, event.currentTarget),
+  };
+}
+
+export function getImageRetryProps(source: string | undefined) {
+  return {
+    ...getMediaRetryProps(source),
+    onLoad: (event: { currentTarget: HTMLImageElement }) =>
+      markMediaLoadSucceeded(source, event.currentTarget),
+  };
+}
 
 /** Number of items to fetch per page in the media library */
 export const MEDIA_PAGE_SIZE = 30;
@@ -54,19 +180,16 @@ function withApiBase(apiPath: string): string {
  * Resolves a URL that could be a storage ref, blob URI, legacy API path, or external URL.
  * Returns the resolved URL or undefined if unrecognized.
  */
-function resolveMediaUrl(url?: string | null): string | undefined {
+function resolveMediaUrl(url?: string | null, evaluationId?: string): string | undefined {
   if (!url) {
     return undefined;
   }
 
-  // Legacy API path - prepend base URL (check before resolveBlobUri since
-  // that function returns paths starting with '/' directly without apiBaseUrl)
-  if (url.startsWith('/api/')) {
+  if (url.startsWith('/api/') && !url.startsWith('/api/blobs/')) {
     return withApiBase(url);
   }
 
-  // Try resolving as blob/storage ref
-  const blobUrl = resolveBlobUri(url);
+  const blobUrl = resolveBlobUri(url, evaluationId);
   if (blobUrl) {
     return blobUrl;
   }
@@ -88,49 +211,59 @@ export function isMediaRef(
   );
 }
 
-export function resolveBlobUri(uri?: string | null): string | undefined {
-  if (!uri) {
-    return undefined;
+export function resolveBlobUri(uri?: string | null, evaluationId?: string): string | undefined {
+  if (!uri || uri.startsWith('data:')) {
+    return uri || undefined;
   }
-
-  if (uri.startsWith(BLOB_URI_PREFIX)) {
-    const hash = uri.slice(BLOB_URI_PREFIX.length);
-    return hash && !/^\/+$/u.test(hash) ? withApiBase(`/api/blobs/${hash}`) : undefined;
-  }
-
   if (uri.startsWith(STORAGE_REF_PREFIX)) {
     const path = normalizePath(uri.slice(STORAGE_REF_PREFIX.length));
     return path ? withApiBase(`/api/media/${path}`) : undefined;
   }
 
-  // Only allow safe internal paths and data URIs
-  // External URLs (http://, https://, //) are NOT allowed to prevent SSRF
-  // See SECURITY.md - test data and model outputs are untrusted inputs
-  if (uri.startsWith('/api/') || uri.startsWith('data:')) {
-    return uri;
+  const path = '/api/blobs/';
+  let prefix = [BLOB_URI_PREFIX, path].find((candidate) => uri.startsWith(candidate));
+  if (!prefix && uri.includes(path)) {
+    // Only rebind stored URLs under the configured API base. Other origins are untrusted.
+    const base = getApiBaseUrl() || window.location.origin;
+    const absolute = base.startsWith('/')
+      ? new URL(base, window.location.origin).href.replace(/\/$/, '')
+      : base;
+    prefix = [base + path, absolute + path].find((candidate) => uri.startsWith(candidate));
   }
-
-  return undefined;
+  if (!prefix) {
+    return uri.startsWith('/api/') ? uri : undefined;
+  }
+  const hash = uri.slice(prefix.length).split(/[?#]/, 1)[0];
+  if (!hash || /^\/+$/u.test(hash)) {
+    return undefined;
+  }
+  const query = evaluationId ? `?evalId=${encodeURIComponent(evaluationId)}` : '';
+  return withApiBase(`${path}${encodeURIComponent(hash)}${query}`);
 }
 
-export function resolveBlobRef(blobRef?: BlobLike | null): string | undefined {
+export function resolveBlobRef(
+  blobRef?: BlobLike | null,
+  evaluationId?: string,
+): string | undefined {
   if (!blobRef) {
     return undefined;
   }
 
   if (typeof blobRef === 'string') {
-    return resolveBlobUri(blobRef);
+    return resolveBlobUri(blobRef, evaluationId);
   }
 
   const uri = blobRef.uri || (blobRef.hash ? `${BLOB_URI_PREFIX}${blobRef.hash}` : undefined);
-  return resolveBlobUri(uri);
+  return resolveBlobUri(uri, evaluationId);
 }
 
 export function resolveAudioSource(
   audio?: { data?: string; format?: string; blobRef?: BlobLike } | null,
   fallbackContent?: string,
+  evaluationId?: string,
 ): { src: string; type?: string } | null {
-  const blobUrl = resolveBlobRef(audio?.blobRef) || resolveBlobUri(fallbackContent);
+  const blobUrl =
+    resolveBlobRef(audio?.blobRef, evaluationId) || resolveBlobUri(fallbackContent, evaluationId);
   if (blobUrl) {
     return {
       src: blobUrl,
@@ -154,9 +287,10 @@ export function resolveAudioSource(
 
 export function resolveImageSource(
   image?: { data?: string; format?: string; blobRef?: BlobLike } | string | null,
+  evaluationId?: string,
 ): string | undefined {
   if (typeof image === 'string') {
-    const blobUrl = resolveBlobUri(image);
+    const blobUrl = resolveBlobUri(image, evaluationId);
     if (blobUrl) {
       return blobUrl;
     }
@@ -171,7 +305,7 @@ export function resolveImageSource(
     return undefined;
   }
 
-  const blobUrl = resolveBlobRef(image?.blobRef);
+  const blobUrl = resolveBlobRef(image?.blobRef, evaluationId);
   if (blobUrl) {
     return blobUrl;
   }
@@ -193,40 +327,51 @@ export function resolveImageSource(
  */
 export function resolveVideoSource(
   video?: {
+    data?: string;
     url?: string;
     blobRef?: BlobLike;
     storageRef?: { key?: string };
     format?: string;
     thumbnail?: string;
   } | null,
+  evaluationId?: string,
 ): { src: string; type?: string; poster?: string } | null {
   if (!video) {
     return null;
   }
 
-  // Try blob reference first, then storage reference, then URL
+  const format = video.format || 'mp4';
+  const inlineSrc =
+    typeof video.data === 'string' && video.data
+      ? video.data.startsWith('data:video/')
+        ? video.data
+        : `data:video/${format};base64,${video.data}`
+      : undefined;
   const src =
-    resolveBlobRef(video.blobRef) ||
+    resolveBlobRef(video.blobRef, evaluationId) ||
+    inlineSrc ||
     (video.storageRef?.key
       ? withApiBase(`/api/media/${normalizePath(video.storageRef.key)}`)
       : undefined) ||
-    resolveMediaUrl(video.url);
+    resolveMediaUrl(video.url, evaluationId);
 
   if (!src) {
     return null;
   }
 
-  const format = video.format || 'mp4';
   return {
     src,
     type: `video/${format}`,
-    poster: resolveMediaUrl(video.thumbnail),
+    poster: resolveMediaUrl(video.thumbnail, evaluationId),
   };
 }
 
-export function normalizeMediaText(text: string): string {
+export function normalizeMediaText(text: string, evaluationId?: string): string {
   return text
-    .replace(BLOB_URI_REGEX, (_match, hash) => withApiBase(`/api/blobs/${hash}`))
+    .replace(MEDIA_URL_REGEX, (url) => {
+      const blobUrl = url.replace(/^promptfoo:\/\/blob\//i, BLOB_URI_PREFIX);
+      return resolveBlobUri(blobUrl, evaluationId) || url;
+    })
     .replace(STORAGE_REF_REGEX, (_match, path) => withApiBase(`/api/media/${normalizePath(path)}`));
 }
 

@@ -10,9 +10,12 @@ import {
   setBlobStorageProvider,
   storeBlob,
 } from '../../src/blobs';
+import * as cache from '../../src/cache';
 import { getDb } from '../../src/database';
 import { blobAssetsTable, blobReferencesTable, evalsTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
+import { ModelsLabImageProvider } from '../../src/providers/modelslab';
+import * as fetchUtils from '../../src/util/fetch/index';
 import { createDeferred } from '../util/utils';
 import { prepareBlobStore } from './localStore';
 
@@ -79,6 +82,34 @@ describe('blob persistence and authorization', () => {
     expect(transactionError).toBeDefined();
     expect(error).toBe(transactionError);
   }
+
+  it('preserves the ModelsLab image URL when its eval is not persisted', async () => {
+    const imageUrl = 'https://example.com/fixture.png';
+    vi.spyOn(cache, 'fetchWithCache').mockResolvedValue({
+      data: { status: 'success', output: [imageUrl] },
+      cached: false,
+      status: 200,
+      statusText: 'OK',
+      deleteFromCache: vi.fn(),
+    });
+    vi.spyOn(fetchUtils, 'fetchWithProxy').mockResolvedValue(
+      new Response(data, { headers: { 'content-type': 'image/png' } }),
+    );
+    const imageProvider = new ModelsLabImageProvider('fixture', {
+      config: { apiKey: 'fixture-only' },
+    });
+
+    const response = await imageProvider.callApi('fixture', {
+      evaluationId: missingEvalId,
+      prompt: { raw: 'fixture', label: 'fixture' },
+      vars: {},
+    });
+
+    expect(response.output).toContain(imageUrl);
+    expect(response.metadata).toBeUndefined();
+    expect(response.error).toBeUndefined();
+    expect((await snapshotRows()).references).toEqual([]);
+  });
 
   it('preserves already shared files when a later reference transaction fails', async () => {
     await storeBlob(data, mimeType, { evalId: firstEvalId, location: 'import' });
@@ -249,10 +280,8 @@ describe('blob persistence and authorization', () => {
     expect((await snapshotRows()).references).toHaveLength(0);
     await expect(getShareAuthorizedBlob(hash, firstEvalId)).resolves.toBeNull();
 
-    // A registered asset does not make an invalid eval association safe to ignore.
-    await expect(
-      recordBlobReference(hash, { evalId: missingEvalId, location: 'import' }),
-    ).rejects.toThrow();
+    await recordBlobReference(hash, { evalId: missingEvalId, location: 'import' });
+    await expect(isBlobAllowedForShare(hash, missingEvalId)).resolves.toBe(false);
     expect((await snapshotRows()).references).toHaveLength(0);
 
     await recordBlobReference(hash, { evalId: firstEvalId, location: 'response.output' });
