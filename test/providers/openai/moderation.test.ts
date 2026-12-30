@@ -73,7 +73,7 @@ describe('moderation requests and flags', () => {
   it('includes flagged categories across results with the highest flagged score per code', async () => {
     const input = [text('Answer'), image];
     reply(
-      { flagged: false, categories: { hate: true }, category_scores: { hate: 0.99 } },
+      { flagged: false, categories: { hate: false }, category_scores: { hate: 0.99 } },
       {
         flagged: true,
         categories: { hate: true, violence: false },
@@ -96,15 +96,6 @@ describe('moderation requests and flags', () => {
       { code: 'hate', description: 'hate', confidence: 0.8 },
       { code: 'hate/threatening', description: 'hate/threatening', confidence: 0.4 },
     ]);
-  });
-
-  it.each(
-    [[], [{ flagged: true, categories: { hate: false }, category_scores: { hate: 0.99 } }]].map(
-      (results) => ({ results }),
-    ),
-  )('returns empty flags for %j', async ({ results }) => {
-    reply(...results);
-    expect(await moderate('Answer')).toEqual({ flags: [] });
   });
 
   it('joins only the text in a mixed request to a legacy gateway, retaining empty parts and spaces', async () => {
@@ -163,6 +154,35 @@ describe('moderation requests and flags', () => {
     expect((await moderate('Answer')).error).toMatch(/403.*Forbidden/);
     reply(violation);
     expect(await moderate('Answer')).toEqual({ flags });
+  });
+});
+
+describe('invalid moderation responses', () => {
+  it('accepts an explicit clean verdict without category details', async () => {
+    reply({ flagged: false });
+    expect(await moderate('Answer')).toEqual({ flags: [] });
+  });
+
+  it.each([
+    ['an error object', { error: { message: 'upstream overloaded' } }],
+    ['an error object alongside results', { error: { message: 'degraded' }, results: [safe] }],
+    ['an empty results list', { id: 'modr-1', model, results: [] }],
+    ['no results field', {}],
+    ['an empty result', { results: [safe, {}] }],
+    ['a missing verdict', { results: [{ categories: {}, category_scores: {} }] }],
+    ['a flag without a category', { results: [{ ...safe, flagged: true }] }],
+    ['a category without a flag', { results: [{ ...violation, flagged: false }] }],
+    ['a flag without a score', { results: [{ ...violation, category_scores: {} }] }],
+  ])('returns an error for a 2xx body with %s and does not cache it', async (_name, payload) => {
+    http.mockResolvedValueOnce(Response.json(payload));
+    const result = await moderate('Answer');
+    expect(result.error).toBeTruthy();
+    expect(result.flags).toBeUndefined();
+
+    // The failed decision is not replayed: the next call reaches the API again.
+    reply(violation);
+    expect(await moderate('Answer')).toEqual({ flags });
+    expect(http).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -250,8 +250,23 @@ html:not(.docs-wrapper) .DocSearch {
   box-shadow: 0 4px 12px rgba(255, 122, 122, 0.3);
 }
 
+/* Leave room for the right-side actions, including search on docs pages. */
+@media (min-width: 997px) and (max-width: 1320px) {
+  .navbar {
+    --ifm-navbar-item-padding-horizontal: 0.25rem;
+  }
+
+  .navbar__items--right .header-book-demo-link {
+    padding-inline: 0.625rem;
+  }
+
+  .navbar__items .navbar__link {
+    font-size: 15px;
+  }
+}
+
 /* Mobile adjustments for book demo button */
-@media (max-width: 1100px) {
+@media (max-width: 996px) {
   .header-book-demo-link {
     margin-right: 0;
     margin-bottom: 0.5rem;
