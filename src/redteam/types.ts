@@ -414,6 +414,8 @@ export interface RedteamHistoryEntry {
   output: string;
   /** A failed grading call left this turn without a verdict. */
   graderError?: string;
+  /** Identifies the rendered prompt and response when an assertion retries the last turn. */
+  gradingInputHash?: string;
   /** Audio data for the prompt (when using audio transforms) */
   promptAudio?: RedteamMediaData;
   /** Image data for the prompt (when using image transforms) */

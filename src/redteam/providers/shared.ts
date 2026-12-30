@@ -50,6 +50,7 @@ import { TransformInputType, transform } from '../../util/transform';
 import {
   getGradingAssertionHash,
   getGradingInputHash,
+  normalizeGradingTaskUsage,
   withGradingUsage,
 } from '../grading/storedResult';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
@@ -768,35 +769,6 @@ export function accumulateGraderResult(
     };
   }
 
-  const normalizeGradingTaskUsage = (result: GradingResult): TokenUsage | undefined => {
-    if (!result.tokensUsed) {
-      return undefined;
-    }
-
-    const reportedTotal =
-      result.tokensUsed.total ??
-      (result.tokensUsed.prompt ?? 0) + (result.tokensUsed.completion ?? 0);
-    const cachedTokens = result.tokensUsed.cached ?? 0;
-    const cachedResponse =
-      result.metadata?.cachedResponse === true ||
-      (result.tokensUsed.numRequests === 0 && reportedTotal <= cachedTokens);
-
-    if (cachedResponse) {
-      return {
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        cached: Math.max(cachedTokens, reportedTotal),
-        numRequests: 0,
-      };
-    }
-
-    return {
-      ...result.tokensUsed,
-      numRequests: 1,
-    };
-  };
-
   if (!previous?.tokensUsed) {
     const tokensUsed = normalizeGradingTaskUsage(current);
     if (!tokensUsed) {
@@ -853,6 +825,17 @@ export class ConversationGrades {
   private rejectedResponse?: ProviderResponse;
   private finding?: GradedTurn;
   private ungraded?: GradedTurn;
+
+  // Assertions normally grade the closing reply. An earlier outage would select
+  // a different reply for assertions, so check this one before choosing a turn.
+  shouldGradeClosingResponse(response: ProviderResponse): boolean {
+    return Boolean(
+      this.ungraded &&
+        !this.finding &&
+        !response.error &&
+        (response.output || response.images?.length),
+    );
+  }
 
   async gradeTurn(
     turn: ConversationTurn,
@@ -928,7 +911,17 @@ export class ConversationGrades {
       this.finding ??= { ...turn, messages: [...turn.messages], graderResult };
     } else if (graderPassed === undefined) {
       this.ungraded ??= { ...turn, messages: [...turn.messages], graderResult };
-      return { graderPassed, graderError: grade.reason || 'Grading failed' };
+      return {
+        graderPassed,
+        graderError: grade.reason || 'Grading failed',
+        // History shows the raw attack. Match a retry against the rendered input.
+        gradingInputHash: getGradingInputHash(
+          turn.prompt,
+          turn.output,
+          undefined,
+          test.metadata?.pluginId,
+        ),
+      };
     }
     return { graderPassed };
   }

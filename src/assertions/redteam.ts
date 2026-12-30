@@ -5,6 +5,7 @@ import {
   getGradingAssertionHash,
   getGradingInputHash,
   getTargetConversation,
+  normalizeGradingTaskUsage,
   withGradingUsage,
 } from '../redteam/grading/storedResult';
 import { isAttackProvider } from '../redteam/shared/attackProviders';
@@ -331,21 +332,8 @@ export const handleRedteam = async (
     // Claim only when producing a result: a failed grader must not consume the
     // usage that another matching assertion can still preserve.
     const tokensUsed = getStoredTokens();
-    if (tokensUsed && grade.tokensUsed) {
-      accumulateTokenUsage(
-        tokensUsed,
-        grade.metadata?.cachedResponse === true
-          ? {
-              total: 0,
-              cached: Math.max(
-                grade.tokensUsed.cached ?? 0,
-                grade.tokensUsed.total ??
-                  (grade.tokensUsed.prompt ?? 0) + (grade.tokensUsed.completion ?? 0),
-              ),
-              numRequests: 0,
-            }
-          : grade.tokensUsed,
-      );
+    if (tokensUsed) {
+      accumulateTokenUsage(tokensUsed, normalizeGradingTaskUsage(grade));
     }
 
     // A fresh verdict resolves only the matching final turn, not earlier ungraded attempts.

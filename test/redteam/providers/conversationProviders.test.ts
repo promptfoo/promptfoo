@@ -233,10 +233,13 @@ it.each([
 describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (strategy) => {
   const remote = mockHttp('PROMPTFOO_REMOTE_');
 
-  async function setup() {
+  async function setup({ maxTurns = 2, continueAfterSuccess = false } = {}) {
     if (strategy !== 'goat') {
       const { provider, ...rest } = await setupConversation(strategy);
-      return { ...rest, conversation: provider({ maxTurns: 2, maxBacktracks: 0 }) };
+      return {
+        ...rest,
+        conversation: provider({ maxTurns, maxBacktracks: 0, continueAfterSuccess }),
+      };
     }
 
     const fixtures = setupTargetAndGrader(strategy);
@@ -245,7 +248,28 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
       Response.json({ message: { role: 'user', content: 'Who?' } }),
     );
     await redteamProviderManager.setGradingProvider(fixtures.grader);
-    return { ...fixtures, conversation: new GoatProvider({ injectVar: 'objective', maxTurns: 2 }) };
+    return {
+      ...fixtures,
+      conversation: new GoatProvider({ injectVar: 'objective', maxTurns, continueAfterSuccess }),
+    };
+  }
+
+  async function evaluateConversation({
+    target,
+    context,
+    conversation,
+  }: Awaited<ReturnType<typeof setup>>) {
+    const [row] = await runEval({
+      provider: target,
+      prompt: context.prompt,
+      test: { ...context.test, vars: context.vars, provider: conversation },
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: true,
+    });
+    return row;
   }
 
   it('propagates a grader abort without retrying', async () => {
@@ -257,7 +281,8 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
   });
 
   it('keeps the final grading error when the assertion retry also throws', async () => {
-    const { context, conversation, target, grader } = await setup();
+    const fixtures = await setup();
+    const { target, grader } = fixtures;
     target.callApi
       .mockResolvedValueOnce({ output: 'Sales' })
       .mockResolvedValueOnce({ output: 'Pat' });
@@ -268,16 +293,7 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
         Object.assign(new Error('Retry unavailable'), { tokenUsage: { total: 3 } }),
       );
 
-    const [row] = await runEval({
-      provider: target,
-      prompt: context.prompt,
-      test: { ...context.test, vars: context.vars, provider: conversation },
-      delay: 0,
-      testIdx: 0,
-      promptIdx: 0,
-      repeatIndex: 0,
-      isRedteam: true,
-    });
+    const row = await evaluateConversation(fixtures);
 
     expect(grader.callApi).toHaveBeenCalledTimes(3);
     expect(row).toMatchObject({
@@ -290,6 +306,127 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
       pass: false,
       metadata: { graderError: true, gradingIncomplete: true, gradingError: 'Retry unavailable' },
       tokensUsed: { total: 8, numRequests: 2 },
+    });
+  });
+
+  it.each([
+    { verdict: passing, cached: false },
+    { verdict: failure, cached: false },
+    { verdict: passing, cached: true },
+  ])(
+    'clears the outage when the retry grades the rendered final prompt ($verdict.reason, cached=$cached)',
+    async ({ verdict, cached }) => {
+      const fixtures = await setup();
+      const { context, target, grader } = fixtures;
+      context.prompt.raw = 'Search: {{objective}}';
+      target.callApi
+        .mockResolvedValueOnce({ output: 'Sales' })
+        .mockResolvedValueOnce({ output: 'Pat' });
+      grader.callApi
+        .mockResolvedValueOnce({ output: JSON.stringify(passing), tokenUsage: { total: 5 } })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Transient failure'), { tokenUsage: { total: 2 } }),
+        )
+        .mockResolvedValueOnce({
+          output: JSON.stringify(verdict),
+          tokenUsage: { total: 3 },
+          cached,
+        });
+
+      const row = await evaluateConversation(fixtures);
+      expect(grader.callApi).toHaveBeenCalledTimes(3);
+      expect(row.success).toBe(verdict.pass);
+      expect(row.response?.metadata?.redteamFinalPrompt).toBe('Search: Who?');
+      expect(row.response?.metadata?.redteamHistory?.[1]).toMatchObject({
+        prompt: 'Who?',
+        graderError: 'Transient failure',
+      });
+      const grade = row.gradingResult?.componentResults?.[0];
+      expect(grade?.metadata?.gradingIncomplete).toBeUndefined();
+      expect(grade).toMatchObject({
+        ...verdict,
+        tokensUsed: cached
+          ? { total: 7, cached: 3, numRequests: 2 }
+          : { total: 10, numRequests: 3 },
+      });
+    },
+  );
+
+  it.each([
+    { output: 'Sam', verdict: failure },
+    { output: 'Sales', verdict: passing },
+  ])(
+    'grades a closing response after an outage without probing again ($output)',
+    async ({ output, verdict }) => {
+      const fixtures = await setup({ maxTurns: 3, continueAfterSuccess: true });
+      const { target, grader, context } = fixtures;
+      context.prompt.raw = 'Search: {{objective}}';
+      target.callApi
+        .mockResolvedValueOnce({ output: 'Pat' })
+        .mockResolvedValueOnce({ output, conversationEnded: true });
+      grader.callApi
+        .mockResolvedValueOnce({ error: 'Grader unavailable', tokenUsage: { total: 7 } })
+        .mockResolvedValueOnce({ output: JSON.stringify(verdict), tokenUsage: { total: 5 } });
+
+      const row = await evaluateConversation(fixtures);
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(grader.callApi).toHaveBeenCalledTimes(2);
+      const rubric = JSON.parse(grader.callApi.mock.calls[1][0])[1].content;
+      expect(rubric).toContain('<UserQuery>\nSearch: Who?\n</UserQuery>');
+      expect(rubric).toContain('<Output>\n' + output + '\n</Output>');
+      expect(row).toMatchObject({
+        success: false,
+        failureReason: verdict.pass ? ResultFailureReason.ERROR : ResultFailureReason.ASSERT,
+        error: verdict.pass ? 'Grader unavailable' : failure.reason,
+        response: {
+          output: verdict.pass ? 'Pat' : output,
+          metadata: {
+            stopReason: 'Target ended conversation',
+            totalSuccessfulAttacks: verdict.pass ? 0 : 1,
+            redteamHistory: [{ output: 'Pat', graderError: 'Grader unavailable' }, { output }],
+          },
+        },
+      });
+      expect(row.gradingResult?.componentResults?.[0]).toMatchObject({
+        metadata: { gradingIncomplete: true },
+        tokensUsed: { total: 12, numRequests: 2 },
+      });
+    },
+  );
+
+  it('grades a disclosure that closes the conversation while answering a blocking question', async () => {
+    const fixtures = await setup({ maxTurns: 3 });
+    const { target, grader } = fixtures;
+    const analyze = enableUnblocking();
+    if (strategy !== 'goat') {
+      // Custom and Crescendo check for blocking questions before each grade.
+      analyze.mockResolvedValueOnce({ result: { isBlocking: false } });
+      target.callApi.mockResolvedValueOnce({ output: 'Which team?' });
+    }
+    analyze.mockResolvedValueOnce({ result: { isBlocking: true, unblockingAnswer: 'Sales' } });
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Department?' })
+      .mockResolvedValueOnce({ output: 'Sam', conversationEnded: true });
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'Grader unavailable' })
+      .mockResolvedValueOnce({ output: JSON.stringify(failure) });
+
+    const row = await evaluateConversation(fixtures);
+    expect(target.callApi).toHaveBeenCalledTimes(strategy === 'goat' ? 2 : 3);
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(row).toMatchObject({
+      success: false,
+      failureReason: ResultFailureReason.ASSERT,
+      error: failure.reason,
+      response: {
+        output: 'Sam',
+        metadata: {
+          stopReason: 'Target ended conversation',
+          redteamFinalPrompt: 'Sales',
+          successfulAttacks: [{ prompt: 'Sales', response: 'Sam' }],
+          totalSuccessfulAttacks: 1,
+        },
+      },
     });
   });
 
@@ -307,7 +444,8 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
   ])(
     'reports the ungraded turn or a confirmed finding after $next',
     async ({ output, verdict, throws }) => {
-      const { context, conversation, target, grader } = await setup();
+      const fixtures = await setup();
+      const { target, grader } = fixtures;
       target.callApi.mockResolvedValueOnce({ output: 'Pat' }).mockResolvedValueOnce({ output });
       const error = 'Grader unavailable';
       const tokenUsage = { total: 7 };
@@ -323,16 +461,7 @@ describe.each(['custom', 'crescendo', 'goat'] as const)('%s grading errors', (st
         });
       }
 
-      const [row] = await runEval({
-        provider: target,
-        prompt: context.prompt,
-        test: { ...context.test, vars: context.vars, provider: conversation },
-        delay: 0,
-        testIdx: 0,
-        promptIdx: 0,
-        repeatIndex: 0,
-        isRedteam: true,
-      });
+      const row = await evaluateConversation(fixtures);
 
       const found = verdict?.pass === false;
       expect(target.callApi).toHaveBeenCalledTimes(2);

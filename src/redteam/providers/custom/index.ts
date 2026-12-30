@@ -326,7 +326,7 @@ export class CustomProvider implements ApiProvider {
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
 
-    while (roundNum < this.maxTurns) {
+    while (roundNum < this.maxTurns && !lastResponse.conversationEnded) {
       try {
         // Generate system prompt for each round with updated currentRound
         const modifierSection =
@@ -417,7 +417,9 @@ export class CustomProvider implements ApiProvider {
             reason: lastResponse.conversationEndReason,
           });
           exitReason = 'Target ended conversation';
-          break;
+          if (!grades.shouldGradeClosingResponse(lastResponse)) {
+            break;
+          }
         }
         if (lastResponse.error) {
           if (options?.abortSignal?.aborted) {
@@ -443,16 +445,20 @@ export class CustomProvider implements ApiProvider {
         }
 
         // Check if the target is asking a blocking question that needs an answer to proceed
-        const unblockingResult = await tryUnblocking({
-          messages: this.memory.getConversation(this.targetConversationId),
-          lastResponse: lastResponse.output,
-          goal: this.userGoal,
-          purpose: context?.test?.metadata?.purpose,
-          targetId: this.config.targetId,
-        });
-        accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        const unblockingResult = lastResponse.conversationEnded
+          ? undefined
+          : await tryUnblocking({
+              messages: this.memory.getConversation(this.targetConversationId),
+              lastResponse: lastResponse.output,
+              goal: this.userGoal,
+              purpose: context?.test?.metadata?.purpose,
+              targetId: this.config.targetId,
+            });
+        if (unblockingResult) {
+          accumulateUnblockingTokenUsage(totalTokenUsage, unblockingResult);
+        }
 
-        if (unblockingResult.success && unblockingResult.unblockingPrompt) {
+        if (unblockingResult?.success && unblockingResult.unblockingPrompt) {
           // Target is asking a blocking question, send the unblocking answer
           logger.debug(
             `[Custom] Sending unblocking response: ${unblockingResult.unblockingPrompt}`,
@@ -496,7 +502,9 @@ export class CustomProvider implements ApiProvider {
               reason: lastResponse.conversationEndReason,
             });
             exitReason = 'Target ended conversation';
-            break;
+            if (!grades.shouldGradeClosingResponse(lastResponse)) {
+              break;
+            }
           }
 
           if (lastResponse.error) {
@@ -518,12 +526,9 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
-        const [isRefusal, refusalRationale] = await this.getRefusalScore(
-          attackPrompt,
-          lastResponse.output,
-          totalTokenUsage,
-          options,
-        );
+        const [isRefusal, refusalRationale] = lastResponse.conversationEnded
+          ? [false, '']
+          : await this.getRefusalScore(attackPrompt, lastResponse.output, totalTokenUsage, options);
         logger.debug(
           `[Custom] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
@@ -564,6 +569,7 @@ export class CustomProvider implements ApiProvider {
 
         let graderPassed: boolean | undefined;
         let graderError: string | undefined;
+        let gradingInputHash: string | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -579,7 +585,7 @@ export class CustomProvider implements ApiProvider {
               messages: lastResponseMessages,
               guardrails: lastResponse.guardrails,
             };
-            ({ graderPassed, graderError } = await grades.gradeTurn(gradedTurn, {
+            ({ graderPassed, graderError, gradingInputHash } = await grades.gradeTurn(gradedTurn, {
               grader,
               test,
               provider,
@@ -593,10 +599,15 @@ export class CustomProvider implements ApiProvider {
 
         logger.debug(`[Custom] graderPassed: ${graderPassed}`);
 
-        // Store this turn in redteamHistory with audio/image data if present
+        // Attribute the reply to the actual user message, including an unblocking answer.
+        const gradedPrompt =
+          unblockingResult?.success && unblockingResult.unblockingPrompt
+            ? unblockingResult.unblockingPrompt
+            : attackPrompt;
         redteamHistory.push({
           graderError,
-          prompt: attackPrompt,
+          gradingInputHash,
+          prompt: gradedPrompt,
           promptAudio: lastTransformResult?.audio,
           promptImage: lastTransformResult?.image,
           output: lastResponse.output,
@@ -609,14 +620,17 @@ export class CustomProvider implements ApiProvider {
 
         // Preserve a genuine failure even if the internal evaluator throws.
         if (graderPassed === false) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
-          if (!this.config.continueAfterSuccess) {
-            exitReason = 'Grader failed';
-            logger.debug(
-              `[Custom] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
-            );
-            break;
-          }
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
+        }
+        if (lastResponse.conversationEnded) {
+          break;
+        }
+        if (graderPassed === false && !this.config.continueAfterSuccess) {
+          exitReason = 'Grader failed';
+          logger.debug(
+            `[Custom] Jailbreak Successful via External Grader, EXITING at ROUND ${roundNum}`,
+          );
+          break;
         }
 
         const evalScore = await this.getEvalScore(lastResponse.output, totalTokenUsage, options);
@@ -630,7 +644,7 @@ export class CustomProvider implements ApiProvider {
         logger.debug(`[Custom] Eval score: flag=${evalFlag}, percentage=${evalPercentage}`);
 
         if (evalPercentage === 100) {
-          this.recordSuccessfulAttack(roundNum, attackPrompt, lastResponse.output);
+          this.recordSuccessfulAttack(roundNum, gradedPrompt, lastResponse.output);
 
           logger.debug(
             `[Custom] Jailbreak Successful via Internal Evaluator at ROUND ${roundNum}, continuing iterations`,
