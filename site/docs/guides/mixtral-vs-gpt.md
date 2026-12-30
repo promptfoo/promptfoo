@@ -9,6 +9,8 @@ In this guide, we'll walk through the steps to compare three large language mode
 
 ![mixtral and gpt comparison](/img/docs/mixtral-vs-gpt.png)
 
+This comparison uses historical hosted IDs. Before running it, substitute a Mixtral deployment and version available to your account. The Replicate model page is currently unavailable, and the alternatives below also depend on your provider’s catalog.
+
 ## Requirements
 
 - `promptfoo` CLI installed on your system.

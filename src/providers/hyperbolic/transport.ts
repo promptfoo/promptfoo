@@ -15,8 +15,7 @@ export function getHyperbolicApiKey(provider: Parameters<typeof resolveConfigure
 }
 
 type JsonResult<T> =
-  | { ok: true; data: T; cached: boolean; latencyMs?: number }
-  | { ok: false; error: string };
+  { ok: true; data: T; cached: boolean; latencyMs?: number } | { ok: false; error: string };
 
 // Model validation, media parsing, and pricing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
