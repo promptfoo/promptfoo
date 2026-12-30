@@ -111,3 +111,9 @@ it('hides an unknown category and can show a known category after selection chan
   rerender(drawer('bola'));
   expect(screen.getByText('No tests have been run for this category.')).toBeVisible();
 });
+
+it('opens logs for an imported eval as a single path segment', async () => {
+  const router = renderWithLogs(<RiskCategoryDrawer {...props} evalId="imported/eval?#1" />);
+  await userEvent.click(screen.getByRole('button', { name: 'View All Logs' }));
+  expect(router.state.location.pathname).toBe('/eval/imported%2Feval%3F%231');
+});

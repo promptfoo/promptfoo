@@ -182,3 +182,8 @@ it('reports a prompt viewer launch failure before returning', async () => {
   await openBrowser(BrowserBehavior.OPEN);
   expect(logs.join()).toContain('launcher unavailable');
 });
+
+it('opens the requested eval at the selected port', async () => {
+  await openBrowser(BrowserBehavior.OPEN, 9000, '/eval/imported%2Feval');
+  expect(urls()).toEqual(['http://localhost:9000/eval/imported%2Feval']);
+});

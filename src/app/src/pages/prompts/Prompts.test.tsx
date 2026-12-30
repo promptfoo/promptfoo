@@ -60,7 +60,7 @@ it('opens the selected prompt after sorting a long list and copies its template'
 });
 
 it('resolves an ID prefix after loading and shows sorted history with links, counts and scores', async () => {
-  const id = 'eval-2025-04-18T12:34:56+05:00-release@preview';
+  const id = 'eval-2025-04-18T12:34:56+05:00-release@preview/branch?#1';
   const data = [
     { id: 'other', prompt: { raw: 'Other template' } },
     {
@@ -102,7 +102,10 @@ it('resolves an ID prefix after loading and shows sorted history with links, cou
     [id, 'second', '0.00', '100.0%', '1', '0', '-'],
     ['eval-1', 'old', '-', '-', '0', '0', '-'],
   ]);
-  expect(within(rows[1]).getByRole('link', { name: id })).toHaveAttribute('href', '/eval/' + id);
+  expect(within(rows[1]).getByRole('link', { name: id })).toHaveAttribute(
+    'href',
+    '/eval/' + encodeURIComponent(id),
+  );
   expect(dialog.getByRole('link', { name: 'def456' })).toHaveAttribute(
     'href',
     '/datasets?id=def456789',

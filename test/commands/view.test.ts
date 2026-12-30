@@ -52,3 +52,16 @@ it('applies the directory and env file before starting and reports the obsolete 
   expect(startServer).toHaveBeenCalledExactlyOnceWith(15582, BrowserBehavior.ASK);
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/filter-description.*deprecated/));
 });
+
+it.each([
+  [[], BrowserBehavior.ASK],
+  [['--no'], BrowserBehavior.SKIP],
+  [['--yes'], BrowserBehavior.OPEN],
+] as const)('preserves %j when opening a specific eval', async (args, policy) => {
+  await run('--port', '15582', '--id', 'imported/eval?#1', ...args);
+  expect(startServer).toHaveBeenCalledExactlyOnceWith(
+    15582,
+    policy,
+    '/eval/imported%2Feval%3F%231',
+  );
+});

@@ -10,7 +10,10 @@ const banner = /You're using the community edition/i;
 it('shows the enterprise link for a local eval and hides it when switching to cloud', async () => {
   const api = mockCallApiRoutes([
     { path, response: { isCloudEnabled: false } },
-    { path: '/results/share/check-domain?id=shared', response: { isCloudEnabled: true } },
+    {
+      path: '/results/share/check-domain?id=shared%2Feval%3F%231%262',
+      response: { isCloudEnabled: true },
+    },
   ]);
   const { rerender } = render(<EnterpriseBanner evalId="local" />);
   expect(screen.queryByText(banner)).toBeNull();
@@ -19,7 +22,7 @@ it('shows the enterprise link for a local eval and hides it when switching to cl
     'href',
     'https://www.promptfoo.dev/docs/enterprise/',
   );
-  rerender(<EnterpriseBanner evalId="shared" />);
+  rerender(<EnterpriseBanner evalId="shared/eval?#1&2" />);
   await waitFor(() => expect(screen.queryByText(banner)).toBeNull());
   expect(api).toHaveBeenCalledTimes(2);
 });
