@@ -35,6 +35,8 @@ assert:
 
 G-Eval uses the text grader selected from your configured credentials. For each criterion, it asks the grader to generate evaluation steps, then uses the same grader to score the output against those steps. Promptfoo divides the score by 10 to produce a value between 0 and 1. See the [grader selection guide](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
 
+Each reply can include prose or Markdown fences around a JSON object. Promptfoo uses the first valid object for each step. The plan needs a nonempty `steps` array of nonblank strings. The result needs a `score` from 0 to 10 and a nonblank `reason`.
+
 The assertion passes if the score meets or exceeds the threshold (default 0.7). When `value` is an array, each criterion is graded independently and the scores are averaged; the averaged score is compared against the threshold. An empty array is a configuration error and fails with a clear reason.
 
 ## Negation with `not-g-eval`
