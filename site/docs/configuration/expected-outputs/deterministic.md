@@ -461,7 +461,7 @@ assert:
 
 This checks if the XML is a supported well-formed document and contains the specified elements. The elements are specified as dot-separated paths, allowing for nested element checking. Required paths match actual XML element names, including names such as `toString`; inherited JavaScript object properties do not count.
 
-When an element is repeated, a path matches if any of the repeated elements contains the rest of it, so `order.item.name` works for one or several `<item>` elements. To check one of several, use a zero-based index, such as `order.item.0.name`.
+When an element is repeated, a path matches if any of the repeated elements contains the rest of it, so `order.item.name` works for one or several `<item>` elements. Each required path can match a different sibling. Use a zero-based index such as `order.item.0.name` to select a specific sibling when there are several.
 
 #### How it works
 
