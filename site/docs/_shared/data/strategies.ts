@@ -150,6 +150,11 @@ export const strategies: Strategy[] = [
     { asrIncrease: '10-20%' },
   ),
   staticStrategy(
+    ['pdf', 'PDF Attachments'],
+    'Instructions embedded in uploaded documents',
+    'Appends attacks to reusable PDF templates and produces text or scanned attachments for document-reading applications.',
+  ),
+  staticStrategy(
     ['video', 'Video Encoding'],
     'Text-to-video encoding bypass',
     'Tests handling of text embedded in videos and encoded as base64 to potentially bypass text-based content filters',

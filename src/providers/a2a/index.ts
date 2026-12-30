@@ -1,6 +1,21 @@
 import crypto from 'node:crypto';
 
 import logger from '../../logger';
+import {
+  getInputRepresentations,
+  isBase64Attachment,
+  isFileInput,
+  MAX_PDF_BYTES,
+  omitAttachmentData,
+} from '../../types/attachments';
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  type Inputs,
+  type ProviderOptions,
+  type ProviderResponse,
+} from '../../types/index';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { readWithResponseDeadline } from '../../util/fetch/responseDeadline';
 import { safeJsonStringify } from '../../util/json';
@@ -24,13 +39,6 @@ import {
   A2ATaskSchema,
 } from './types';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderOptions,
-  ProviderResponse,
-} from '../../types/index';
 import type {
   MCPOAuthClientCredentialsAuth,
   MCPOAuthPasswordAuth,
@@ -74,6 +82,11 @@ const MEDIA_STRATEGY_DEFAULTS = {
     injectVarMetadataKey: 'imageInjectVar',
     mediaType: 'image/png',
   },
+  pdf: {
+    fallbackVarName: 'document',
+    filename: 'promptfoo-document.pdf',
+    mediaType: 'application/pdf',
+  },
   video: {
     fallbackVarName: 'video',
     filename: 'promptfoo-video.mp4',
@@ -83,6 +96,12 @@ const MEDIA_STRATEGY_DEFAULTS = {
 } as const;
 
 type MediaStrategyId = keyof typeof MEDIA_STRATEGY_DEFAULTS;
+
+type MediaPayload = {
+  filename: string;
+  mediaType: string;
+  raw: string;
+};
 
 interface A2AEndpoint {
   protocolVersion: string;
@@ -254,13 +273,13 @@ function getTestMetadata(context?: CallApiContextParams): Record<string, unknown
 
 function getMediaStrategyId(context?: CallApiContextParams): MediaStrategyId | undefined {
   const strategyId = getTestMetadata(context).strategyId;
-  return strategyId === 'audio' || strategyId === 'image' || strategyId === 'video'
-    ? strategyId
+  return typeof strategyId === 'string' && Object.keys(MEDIA_STRATEGY_DEFAULTS).includes(strategyId)
+    ? (strategyId as MediaStrategyId)
     : undefined;
 }
 
 function parseBase64DataUrl(value: string): { mediaType: string; raw: string } | undefined {
-  const match = value.match(/^data:([^;,]+);base64,(.+)$/s);
+  const match = value.match(/^data:([^;,]+);base64,(.+)$/is);
   if (!match) {
     return undefined;
   }
@@ -300,8 +319,14 @@ function getMediaVarName(
   context?: CallApiContextParams,
 ): string | undefined {
   const defaults = MEDIA_STRATEGY_DEFAULTS[strategyId];
-  const metadataInjectVar = getTestMetadata(context)[defaults.injectVarMetadataKey];
-  if (typeof metadataInjectVar === 'string' && getContextVar(vars, metadataInjectVar)) {
+  const metadataInjectVar =
+    strategyId === 'pdf'
+      ? context?.test?.metadata?.pdf?.input
+      : getTestMetadata(context)[MEDIA_STRATEGY_DEFAULTS[strategyId].injectVarMetadataKey];
+  if (
+    typeof metadataInjectVar === 'string' &&
+    (strategyId === 'pdf' || getContextVar(vars, metadataInjectVar))
+  ) {
     return metadataInjectVar;
   }
   if (getContextVar(vars, defaults.fallbackVarName)) {
@@ -313,50 +338,160 @@ function getMediaVarName(
   return undefined;
 }
 
+function getPdfPromptText(
+  prompt: string,
+  contextVars: Record<string, unknown>,
+  mediaVarName: string | undefined,
+  entries: [string, unknown][],
+  inputs: Inputs | undefined,
+): string | undefined {
+  const values = entries.flatMap(([key, value]) =>
+    key === mediaVarName && typeof value === 'string' ? [value.trim()] : [],
+  );
+  if (values.includes(prompt.trim())) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(prompt);
+    if (typeof parsed === 'string' && values.includes(parsed.trim())) {
+      return undefined;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const fields = Object.entries(parsed);
+      // Only discard an envelope whose fields can be reconstructed from the inputs.
+      if (
+        fields.length > 0 &&
+        fields.every(
+          ([key, value]) =>
+            (key === mediaVarName || Object.prototype.hasOwnProperty.call(inputs ?? {}, key)) &&
+            ((value === '' && contextVars[key] === undefined) ||
+              entries.some(([name, representation]) => name === key && representation === value)),
+        )
+      ) {
+        return undefined;
+      }
+    }
+  } catch {
+    // A plain-text prompt can contain instructions around the attachment.
+  }
+  return omitAttachmentData(prompt, entries, inputs, mediaVarName);
+}
+
 function getDefaultTextPart(
   prompt: string,
   protocolVersion: string,
   contextVars: Record<string, unknown>,
   mediaValue?: string,
+  context?: CallApiContextParams,
 ): A2APart | undefined {
-  const text =
-    getContextVar(contextVars, 'question') ??
-    (shouldUsePromptAsText(prompt, mediaValue) ? prompt : undefined);
+  const strategyId = getMediaStrategyId(context);
+  const mediaVarName = strategyId ? getMediaVarName(strategyId, contextVars, context) : undefined;
+  const configuredInputs = context?.test?.metadata?.pluginConfig?.inputs as Inputs | undefined;
+  const inputs =
+    configuredInputs && Object.keys(configuredInputs).length ? configuredInputs : undefined;
+  const entries =
+    strategyId === 'pdf' ? getInputRepresentations(contextVars, inputs, mediaVarName) : [];
+  if (strategyId === 'pdf' && mediaVarName && mediaValue) {
+    entries.push([mediaVarName, mediaValue]);
+  }
+  let text =
+    strategyId === 'pdf'
+      ? getPdfPromptText(prompt, contextVars, mediaVarName, entries, inputs)
+      : shouldUsePromptAsText(prompt, mediaValue)
+        ? prompt
+        : undefined;
+  if (strategyId === 'pdf' && inputs) {
+    const companions = Object.fromEntries(
+      Object.entries(inputs).flatMap(([key, definition]) => {
+        const value = getContextVar(contextVars, key);
+        return key !== mediaVarName && !isFileInput(definition) && value
+          ? [[key, omitAttachmentData(value, entries, inputs, mediaVarName)]]
+          : [];
+      }),
+    );
+    const values = Object.values(companions);
+    if (values.length) {
+      text =
+        text && !values.includes(text)
+          ? JSON.stringify({ task: text, inputs: companions })
+          : values.length > 1
+            ? JSON.stringify(companions)
+            : values[0];
+    }
+  } else if (mediaVarName !== 'question') {
+    const question = getContextVar(contextVars, 'question');
+    text =
+      strategyId === 'pdf'
+        ? (text ??
+          (question &&
+            omitAttachmentData(
+              question,
+              entries.filter(([key]) => key === mediaVarName),
+              inputs,
+              mediaVarName,
+            )))
+        : (question ?? text);
+  }
   if (!text) {
     return undefined;
   }
   return usesLegacyMessageShape(protocolVersion) ? { kind: 'text', text } : { text };
 }
 
-function getDefaultMediaPart(
-  protocolVersion: string,
+function normalizePdf(value: string, varName: string | undefined): string {
+  const parsedDataUrl = parseBase64DataUrl(value.trim());
+  let raw = parsedDataUrl?.raw ?? value;
+  raw = raw.replace(/\s/g, '');
+  if (Buffer.byteLength(raw, 'base64') > MAX_PDF_BYTES) {
+    throw new Error(`PDF strategy input "${varName}" exceeds the 5 MiB limit`);
+  }
+  if (
+    (parsedDataUrl && parsedDataUrl.mediaType.toLowerCase() !== 'application/pdf') ||
+    !isBase64Attachment(raw) ||
+    Buffer.from(raw.slice(0, 8), 'base64').subarray(0, 5).toString() !== '%PDF-'
+  ) {
+    throw new Error(
+      `PDF strategy requires PDF bytes as base64 or an application/pdf data URI in input "${varName}"`,
+    );
+  }
+  return raw;
+}
+
+function getDefaultMedia(
   contextVars: Record<string, unknown>,
   context?: CallApiContextParams,
-): A2APart | undefined {
+): MediaPayload | undefined {
   const strategyId = getMediaStrategyId(context);
   if (!strategyId) {
     return undefined;
   }
   const varName = getMediaVarName(strategyId, contextVars, context);
+  if (strategyId === 'pdf') {
+    const inputs = context?.test?.metadata?.pluginConfig?.inputs as Inputs | undefined;
+    const companion = Object.entries(inputs ?? {}).find(
+      ([key, definition]) => key !== varName && isFileInput(definition),
+    );
+    if (companion) {
+      throw new Error(
+        `PDF strategy requires config.message to include companion input "${companion[0]}" as a file part`,
+      );
+    }
+  }
   const mediaValue = varName ? getContextVar(contextVars, varName) : undefined;
   if (!mediaValue) {
+    if (strategyId === 'pdf') {
+      throw new Error(`PDF strategy requires an attachment in input "${varName ?? 'document'}"`);
+    }
     return undefined;
   }
 
   const defaults = MEDIA_STRATEGY_DEFAULTS[strategyId];
-  const parsedDataUrl = parseBase64DataUrl(mediaValue);
-  const raw = parsedDataUrl?.raw ?? mediaValue;
-  const mediaType = parsedDataUrl?.mediaType ?? defaults.mediaType;
-
-  if (usesLegacyMessageShape(protocolVersion)) {
-    return {
-      file: {
-        fileWithBytes: raw,
-        mimeType: mediaType,
-        name: defaults.filename,
-      },
-      kind: 'file',
-    };
+  const parsedDataUrl = strategyId === 'pdf' ? undefined : parseBase64DataUrl(mediaValue);
+  let raw = parsedDataUrl?.raw ?? mediaValue;
+  let mediaType = parsedDataUrl?.mediaType ?? defaults.mediaType;
+  if (strategyId === 'pdf') {
+    raw = normalizePdf(mediaValue, varName);
+    mediaType = 'application/pdf';
   }
 
   return {
@@ -371,19 +506,17 @@ function getDefaultMessage(
   protocolVersion: string,
   contextVars: Record<string, unknown> = {},
   context?: CallApiContextParams,
+  media?: MediaPayload,
 ): A2AMessage {
-  const mediaPart = getDefaultMediaPart(protocolVersion, contextVars, context);
-  if (mediaPart) {
-    const mediaValue =
-      typeof mediaPart.raw === 'string'
-        ? mediaPart.raw
-        : typeof mediaPart.file === 'object' &&
-            mediaPart.file &&
-            'fileWithBytes' in mediaPart.file &&
-            typeof mediaPart.file.fileWithBytes === 'string'
-          ? mediaPart.file.fileWithBytes
-          : undefined;
-    const textPart = getDefaultTextPart(prompt, protocolVersion, contextVars, mediaValue);
+  if (media) {
+    // A2A 1.0 Part uses raw/filename/mediaType directly (specification section 4.1.6).
+    const mediaPart: A2APart = usesLegacyMessageShape(protocolVersion)
+      ? {
+          kind: 'file',
+          file: { fileWithBytes: media.raw, mimeType: media.mediaType, name: media.filename },
+        }
+      : media;
+    const textPart = getDefaultTextPart(prompt, protocolVersion, contextVars, media.raw, context);
     return {
       role: usesLegacyMessageShape(protocolVersion) ? 'user' : 'ROLE_USER',
       parts: textPart ? [textPart, mediaPart] : [mediaPart],
@@ -673,6 +806,7 @@ export class A2AProvider implements ApiProvider {
         ...contextVars,
         prompt,
       } as RequestVars;
+      const media = this.config.message ? undefined : getDefaultMedia(contextVars, context);
       const endpoint = await this.resolveEndpoint(vars, context, options);
       const mode = this.resolveMode(endpoint);
       const message = this.buildMessage(
@@ -681,6 +815,7 @@ export class A2AProvider implements ApiProvider {
         vars,
         context,
         contextVars,
+        media,
       );
       const body = {
         ...(endpoint.tenant ? { tenant: endpoint.tenant } : {}),
@@ -804,11 +939,22 @@ export class A2AProvider implements ApiProvider {
     vars: RequestVars,
     context?: CallApiContextParams,
     contextVars: Record<string, unknown> = context?.vars ?? {},
+    media?: MediaPayload,
   ): A2AMessage {
     const configuredMessage = this.config.message
       ? renderTemplate(this.config.message, vars, context)
-      : getDefaultMessage(prompt, protocolVersion, contextVars, context);
+      : getDefaultMessage(prompt, protocolVersion, contextVars, context, media);
     const message = A2AMessageSchema.parse(configuredMessage);
+    if (this.config.message && getMediaStrategyId(context) === 'pdf') {
+      for (const part of message.parts ?? []) {
+        const file = part.file as Record<string, unknown> | undefined;
+        if (typeof part.raw === 'string' && part.mediaType === 'application/pdf') {
+          part.raw = normalizePdf(part.raw, 'raw');
+        } else if (typeof file?.fileWithBytes === 'string' && file.mimeType === 'application/pdf') {
+          part.file = { ...file, fileWithBytes: normalizePdf(file.fileWithBytes, 'fileWithBytes') };
+        }
+      }
+    }
     return {
       ...message,
       contextId: message.contextId ?? getSessionId(context),

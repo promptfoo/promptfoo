@@ -140,11 +140,23 @@ describe('LocalFileSystemProvider', () => {
     const sidecarDirectory = path.join(tempDir, 'directory.meta.json');
     fs.mkdirSync(sidecarDirectory);
     fs.writeFileSync(path.join(sidecarDirectory, 'unrelated.json'), payload);
-    await provider.store(Buffer.from('blob bytes'), {
+    const { ref } = await provider.store(Buffer.from('blob bytes'), {
       contentType: 'audio/wav',
       mediaType: 'audio',
     });
 
+    expect(provider.hasImmutableKeys).toBe(false);
+    expect(ref.key).toMatch(/^blob\/[a-f0-9]{64}$/);
+    for (const key of [
+      'hash-index.json',
+      'content.json.meta.json',
+      'directory.meta.json/unrelated.json',
+      'blob-data/private.meta.json',
+    ]) {
+      await expect(provider.exists(key)).resolves.toBe(false);
+      await expect(provider.retrieve(key)).rejects.toThrow('Invalid local media key');
+      await expect(provider.getUrl(key)).resolves.toBeNull();
+    }
     await expect(provider.getStats()).resolves.toEqual({
       fileCount: 4,
       totalSizeBytes: payload.length * 3 + Buffer.byteLength('blob bytes'),

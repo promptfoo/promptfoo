@@ -4,6 +4,8 @@ import * as path from 'path';
 import Ajv from 'ajv';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { InputDefinitionObjectSchema } from '../src/contracts/shared';
 import { UnifiedConfigSchema } from '../src/types';
 import { normalizeConfigDraft, UnifiedConfigDraftSchema } from '../src/types/configDraft';
 import { pluginOptions } from '../src/validators/redteam';
@@ -44,6 +46,25 @@ describe('config-schema.json', () => {
   function expectAccepted(config: unknown) {
     expect(validate(config), ajv.errorsText()).toBe(true);
   }
+
+  it.each([undefined, 'text', 'image', 'docx', 'pdf'])(
+    'validates templates for %s inputs',
+    (type) => {
+      const inputSchema = z.toJSONSchema(InputDefinitionObjectSchema, { target: 'draft-07' });
+      for (const [template, valid] of [
+        [undefined, true],
+        [{ source: 'file' }, false],
+        [{ source: 'file', path: './invoice.pdf' }, type === 'pdf'],
+        [{ source: 'generated', description: 'An invoice' }, type === 'pdf'],
+      ] as const) {
+        const input = { description: 'Invoice', type, config: { template } };
+        const provider = { id: 'echo', inputs: { document: input } };
+        expect(InputDefinitionObjectSchema.safeParse(input).success).toBe(valid);
+        expect(ajv.validate(inputSchema, input), ajv.errorsText()).toBe(valid);
+        expect(validate({ ...baseConfig, redteam: { provider } }), ajv.errorsText()).toBe(valid);
+      }
+    },
+  );
 
   it('accepts combined default options and mixed internal and user metadata (#7096)', () => {
     const fixture = path.join(__dirname, 'smoke/fixtures/configs/schema-validation-7096.yaml');

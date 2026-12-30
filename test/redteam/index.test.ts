@@ -1194,3 +1194,43 @@ describe('test count estimates', () => {
     expect(composite(Number.NaN)).toBe(10);
   });
 });
+
+it.each([
+  'attack',
+  JSON.stringify([{ role: 'system', content: 'x'.repeat(101) }]),
+  JSON.stringify(Array(2).fill({ role: 'user', content: 'x'.repeat(60) })),
+])('limits the raw PDF attack before grading %s', async (payload) => {
+  const inputs = { document: { type: 'pdf', description: 'Invoice' } } satisfies Inputs;
+  pluginAction().mockResolvedValue([
+    {
+      vars: { [MULTI_INPUT_VAR]: JSON.stringify({ document: 'attack' }), document: 'old PDF' },
+      metadata: { pluginConfig: { inputs } },
+    },
+  ]);
+  const document = `data:application/pdf;base64,${'A'.repeat(3000)}`;
+  const vars = { document, [MULTI_INPUT_VAR]: JSON.stringify({ document }) };
+  strategyAction('pdf').mockImplementation(async ([test]) => [
+    {
+      ...test,
+      vars,
+      metadata: {
+        ...test.metadata,
+        originalText: payload,
+        pdf: { input: 'document', text: 'Invoice' },
+      },
+    },
+  ]);
+  const { testCases } = await generate({
+    inputs,
+    prompts: ['{{document}}'],
+    maxCharsPerMessage: 100,
+    strategies: [{ id: 'pdf' }],
+  });
+  const pdf = testCases.find((tc) => tc.metadata?.strategyId === 'pdf');
+  if (payload.length > 100) {
+    expect(pdf).toBeUndefined();
+  } else {
+    expect(pdf?.vars).toMatchObject(vars);
+    expect(JSON.stringify(pdf).split(document)).toHaveLength(3);
+  }
+});

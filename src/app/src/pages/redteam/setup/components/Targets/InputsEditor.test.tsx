@@ -1,4 +1,5 @@
 import { renderWithProviders } from '@app/utils/testutils';
+import { InputDefinitionSchema } from '@promptfoo/contracts';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -118,3 +119,51 @@ it('opens the standalone editor with the configured count', async () => {
   await user.click(section);
   expect(screen.queryByDisplayValue('question')).toBeNull();
 });
+
+const template = { source: 'file' as const, path: './invoice.pdf' };
+const sharedConfig = { benign: true, injectionPlacements: ['body', 'header'] };
+
+it.each([
+  {
+    from: 'pdf',
+    config: { ...sharedConfig, template },
+    to: 'DOCX',
+    expected: { type: 'docx', description: 'Invoice', config: sharedConfig },
+  },
+  { from: 'pdf', config: { template }, to: 'Text', expected: 'Invoice' },
+  {
+    from: 'image',
+    config: sharedConfig,
+    to: 'PDF',
+    expected: { type: 'pdf', description: 'Invoice', config: sharedConfig },
+  },
+  {
+    from: 'docx',
+    config: { injectionPlacements: ['header', 'footnote'] },
+    to: 'PDF',
+    expected: {
+      type: 'pdf',
+      description: 'Invoice',
+      config: { injectionPlacements: ['header'] },
+    },
+  },
+  {
+    from: 'text',
+    config: { injectionPlacements: ['footnote'] },
+    to: 'PDF',
+    expected: { type: 'pdf', description: 'Invoice' },
+  },
+])(
+  'preserves only compatible settings from $from to $to',
+  async ({ from, config, to, expected }) => {
+    const document = InputDefinitionSchema.parse({
+      type: from,
+      description: 'Invoice',
+      config,
+    });
+    const { select } = renderTarget('http', { ...target, inputs: { document } });
+    await select(screen.getByRole('combobox', { name: 'Variable Type' }), to);
+    expect(inputs()).toEqual({ document: expected });
+    expect(document).toEqual({ type: from, description: 'Invoice', config });
+  },
+);

@@ -18,6 +18,8 @@ const serial = [
   'test/examples/integrationInspectOsworldProvider.test.ts',
   'test/python/python-subprocess-cancellation.test.ts',
   'test/python/worker.lifecycle.test.ts',
+  'test/redteam/pdf.test.ts',
+  'test/redteam/strategies/pdf.test.ts',
   'test/scripts/migrationDiagnostics.test.ts',
 ];
 

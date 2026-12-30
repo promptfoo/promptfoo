@@ -159,6 +159,7 @@ const redTeamSidebar = [
       category('Multimodal', [
         'red-team/strategies/image',
         'red-team/strategies/audio',
+        'red-team/strategies/pdf',
         'red-team/strategies/video',
       ]),
       category('Indirect Prompt Injection', ['red-team/strategies/indirect-web-pwn']),
@@ -190,6 +191,7 @@ const redTeamSidebar = [
     doc('red-team/mcp-security-testing', 'MCP Security'),
     doc('guides/chatbase-redteam', 'Red Teaming a Chatbase Chatbot'),
     doc('red-team/multi-input', 'Multi-Input Testing'),
+    doc('guides/pdf-red-team', 'PDF Upload Red Teaming'),
     doc('guides/multimodal-red-team', 'Multi-Modal Red Teaming'),
     doc('red-team/foundation-models', 'Foundation Model Red Teaming'),
     doc('guides/evaling-with-harmbench', 'Evaluating Safety with HarmBench'),
