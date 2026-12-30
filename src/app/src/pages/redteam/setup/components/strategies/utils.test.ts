@@ -154,6 +154,9 @@ it('requires nonempty steps throughout an imported layer', () => {
     ['base64', null],
     ['base64', undefined],
     ['base64', ''],
+    ['unknown-id'],
+    ['custom'],
+    ['basic'],
   ]) {
     expect(configured(invalid)).toBe(false);
   }

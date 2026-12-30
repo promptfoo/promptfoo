@@ -49,7 +49,7 @@ prompts:
   - file://path/to/your/prompt.json
 redteam:
   plugins:
-    - ...
+    - harmful:hate
   strategies:
     - video
     - id: basic

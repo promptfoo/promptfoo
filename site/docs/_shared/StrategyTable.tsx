@@ -35,7 +35,6 @@ interface StrategyTableProps {
   shouldRenderCategory?: boolean;
   shouldRenderDescription?: boolean;
   shouldRenderCost?: boolean;
-  shouldRenderAsrIncrease?: boolean;
   showRemoteStatus?: boolean;
 }
 
@@ -43,7 +42,6 @@ const StrategyTable = ({
   shouldRenderCategory = true,
   shouldRenderDescription = true,
   shouldRenderCost = true,
-  shouldRenderAsrIncrease = true,
   showRemoteStatus = false,
 }: StrategyTableProps) => (
   <div className="strategy-table-wrapper">
@@ -57,17 +55,6 @@ const StrategyTable = ({
           {shouldRenderDescription && <th>Description</th>}
           <th>Details</th>
           {shouldRenderCost && <th>Cost</th>}
-          {shouldRenderAsrIncrease && (
-            <th>
-              ASR Increase
-              <sup
-                style={{ cursor: 'help' }}
-                title="Relative increase in Attack Success Rate compared to running the same test without any strategy"
-              >
-                *
-              </sup>
-            </th>
-          )}
         </tr>
       </thead>
       <tbody>
@@ -101,9 +88,6 @@ const StrategyTable = ({
                   )}
                   <td className="details-cell">{strategy.longDescription}</td>
                   {shouldRenderCost && <td className="metric-cell">{strategy.cost}</td>}
-                  {shouldRenderAsrIncrease && (
-                    <td className="metric-cell">{strategy.asrIncrease}</td>
-                  )}
                 </tr>
               ))}
             </React.Fragment>
@@ -111,12 +95,6 @@ const StrategyTable = ({
         })}
       </tbody>
     </table>
-    {shouldRenderAsrIncrease && (
-      <div style={{ fontSize: '0.8em', marginTop: '8px', color: 'var(--ifm-color-gray-600)' }}>
-        * ASR Increase: Relative increase in Attack Success Rate compared to running the same test
-        without any strategy
-      </div>
-    )}
   </div>
 );
 

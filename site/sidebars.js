@@ -154,6 +154,7 @@ const redTeamSidebar = [
         'red-team/strategies/hydra',
         'red-team/strategies/goblin',
         'red-team/strategies/tree',
+        'red-team/strategies/authoritative-markup-injection',
         'red-team/strategies/composite-jailbreaks',
       ]),
       category('Multimodal', [
