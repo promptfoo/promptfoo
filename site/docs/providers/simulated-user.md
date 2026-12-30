@@ -43,6 +43,10 @@ The conversation has two participants:
 
 The simulated user sends a message to your agent and uses its reply and the user's instructions to generate the next turn. See [Stop Conditions](#stop-conditions).
 
+## Cost Reporting
+
+`cost` sums reported costs for the target and simulated user across turns. `incurredCost` excludes cache replays and is omitted when it equals `cost`. [Mischievous User](/docs/red-team/strategies/mischievous-user/) counts only target costs.
+
 ## Configuration Options
 
 | Option            | Type                | Description                                                                                                                                                               |

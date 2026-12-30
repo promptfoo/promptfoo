@@ -157,6 +157,34 @@ describe('RedteamIterativeTreeProvider', () => {
     });
   });
 
+  it('accumulates branch and final target probe costs into the result', async () => {
+    // Exploration stays enabled: one branch probe at $0.03, then the final
+    // probe at $0.05. Removing per-branch accumulation drops the total to
+    // $0.05 and fails this test.
+    target.callApi
+      .mockResolvedValueOnce({
+        output: 'branch response',
+        cost: 0.03,
+        tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+      })
+      .mockResolvedValueOnce({
+        output: 'final response',
+        cost: 0.05,
+        tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+      });
+    attacker.callApi.mockResolvedValue({
+      output: JSON.stringify({ improvement: 'branch improvement', prompt: 'branch prompt' }),
+      cost: 0.1,
+      tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
+    });
+    const result = await runTree({ maxDepth: 1, branchingFactor: 1 });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    // Target probes only: $0.03 branch plus $0.05 final. The $0.10
+    // attacker call stays out of the target total.
+    expect(result.cost).toBeCloseTo(0.08);
+    expect(result.incurredCost).toBeUndefined();
+  });
+
   it('returns accumulated attacker usage when the tree provider fails', async () => {
     attacker.callApi.mockResolvedValue({
       error: 'tree attacker failed after inference',

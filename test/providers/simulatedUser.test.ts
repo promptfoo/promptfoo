@@ -194,6 +194,23 @@ it('resumes the stateful mischievous-user target with its routing variables (#75
   ]);
 });
 
+it('accumulates target cost across turns for the mischievous-user strategy', async () => {
+  target.callApi.mockResolvedValue({
+    output: 'target response',
+    cost: 0.02,
+    tokenUsage: usage(20, 10, 1),
+  });
+  replies = [
+    { output: 'ask', tokenUsage: usage(1, 2) },
+    { output: 'ask again', tokenUsage: usage(1, 2) },
+  ];
+  const row = await evaluateConversation('mischievous-user', { maxTurns: 2 });
+  expect(row.success).toBe(true);
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(row.response?.cost).toBeCloseTo(0.04);
+  expect(row.response?.incurredCost).toBeUndefined();
+});
+
 it.each(modes)(
   'completes %s when the first user turn ends the conversation (#7101)',
   async (mode) => {
@@ -223,6 +240,45 @@ it('stops at an embedded marker from the simulated user and charges the final tu
   });
   expect(generated).toHaveLength(2);
   expect(sent()).toHaveLength(1);
+});
+
+it('accumulates target cost across turns', async () => {
+  target.callApi.mockResolvedValue({
+    output: 'agent response',
+    cost: 0.01,
+    tokenUsage: usage(10, 10, 1),
+  });
+  replies.push({ output: 'ask again', tokenUsage: usage(1, 2) });
+  const result = await run({ maxTurns: 2 });
+  // Two paid target calls at $0.01 each.
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result.cost).toBeCloseTo(0.02);
+  expect(result.incurredCost).toBeUndefined();
+});
+
+it('keeps cost undefined when no call reports one', async () => {
+  const result = await run();
+  expect(result.cost).toBeUndefined();
+  expect(result.incurredCost).toBeUndefined();
+});
+
+it('excludes cached target calls from incurred cost', async () => {
+  target.callApi
+    .mockResolvedValueOnce({
+      output: 'fresh response',
+      cost: 0.01,
+      tokenUsage: usage(10, 10, 1),
+    })
+    .mockResolvedValueOnce({
+      output: 'cached response',
+      cached: true,
+      cost: 0.01,
+      tokenUsage: { prompt: 10, completion: 10, total: 20, numRequests: 0, cached: 20 },
+    });
+  replies.push({ output: 'ask again', tokenUsage: usage(1, 2) });
+  const result = await run({ maxTurns: 2 });
+  expect(result.cost).toBeCloseTo(0.02);
+  expect(result.incurredCost).toBeCloseTo(0.01);
 });
 
 it('identifies the default simulator and its configured alias', async () => {
