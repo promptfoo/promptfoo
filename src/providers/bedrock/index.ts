@@ -19,7 +19,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { getChatFinishFields } from '../finishReason';
+import { getChatFinishFields, getFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import {
   AwsBedrockGenericProvider,
@@ -2744,8 +2744,19 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
         return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
+      // InvokeModel returns each model's native envelope, including on cache hits.
+      const reason =
+        output.stop_reason ??
+        output.stopReason ??
+        output.outputs?.[0]?.stop_reason ??
+        output.choices?.[0]?.finish_reason ??
+        output.finish_reason;
       return {
-        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        ...(ergo
+          ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
+          : getFinishFields(
+              model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE' ? 'stop' : reason,
+            )),
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),

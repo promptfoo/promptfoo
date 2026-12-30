@@ -494,6 +494,62 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['meta.llama3-8b-instruct-v1:0', { generation: 'Hi', stop_reason: 'length' }],
+    [
+      'amazon.nova-pro-v1:0',
+      { output: { message: { content: [{ text: 'Hi' }] } }, stopReason: 'max_tokens' },
+    ],
+    ['mistral.mistral-large-2402-v1:0', { outputs: [{ text: 'Hi', stop_reason: 'length' }] }],
+    [gptOss, { choices: [{ message: { content: 'Hi' }, finish_reason: 'length' }] }],
+  ] as const)('reports truncated InvokeModel output for %s', async (model, payload) => {
+    expect(await invoke(model, payload)).toMatchObject({ output: 'Hi', finishReason: 'length' });
+  });
+
+  it.each([
+    ['COMPLETE', 'stop'],
+    ['MAX_TOKENS', 'length'],
+  ])('normalizes Command R %s', async (finish_reason, finishReason) => {
+    expect(await invoke('cohere.command-r-v1:0', { text: 'Hi', finish_reason })).toMatchObject({
+      output: 'Hi',
+      finishReason,
+    });
+  });
+
+  it.each(['max_tokens', 'end_turn', 'stop_sequence'])(
+    'preserves Claude %s for live and cached binary grading',
+    async (stop_reason) => {
+      useCache();
+      send.mockResolvedValueOnce(
+        reply({
+          content: [{ type: 'text', text: '{"pass":false,"reason":"partial"}' }],
+          stop_reason,
+          usage: { input_tokens: 10, output_tokens: 5 },
+        }),
+      );
+      const judge = provider({}, 'us.anthropic.claude-sonnet-4-6');
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'robin' },
+        });
+        if (stop_reason === 'max_tokens') {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        } else {
+          const pass = type === 'not-llm-rubric';
+          expect(result).toMatchObject({ pass, score: Number(pass), reason: 'partial' });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        finishReason: stop_reason === 'max_tokens' ? 'length' : 'stop',
+      });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();
     send.mockResolvedValueOnce(
