@@ -11,11 +11,11 @@ import { AwsBedrockGenericProvider, loadBedrockImageData } from './base';
 import { runBedrockVideoJob, storeBedrockVideo } from './videoJob';
 
 import type { BlobRef } from '../../blobs';
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  ProviderOptions,
   ProviderResponse,
 } from '../../types/providers';
 import type { LumaRayKeyframe, LumaRayKeyframes, LumaRayVideoOptions } from './index';
@@ -45,7 +45,7 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
 
   constructor(
     modelName: string = MODEL_ID,
-    options: { config?: LumaRayVideoOptions; id?: string; env?: EnvOverrides } = {},
+    options: Pick<ProviderOptions<LumaRayVideoOptions>, 'config' | 'id' | 'env'> = {},
   ) {
     super(modelName, options);
     this.videoConfig = options.config || ({} as LumaRayVideoOptions);
