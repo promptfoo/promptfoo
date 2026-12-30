@@ -170,9 +170,27 @@ describe('tool-call-f1', () => {
       expect(await grade(output, expected)).toMatchObject({ pass: true, score: 1 });
     });
 
+    it('takes both names in tool_calls but only the nested function in a direct array', async () => {
+      const calls = [{ ...weather, name: 'book_flight' }];
+      expect((await grade({ tool_calls: calls }, both)).score).toBe(1);
+      expect((await grade(calls, 'get_weather')).score).toBe(1);
+    });
+
+    it('prefers the explicit Responses name at the root and the nested call in an array', async () => {
+      const item = { type: 'function_call', name: 'book_flight', ...weatherCall };
+      expect((await grade(item, 'book_flight')).score).toBe(1);
+      expect((await grade([item], 'get_weather')).score).toBe(1);
+    });
+
     it.each([
       null,
       { tool_calls: [] },
+      { ...weatherBlock, tool_calls: [] },
+      { functionCall: {}, toolCall: { functionCalls: [weatherCall.functionCall] } },
+      JSON.stringify([
+        { ...weather, functionCall: {} },
+        { name: 'get_weather', function: {} },
+      ]),
       { type: 'message', name: 'get_weather' },
       { name: 'get_weather' },
       { name: 'get_weather', input: { city: 'NYC' } },
