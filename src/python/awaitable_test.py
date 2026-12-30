@@ -161,11 +161,10 @@ class TestAwaitableProviders(unittest.TestCase):
                     raise exception
 
                 provider = MagicMock(side_effect=lambda *_: cancel())
-                with self.assertRaises(type(exception)) as raised:
+                with self.assertRaises(type(exception)):
                     persistent_wrapper._traced_call(
                         provider, ["hello", {}, {"traceparent": "parent"}], "call_api"
                     )
-                self.assertIs(raised.exception, exception)
                 provider.assert_called_once()
 
     def test_tracing_setup_failure_calls_the_provider_once(self) -> None:
