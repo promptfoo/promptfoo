@@ -3,13 +3,12 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
-import { handleToolCallF1 } from '../../src/assertions/toolCallF1';
 import { withCacheEnabled } from '../../src/cache';
 import { novaOutputFromMessage } from '../../src/providers/bedrock/util';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { mockHttp } from '../providers/mockHttp';
 
-import type { AssertionParams, ProviderResponse } from '../../src/types/index';
+import type { ProviderResponse } from '../../src/types/index';
 
 function grade(
   output: ProviderResponse['output'],
@@ -454,22 +453,20 @@ describe('tool-call-f1', () => {
     });
   });
 
-  it.each([-0.1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-    'rejects invalid threshold %s for tool-call-f1 and not-tool-call-f1',
-    (threshold) => {
+  it.each([-0.1, 1.1, Number.NaN, Infinity, -Infinity])(
+    'rejects invalid threshold %s for both assertion directions',
+    async (threshold) => {
       for (const inverse of [false, true]) {
-        expect(() =>
-          handleToolCallF1({
-            assertion: {
-              type: inverse ? 'not-tool-call-f1' : 'tool-call-f1',
-              threshold,
-            },
-            output: JSON.stringify([{ name: 'get_weather' }]),
-            renderedValue: ['get_weather'],
-            inverse,
-          } as AssertionParams),
-        ).toThrow('"tool-call-f1" assertion threshold must be a finite number between 0 and 1');
+        await expect(grade([weather], 'get_weather', { threshold, inverse })).rejects.toThrow(
+          'threshold must be a finite number between 0 and 1',
+        );
       }
     },
   );
+
+  it('rejects invalid thresholds before parsing oversized output', async () => {
+    await expect(grade('['.repeat(65_537), 'get_weather', { threshold: -1 })).rejects.toThrow(
+      'threshold must be a finite number',
+    );
+  });
 });

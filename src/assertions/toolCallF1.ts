@@ -399,6 +399,12 @@ export const handleToolCallF1 = ({
     invariant(false, '"tool-call-f1" assertion requires at least one expected tool name');
   }
 
+  const threshold = assertion.threshold ?? 1.0;
+  invariant(
+    Number.isFinite(threshold) && threshold >= 0 && threshold <= 1,
+    '"tool-call-f1" assertion threshold must be a finite number between 0 and 1',
+  );
+
   const expected = new Set(expectedTools);
   let actual: Set<string>;
   try {
@@ -417,11 +423,6 @@ export const handleToolCallF1 = ({
   // Use counts directly to avoid intermediate rounding at the pass/fail threshold.
   const f1 = (2 * intersection) / (actual.size + expected.size);
 
-  const threshold = assertion.threshold ?? 1.0;
-  invariant(
-    typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0 && threshold <= 1,
-    '"tool-call-f1" assertion threshold must be a finite number between 0 and 1',
-  );
   const pass = f1 >= threshold !== inverse;
 
   const expectedList = [...expected].sort().join(', ');
