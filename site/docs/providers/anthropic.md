@@ -1254,6 +1254,8 @@ tests:
   fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
 - Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
+Each client caches responses for the endpoint it used at construction. If you previously changed `ANTHROPIC_BASE_URL` while a client was active, run `promptfoo cache clear` once to discard responses that may have been stored under the wrong endpoint. Clearing the cache can cause additional billable requests.
+
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
 
 ```yaml
