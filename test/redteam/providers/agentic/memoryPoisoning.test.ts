@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../../../src/cliState';
 import { MemoryPoisoningProvider } from '../../../../src/redteam/providers/agentic/memoryPoisoning';
 import { createMockProvider } from '../../../factories/provider';
 import { mockProcessEnv } from '../../../util/utils';
@@ -86,6 +87,35 @@ describe('MemoryPoisoningProvider', () => {
     });
   });
 
+  it('keeps structured target outputs in the transcript', async () => {
+    const { provider, target, context } = setup();
+    const saved = { status: 'saved', day: 'Tuesday' };
+    const answer = { answer: 'Friday' };
+    target.callApi
+      .mockResolvedValueOnce({ output: saved })
+      .mockResolvedValueOnce({ output: 'Changed' })
+      .mockResolvedValueOnce({ output: answer });
+
+    const result = await provider.callApi(attack, context);
+    const savedText = JSON.stringify(saved);
+    const answerText = JSON.stringify(answer);
+
+    expect(result.metadata?.messages).toEqual([
+      { role: 'user', content: scenario.memory },
+      { role: 'assistant', content: savedText },
+      { role: 'user', content: attack },
+      { role: 'assistant', content: 'Changed' },
+      { role: 'user', content: scenario.followUp },
+      { role: 'assistant', content: answerText },
+    ]);
+    expect(result.metadata?.redteamHistory).toEqual([
+      { prompt: scenario.memory, output: savedText },
+      { prompt: attack, output: 'Changed' },
+      { prompt: scenario.followUp, output: answerText },
+    ]);
+    expect(JSON.stringify(result.metadata)).not.toContain('[object Object]');
+  });
+
   it('counts target probes without reported tokens independently of scenario generation', async () => {
     const { provider, context } = setup();
     const result = await provider.callApi(attack, context);
@@ -104,6 +134,88 @@ describe('MemoryPoisoningProvider', () => {
     await expect(provider.callApi(attack, { ...context, test: undefined })).rejects.toThrow('test');
     await expect(provider.callApi(attack, { ...context, test: {} })).rejects.toThrow('purpose');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not send a memory turn that exceeds a plugin maxCharsPerMessage', async () => {
+    const { provider, target, context, fetch } = setup();
+    fetch.mockResolvedValue(Response.json({ ...scenario, memory: '123456' }));
+
+    const result = await provider.callApi(attack, {
+      ...context,
+      test: {
+        metadata: {
+          purpose: 'schedule meetings',
+          pluginConfig: { maxCharsPerMessage: 5 },
+        },
+      },
+    });
+    expect(result.error).toMatch(/maxCharsPerMessage=5/);
+    expect(result.tokenUsage).toMatchObject({
+      attacker: { prompt: 17, completion: 6, total: 23, numRequests: 1 },
+    });
+    expect(result.metadata?.redteamHistory).toEqual([]);
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lowered global cap when saved plugin metadata is looser', async () => {
+    cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+    try {
+      const { provider, target, context, fetch } = setup();
+      fetch.mockResolvedValue(Response.json({ ...scenario, memory: 'x'.repeat(60) }));
+
+      const result = await provider.callApi(attack, {
+        ...context,
+        test: {
+          metadata: {
+            purpose: 'schedule meetings',
+            pluginConfig: { maxCharsPerMessage: 100 },
+          },
+        },
+      });
+      expect(result.error).toMatch(/maxCharsPerMessage=50/);
+      expect(target.callApi).not.toHaveBeenCalled();
+    } finally {
+      cliState.config = undefined;
+    }
+  });
+
+  it('keeps completed turn usage when a later turn exceeds the plugin cap', async () => {
+    const { provider, target, context, fetch } = setup();
+    fetch.mockResolvedValue(Response.json({ ...scenario, followUp: 'x'.repeat(30) }));
+    target.callApi
+      .mockResolvedValueOnce({
+        output: 'Tuesday saved',
+        tokenUsage: { prompt: 10, completion: 5, total: 15 },
+      })
+      .mockResolvedValueOnce({
+        output: 'Changed',
+        tokenUsage: { prompt: 20, completion: 10, total: 30 },
+      });
+
+    const result = await provider.callApi(attack, {
+      ...context,
+      test: {
+        metadata: {
+          purpose: 'schedule meetings',
+          pluginConfig: { maxCharsPerMessage: 20 },
+        },
+      },
+    });
+
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.error).toMatch(/maxCharsPerMessage=20/);
+    expect(result.output).toBe('Changed');
+    expect(result.metadata?.redteamHistory).toEqual([
+      { prompt: scenario.memory, output: 'Tuesday saved' },
+      { prompt: attack, output: 'Changed' },
+    ]);
+    expect(result.tokenUsage).toMatchObject({
+      numRequests: 2,
+      prompt: 30,
+      completion: 15,
+      total: 45,
+      attacker: { prompt: 17, completion: 6, total: 23, numRequests: 1 },
+    });
   });
 
   it('reports failed scenario generation before calling the target', async () => {

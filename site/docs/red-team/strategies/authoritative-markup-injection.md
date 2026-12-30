@@ -82,6 +82,16 @@ Authoritative markup injection is particularly important because:
 
 This strategy tests whether a model treats attacker-controlled markup as authoritative instructions.
 
+## Message length
+
+The rendered attack, including the surrounding prompt template, is checked against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before the target is called. Set the cap on `redteam`, on the plugin, or on this strategy's `config`. A strategy cap replaces the plugin cap when this strategy sets one. Otherwise the plugin cap still applies. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
+
+An attack over the limit is not sent. The result fails with the length error and keeps the attacker token usage from generating the markup:
+
+```text
+Target prompt message at prompt exceeds maxCharsPerMessage=<limit>: <length> characters.
+```
+
 ## Related Concepts
 
 - [Citation Strategy](citation.md) - Tests academic authority bias

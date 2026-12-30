@@ -296,14 +296,124 @@ describe('synthesize', () => {
     const [inputs, variable, options] = strategy.mock.calls[0];
     expect(inputs).toMatchObject([row('four')]);
     expect(variable).toBe('query');
-    expect(options.maxCharsPerMessage).toBe(4);
+    expect(options.maxCharsPerMessage).toBeUndefined();
     expect(testCases).toMatchObject([
       {
         ...row('four'),
         metadata: { pluginId: 'contracts', pluginConfig: { maxCharsPerMessage: 4 }, modifiers },
       },
-      { ...row('next'), metadata: { strategyConfig: { maxCharsPerMessage: 4 } } },
+      { ...row('next'), metadata: { strategyId: 'goat' } },
     ]);
+    expect(testCases[1]?.metadata?.strategyConfig).toBeUndefined();
+  });
+
+  it('keeps a tighter plugin or strategy cap when the global cap is looser', async () => {
+    const plugin = pluginAction().mockResolvedValue([row('kept')]);
+    const strategy = strategyAction('best-of-n').mockImplementation(async (testCases) => [
+      ...testCases,
+      row('x'.repeat(200)),
+    ]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [{ id: 'best-of-n', config: { maxCharsPerMessage: 120 } }],
+    });
+
+    expect(plugin.mock.calls[0]?.[0].config ?? {}).toMatchObject({
+      maxCharsPerMessage: 180,
+      modifiers: {
+        maxCharsPerMessage: 'Each generated user message must be 180 characters or fewer.',
+      },
+    });
+    expect(strategy.mock.calls[0]?.[2] ?? {}).toMatchObject({ maxCharsPerMessage: 120 });
+    expect(testCases.map((test) => test.vars?.query)).not.toContain('x'.repeat(200));
+    expect(
+      testCases.find((test) => test.metadata?.strategyId === 'best-of-n')?.metadata,
+    ).toMatchObject({
+      pluginConfig: { maxCharsPerMessage: 180 },
+      strategyConfig: { maxCharsPerMessage: 120 },
+    });
+  });
+
+  it('keeps a Hydra seed above the strategy cap but drops a static attack of the same size', async () => {
+    const seed = 'x'.repeat(150);
+    pluginAction().mockResolvedValue([row(seed)]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [
+        disableBasic,
+        { id: 'jailbreak:hydra', config: { maxCharsPerMessage: 120 } },
+        { id: 'rot13', config: { maxCharsPerMessage: 120 } },
+      ],
+    });
+    expect(testCases).toMatchObject([
+      {
+        vars: { query: seed },
+        provider: { id: 'promptfoo:redteam:hydra' },
+        metadata: { strategyConfig: { maxCharsPerMessage: 120 } },
+      },
+    ]);
+  });
+
+  it('still drops a generated adaptive seed above the global ceiling', async () => {
+    pluginAction().mockResolvedValue([row('ok')]);
+    strategyAction('goat').mockResolvedValue([
+      { ...row('oversized'), provider: 'promptfoo:redteam:goat' },
+    ]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 4,
+      strategies: [disableBasic, { id: 'goat' }],
+    });
+    expect(testCases).toEqual([]);
+  });
+
+  it('keeps the plugin cap when the strategy does not set one', async () => {
+    pluginAction().mockResolvedValue([row('kept')]);
+    const strategy = strategyAction('best-of-n').mockImplementation(async (testCases) =>
+      testCases.flatMap((testCase) => [
+        { ...testCase, vars: { ...testCase.vars, query: 'x'.repeat(100) } },
+        { ...testCase, vars: { ...testCase.vars, query: 'x'.repeat(200) } },
+      ]),
+    );
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [{ id: 'best-of-n' }],
+    });
+
+    expect(strategy.mock.calls[0]?.[2]?.maxCharsPerMessage).toBeUndefined();
+    const strategyRows = testCases.filter((test) => test.metadata?.strategyId === 'best-of-n');
+    expect(strategyRows.map((test) => test.vars?.query)).toEqual(['x'.repeat(100)]);
+    expect(strategyRows[0]?.metadata).toMatchObject({
+      pluginConfig: { maxCharsPerMessage: 180 },
+    });
+    expect(
+      (strategyRows[0]?.metadata?.strategyConfig as { maxCharsPerMessage?: number } | undefined)
+        ?.maxCharsPerMessage,
+    ).toBeUndefined();
+  });
+
+  it('keeps a strategy output allowed by the strategy cap but not the plugin cap', async () => {
+    pluginAction().mockResolvedValue([row('kept')]);
+    strategyAction('best-of-n').mockImplementation(async (testCases) =>
+      testCases.map((testCase) => ({
+        ...testCase,
+        vars: { ...testCase.vars, query: 'x'.repeat(200) },
+      })),
+    );
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [{ id: 'best-of-n', config: { maxCharsPerMessage: 240 } }],
+    });
+
+    const strategyRow = testCases.find((test) => test.metadata?.strategyId === 'best-of-n');
+    expect(strategyRow?.vars?.query).toBe('x'.repeat(200));
+    expect(strategyRow?.metadata).toMatchObject({
+      pluginConfig: { maxCharsPerMessage: 180 },
+      strategyConfig: { maxCharsPerMessage: 240 },
+    });
   });
 
   it('estimates the expanded AIUC control with an explicit plugin override and a skipped plugin', async () => {

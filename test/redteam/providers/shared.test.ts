@@ -347,6 +347,24 @@ describe('shared redteam provider utilities', () => {
       expect(provider.callApi).not.toHaveBeenCalled();
     });
 
+    it('keeps a lowered global cap when saved strategy metadata is looser', async () => {
+      cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+      const context = {
+        prompt: { raw: '', label: '' },
+        vars: {},
+        test: {
+          metadata: {
+            strategyConfig: { maxCharsPerMessage: 100 },
+          },
+        },
+      };
+      const provider = createMockProvider();
+      const result = await getTargetResponse(provider, 'x'.repeat(60), context);
+      expect(result.error).toContain('maxCharsPerMessage=50');
+      expect(result.tokenUsage?.numRequests).toBe(0);
+      expect(provider.callApi).not.toHaveBeenCalled();
+    });
+
     it.each(['success', 'completed error'] as const)(
       'retains a completed %s when cancellation interrupts target delay',
       async (outcome) => {

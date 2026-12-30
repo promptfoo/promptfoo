@@ -100,7 +100,7 @@ redteam:
 | ---------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `injectVar`                  | `string`                  | Variable to inject adversarial inputs into                                                              | Inferred from prompts                            |
 | `numTests`                   | `number`                  | Default number of tests to generate per plugin                                                          | 5                                                |
-| `maxCharsPerMessage`         | `number`                  | Maximum characters allowed in each generated user message                                               | None                                             |
+| `maxCharsPerMessage`         | `number`                  | Maximum characters in each user message, and a ceiling over plugin and strategy caps                    | None                                             |
 | `plugins`                    | `Array<string\|object>`   | Plugins to use for red team generation                                                                  | `default`                                        |
 | `provider` or `targets`      | `string\|ProviderOptions` | Endpoint or AI model provider for generating adversarial inputs                                         | `openai:gpt-5`                                   |
 | `purpose`                    | `string`                  | Description of prompt templates' purpose to guide adversarial generation                                | Inferred from prompts                            |
@@ -153,7 +153,7 @@ plugins:
     config:
       examples: Array<string> # Custom examples to guide test generation
       language: string # Language for generated tests (overrides global setting)
-      maxCharsPerMessage: number # Per-plugin user message length cap when no global cap is set
+      maxCharsPerMessage: number # Lower per-plugin user message cap. A global cap remains a ceiling
       modifiers: Record<string, string> # Additional requirements for test generation
       graderGuidance: string # Custom grading instructions (prioritized in conflicts)
       graderExamples: Array<object> # Example outputs with pass/fail scores
@@ -347,7 +347,7 @@ testGenerationInstructions: |
 
 ### Message Length Limits
 
-Use `redteam.maxCharsPerMessage` to cap each generated user message before it is sent to your target. Promptfoo adds this limit to generation prompts, retries plugin outputs that exceed it, drops oversized strategy outputs, and fails a red team eval before calling the target if the rendered user message is still too long.
+Use `maxCharsPerMessage` to cap each user message before it is sent to your target. Promptfoo adds the limit to generation prompts, retries plugin outputs that exceed it, drops oversized strategy outputs, and rejects a rendered user message that is still too long.
 
 ```yaml
 redteam:
@@ -357,9 +357,33 @@ redteam:
     - id: 'contracts'
       config:
         maxCharsPerMessage: 180
+  strategies:
+    - id: best-of-n
+      config:
+        maxCharsPerMessage: 120
 ```
 
-If `redteam.maxCharsPerMessage` is set, it applies to every plugin and strategy in the scan. Use `plugins[].config.maxCharsPerMessage` only when you want a plugin-specific cap and have not set a global limit.
+Set the cap in any of these places:
+
+- `redteam.maxCharsPerMessage` applies to the whole scan and is always a ceiling.
+- `plugins[].config.maxCharsPerMessage` sets the plugin cap. It applies when the test has no strategy cap.
+- `strategies[].config.maxCharsPerMessage` sets the cap stored for that strategy. On a saved test it is used instead of the plugin cap. The global ceiling is not copied onto the strategy when the strategy does not set its own cap.
+
+The effective limit is the strategy cap when one is set, otherwise the plugin cap, and then the smaller of that value and the active global cap. A strategy cap of 240 is kept even when the plugin cap is 180. A global cap of 280 does not replace a plugin cap of 180 or a strategy cap of 120, and rows over the applicable cap are dropped before they are saved. A saved test can still record a higher cap from an earlier scan. Lowering `redteam.maxCharsPerMessage` and rerunning that test keeps the new global ceiling. The `retry` strategy keeps the saved strategy cap unless you configure a new cap on `retry`. The active global ceiling still applies.
+
+Basic tests and static strategies send the fully rendered user message, including any surrounding prompt template. That message is checked against the strategy cap stored on the test when one is set, otherwise the plugin cap, and then the global ceiling. A generated value under the cap can still be rejected once a prefix makes the rendered message too long. Adaptive providers such as Hydra do not send that rendered seed. They check the messages they generate, and the strategy seed is held only to the global ceiling during generation and evaluation. These providers also check text they generate during the eval:
+
+- **Best-of-N** checks every rendered candidate and does not send one that is over the cap. The candidate result includes the length error.
+- **Authoritative markup injection** checks the rendered attack, including the surrounding prompt template, and does not call the target when it is over the cap. The result keeps the attacker token usage from generating the markup.
+- **Memory poisoning** checks the memory-establishing message, the poisoned message, and the follow-up. The over-limit turn is not sent. Earlier turns that already fit may have been sent, and the result keeps their token usage and history.
+
+The error is:
+
+```text
+Target prompt message at <path> exceeds maxCharsPerMessage=<limit>: <length> characters.
+```
+
+`<path>` is `prompt` for a plain string. For a chat transcript it identifies the user message, such as `[0].content` or `currentTurn.transcript`.
 
 ## Core Concepts
 
