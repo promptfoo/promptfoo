@@ -227,6 +227,8 @@ it('builds a layer with no plugin or strategy lists supplied', async () => {
   expect(screen.getByText(/through 2 steps sequentially/)).toBeVisible();
   await user.click(button('Specific plugins only'));
   expect(screen.getByText('Select plugins')).toBeVisible();
+  expect(saveButton()).toBeDisabled();
+  await user.click(button('All plugins'));
   await save({ steps: ['base64', 'file://base64.js'] });
 });
 
@@ -241,7 +243,11 @@ it('keeps only available plugin targets in a restricted layer', async () => {
 
 it('reorders configured steps and locks the last multi-modal step', async () => {
   const custom = { id: 'custom', config: { strategyText: 'Probe privacy' } };
-  const { user, save } = edit('layer', { steps: ['base64'] }, { allStrategies: [custom] });
+  const { user, save } = edit(
+    'layer',
+    { steps: ['base64'] },
+    { allStrategies: ['custom', custom] },
+  );
   await user.click(stepPicker());
   expect(screen.queryByRole('option', { name: 'base64' })).not.toBeInTheDocument();
   await user.click(screen.getByRole('option', { name: 'custom' }));
@@ -260,6 +266,7 @@ it('reorders configured steps and locks the last multi-modal step', async () => 
   expect(screen.getByText(/Transforms between agentic and multi-modal/)).toBeVisible();
   expect(screen.getByText(/Multi-modal strategies must be the last step/)).toBeVisible();
   expect(stepPicker()).toBeDisabled();
+  expect(screen.getAllByRole('button', { name: 'move step up' })[1]).toBeEnabled();
   expect(screen.getAllByRole('button', { name: 'move step down' })[1]).toBeDisabled();
   expect(screen.getAllByRole('button', { name: 'move step up' })[2]).toBeDisabled();
   await user.type(fileInput(), 'file://x.js{Enter}');
