@@ -89,8 +89,8 @@ export function resolveAgenticWorkingDir(
  * Get a fingerprint for a working directory to use as a cache key.
  *
  * Covers every entry below the directory, empty directories included: its path, type and
- * permissions, size, and modification and change times. A symbolic link is recorded as a link
- * and is not followed. File contents are not read.
+ * permissions, and for anything but a directory its size and modification and change times.
+ * A symbolic link is recorded as a link and is not followed. File contents are not read.
  *
  * @param workingDir - Absolute path to the working directory
  * @returns SHA-256 hash fingerprint of the directory state
@@ -120,13 +120,14 @@ export async function getWorkingDirFingerprint(workingDir: string): Promise<stri
   const describe = async (entry: string) => {
     // The working directory itself may be a link, so that one is followed.
     const stat = await (entry === workingDir ? fs.stat(entry) : fs.lstat(entry));
-    return JSON.stringify([
-      path.relative(workingDir, entry),
-      stat.mode,
-      stat.size,
-      stat.mtimeMs,
-      stat.ctimeMs,
-    ]);
+    const name = path.relative(workingDir, entry);
+    // A file that is created and removed again, like git's index lock, moves its directory's
+    // size and times and leaves the workspace as it was.
+    return JSON.stringify(
+      stat.isDirectory()
+        ? [name, stat.mode]
+        : [name, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs],
+    );
   };
 
   const metadata: string[] = [];

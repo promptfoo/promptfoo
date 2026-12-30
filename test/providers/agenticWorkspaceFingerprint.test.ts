@@ -3,86 +3,73 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../src/cache';
-import {
-  cacheResponse,
-  getCachedResponse,
-  getWorkingDirFingerprint,
-  initializeAgenticCache,
-} from '../../src/providers/agentic-utils';
+import { getWorkingDirFingerprint } from '../../src/providers/agentic-utils';
 
-vi.mock('../../src/cache', () => ({ getCache: vi.fn(), isCacheEnabled: vi.fn() }));
-
-describe('agent workspace cache fingerprints', () => {
+describe('agent workspace fingerprint', () => {
+  let root: string;
   let workingDir: string;
-  let entries: Map<string, string>;
+  let nested: string;
+  const fingerprint = () => getWorkingDirFingerprint(workingDir);
 
   beforeEach(async () => {
-    workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'promptfoo-workspace-fingerprint-'));
-    entries = new Map();
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockResolvedValue({
-      get: vi.fn(async (key: string) => entries.get(key)),
-      set: vi.fn(async (key: string, value: string) => entries.set(key, value)),
-    } as never);
-    await fs.mkdir(path.join(workingDir, 'nested'));
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'promptfoo-workspace-fingerprint-'));
+    workingDir = path.join(root, 'workspace');
+    nested = path.join(workingDir, 'nested');
+    await fs.mkdir(nested, { recursive: true });
   });
 
   afterEach(async () => {
-    vi.restoreAllMocks();
-    await fs.rm(workingDir, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true });
   });
 
-  async function openCache(prompt: string) {
-    const cache = await initializeAgenticCache(
-      { cacheKeyPrefix: 'test-agent', workingDir },
-      { prompt },
-    );
-    if (!cache) {
-      throw new Error('caching is disabled');
+  it('changes when a nested empty directory is created or renamed, and back when it is removed', async () => {
+    const empty = await fingerprint();
+    await fs.mkdir(path.join(nested, 'original'));
+    const created = await fingerprint();
+    await fs.rename(path.join(nested, 'original'), path.join(nested, 'renamed'));
+    const renamed = await fingerprint();
+    await fs.rmdir(path.join(nested, 'renamed'));
+
+    expect(created).not.toBe(empty);
+    expect(renamed).not.toBe(created);
+    expect(renamed).not.toBe(empty);
+    expect(await fingerprint()).toBe(empty);
+  });
+
+  it('ignores a file that is created and removed again, as git does with its index lock', async () => {
+    const before = await fingerprint();
+    for (const directory of [workingDir, nested]) {
+      await fs.writeFile(path.join(directory, 'index.lock'), '');
+      await fs.rm(path.join(directory, 'index.lock'));
     }
-    return cache;
-  }
-
-  it('invalidates an existing response when a nested empty directory is created', async () => {
-    const before = await openCache('List directories');
-    await cacheResponse(before, { output: 'nested' });
-    expect(await getCachedResponse(before)).toMatchObject({ output: 'nested', cached: true });
-
-    await fs.mkdir(path.join(workingDir, 'nested', 'new-directory'));
-    const after = await openCache('List directories');
-    expect(after.cacheKey).not.toBe(before.cacheKey);
-    expect(await getCachedResponse(after)).toBeUndefined();
-    expect(entries.has(before.cacheKey)).toBe(true);
+    expect(await fingerprint()).toBe(before);
   });
 
-  it('detects deletion and renaming of nested empty directories', async () => {
-    const emptyDir = path.join(workingDir, 'nested', 'original');
-    await fs.mkdir(emptyDir);
-    const original = await getWorkingDirFingerprint(workingDir);
-    const renamed = path.join(workingDir, 'nested', 'renamed');
-    await fs.rename(emptyDir, renamed);
-    const afterRename = await getWorkingDirFingerprint(workingDir);
-    expect(afterRename).not.toBe(original);
-    await fs.rmdir(renamed);
-    expect(await getWorkingDirFingerprint(workingDir)).not.toBe(afterRename);
-  });
-
-  it('detects writable permission changes', async () => {
-    const script = path.join(workingDir, 'nested', 'tool.sh');
+  it('changes when the permissions of a file change', async () => {
+    const script = path.join(nested, 'tool.sh');
     await fs.writeFile(script, '#!/bin/sh\necho ready\n', { mode: 0o644 });
-    const before = await getWorkingDirFingerprint(workingDir);
+    const before = await fingerprint();
     await fs.chmod(script, 0o444);
-    expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
+    expect(await fingerprint()).not.toBe(before);
     await fs.chmod(script, 0o644);
   });
 
-  it('detects a file rewrite even if the modification time is restored', async () => {
-    const file = path.join(workingDir, 'nested', 'input.txt');
+  // Windows has no directory permissions to change.
+  it.skipIf(process.platform === 'win32')(
+    'changes when the permissions of a directory change',
+    async () => {
+      const before = await fingerprint();
+      await fs.chmod(nested, 0o700);
+      expect(await fingerprint()).not.toBe(before);
+    },
+  );
+
+  it('changes when a file is rewritten and its modification time is restored', async () => {
+    const file = path.join(nested, 'input.txt');
     await fs.writeFile(file, 'short');
     const timestamp = new Date('2020-01-01T00:00:00Z');
     await fs.utimes(file, timestamp, timestamp);
-    const before = await getWorkingDirFingerprint(workingDir);
+    const before = await fingerprint();
     const { mode, size, mtimeMs, ctimeMs } = await fs.stat(file);
     await fs.writeFile(file, 'other');
     // Filesystems can round timestamps. Wait until the change is observable.
@@ -95,34 +82,34 @@ describe('agent workspace cache fingerprints', () => {
       },
       { timeout: 2000 },
     );
-    expect(await getWorkingDirFingerprint(workingDir)).not.toBe(before);
+    expect(await fingerprint()).not.toBe(before);
   });
 
-  it('keeps caching a workspace that contains links and notices a link that moves', async () => {
-    const nested = path.join(workingDir, 'nested');
+  it('records a link as a link and does not follow it', async () => {
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside);
     await fs.mkdir(path.join(workingDir, 'first'));
-    await fs.mkdir(path.join(workingDir, 'second'));
     const link = path.join(nested, 'linked');
     // Directory junctions also work on Windows without symlink privileges.
     await fs.symlink(path.join(workingDir, 'first'), link, 'junction');
+    await fs.symlink(outside, path.join(nested, 'outside'), 'junction');
     await fs.symlink(path.join(workingDir, 'missing'), path.join(nested, 'broken'), 'junction');
+    const before = await fingerprint();
 
-    const before = await openCache('Read linked');
-    expect((await openCache('Read linked')).cacheKey).toBe(before.cacheKey);
+    await fs.writeFile(path.join(outside, 'added.txt'), 'not in the workspace');
+    expect(await fingerprint()).toBe(before);
 
     await fs.rm(link);
-    await fs.symlink(path.join(workingDir, 'second'), link, 'junction');
-    expect((await openCache('Read linked')).cacheKey).not.toBe(before.cacheKey);
+    await fs.symlink(outside, link, 'junction');
+    expect(await fingerprint()).not.toBe(before);
   });
 
-  it('retains cache reuse for an unchanged ordinary workspace', async () => {
-    const file = path.join(workingDir, 'nested', 'input.txt');
+  it('stays the same while the workspace is only read', async () => {
+    const file = path.join(nested, 'input.txt');
     await fs.writeFile(file, 'same input');
-    const before = await openCache('Read input');
-    await cacheResponse(before, { output: 'same input' });
+    const before = await fingerprint();
     await fs.readFile(file, 'utf8');
-    const after = await openCache('Read input');
-    expect(after.cacheKey).toBe(before.cacheKey);
-    expect(await getCachedResponse(after)).toMatchObject({ output: 'same input', cached: true });
+    await fs.readdir(nested);
+    expect(await fingerprint()).toBe(before);
   });
 });
