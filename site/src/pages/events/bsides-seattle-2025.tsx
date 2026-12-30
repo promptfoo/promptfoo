@@ -134,7 +134,7 @@ export default function BSidesSeattle2025(): React.ReactElement {
                 Live demonstrations of prompt injection, jailbreaking, and data exfiltration attacks
                 against popular LLM providers.
               </EventCard>
-              <EventCard icon="💬" title="Hallway Conversations">
+              <EventCard icon="💬" title="Hallway Security conversations">
                 Some of the best moments at BSides happen between sessions. We talked AI security
                 challenges with teams from across the PNW.
               </EventCard>
@@ -146,9 +146,9 @@ export default function BSidesSeattle2025(): React.ReactElement {
         <section className={styles.statsSection}>
           <div className={page.container}>
             <div className={page.statsGrid}>
-              <EventStat label="Attendees">400+</EventStat>
+              <EventStat label="Security community">PNW</EventStat>
               <EventStat label="Coffee Consumed">∞</EventStat>
-              <EventStat label="Conversations">50+</EventStat>
+              <EventStat label="Security conversations">AI</EventStat>
               <EventStat label="Sunny Days">0</EventStat>
             </div>
           </div>
