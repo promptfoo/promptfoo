@@ -75,6 +75,25 @@ it('writes assertions to a separate YAML file', async () => {
   expect(readYaml(configPath)).toEqual(config);
 });
 
+it.each(['file://defaults.yaml', { $ref: '#/templates/defaults' }])(
+  'preserves referenced defaults %j when assertions cannot be appended',
+  async (defaultTest) => {
+    const file = path.join(directory, 'config.json');
+    const original = JSON.stringify({
+      ...config,
+      defaultTest,
+      templates: { defaults: config.defaultTest },
+    });
+    writeFileSync(file, original);
+    writeFileSync(path.join(directory, 'defaults.yaml'), dump(config.defaultTest));
+    await expect(run('assertions', '-c', file, '--write')).rejects.toThrow(
+      'referenced defaultTest',
+    );
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    expect(readYaml(path.join(directory, 'defaults.yaml'))).toEqual(config.defaultTest);
+  },
+);
+
 it('appends generated assertions to defaultTest with --write', async () => {
   await run('assertions', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({

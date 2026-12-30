@@ -90,7 +90,12 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
   printBorder();
   if (options.write && configPath) {
     await updateConfig(configPath, (config) => {
-      const defaults = typeof config.defaultTest === 'object' ? config.defaultTest : undefined;
+      const defaults = config.defaultTest;
+      if (typeof defaults === 'string' || (defaults && '$ref' in defaults && !defaults.assert)) {
+        throw new Error(
+          'Cannot append assertions to a referenced defaultTest. Run without --write and update the referenced test.',
+        );
+      }
       config.defaultTest = { ...defaults, assert: [...(defaults?.assert ?? []), ...results] };
     });
     logger.info(`Wrote ${results.length} new assertions to ${configPath}`);
