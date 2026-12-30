@@ -6,7 +6,13 @@ import {
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { fetchProviderApi } from '../fetch';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
+import {
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -66,11 +72,12 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
 
+    const { omitDefaults } = this.config;
     let stop: unknown;
     try {
       stop = getEnvString('OPENAI_STOP')
         ? JSON.parse(getEnvString('OPENAI_STOP') || '')
-        : this.config?.stop || ['<|im_end|>', '<|endoftext|>'];
+        : this.config.stop || (omitDefaults ? undefined : ['<|im_end|>', '<|endoftext|>']);
     } catch (err) {
       throw new Error(`OPENAI_STOP is not a valid JSON string: ${err}`);
     }
@@ -83,17 +90,19 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
     const isFirstPartyCompletionApi = isOpenAiFirstPartyApiUrl(this.getApiUrl());
     const requestServiceTier = isFirstPartyCompletionApi ? undefined : effectiveServiceTier;
+    const defaultPenalty = omitDefaults ? undefined : 0;
     const body = {
       model: this.modelName,
       prompt,
       seed: this.config.seed,
-      max_tokens: this.config.max_tokens ?? getEnvInt('OPENAI_MAX_TOKENS', 1024),
-      temperature: this.config.temperature ?? getEnvFloat('OPENAI_TEMPERATURE', 0),
-      top_p: this.config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1),
-      presence_penalty: this.config.presence_penalty ?? getEnvFloat('OPENAI_PRESENCE_PENALTY', 0),
+      max_tokens: this.config.max_tokens ?? getOpenAIDefaultMaxTokens(omitDefaults),
+      temperature: this.config.temperature ?? getOpenAIDefaultTemperature(omitDefaults),
+      top_p: this.config.top_p ?? getEnvFloat('OPENAI_TOP_P') ?? (omitDefaults ? undefined : 1),
+      presence_penalty:
+        this.config.presence_penalty ?? getEnvFloat('OPENAI_PRESENCE_PENALTY') ?? defaultPenalty,
       frequency_penalty:
-        this.config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY', 0),
-      best_of: this.config.best_of ?? getEnvInt('OPENAI_BEST_OF', 1),
+        this.config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY') ?? defaultPenalty,
+      best_of: this.config.best_of ?? getEnvInt('OPENAI_BEST_OF') ?? (omitDefaults ? undefined : 1),
       ...(callApiOptions?.includeLogProbs ? { logprobs: 0 } : {}),
       ...(stop ? { stop } : {}),
       ...(effectivePassthrough || {}),

@@ -184,6 +184,22 @@ describe('legacy Completions', () => {
     });
   });
 
+  it('sends only configured settings with omitDefaults', async () => {
+    const body = { model: 'local', prompt: 'Hello' };
+    const send = async (config: OpenAiCompletionOptions = {}) => {
+      reply();
+      await provider({ apiBaseUrl: gateway, omitDefaults: true, ...config }, 'local').callApi(
+        'Hello',
+      );
+      return sent().json();
+    };
+    expect(await send()).toEqual(body);
+    const configured = { max_tokens: 0, temperature: 0.2, best_of: 2, stop: ['END'] };
+    expect(await send(configured)).toEqual({ ...body, ...configured });
+    mockProcessEnv({ OPENAI_MAX_TOKENS: '64', OPENAI_TOP_P: '0.5' });
+    expect(await send()).toEqual({ ...body, max_tokens: 64, top_p: 0.5 });
+  });
+
   it('traces the stop and penalty settings resolved from the environment', async () => {
     mockProcessEnv({
       OPENAI_STOP: '["environment"]',

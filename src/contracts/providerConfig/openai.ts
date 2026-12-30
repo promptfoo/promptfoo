@@ -349,6 +349,7 @@ const TextRequestFields = OpenAiSharedConfigInputSchema.extend({
   passthrough: JsonObjectInputSchema.optional().describe(
     'Additional request fields passed to the API',
   ),
+  omitDefaults: z.boolean().optional(),
 });
 const CompletionFields = TextRequestFields.extend({
   max_tokens: z.number().optional(),
@@ -373,7 +374,6 @@ const ConversationFields = TextRequestFields.extend({
   user: z.string().optional(),
   metadata: z.record(z.string(), z.string()).optional(),
   store: z.boolean().optional(),
-  omitDefaults: z.boolean().optional(),
 });
 const ChatFields = ConversationFields.extend({
   max_tokens: CompletionFields.shape.max_tokens,

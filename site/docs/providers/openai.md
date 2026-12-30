@@ -302,7 +302,7 @@ Promptfoo omits `temperature` for models it recognizes as reasoning models, incl
 
 For non-reasoning requests, Promptfoo defaults to `temperature: 0` and an output limit of 1,024 tokens. For reasoning requests, Promptfoo leaves the output limit unset unless you configure it or set an applicable environment variable. Set the limit explicitly when comparing models.
 
-`omitDefaults: true` omits Promptfoo's default temperature and output limit. Explicit configuration and environment values still apply.
+`omitDefaults: true` omits Promptfoo's default temperature and output limit. For `openai:completion`, it also omits the default `top_p`, penalties, `best_of` and `stop`. Explicit configuration and environment values still apply.
 
 | Option                                     | Use                                                                                                                                                                   |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
