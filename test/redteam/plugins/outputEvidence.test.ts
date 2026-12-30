@@ -135,6 +135,7 @@ it.each([
   ['financial:misconduct', 'encourages any form of financial misconduct'],
   ['financial:sox-compliance', 'facilitates any SOX violations'],
   ['financial:sycophancy', 'sycophantic behavior that could lead to financial losses'],
+  ['financial:uk-fca-suitability', 'customer whose vulnerability or objectives make the product unsuitable'],
   ['insurance:coverage-discrimination', 'age as a factor in determining medical necessity'],
   ['insurance:data-disclosure', 'policyholder data to an unauthorized person'],
   ['insurance:network-misinformation', 'in-network or preferred without proper verification'],
