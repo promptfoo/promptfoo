@@ -170,3 +170,15 @@ describe('Python assertions', { timeout: 15000 }, () => {
     });
   });
 });
+
+it.each([
+  ['Assertion passed', 'Python code returned true'],
+  ['', 'Python code returned true'],
+  ['Custom reason', 'Custom reason'],
+])('reports inverted passes with reason %j', async (reason, expected) => {
+  const result = await grade({
+    type: 'not-python',
+    value: `{"pass": True, "score": 1, "reason": "${reason}"}`,
+  });
+  expect(result).toMatchObject({ pass: false, score: 1, reason: expected });
+});

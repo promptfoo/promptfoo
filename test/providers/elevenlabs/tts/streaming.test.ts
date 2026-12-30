@@ -106,6 +106,21 @@ describe('ElevenLabs streaming speech', () => {
     },
   );
 
+  it('reads the current provider key when opening the stream', async () => {
+    const env = { ELEVENLABS_API_KEY: 'original' };
+    const provider = new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+      config: { streaming: true },
+      env,
+    });
+    env.ELEVENLABS_API_KEY = 'rotated';
+    const pending = provider.callApi(text);
+    const socket = await connect();
+    expect(socket.headers.get('xi-api-key')).toBe('rotated');
+    socket.receive('', { audio: 'YQ==' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await pending).toMatchObject({ audio: { data: 'YQ==' } });
+  });
+
   it('closes the socket when the handshake fails', async () => {
     const pending = createStreamingConnection(apiKey, 'voice', { modelId });
     const socket = sockets[0];
@@ -195,5 +210,22 @@ describe('ElevenLabs streaming speech', () => {
     socket.disconnect(1006, 'offline');
     await expect(handleStreamingTTS(client, text)).rejects.toThrow('WebSocket not connected');
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it('finishes as soon as the server closes the socket normally', async () => {
+    const pending = stream();
+    const socket = await connect();
+    socket.receive('', { audio: 'YQ==' });
+    socket.disconnect(1000, '');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await pending).toMatchObject({ audio: { data: 'YQ==' } });
+  });
+
+  it('reports an abnormal server close rather than returning partial audio', async () => {
+    const pending = stream();
+    const socket = await connect();
+    socket.receive('', { audio: 'YQ==' });
+    socket.disconnect(1008, 'quota_exceeded');
+    expect(vi.getTimerCount()).toBe(0);
+    expect((await pending).error).toContain('WebSocket closed with code 1008: quota_exceeded');
   });
 });

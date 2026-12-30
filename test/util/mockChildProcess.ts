@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 
 export interface MockChildProcessOptions {
   stdoutData?: string | Buffer[];
+  stderrData?: string;
   exitCode?: number | null;
   signal?: NodeJS.Signals;
   error?: Error;
@@ -14,6 +15,7 @@ export interface MockChildProcessOptions {
 
 export function createMockChildProcess({
   stdoutData = [],
+  stderrData,
   exitCode = 0,
   signal,
   error,
@@ -29,7 +31,7 @@ export function createMockChildProcess({
       child.stdout.write(chunk);
     }
     child.stdout.end();
-    child.stderr.end();
+    child.stderr.end(stderrData);
     if (error) {
       child.emit('error', error);
     }
@@ -51,6 +53,7 @@ export function modelAuditInvocation(args: readonly string[]) {
       'exclude-scanner': multiple,
       output: string,
       format: string,
+      'sarif-baseline': string,
       timeout: string,
       sbom: string,
       'max-size': string,

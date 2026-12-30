@@ -197,7 +197,7 @@ describe('Vertex embeddings request contracts', () => {
     'sends %s to the explicit host and location ahead of scoped settings',
     async (model) => {
       const provider = new VertexEmbeddingProvider(model, {
-        config: { region: 'us', apiHost: 'custom.example.com' },
+        config: { region: 'us', apiHost: 'custom.example.com/' },
         env: { VERTEX_REGION: 'eu', VERTEX_API_HOST: 'scoped.example.com' },
       });
       const { adapter } = attachSdk(

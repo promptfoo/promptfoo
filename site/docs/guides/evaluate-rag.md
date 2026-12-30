@@ -166,7 +166,7 @@ Now that we've constructed a prompt, let's set up some test cases. In this examp
 
 ```yaml title="promptfooconfig.yaml"
 prompts: [file://prompt1.txt]
-providers: [openai:gpt-5-mini]
+providers: [openai:gpt-5.4-mini]
 tests:
   - vars:
       query: What is the max purchase that doesn't require approval?
@@ -283,12 +283,12 @@ In the above example, both prompts perform well. So we might go with prompt 1, w
 
 ### Comparing models
 
-Imagine we're exploring budget and want to compare the performance of GPT-4 vs Llama. Update the `providers` config to list each of the models:
+To compare GPT-5.4 mini, GPT-5.5, Claude Sonnet 5, and Llama 4 Scout on the same prompts, list them under `providers`.
 
 ```yaml
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
   - ollama:chat:llama4:scout
 ```
@@ -306,7 +306,11 @@ Here's the final config:
 
 ```yaml title="promptfooconfig.yaml"
 prompts: [file://prompt1.txt]
-providers: [openai:gpt-5-mini, openai:gpt-5, ollama:chat:llama4:scout]
+providers:
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
+  - anthropic:claude-sonnet-5
+  - ollama:chat:llama4:scout
 defaultTest:
   assert:
     - type: python

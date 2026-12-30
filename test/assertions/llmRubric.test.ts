@@ -22,7 +22,8 @@ describe('llm-rubric assertions', () => {
 
   it('sends the rendered rubric and output to the grader and preserves the template for display', async () => {
     const provider = createMockProvider({ response: accepted });
-    const inherited = createMockProvider({ response: accepted });
+    const target = createMockProvider({ id: 'target' });
+    const inherited = createMockProvider({ response: { output: '{"pass":true}' } });
     const test = {
       vars: { animal: 'bird', output: 'shadow', rubric: 'shadow' },
       options: { provider: inherited, rubricPrompt: 'Check {{animal}}' },
@@ -35,15 +36,16 @@ describe('llm-rubric assertions', () => {
         value: 'Names a {{animal}}',
         rubricPrompt: '{{rubric}}? {{output}} ({{animal}})',
       },
+      provider: target,
       test,
       providerResponse,
     });
-    expect(provider.callApi.mock.calls[0]).toEqual([
-      'Names a bird? A robin (bird)',
-      expect.objectContaining({
-        vars: { animal: 'bird', output: 'A robin', rubric: 'Names a bird' },
-      }),
-    ]);
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(inherited.callApi).not.toHaveBeenCalled();
+    const [prompt, context] = provider.callApi.mock.calls[0];
+    expect(prompt).toBe('Names a bird? A robin (bird)');
+    expect(context?.originalProvider).toBe(target);
+    expect(context?.vars).toEqual({ animal: 'bird', output: 'A robin', rubric: 'Names a bird' });
     expect(result).toMatchObject({
       pass: true,
       score: 0.75,
@@ -52,7 +54,12 @@ describe('llm-rubric assertions', () => {
       metadata: { renderedGradingPrompt: 'Names a bird? A robin (bird)' },
     });
 
-    await runAssertion({ assertion: { type: 'llm-rubric' }, test, providerResponse });
+    const fallback = await runAssertion({
+      assertion: { type: 'llm-rubric' },
+      test,
+      providerResponse,
+    });
+    expect(fallback).toMatchObject({ pass: true, score: 1 });
     expect(inherited.callApi).toHaveBeenCalledWith('Check bird', expect.anything());
   });
 

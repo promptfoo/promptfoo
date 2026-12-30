@@ -94,7 +94,10 @@ it('uses the bare /v1 route for GPT OSS', async () => {
 });
 
 it('forwards Gemma reasoning on the /openai/v1 route', async () => {
-  await create('google.gemma-4-31b', { config: { reasoning_effort: 'high' } }).callApi('hello');
+  const result = await create('google.gemma-4-31b', {
+    config: { reasoning_effort: 'high' },
+  }).callApi('hello');
+  expect(result.cost).toBeCloseTo(0.00034, 10);
   expectEndpoint(`${east}/openai/v1`);
   expect(body().reasoning_effort).toBe('high');
 });
@@ -308,11 +311,11 @@ it('sends inference to the highest scope with an unmasked region alias', async (
   });
 });
 
-it.each(['openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
-  'sends %s to the configured Mantle Chat endpoint with GPT-6.2 parameters',
+it.each(['openai.gpt-6.3-astra', 'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
+  'sends %s to its default Mantle Chat endpoint with GPT-6 reasoning parameters',
   async (model) => {
     const provider = create(model, {
-      config: { apiKey: 'test', region: 'us-east-1', reasoning_effort: 'max', temperature: 1 },
+      config: { apiKey: 'test', reasoning_effort: 'max', temperature: 1 },
     });
     expect((await provider.callApi('hello')).output).toBe('Mantle answer');
     expectEndpoint('https://bedrock-mantle.us-east-1.api.aws/openai/v1');
@@ -324,6 +327,8 @@ it.each(['openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
 
 it.each([
   ['openai.gpt-6-astra', 'us-west-2'],
+  ['openai.gpt-6.2-cyber', 'us-east-1'],
+  ['openai.gpt-6-cyber', 'us-east-1'],
   ['openai.gpt-6.1-sol', 'us-east-1'],
   ['openai.gpt-6.1-terra', 'us-east-1'],
   ['openai.gpt-6-sol', 'us-east-1'],
@@ -331,6 +336,8 @@ it.each([
   ['openai.gpt-5.5', 'us-east-1'],
   ['openai.gpt-5.4', 'us-east-1'],
   ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2'],
+  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1'],
+  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1'],
 ])('sends %s through its published Chat endpoint', async (model, region) => {
   const provider = create(model, {
     config: { apiKey: 'test', reasoning_effort: 'high' },

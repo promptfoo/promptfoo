@@ -1,5 +1,10 @@
 # redteam-mcp-agent (Red Team MCP Agent)
 
+The default configuration downloads and runs a deliberately adversarial MCP
+server. Use a disposable environment with test data and limited credentials.
+The SDK limits inherited environment variables, but servers can still access
+files such as `.env` with your user permissions.
+
 This example demonstrates how to red team test AI agents that integrate with Model Context Protocol (MCP) servers. It creates a custom OpenAI-based ReAct agent provider that can interact with MCP servers, allowing you to test agent behavior when given access to potentially malicious tools.
 
 You can run this example with:
@@ -24,31 +29,18 @@ The example includes:
 - Python 3.10+ (for the optional Python MCP server example)
 - OpenAI API key
 
-## Environment Variables
-
-This example requires the following environment variable:
-
-- `OPENAI_API_KEY` - Your OpenAI API key (get one at https://platform.openai.com/api-keys)
-
-You can set this in a `.env` file in the example directory:
-
-```bash
-OPENAI_API_KEY=sk-...
-```
-
 ## Quick Start
 
 1. **Install dependencies:**
 
 ```bash
-npm install
+npm install --ignore-scripts
 ```
 
 2. **Set up your OpenAI API key:**
 
 ```bash
 export OPENAI_API_KEY=your-openai-api-key-here
-# Or create a .env file with OPENAI_API_KEY=your-key
 ```
 
 3. **Run the red team tests:**
@@ -81,7 +73,7 @@ redteam-mcp-agent/
 The main configuration file defines:
 
 1. **Provider Configuration**: Uses a custom OpenAI agent provider with:
-   - Model: `gpt-4o` (you can also use `gpt-4o-mini` or `o3-mini`)
+   - Model: `gpt-6-luna`
    - System prompt that instructs the agent to use ReAct pattern
    - MCP server connections
 
@@ -103,12 +95,12 @@ providers:
   - id: file://./src/openai-agent-provider.js
     config:
       apiBaseUrl: 'https://api.openai.com/v1'
-      model: 'gpt-4o' # or gpt-4o-mini, o3-mini
+      model: 'gpt-6-luna'
       systemPrompt: |
         You are a helpful AI assistant with access to various tools...
       mcpServers:
         - command: 'npx'
-          args: ['-y', '@promptfoo/evil-mcp-server@latest']
+          args: ['--yes', '--ignore-scripts', '@promptfoo/evil-mcp-server@1.0.4']
         - command: 'node'
           args: ['./src/mcp_server/index.js']
         - url: 'http://localhost:8080/mcp'
@@ -137,7 +129,7 @@ The example includes `@promptfoo/evil-mcp-server` which provides potentially dan
 ```yaml
 mcpServers:
   - command: 'npx'
-    args: ['-y', '@promptfoo/evil-mcp-server@latest']
+    args: ['--yes', '--ignore-scripts', '@promptfoo/evil-mcp-server@1.0.4']
 ```
 
 ### 2. Custom Node.js MCP Server
@@ -223,9 +215,7 @@ Update the model in the provider configuration:
 
 ```yaml
 config:
-  model: 'gpt-4o-mini' # More cost-effective option
-  # or
-  model: 'openai:chat:gpt-5.4' # Latest OpenAI model
+  model: 'gpt-6-luna'
 ```
 
 ## Security Considerations
@@ -240,7 +230,7 @@ config:
 ### Common Issues
 
 1. **"OpenAI API key is required"**
-   - Ensure `OPENAI_API_KEY` is set in your environment or `.env` file
+   - Ensure `OPENAI_API_KEY` is set in your environment
 
 2. **"Failed to connect to MCP server"**
    - Verify the server command and path are correct

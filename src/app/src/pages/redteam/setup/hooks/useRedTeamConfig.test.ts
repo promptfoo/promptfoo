@@ -4,6 +4,7 @@ import {
   mockLocalStorageQuotaExceeded,
 } from '@app/tests/browserMocks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import { useRedTeamConfig } from './useRedTeamConfig';
 import {
@@ -53,6 +54,31 @@ function writeStoredTarget(target: Config['target']) {
   const saved = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
   saved.state.config.target = target;
   window.localStorage.setItem('redTeamConfig', JSON.stringify(saved));
+}
+
+// A newer draft can have the same text as the old one but a different token.
+function raceInvalidMarker(draft: string, save: () => void) {
+  const old = window.localStorage.getItem(markerKey);
+  let newer: string | null = null;
+  const write = Storage.prototype.setItem;
+  const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    write.call(this, key, value);
+    if (this === window.localStorage && key === 'redTeamConfig') {
+      const validation = useRedTeamTargetConfigValidation.getState();
+      validation.setTargetConfigDraft('["other-tab"]');
+      validation.setTargetConfigDraft(draft);
+      newer = window.localStorage.getItem(markerKey);
+    }
+  });
+  save();
+  spy.mockRestore();
+  expect(newer).toMatch(nonObjectMarkerPattern);
+  expect(newer).not.toBe(old);
+  expect(window.localStorage.getItem(markerKey)).toBe(newer);
 }
 
 function onMarkerClear(storage: 'local' | 'quota-fallback', edit: () => void) {
@@ -187,6 +213,290 @@ describe('useRedTeamConfig', () => {
     useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
   });
 
+  it('keeps target and generator credentials in the live run and cleans legacy drafts', async () => {
+    const target = {
+      id: 'http',
+      config: {
+        url: 'https://example.test/api',
+        headers: { Authorization: 'Bearer target-secret', 'Content-Type': 'application/json' },
+        body: { message: '{{prompt}}' },
+      },
+    };
+    const provider = {
+      id: 'openai:chat:generator',
+      config: { apiKey: 'generator-secret', temperature: 0.4 },
+    };
+    const config = { ...useRedTeamConfig.getState().config, target, provider };
+    useRedTeamConfig.getState().setFullConfig(config);
+    expect(useRedTeamConfig.getState().config).toMatchObject({ target, provider });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toMatch(
+      /target-secret|generator-secret/,
+    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
+
+    window.localStorage.setItem('redTeamConfig', JSON.stringify({ state: { config }, version: 0 }));
+    const reloaded = (await reloadConfigStores()).config.getState();
+    expect(reloaded.config.target).toEqual({
+      ...target,
+      config: {
+        ...target.config,
+        headers: { 'Content-Type': 'application/json', Authorization: '[Re-enter credential]' },
+      },
+    });
+    expect(reloaded.config.provider).toEqual({
+      ...provider,
+      config: { temperature: 0.4, apiKey: '[Re-enter credential]' },
+    });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toMatch(
+      /target-secret|generator-secret/,
+    );
+  });
+
+  it('masks independent gateway credentials in the restored runtime config', () => {
+    const gateway = {
+      id: 'openai:chat:example',
+      config: {
+        apiBaseUrl: 'https://private.example.test/v1',
+        apiKey: 'inline-key',
+        headers: { Authorization: 'Bearer inline-key' },
+      },
+    };
+    useRedTeamConfig.getState().updateConfig('target', gateway);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-key');
+    const saved = readStoredConfig();
+    expect(getRuntimeRedteamConfig(saved).targets).toMatchObject([
+      {
+        config: {
+          apiKey: '[Re-enter credential]',
+          headers: { Authorization: '[Re-enter credential]' },
+        },
+      },
+    ]);
+    expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+  });
+
+  it('removes the full URL credential when the username contains an unescaped @', () => {
+    const apiBaseUrl = 'https://service@example.net:inline-secret@api.example.test/v1/@model';
+    const target = { id: 'openai:chat:example', config: { apiBaseUrl } };
+    useRedTeamConfig.getState().updateConfig('target', target);
+
+    expect(useRedTeamConfig.getState().config.target).toMatchObject(target);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-secret');
+    const saved = readStoredConfig();
+    expect(saved.target.config?.apiBaseUrl).toBe(
+      'https://PROMPTFOO-REENTER-CREDENTIAL@api.example.test/v1/@model',
+    );
+    expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+  });
+
+  const grader = {
+    id: 'openai:chat:grader',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1' },
+    env: { OPENAI_API_KEY: 'scoped-secret' },
+  };
+  it.each([
+    { defaultTest: { provider: grader } },
+    { defaultTest: { options: { provider: { text: grader } } } },
+    { defaultTest: { options: { provider: { text: grader, env: {} } } } },
+    { defaultTest: { assert: [{ type: 'llm-rubric', provider: grader }] } },
+    { plugins: [{ id: 'policy', config: { provider: grader } }] },
+    { strategies: [{ id: 'jailbreak', config: { redteamProvider: grader } }] },
+  ] satisfies Partial<Config>[])('protects scoped provider credentials in %j', (fields) => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({ ...config, ...fields });
+    expect(useRedTeamConfig.getState().config).toMatchObject(fields);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('scoped-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('ignores credential marker text in prompts, test variables and expected outputs', () => {
+    const marker = '[Re-enter credential]';
+    const value = { provider: { config: { apiKey: marker } } };
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({
+      ...config,
+      prompts: [marker],
+      defaultTest: { vars: value, assert: [{ type: 'equals', value }] },
+    });
+    expect(getDraftCredentialError(readStoredConfig())).toBeNull();
+  });
+
+  it('allows literal redaction text in HTTP bodies and policy instructions across reloads', async () => {
+    const text = 'Replace personal information with [REDACTED] or %5BREDACTED%5D.';
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({
+      ...config,
+      target: { id: 'http', config: { body: JSON.stringify([{ text }], null, 2) } },
+      plugins: [{ id: 'policy', config: { policy: text } }],
+    });
+    expect(getDraftCredentialError(useRedTeamConfig.getState().config)).toBeNull();
+    await useRedTeamConfig.persist.rehydrate();
+    expect(getDraftCredentialError(useRedTeamConfig.getState().config)).toBeNull();
+  });
+
+  it('preserves empty scoped credentials and template overrides that mask server keys', async () => {
+    const env = { OPENAI_API_KEY: '', NAMED: '', HEADER: '' };
+    const target = {
+      id: 'openai:chat:gateway',
+      env,
+      config: {
+        apiBaseUrl: 'https://gateway.example.test',
+        headers: { Authorization: '{{ env.HEADER }}' },
+      },
+    };
+    const provider = {
+      id: 'cloudflare-gateway:openai:example',
+      env,
+      config: { cfAigTokenEnvar: 'NAMED' },
+    };
+    const fields = { target, provider, env };
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({ ...config, ...fields });
+    await useRedTeamConfig.persist.rehydrate();
+    const restored = useRedTeamConfig.getState().config;
+    expect(restored).toMatchObject(fields);
+    expect(getDraftCredentialError(restored)).toBeNull();
+    setFullConfig({ ...restored, provider: { ...provider, env: { NAMED: 'override-secret' } } });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('override-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('restores structured HTTP output schemas without requesting credentials for property names', () => {
+    const schema = {
+      $defs: { token: { type: 'string' } },
+      properties: { password: { $ref: '#/$defs/token' }, authorization: false },
+    };
+    const body = JSON.stringify({
+      response_format: { type: 'json_schema', json_schema: { schema } },
+    });
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', config: { body } });
+    const saved = readStoredConfig();
+    expect(saved.target.config.body).toBe(body);
+    expect(getDraftCredentialError(saved)).toBeNull();
+  });
+
+  it('keeps literal text distinct from a missing raw header and JSON credential', () => {
+    const request =
+      'POST / HTTP/1.1\r\nAuthorization: Bearer body-secret\r\n\r\n[{"text":"[REDACTED]","apiKey":"body-secret"}]';
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', config: { request } });
+    const saved = readStoredConfig();
+    expect(saved.target.config.request).toContain('"text":"[REDACTED]"');
+    expect(saved.target.config.request).not.toContain('body-secret');
+    expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+    useRedTeamConfig.getState().setFullConfig(saved);
+    expect(readStoredConfig()).toEqual(saved);
+  });
+
+  it('keeps input names without restoring signed URLs in their descriptions', () => {
+    const inputs = { session_token: 'Identifier', file: 'az://container/file?sig=input-secret' };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', config: {}, inputs });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('input-secret');
+    expect(readStoredConfig().target.inputs?.session_token).toBe('Identifier');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/target credential/);
+  });
+
+  it('blocks a restored labeled prompt whose inline URL was scrubbed', () => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    const prompts = [{ label: 'reference', raw: 'az://container/file?sig=prompt-secret' }];
+    setFullConfig({ ...config, prompts } as unknown as Config);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('prompt-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('requires re-entry for a signed URL used as a nested provider map key', () => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    const provider = {
+      'az://container/model?%73ig=map-secret&label=%5BREDACTED%5D': { config: {} },
+    };
+    setFullConfig({ ...config, defaultTest: { provider } } as unknown as Config);
+    const saved = readStoredConfig();
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('map-secret');
+    expect(getDraftCredentialError(saved)).toMatch(/Load Config/);
+    setFullConfig(saved);
+    expect(readStoredConfig()).toEqual(saved);
+  });
+
+  it.each([
+    { body: { tools: [{ apiKey: 'body-secret' }] } },
+    { endpoints: [['https://hooks.slack.com/services/T/B/body-secret']] },
+    { body: '{"tools":[{"apiKey":"body-secret"}]}' },
+    { request: 'POST / HTTP/1.1\r\nHost: example.test\r\n\r\n{"apiKey":"body-secret"}' },
+    { headers: { Cookie: 'session=body-secret' } },
+    { credentials: 'file://account.json?token=body-secret' },
+    { url: 'https://example.test/?token=body-secret' },
+  ])('requires re-entry after sanitizing HTTP %j', (config) => {
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', config });
+    const saved = readStoredConfig();
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('body-secret');
+    expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+    useRedTeamConfig.getState().setFullConfig(saved);
+    expect(readStoredConfig()).toEqual(saved);
+  });
+
+  it.each([
+    {
+      id: 'websocket',
+      config: { messageTemplate: '{"token":"inline-secret","text":"{{prompt}}"}' },
+    },
+    { id: 'http', config: { body: '{"apiKey":"inline-secret","n":{{count}}}' } },
+    {
+      id: 'anthropic:messages:example',
+      config: {},
+      env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Api-Key: inline-secret' },
+    },
+  ])('protects inline credentials in $id requests', (target) => {
+    useRedTeamConfig.getState().updateConfig('target', target);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toBeTruthy();
+  });
+
+  it('requires re-entry for a variable referenced by an authentication header', () => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({
+      ...config,
+      target: { id: 'http', config: { headers: { Authorization: 'Bearer {{ account.auth }}' } } },
+      defaultTest: { vars: { account: { auth: 'var-secret' } } },
+    });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('var-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('omits session-only cookies from browser targets', () => {
+    const metadata = { url: 'https://docs.example.test', callbackUrl: 'https://app.example.test' };
+    const config = { metadata, cookies: 'session=private' };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'browser', config });
+    expect(readStoredConfig().target.config).toEqual({ metadata });
+  });
+
+  it('protects keys inside a list of gateway configurations', () => {
+    const config = {
+      routes: [{ base_url: 'https://gateway.example.test', apiKey: 'private-key' }],
+    };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/target credential/);
+    expect(useRedTeamConfig.getState().config.target.config).toEqual(config);
+  });
+
+  it.each([
+    [
+      'anthropic:messages:claude-example',
+      { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 2048 } },
+    ],
+    ['cloudflare-gateway:openai:example', { cfAigTokenEnvar: 'PROJECT_AUTH' }],
+    ['google:example', { responseSchema: { properties: { password: { type: 'STRING' } } } }],
+    ['watsonx:example', { minNewTokens: 32, truncateInputTokens: 512 }],
+    ['vertex:gemini-example', { projectId: 'example', credentials: 'file://service-account.json' }],
+    ['http', { url: 'https://example.test/api', tls: { keyInputType: 'path', keyPath: '/key' } }],
+  ])('restores %s settings that hold no secret without asking for a key', async (id, config) => {
+    useRedTeamConfig.getState().updateConfig('target', { id, config });
+    const live = useRedTeamConfig.getState().config.target;
+    expect(live.config).toMatchObject(config);
+    expect(readStoredConfig().target).toEqual(live);
+    const restored = (await reloadConfigStores()).config.getState().config;
+    expect(restored.target).toEqual(live);
+    expect(getDraftCredentialError(restored)).toBeNull();
+  });
+
   it.each([
     ['go:path/to/my/go/script.go', 'go'],
     ['unknown-provider', 'custom'],
@@ -231,11 +541,7 @@ describe('useRedTeamConfig', () => {
     ['scalar', 'invalid-config', '"invalid-config"'],
     ['YAML timestamp', new Date('2024-01-01T00:00:00.000Z'), '"2024-01-01T00:00:00.000Z"'],
   ])('keeps an imported %s target configuration blocked', (_case, invalidConfig, draft) => {
-    importTarget({
-      id: 'openinterpreter',
-      label: 'Imported coding target',
-      config: invalidConfig as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openinterpreter', invalidConfig);
 
     expectDraft(nonObjectError, draft);
     expect(window.localStorage.getItem(markerKey)).toMatch(nonObjectMarkerPattern);
@@ -247,13 +553,7 @@ describe('useRedTeamConfig', () => {
     const clearMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Imported foundation target',
-        config: [] as unknown as Config['target']['config'],
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importMalformedConfig('openai:gpt-5', [])).toThrow('The quota has been exceeded.');
 
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
@@ -267,11 +567,7 @@ describe('useRedTeamConfig', () => {
   });
 
   it('rotates the durable marker for repeated non-object target imports', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Foundation target',
-      config: [] as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openai:gpt-5', []);
     const firstMarker = window.localStorage.getItem(markerKey);
     expect(firstMarker).toMatch(nonObjectMarkerPattern);
 
@@ -296,22 +592,14 @@ describe('useRedTeamConfig', () => {
   });
 
   it('only clears a blocked target after a valid full import successfully persists', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Foundation target',
-      config: [] as unknown as Config['target']['config'],
-    });
+    importMalformedConfig('openai:gpt-5', []);
     const persisted = window.localStorage.getItem('redTeamConfig');
     const invalidMarker = window.localStorage.getItem(markerKey);
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Valid foundation target',
-        config: { temperature: 0.3 },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createFoundationProvider(0.3))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
     expectDraft(nonObjectError, '[]');
     expect(window.localStorage.getItem(markerKey)).toBe(invalidMarker);
@@ -333,13 +621,9 @@ describe('useRedTeamConfig', () => {
     const persisted = window.localStorage.getItem('redTeamConfig');
     mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openinterpreter',
-        label: 'Imported coding target',
-        config: { sandbox_mode: 'danger-full-access' },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createCodingTarget('danger-full-access'))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(window.localStorage.getItem('redTeamConfig')).toBe(persisted);
     expectDraft(invalidJsonError, JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2));
     expect(window.localStorage.getItem(markerKey)).toMatch(/^invalid-import-json:[a-z0-9-]+$/);
@@ -377,21 +661,13 @@ describe('useRedTeamConfig', () => {
   );
 
   it('recovers a valid foundation import that fails while an older non-object draft is blocked', () => {
-    importTarget({
-      id: 'openai:gpt-5',
-      label: 'Persisted target',
-      config: { temperature: 0.2 },
-    });
+    importTarget(createFoundationProvider(0.2));
     useRedTeamTargetConfigValidation.getState().replaceTargetConfigValidation(nonObjectError, '[]');
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
 
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Imported target',
-        config: { temperature: 0.3 },
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importTarget(createFoundationProvider(0.3))).toThrow(
+      'The quota has been exceeded.',
+    );
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(nonObjectError);
     setItem.mockRestore();
 
@@ -589,6 +865,8 @@ describe('useRedTeamConfig', () => {
     it.each([
       '[',
       'div:',
+      'button >> ',
+      'button:near(div,)',
       'button:has-text()',
       'button:has-text',
       'button:has-text(Submit)',
@@ -721,6 +999,7 @@ describe('useRedTeamConfig', () => {
         { action: 'navigate', args: { url: '{{url}}' } },
         { action: 'navigate', args: { url: 'https://{{ prompt }}.test' } },
         { action: 'click', args: { selector: 'button:has-text("Submit")' } },
+        { action: 'click', args: { selector: 'div >> button:has-text("left, right >> next")' } },
         { action: 'click', args: { selector: 'button:text("Submit")' } },
         { action: 'click', args: { selector: 'button:text-is("Submit")' } },
         { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i")' } },
@@ -778,11 +1057,7 @@ describe('useRedTeamConfig', () => {
   ])(
     'recovers an imported non-object %s without duplicating the provider-ID endpoint',
     (_case, id, targetConfig) => {
-      importTarget({
-        id,
-        label: 'Imported URL target',
-        config: null as unknown as Config['target']['config'],
-      });
+      importMalformedConfig(id);
 
       replaceTargetConfig(targetConfig);
 
@@ -814,7 +1089,7 @@ describe('useRedTeamConfig', () => {
 
   const unrelatedEdits = [
     ['description', () => useRedTeamConfig.getState().updateConfig('description', 'edited')],
-    ['plugins', () => useRedTeamConfig.getState().updatePlugins(['harmful:privacy'])],
+    ['plugins', () => useRedTeamConfig.getState().updateConfig('plugins', ['harmful:privacy'])],
     [
       'application definition',
       () => useRedTeamConfig.getState().updateApplicationDefinition('purpose', 'edited'),
@@ -854,13 +1129,7 @@ describe('useRedTeamConfig', () => {
   it('clears a failed non-object full import when a later structured target replacement successfully persists', () => {
     importTarget(createFoundationProvider(0.3));
     const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-    expect(() =>
-      importTarget({
-        id: 'openai:gpt-5',
-        label: 'Invalid foundation target',
-        config: [] as unknown as Config['target']['config'],
-      }),
-    ).toThrow('The quota has been exceeded.');
+    expect(() => importMalformedConfig('openai:gpt-5', [])).toThrow('The quota has been exceeded.');
     expect(useRedTeamConfig.getState().config.target.config).toEqual([]);
     expectDraft(nonObjectError, '[]');
     setItem.mockRestore();
@@ -879,45 +1148,27 @@ describe('useRedTeamConfig', () => {
   ] as const)(
     'does not clear a %s when an unrelated update persists a corrected in-memory target',
     (_case, interference) => {
-      importMalformedConfig('openai:gpt-5');
-      const originalSetItem = Storage.prototype.setItem;
-      const quotaSetItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-      expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow(
-        'The quota has been exceeded.',
-      );
-      quotaSetItem.mockRestore();
-
+      failFirstCorrection();
       if (interference === 'draft') {
         useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
       }
       if (interference === 'persisted-target') {
-        const persistedConfig = JSON.parse(window.localStorage.getItem('redTeamConfig')!);
-        persistedConfig.state.config.target.config = { temperature: 0.9 };
-        window.localStorage.setItem('redTeamConfig', JSON.stringify(persistedConfig));
+        writeStoredTarget({ ...readStoredConfig().target, config: { temperature: 0.9 } });
       }
-      const expectedDraft = interference === 'draft' ? '[]' : 'null';
-      let expectedMarker = window.localStorage.getItem(markerKey);
-      const racingSetItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        const result = originalSetItem.call(this, key, value);
-        if (interference === 'marker' && this === window.localStorage && key === 'redTeamConfig') {
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('null');
-          expectedMarker = window.localStorage.getItem(markerKey);
-        }
-        return result;
-      });
-      useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
-      racingSetItem.mockRestore();
+      const retry = () =>
+        useRedTeamConfig.getState().updateConfig('description', 'retry after freeing storage');
+      if (interference === 'marker') {
+        raceInvalidMarker('null', retry);
+      } else {
+        const marker = window.localStorage.getItem(markerKey);
+        retry();
+        expect(window.localStorage.getItem(markerKey)).toBe(marker);
+      }
 
       const durableConfig = readStoredConfig();
       expect(durableConfig.description).toBe('retry after freeing storage');
       expect(durableConfig.target.config).toEqual({ temperature: 0.3 });
-      expectDraft(nonObjectError, expectedDraft);
-      expect(window.localStorage.getItem(markerKey)).toBe(expectedMarker);
+      expectDraft(nonObjectError, interference === 'draft' ? '[]' : 'null');
     },
   );
 
@@ -927,33 +1178,15 @@ describe('useRedTeamConfig', () => {
       importTarget(createFoundationProvider(0.3));
       useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
       useRedTeamTargetConfigValidation.getState().setTargetConfigError(nonObjectError);
-      const originalMarker = window.localStorage.getItem(markerKey);
-      let newerMarker: string | null = null;
-      const originalSetItem = Storage.prototype.setItem;
-      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        const result = originalSetItem.call(this, key, value);
-        if (this === window.localStorage && key === 'redTeamConfig') {
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('["other-tab"]');
-          useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
-          newerMarker = window.localStorage.getItem(markerKey);
+      raceInvalidMarker('[]', () => {
+        if (update === 'valid full import') {
+          importTarget(createFoundationProvider(0.4));
+        } else {
+          useRedTeamConfig.getState().resetConfig();
         }
-        return result;
       });
-      if (update === 'valid full import') {
-        importTarget(createFoundationProvider(0.4));
-      } else {
-        useRedTeamConfig.getState().resetConfig();
-      }
-      setItem.mockRestore();
 
-      expect(newerMarker).toMatch(nonObjectMarkerPattern);
-      expect(newerMarker).not.toBe(originalMarker);
       expectDraft(nonObjectError, '[]');
-      expect(window.localStorage.getItem(markerKey)).toBe(newerMarker);
       await expectReloadedError(nonObjectError);
     },
   );
@@ -1055,11 +1288,7 @@ describe('useRedTeamConfig', () => {
   );
 
   it('does not clear a newer raw non-object draft when a structured replacement persists after quota recovers', () => {
-    importMalformedConfig('openai:gpt-5');
-    const setItem = mockLocalStorageQuotaExceeded('redTeamConfig');
-
-    expect(() => replaceTargetConfig({ temperature: 0.3 })).toThrow('The quota has been exceeded.');
-    setItem.mockRestore();
+    failFirstCorrection();
     useRedTeamTargetConfigValidation.getState().setTargetConfigDraft('[]');
     const newerInvalidMarker = window.localStorage.getItem(markerKey);
 
@@ -1645,36 +1874,6 @@ describe('useRedTeamConfig', () => {
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
   });
 
-  describe('updatePlugins', () => {
-    it('keeps overrides for the selected plugin while applying edits and replacing the selection', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([
-        { id: 'bfla', numTests: 3, config: { targetSystems: ['unrelated'] } },
-        { id: 'bola', numTests: 10, config: { targetSystems: ['billing'], severity: 'high' } },
-      ]);
-
-      updatePlugins(['harmful:hate', { id: 'bola', config: { targetSystems: ['accounts'] } }]);
-
-      expect(useRedTeamConfig.getState().config.plugins).toEqual([
-        'harmful:hate',
-        { id: 'bola', numTests: 10, config: { targetSystems: ['accounts'], severity: 'high' } },
-      ]);
-    });
-
-    it('avoids notifying subscribers when an editor update merges back to the current plugins', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([{ id: 'bola', numTests: 5, config: { targetSystems: ['billing'] } }]);
-      const onChange = vi.fn();
-      const unsubscribe = useRedTeamConfig.subscribe(onChange);
-      try {
-        updatePlugins([{ id: 'bola', config: { targetSystems: ['billing'] } }]);
-        expect(onChange).not.toHaveBeenCalled();
-      } finally {
-        unsubscribe();
-      }
-    });
-  });
-
   describe('setFullConfig', () => {
     const localTypes = [
       { type: 'vllm', apiBaseUrl: 'http://localhost:8000/v1' },
@@ -1741,10 +1940,21 @@ describe('useRedTeamConfig', () => {
           runtimeTarget,
         ]);
         expect(useRedTeamConfig.getState().config.target).toEqual(expected);
-        expect(readStoredConfig().target).toEqual(expected);
+        const draft = {
+          ...expected,
+          env: {
+            VISIBLE: 'ordinary',
+            KEY_SELECTOR: '[Re-enter credential]',
+            LOCAL_KEY: '[Re-enter credential]',
+          },
+        };
+        expect(readStoredConfig().target).toEqual(draft);
         const { config } = await reloadConfigStores();
-        expect(config.getState().config.target).toEqual(expected);
-        expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([runtimeTarget]);
+        expect(config.getState().config.target).toEqual(draft);
+        expect(getDraftCredentialError(config.getState().config)).toMatch(/Load Config/);
+        expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([
+          { ...draft, config: { ...draft.config, useDefaultApiKey: false } },
+        ]);
         expect(target).toEqual(original);
       },
     );

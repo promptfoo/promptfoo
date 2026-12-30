@@ -71,6 +71,37 @@ import type {
 } from '../types/index';
 import type { MCPConfig, MCPServerConfig } from './mcp/types';
 
+// A failed result can be followed by a nonzero CLI exit. Keep the result (including
+// usage and denials) when the SDK throws for that exit, and propagate other failures.
+async function* readQueryMessages(query: Query, hasFailedMainResult: () => boolean) {
+  try {
+    yield* query;
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      error.name === 'AbortError' ||
+      !('errorClass' in error) ||
+      (error.errorClass !== 'error_result' && error.errorClass !== 'process_exited_nonzero') ||
+      !hasFailedMainResult()
+    ) {
+      throw error;
+    }
+  }
+}
+
+function resultErrorReason(message: SDKResultMessage): string {
+  if (message.subtype !== 'success') {
+    return message.subtype;
+  }
+  if (message.stop_reason === 'refusal') {
+    return 'refusal';
+  }
+  if (message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
+    return 'auto mode could not check a tool action';
+  }
+  return message.api_error_status ? 'API error' : 'SDK reported an error';
+}
+
 /**
  * Represents a single tool call captured during a Claude Agent SDK session.
  * Available in `response.metadata.toolCalls` after a session completes.
@@ -1843,7 +1874,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       promptCredentialOverrideBypassesCache ||
       statefulSessionBypassesCache ||
       externalCredentialProviderBypassesCache
-        ? { shouldReadCache: false, shouldWriteCache: false }
+        ? undefined
         : await initializeAgenticCache(
             {
               cacheKeyPrefix: 'anthropic:claude-agent-sdk',
@@ -2077,8 +2108,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             );
           }
 
-          const res = await sdk.query(queryParams);
-          query = res;
+          query = await sdk.query(queryParams);
 
           // Collect tool calls and results from intermediate messages
           const toolCallsMap = new Map<string, ToolCallEntry>();
@@ -2188,6 +2218,13 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // response. See https://github.com/promptfoo/promptfoo/issues/9054.
           let lastResultMsg: SDKResultMessage | undefined;
           let lastMainResultMsg: SDKResultMessage | undefined;
+          const res = readQueryMessages(
+            query,
+            () =>
+              !callOptions?.abortSignal?.aborted &&
+              lastMainResultMsg === lastResultMsg &&
+              lastMainResultMsg?.is_error === true,
+          );
           let resultMsgCount = 0;
           // A `Workflow` runs in the background. When it finishes after the turn that
           // launched it, its completion wakes the main agent for another turn, whose
@@ -2497,63 +2534,33 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const apiErrorStatus =
             'api_error_status' in finalMsg ? finalMsg.api_error_status : undefined;
 
-          // The SDK keeps the success subtype when a refusal discards structured output.
-          const refused = finalMsg.is_error && finalMsg.stop_reason === 'refusal';
-          if (finalMsg.subtype === 'success' && !refused) {
+          // A success subtype can still carry a refusal, unchecked action or API error.
+          const succeeded = finalMsg.subtype === 'success' && !finalMsg.is_error;
+          let outcome: { output: unknown } | { error: string };
+          if (succeeded) {
             logger.debug(`Claude Agent SDK response: ${raw}`);
-            // When structured output is enabled and available, use it as the output
-            // Otherwise fall back to the text result
-            const output =
-              finalMsg.structured_output === undefined
-                ? finalMsg.result
-                : finalMsg.structured_output;
-            const response: ProviderResponse = {
-              output,
-              tokenUsage,
-              cost,
-              raw,
-              sessionId,
-              metadata: {
-                skillCalls,
-                toolCalls: toolCallsArray,
-                numTurns: finalMsg.num_turns,
-                durationMs: finalMsg.duration_ms,
-                durationApiMs: finalMsg.duration_api_ms,
-                modelUsage,
-                ...usageMetadata,
-                permissionDenials: finalMsg.permission_denials,
-                ...(finalMsg.terminal_reason === undefined
-                  ? {}
-                  : { terminalReason: finalMsg.terminal_reason }),
-                ...(finalMsg.structured_output === undefined
-                  ? {}
-                  : { structuredOutput: finalMsg.structured_output }),
-                ...(apiErrorStatus === undefined || apiErrorStatus === null
-                  ? {}
-                  : { apiErrorStatus }),
-                ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
-              },
+            outcome = {
+              output:
+                finalMsg.structured_output === undefined
+                  ? finalMsg.result
+                  : finalMsg.structured_output,
             };
-
-            // Cache the response using shared utilities
-            await cacheResponse(cacheResult, response, 'Claude Agent SDK');
-            return response;
+          } else {
+            // The subtype alone can hide the underlying model error.
+            const lastAssistantError =
+              assistantErrors.length > 0
+                ? assistantErrors[assistantErrors.length - 1].error
+                : undefined;
+            const reason = resultErrorReason(finalMsg);
+            outcome = {
+              error: lastAssistantError
+                ? `Claude Agent SDK call failed: ${reason} (${lastAssistantError})`
+                : `Claude Agent SDK call failed: ${reason}`,
+            };
           }
 
-          // Surface the last assistant error code (`model_not_found`,
-          // `rate_limit`, etc.) alongside the subtype so callers can tell
-          // apart "ran out of turns" from "model doesn't exist" without
-          // digging into metadata.
-          const lastAssistantError =
-            assistantErrors.length > 0
-              ? assistantErrors[assistantErrors.length - 1].error
-              : undefined;
-          const reason = finalMsg.subtype === 'success' ? 'refusal' : finalMsg.subtype;
-          const errorMessage = lastAssistantError
-            ? `Claude Agent SDK call failed: ${reason} (${lastAssistantError})`
-            : `Claude Agent SDK call failed: ${reason}`;
-          return {
-            error: errorMessage,
+          const response: ProviderResponse = {
+            ...outcome,
             tokenUsage,
             cost,
             raw,
@@ -2570,12 +2577,19 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               ...(finalMsg.terminal_reason === undefined
                 ? {}
                 : { terminalReason: finalMsg.terminal_reason }),
+              ...(succeeded && finalMsg.structured_output !== undefined
+                ? { structuredOutput: finalMsg.structured_output }
+                : {}),
               ...(apiErrorStatus === undefined || apiErrorStatus === null
                 ? {}
                 : { apiErrorStatus }),
               ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
             },
           };
+          if (succeeded) {
+            await cacheResponse(cacheResult, response, 'Claude Agent SDK');
+          }
+          return response;
         },
         (response) => {
           const metadata = response.metadata ?? {};

@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 
 import logger from '../../logger';
 import { fetchWithTimeout } from '../../util/fetch/index';
+import { readWithResponseDeadline } from '../../util/fetch/responseDeadline';
 import { safeJsonStringify } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
-import { sleep } from '../../util/time';
+import { sleep, sleepWithAbort } from '../../util/time';
 import { normalizeRenderedAuth } from '../mcp/auth';
 import {
   applyQueryParams,
@@ -403,7 +404,7 @@ function getDefaultMessage(
 }
 
 async function parseJsonResponse(response: Response): Promise<unknown> {
-  const text = await response.text();
+  const text = await readWithResponseDeadline(response, () => response.text());
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} ${response.statusText}: ${text}`);
   }
@@ -467,7 +468,9 @@ function mergeArtifactUpdate(
   event: NonNullable<A2AStreamResponse['artifactUpdate']>,
   currentTask?: A2ATask,
 ): A2ATask {
-  const existingTask = currentTask ?? { id: event.taskId };
+  const baseTask = currentTask ?? { id: event.taskId };
+  const contextId = nonEmptyString(baseTask.contextId) ?? nonEmptyString(event.contextId);
+  const existingTask = contextId ? { ...baseTask, contextId } : baseTask;
   const artifact = event.artifact;
   if (!artifact) {
     return existingTask;
@@ -924,10 +927,17 @@ export class A2AProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<A2ATask> {
-    const startedAt = Date.now();
+    const deadline = Date.now() + this.config.polling.timeoutMs;
+    const signal = options?.abortSignal;
     let lastTask: A2ATask | undefined;
-    while (Date.now() - startedAt <= this.config.polling.timeoutMs) {
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
       const auth = await this.requestAuth(vars, context, endpoint.url);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        break;
+      }
+      signal?.throwIfAborted();
       const response = await fetchWithTimeout(
         this.requestUrl(
           endpoint,
@@ -942,14 +952,24 @@ export class A2AProvider implements ApiProvider {
           method: 'GET',
           signal: options?.abortSignal,
         },
-        this.getTimeoutMs(),
+        Math.min(this.getTimeoutMs(), remainingMs),
       );
       lastTask = A2ATaskSchema.parse(await parseJsonResponse(response));
       if (isTerminalTask(lastTask) || needsCallerAction(lastTask)) {
         this.throwForTaskState(lastTask);
         return lastTask;
       }
-      await sleep(this.config.polling.intervalMs);
+      const waitMs = Math.min(this.config.polling.intervalMs, Math.max(0, deadline - Date.now()));
+      if (signal) {
+        try {
+          await sleepWithAbort(waitMs, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          throw error;
+        }
+      } else {
+        await sleep(waitMs);
+      }
     }
     throw new Error(
       `Timed out waiting for A2A task ${taskId} after ${this.config.polling.timeoutMs}ms. Last state: ${

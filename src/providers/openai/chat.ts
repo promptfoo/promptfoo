@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -13,19 +12,21 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
-import {
-  executeProviderFunctionCallback,
-  loadProviderCallbackFromFileUrl,
-} from '../functionCallbackUtils';
+import { fetchProviderApi } from '../fetch';
+import { getChatFinishFields } from '../finishReason';
+import { executeProviderFunctionCallback } from '../functionCallbackUtils';
 import { MCPClient } from '../mcp/client';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
+import { isChatSearchModel } from '../nativeSearch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
   isOpenRouterEndpoint,
 } from '../openrouterBilling';
 import {
+  getOpenAIDefaultMaxTokens,
+  getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   parseChatPrompt,
   throwIfAborted,
@@ -35,6 +36,7 @@ import {
 import {
   extractProviderResponseAttributes,
   type GenAISpanContext,
+  getSpanTestContext,
   withGenAISpan,
 } from '../tracing';
 import { OpenAiGenericProvider } from './';
@@ -42,16 +44,20 @@ import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
 import {
   applyGpt6RequestRules,
   getGpt6ChatReasoningEffort,
+  getShorthandReasoning,
   isGpt6Model,
   resolveGpt6ChatOutputCap,
 } from './gpt6';
+import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
+  getChatRequestAttributes,
   isOpenAiJsonSchemaFormat,
   prepareOpenAiFunctions,
   prepareOpenAiReasoning,
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
+import { assertChatHasNoResponseHistory } from './routing';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
@@ -65,6 +71,7 @@ import {
   getTokenUsage,
   isCustomOpenAiEndpoint,
   isOpenAiErrorOnlyResponse,
+  isOpenAiFirstPartyApiUrl,
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
@@ -81,11 +88,46 @@ import type {
 import type { ProviderOptions } from '../../types/providers';
 import type { McpToolCallEntry } from '../mcp/types';
 import type { OpenAiBillingConfig, OpenAiChatConfig, OpenAiRequestBody } from './config';
-import type { ReasoningEffort } from './types';
 
 export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
 >;
+
+/** MiniMax and Moonshot use max_completion_tokens. MiniMax and Kimi also
+ * need the service's own sampling and output defaults, free of OPENAI_* settings.
+ */
+export function applyExplicitChatParameters(
+  { body, config }: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>,
+  prompt: OpenAiChatConfig | undefined,
+  useServiceDefaults: boolean,
+) {
+  // A prompt override wins across aliases. Within each layer, prefer passthrough.
+  const passthrough = prompt?.passthrough as Record<string, unknown> | undefined;
+  const limit =
+    passthrough?.max_completion_tokens ??
+    passthrough?.max_tokens ??
+    prompt?.max_completion_tokens ??
+    prompt?.max_tokens ??
+    config.passthrough?.max_completion_tokens ??
+    config.passthrough?.max_tokens ??
+    config.max_completion_tokens ??
+    config.max_tokens;
+  if (limit !== undefined) {
+    body.max_completion_tokens = limit;
+    delete body.max_tokens;
+  } else if (useServiceDefaults) {
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+  }
+
+  if (useServiceDefaults) {
+    for (const key of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty'] as const) {
+      if (config[key] === undefined && config.passthrough?.[key] === undefined) {
+        delete body[key];
+      }
+    }
+  }
+}
 
 export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_limit' | undefined {
   const providerCode = getOpenAiGatewayProviderCode(data);
@@ -308,6 +350,14 @@ function reconcileOpenRouterReasoning(
 }
 
 export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
+  getImageInputFormat(): 'openai' {
+    return 'openai';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return isChatSearchModel(this.modelName, this.config.passthrough);
+  }
+
   private usesOpenRouter(): boolean {
     const system = this.getGenAISystem();
     return (
@@ -335,7 +385,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   static OPENAI_CHAT_MODEL_NAMES = OPENAI_CHAT_MODELS.map((model) => model.id);
 
   config: OpenAiChatConfig;
-  private readonly bridgesGpt62ChatTools: boolean;
+  private readonly bridgesGptChatTools: boolean;
+  private readonly shorthand: boolean;
   private mcpClient: MCPClient | null = null;
   private initializationPromise: Promise<void> | null = null;
   private initializationPending = false;
@@ -346,14 +397,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {
-      bridgesGpt62ChatTools?: boolean;
+      bridgesGptChatTools?: boolean;
+      shorthand?: boolean;
     } = {},
   ) {
     if (!OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelName)) {
       logger.debug(`Using unknown chat model: ${modelName}`);
     }
     super(modelName, options);
-    this.bridgesGpt62ChatTools = options.bridgesGpt62ChatTools ?? false;
+    this.bridgesGptChatTools = options.bridgesGptChatTools ?? false;
+    this.shorthand = options.shorthand ?? false;
     this.config = options.config ? { ...options.config } : {};
 
     if (this.config.mcp?.enabled) {
@@ -427,15 +480,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   }
 
   /**
-   * Loads a function from an external file
-   * @param fileRef The file reference in the format 'file://path/to/file:functionName'
-   * @returns The loaded function
-   */
-  private async loadExternalFunction(fileRef: string): Promise<Function> {
-    return loadProviderCallbackFromFileUrl(fileRef);
-  }
-
-  /**
    * Executes a function callback with proper error handling
    */
   private async executeFunctionCallback(
@@ -467,12 +511,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ? { ...mergedConfig.passthrough }
       : undefined;
     const config = { ...mergedConfig, passthrough };
+    const overrides = { ...passthrough };
     const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
 
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
 
-    const passthroughModel =
-      typeof config.passthrough?.model === 'string' ? config.passthrough.model : undefined;
+    const passthroughModel = typeof overrides.model === 'string' ? overrides.model : undefined;
     const capabilityModelName = this.normalizeCapabilityModelName(
       passthroughModel ?? this.getCapabilityModelName(),
     ).replace(/(^|\/)ft:/, '$1');
@@ -494,34 +538,56 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const isReasoningModel = usesConfiguredCapabilities
       ? this.isReasoningModel()
       : this.isReasoningCapabilityModel(capabilityModelName);
-    const maxCompletionTokens = isReasoningModel
-      ? (config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS'))
+    const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
+    if (nativeShorthand) {
+      assertChatHasNoResponseHistory(config, 'openai');
+    }
+    const translateShorthand = nativeShorthand && !isGPT6Model;
+    const limitField = isReasoningModel || isGPT5Model ? 'max_completion_tokens' : 'max_tokens';
+    let outputLimit = translateShorthand
+      ? resolveShorthandOutputLimit(this.config, promptConfig)
       : undefined;
-    const maxTokensDefault = config.omitDefaults
-      ? getEnvString('OPENAI_MAX_TOKENS') === undefined
-        ? undefined
-        : getEnvInt('OPENAI_MAX_TOKENS')
-      : getEnvInt('OPENAI_MAX_TOKENS', 1024);
-    const maxTokens =
-      isReasoningModel || isGPT5Model ? undefined : (config.max_tokens ?? maxTokensDefault);
+    if (outputLimit === undefined) {
+      if (isReasoningModel) {
+        outputLimit = config.max_completion_tokens ?? getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
+      } else if (!isGPT5Model) {
+        outputLimit = config.max_tokens ?? getOpenAIDefaultMaxTokens(config.omitDefaults);
+      }
+    }
+    if (translateShorthand) {
+      for (const key of OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS) {
+        delete overrides[key];
+      }
+    }
 
-    const temperatureDefault = config.omitDefaults
-      ? getEnvString('OPENAI_TEMPERATURE') === undefined
-        ? undefined
-        : getEnvFloat('OPENAI_TEMPERATURE')
-      : getEnvFloat('OPENAI_TEMPERATURE', 0);
     const supportsTemperature =
       isGPT6Model ||
       (usesConfiguredCapabilities
         ? this.supportsTemperature()
         : this.supportsTemperatureForCapabilityModel(capabilityModelName));
     const temperature = supportsTemperature
-      ? (config.temperature ?? temperatureDefault)
+      ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;
-    const reasoningEffort =
-      isReasoningModel && !isGPT6Model
-        ? (renderVarsInObject(config.reasoning_effort, context?.vars ?? {}) as ReasoningEffort)
-        : undefined;
+    if (translateShorthand && isReasoningModel) {
+      const reasoning = getShorthandReasoning(this.config, promptConfig, (value) =>
+        renderVarsInObject(value, context?.vars ?? {}),
+      );
+      delete overrides.reasoning;
+      if (reasoning?.effort) {
+        overrides.reasoning_effort = reasoning.effort;
+      } else {
+        delete overrides.reasoning_effort;
+      }
+    } else if (
+      !isGPT6Model &&
+      config.reasoning_effort &&
+      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
+    ) {
+      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+    }
+    if (!translateShorthand && config.reasoning && isOSeriesModel) {
+      overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
+    }
 
     // --- MCP tool injection logic ---
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
@@ -538,9 +604,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       model: this.modelName,
       messages,
       seed: config.seed,
-      ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
-      ...(maxCompletionTokens === undefined ? {} : { max_completion_tokens: maxCompletionTokens }),
-      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      ...(outputLimit == null ? {} : { [limitField]: outputLimit }),
       ...(temperature === undefined ? {} : { temperature }),
       ...(config.top_p !== undefined || getEnvString('OPENAI_TOP_P')
         ? { top_p: config.top_p ?? getEnvFloat('OPENAI_TOP_P', 1) }
@@ -586,7 +650,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...(config.prompt_cache_retention === undefined
         ? {}
         : { prompt_cache_retention: config.prompt_cache_retention }),
-      ...(config.passthrough || {}),
+      ...overrides,
       ...(effectiveServiceTier === undefined
         ? {}
         : {
@@ -601,35 +665,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       ...((isGPT5Model || isGPT6Model) && config.verbosity ? { verbosity: config.verbosity } : {}),
     };
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
-    assertOpenAiApiModel(body.model, this.getApiUrl());
+    assertOpenAiApiModel(body.model, this.getApiUrl(), { endpoint: 'chat' });
 
-    // Handle reasoning_effort and reasoning parameters for reasoning models
-    if (
-      !isGPT6Model &&
-      config.reasoning_effort &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
-    ) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
-    }
-
-    if (config.reasoning && isOSeriesModel) {
-      body.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
-    }
-
-    // Add other basic parameters
-    if (config.user) {
-      body.user = config.user;
-    }
-    if (config.metadata) {
-      body.metadata = config.metadata;
-    }
-    if (config.store !== undefined) {
-      body.store = config.store;
-    }
+    Object.assign(body, getChatRequestAttributes(config));
 
     // Sanitize body for models that reject max_tokens (e.g. GPT-5, reasoning models).
     // This catches max_tokens introduced via passthrough or YAML anchors that bypass
-    // the normal maxTokens variable logic above.
+    // the normal token-limit selection above.
     if ((isReasoningModel || isGPT5Model) && 'max_tokens' in body) {
       delete body.max_tokens;
     }
@@ -680,7 +722,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       isOpenRouter: isOpenRouterGpt6,
       isAzure:
         isGPT6Model && usesAzureOpenAiBilling(config, this.getApiUrl(), this.getGenAISystem()),
-      bridgesGpt62ChatTools: this.bridgesGpt62ChatTools,
+      bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
     omitDeprecatedClaudeSamplingParams(body);
@@ -823,10 +865,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       providerId: this.id(),
       // Promptfoo context from test case if available
       evalId: context?.evaluationId || context?.test?.metadata?.evaluationId,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
       // Request body for debugging/observability
       requestBody: prompt,
     };
@@ -973,7 +1012,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           latencyMs,
           deleteFromCache,
           headers: responseHeaders,
-        } = await fetchWithCache<OpenAIChatCompletionResponse>(
+        } = await fetchProviderApi<OpenAIChatCompletionResponse>(
           appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
           {
             method: 'POST',
@@ -1202,7 +1241,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
       throwIfAborted(callApiOptions?.abortSignal);
       const message = data.choices[0].message;
-      const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
+      const { emptyLengthError } = this.getResponseProcessingOptions(body.model, data);
+      const finishFields = getChatFinishFields(data.choices[0], emptyLengthError);
+      const { finishReason } = finishFields;
       const cost = this.calculateResponseCost(data, config, cached);
       const providerMetadata = this.getProviderResponseMetadata(data);
       completedModelAccounting = {
@@ -1255,6 +1296,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
       // check tool routing and arguments without wrapping the provider.
       const mcpToolCalls: McpToolCallEntry[] = [];
+      const responseFields = (extraMetadata?: ProviderResponse['metadata']) => ({
+        ...completedModelAccounting,
+        logProbs,
+        ...(finishReason && { finishReason }),
+        guardrails: { flagged: contentFiltered },
+        metadata: {
+          ...providerMetadata,
+          http: { status, statusText, headers: responseHeaders ?? {} },
+          ...extraMetadata,
+          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+        },
+      });
 
       // Handle function tool callbacks
       const functionCalls: any = message.function_call
@@ -1304,23 +1357,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   if (callApiOptions?.abortSignal?.aborted) {
                     return {
                       error: `MCP Tool Error (${functionName}): ${errorMessage}`,
-                      tokenUsage: getTokenUsage(data, cached),
-                      cached,
-                      latencyMs,
-                      logProbs,
-                      ...(finishReason && { finishReason }),
-                      cost,
-                      guardrails: { flagged: contentFiltered },
-                      metadata: {
-                        ...providerMetadata,
-                        errorOrigin: 'tool',
-                        http: {
-                          status,
-                          statusText,
-                          headers: responseHeaders ?? {},
-                        },
-                        toolCalls: mcpToolCalls,
-                      },
+                      ...responseFields({ errorOrigin: 'tool' }),
                     };
                   }
                 } else {
@@ -1405,22 +1442,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         if (hasSuccessfulCallback && results.length > 0) {
           return {
             output: results.join('\n'),
-            tokenUsage: getTokenUsage(data, cached),
-            cached,
-            latencyMs,
-            logProbs,
-            ...(finishReason && { finishReason }),
-            cost,
-            guardrails: { flagged: contentFiltered },
-            metadata: {
-              ...providerMetadata,
-              http: {
-                status,
-                statusText,
-                headers: responseHeaders ?? {},
-              },
-              ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-            },
+            ...responseFields(),
           };
         }
       }
@@ -1444,22 +1466,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             transcript: message.audio.transcript,
             format: message.audio.format || body.audio?.format || 'wav',
           },
-          tokenUsage: getTokenUsage(data, cached),
-          cached,
-          latencyMs,
-          logProbs,
-          ...(finishReason && { finishReason }),
-          cost,
-          guardrails: { flagged: contentFiltered },
-          metadata: {
-            ...providerMetadata,
-            http: {
-              status,
-              statusText,
-              headers: responseHeaders ?? {},
-            },
-            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-          },
+          ...responseFields(),
         };
       }
 
@@ -1467,27 +1474,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
       return {
         output,
-        tokenUsage: getTokenUsage(data, cached),
-        cached,
-        latencyMs,
-        logProbs,
-        ...(finishReason && { finishReason }),
-        cost,
-        guardrails: { flagged: contentFiltered },
-        metadata: {
-          ...providerMetadata,
-          http: {
-            status,
-            statusText,
-            headers: responseHeaders ?? {},
-          },
-          // Include all choices for multi-response requests (n > 1)
+        ...responseFields({
           ...(data.choices.length > 1 && { choices: data.choices }),
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),
           ...(citations.length > 0 && { citations }),
-          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-        },
+        }),
+        ...finishFields,
       };
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {

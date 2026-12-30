@@ -14,6 +14,7 @@ import {
   isSamplingParamsDeprecatedClaudeModel,
   isThinkingOnByDefaultClaudeModel,
   normalizeClaudeThinkingConfig,
+  parseMessages,
   resolveClaudeSamplingParams,
 } from '../../../src/providers/anthropic/util';
 import { getModelPricing } from '../../../src/providers/pricing';
@@ -560,4 +561,41 @@ describe('compatible gateway aliases', () => {
       expect(send).toHaveBeenCalledOnce();
     },
   );
+});
+it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme', (scheme) => {
+  const { extractedMessages } = parseMessages(
+    JSON.stringify([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', data: `${scheme}:image/png;base64,aBcD+/==` },
+          },
+        ],
+      },
+    ]),
+  );
+
+  expect(extractedMessages).toEqual([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'image',
+          source: { type: 'base64', media_type: 'image/png', data: 'aBcD+/==' },
+        },
+      ],
+    },
+  ]);
+});
+
+it('keeps the last valid thinking directive out of Claude message text', () => {
+  const prompt =
+    'system: One\nTwo\nuser: Hello\nthinking: {"type":"disabled"}\nthinking: invalid\nworld';
+  expect(parseMessages(prompt)).toMatchObject({
+    system: [{ type: 'text', text: 'One\nTwo' }],
+    extractedMessages: [{ role: 'user', content: [{ type: 'text', text: 'Hello\nworld' }] }],
+    thinking: { type: 'disabled' },
+  });
 });

@@ -1,7 +1,10 @@
-import { fetchWithCache } from '../../cache';
+import { createHash } from 'crypto';
+
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
+import { usesGenerateContentApi } from '../constants';
 import { resolveProviderEnv } from '../env';
+import { fetchProviderApi } from '../fetch';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -18,24 +21,24 @@ import {
   collectThoughtSignatures,
   createAuthCacheDiscriminator,
   formatCandidateContents,
-  geminiFormatAndSystemInstructions,
   getCandidate,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   getGoogleGuardrails,
   getGoogleResponseServiceTier,
+  getGoogleTtsGenerationConfig,
   getLastPromptSafetyRatings,
+  hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
-  resolveGoogleToolConfig,
+  splitGenerateContentPassthrough,
 } from './util';
 
 import type { EnvOverrides } from '../../types/env';
@@ -46,14 +49,38 @@ import type {
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../../types/index';
-import type { CompletionOptions, GoogleProviderConfig } from './types';
+import type { CompletionOptions } from './types';
 import type { GeminiResponseData } from './util';
 
 const DEFAULT_API_HOST = 'generativelanguage.googleapis.com';
-const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma'];
 
-function usesGenerateContentApi(modelName: string): boolean {
-  return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
+function getAIStudioUsage(data: Pick<GeminiResponseData, 'usageMetadata'>) {
+  const tokenUsage = {
+    prompt:
+      data.usageMetadata?.promptTokenCount === undefined
+        ? undefined
+        : data.usageMetadata.promptTokenCount + (data.usageMetadata?.toolUsePromptTokenCount ?? 0),
+    completion: data.usageMetadata?.candidatesTokenCount,
+    total: data.usageMetadata?.totalTokenCount,
+    numRequests: 1,
+    ...(data.usageMetadata?.cachedContentTokenCount !== undefined && {
+      cached: data.usageMetadata.cachedContentTokenCount,
+    }),
+    ...(data.usageMetadata?.thoughtsTokenCount !== undefined && {
+      completionDetails: {
+        reasoning: data.usageMetadata.thoughtsTokenCount,
+        acceptedPrediction: 0,
+        rejectedPrediction: 0,
+      },
+    }),
+  };
+
+  // Include thinking tokens in output cost - Google bills them as output tokens
+  const completionForCost =
+    data.usageMetadata?.candidatesTokenCount == null
+      ? undefined
+      : data.usageMetadata.candidatesTokenCount + (data.usageMetadata?.thoughtsTokenCount ?? 0);
+  return { tokenUsage, completionForCost };
 }
 
 /**
@@ -63,6 +90,14 @@ function usesGenerateContentApi(modelName: string): boolean {
  * authentication management, and resource cleanup.
  */
 export class AIStudioChatProvider extends GoogleGenericProvider {
+  getImageInputFormat(): 'google' {
+    return 'google';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return usesGenerateContentApi(this.modelName) && hasGoogleSearchTool(this.config);
+  }
+
   constructor(modelName: string, options: GoogleProviderOptions = {}) {
     if (!CHAT_MODELS.includes(modelName)) {
       logger.debug(`Using unknown Google chat model: ${modelName}`);
@@ -162,7 +197,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     }
 
     if (usesGenerateContentApi(this.modelName)) {
-      return this.callGemini(prompt, context);
+      return this.callGemini(prompt, context, options);
     }
 
     // Legacy PaLM API path
@@ -190,14 +225,14 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       const baseUrl = this.getApiBaseUrl();
       const headers = await this.getAuthHeaders();
       const authDiscriminator = createAuthCacheDiscriminator(headers);
-      ({ data, cached } = (await fetchWithCache(
+      ({ data, cached } = (await fetchProviderApi(
         `${baseUrl}/v1beta3/models/${this.modelName}:generateMessage`,
         {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
@@ -216,32 +251,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
 
     try {
       const output = data.candidates[0].content;
-      const tokenUsage = {
-        prompt:
-          data.usageMetadata?.promptTokenCount === undefined
-            ? undefined
-            : data.usageMetadata.promptTokenCount +
-              (data.usageMetadata?.toolUsePromptTokenCount ?? 0),
-        completion: data.usageMetadata?.candidatesTokenCount,
-        total: data.usageMetadata?.totalTokenCount,
-        numRequests: 1,
-        ...(data.usageMetadata?.cachedContentTokenCount !== undefined && {
-          cached: data.usageMetadata.cachedContentTokenCount,
-        }),
-        ...(data.usageMetadata?.thoughtsTokenCount !== undefined && {
-          completionDetails: {
-            reasoning: data.usageMetadata.thoughtsTokenCount,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        }),
-      };
-
-      // Include thinking tokens in output cost - Google bills them as output tokens
-      const completionForCost =
-        data.usageMetadata?.candidatesTokenCount == null
-          ? undefined
-          : data.usageMetadata.candidatesTokenCount + (data.usageMetadata?.thoughtsTokenCount ?? 0);
+      const { tokenUsage, completionForCost } = getAIStudioUsage(data);
       const cost = calculateGoogleCostFromUsage(
         this.modelName,
         config,
@@ -262,7 +272,13 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
   /**
    * Call the Gemini API specifically.
    */
-  async callGemini(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callGemini(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -270,42 +286,13 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       );
     }
 
-    // Merge configs from the provider and the prompt
-    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-
-    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
-      prompt,
-      context?.vars,
-      config.systemInstruction,
-      {
-        basePath:
-          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
-        useAssistantRole: config.useAssistantRole,
-      },
-    );
-
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
+      this.prepareGenerateContent(prompt, context);
     const allTools = await this.getAllTools(context, {
       skipExecutableToolFiles: toolsDisabled,
     });
     const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
-    );
+    const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const requestPassthroughTools =
       toolsDisabled && passthroughTools !== undefined
         ? removeGoogleFunctionDeclarations(passthroughTools)
@@ -325,18 +312,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           maxOutputTokens: config.maxOutputTokens,
         }),
         ...config.generationConfig,
-        ...(this.modelName.includes('-tts') && {
-          response_modalities: undefined,
-          responseModalities: config.generationConfig?.responseModalities ??
-            config.generationConfig?.response_modalities?.map((modality) =>
-              modality.toUpperCase(),
-            ) ?? ['AUDIO'],
-          speechConfig: config.generationConfig?.speechConfig ?? {
-            voiceConfig: this.modelName.startsWith('gemini-3.8-')
-              ? { voice: 'Kore' }
-              : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        }),
+        ...getGoogleTtsGenerationConfig(this, config),
       },
       safetySettings: normalizeSafetySettings(config.safetySettings),
       ...(toolConfig ? { toolConfig } : {}),
@@ -361,7 +337,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       const schema = parseConfigResponseSchema(
         config.responseSchema,
         context?.vars,
-        promptConfig?.responseSchema === undefined ? this.config.basePath : promptBasePath,
+        basePathFor('responseSchema'),
       );
 
       body.generationConfig.response_schema = schema;
@@ -373,29 +349,64 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     let responseHeaders: unknown;
     let responseTimestamp: number | undefined;
     try {
-      const endpoint = this.getApiEndpoint(
-        config.streaming === true ? 'streamGenerateContent' : 'generateContent',
+      const apiBase = this.getApiBaseUrl();
+      const interaction = await this.prepareTextInteraction(
+        body,
+        config,
+        apiBase === 'https://generativelanguage.googleapis.com' && !this.config.apiVersion,
+        context,
       );
-      const headers = await this.getAuthHeaders();
-      const authDiscriminator = createAuthCacheDiscriminator(headers);
-      const response = await fetchWithCache(
+      if (interaction && 'error' in interaction) {
+        return interaction;
+      }
+      const endpoint = interaction
+        ? `${apiBase}/v1beta/interactions`
+        : this.getApiEndpoint(
+            config.streaming === true ? 'streamGenerateContent' : 'generateContent',
+          );
+      const headers = { ...(await this.getAuthHeaders()), ...interaction?.headers };
+      const authDiscriminator = interaction ? undefined : createAuthCacheDiscriminator(headers);
+      const requestBody = JSON.stringify(interaction?.body ?? body);
+      const bust = shouldBustProviderCache(context) || !!interaction?.stateful;
+      const cacheOptions =
+        interaction && !bust
+          ? {
+              cacheKey: createHash('sha256')
+                .update(this.getInteractionCacheNamespace(headers))
+                .update(requestBody)
+                .digest('hex'),
+            }
+          : bust;
+      const response = await fetchProviderApi(
         endpoint,
         {
           method: 'POST',
           headers,
-          body: JSON.stringify(body),
+          signal,
+          body: requestBody,
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
-        shouldBustProviderCache(context),
+        cacheOptions,
       );
+      signal?.throwIfAborted();
+      // Cached headers retain the original response date for historical pricing.
+      responseTimestamp = Date.parse(response.headers?.date ?? '');
+      if (interaction) {
+        if (response.status >= 400) {
+          return {
+            error: `Gemini Interactions HTTP ${response.status}: ${JSON.stringify(response.data)}`,
+          };
+        }
+        const result = await interaction.read(response.data, response.headers, responseTimestamp);
+        return withResponseCacheMetadata({ ...result, raw: response.data }, response.cached);
+      }
       data = response.data as GeminiResponseData;
       cached = response.cached;
       responseHeaders = response.headers;
-      // Cached headers retain the original response date for historical pricing.
-      responseTimestamp = Date.parse(response.headers?.date ?? '');
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -452,33 +463,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         lastData.usageMetadata,
       );
 
-      const tokenUsage = {
-        prompt:
-          lastData.usageMetadata?.promptTokenCount === undefined
-            ? undefined
-            : lastData.usageMetadata.promptTokenCount +
-              (lastData.usageMetadata?.toolUsePromptTokenCount ?? 0),
-        completion: lastData.usageMetadata?.candidatesTokenCount,
-        total: lastData.usageMetadata?.totalTokenCount,
-        numRequests: 1,
-        ...(lastData.usageMetadata?.cachedContentTokenCount !== undefined && {
-          cached: lastData.usageMetadata.cachedContentTokenCount,
-        }),
-        ...(lastData.usageMetadata?.thoughtsTokenCount !== undefined && {
-          completionDetails: {
-            reasoning: lastData.usageMetadata.thoughtsTokenCount,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        }),
-      };
-
-      // Include thinking tokens in output cost - Google bills them as output tokens
-      const completionForCost =
-        lastData.usageMetadata?.candidatesTokenCount == null
-          ? undefined
-          : lastData.usageMetadata.candidatesTokenCount +
-            (lastData.usageMetadata?.thoughtsTokenCount ?? 0);
+      const { tokenUsage, completionForCost } = getAIStudioUsage(lastData);
       const cost = calculateGoogleCostFromUsage(
         this.modelName,
         config,
@@ -514,10 +499,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           {
             ...config,
-            basePath:
-              promptConfig?.functionToolCallbacks === undefined
-                ? this.config.basePath
-                : promptBasePath,
+            basePath: basePathFor('functionToolCallbacks'),
           },
           toolsDisabled,
         );
@@ -550,6 +532,10 @@ export class AIStudioEmbeddingProvider
   extends AIStudioChatProvider
   implements ApiEmbeddingProvider
 {
+  hasWebSearchCapability(): boolean {
+    return false;
+  }
+
   readonly supportsEmbeddingCancellation = true;
 
   id(): string {
@@ -611,7 +597,7 @@ export class AIStudioEmbeddingProvider
       const endpoint = this.getApiEndpoint('embedContent');
       const headers = await this.getAuthHeaders();
       const authDiscriminator = createAuthCacheDiscriminator(headers);
-      ({ data, cached } = (await fetchWithCache(
+      ({ data, cached } = (await fetchProviderApi(
         endpoint,
         {
           method: 'POST',
@@ -619,7 +605,7 @@ export class AIStudioEmbeddingProvider
           body: JSON.stringify(body),
           ...(options?.abortSignal && { signal: options.abortSignal }),
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
@@ -662,16 +648,26 @@ export class AIStudioEmbeddingProvider
 
 const DEFAULT_AI_STUDIO_MODEL = 'gemini-3.8-flash';
 
+export function getGoogleAiStudioEmbeddingProvider(env?: EnvOverrides) {
+  return new AIStudioEmbeddingProvider('gemini-embedding-001', { env });
+}
+
 export function getGoogleAiStudioProviders(env?: EnvOverrides) {
-  const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env });
+  const options = { env, preferInteractions: true };
+  const gradingProvider = new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options);
   return {
+    embeddingProvider: getGoogleAiStudioEmbeddingProvider(env),
     gradingJsonProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
-      env,
+      ...options,
       config: { generationConfig: { response_mime_type: 'application/json' } },
     }),
     gradingProvider,
-    llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, { env }),
+    llmRubricProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, options),
     suggestionsProvider: gradingProvider,
     synthesizeProvider: gradingProvider,
+    webSearchProvider: new AIStudioChatProvider(DEFAULT_AI_STUDIO_MODEL, {
+      env,
+      config: { tools: [{ googleSearch: {} }] },
+    }),
   };
 }

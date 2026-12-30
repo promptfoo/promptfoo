@@ -58,6 +58,7 @@ export {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
 } from './providerConfig/httpAuth.js';
+export { getHttpSignatureType } from './providerConfig/httpSignature.js';
 export {
   type LiteLLMChatConfigInput,
   LiteLLMChatConfigInputJsonSchema,
@@ -115,7 +116,10 @@ export {
   VertexResponsesProviderOptionsInputJsonSchema,
   VertexResponsesProviderOptionsInputSchema,
 } from './providerConfig/vertexResponses.js';
-export { vertexResponsesModelError } from './providerConfig/vertexResponsesModel.js';
+export {
+  getVertexResponsesModel,
+  vertexResponsesModelError,
+} from './providerConfig/vertexResponsesModel.js';
 export * from './providerConfig/websocket.js';
 export * from './providers.js';
 export * from './shared.js';

@@ -7,7 +7,7 @@ import path from 'path';
 import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
 import cliState from '../cliState';
-import { getEnvString, getProcessEnv } from '../envars';
+import { getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
 import {
@@ -19,6 +19,7 @@ import {
 } from './agentic-utils';
 import { AgenticRunQueue } from './agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
+import { startOpenCodeServer } from './opencodeLauncher';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -28,13 +29,14 @@ import type {
   ProviderResponse,
   SkillCallEntry,
 } from '../types/index';
+import type { OpenCodeServer } from './opencodeLauncher';
 
 /**
  * OpenCode SDK Provider
  *
  * This provider requires the @opencode-ai/sdk package, which is not installed by default.
  * Users must install it separately:
- *   npm install @opencode-ai/sdk
+ *   npm install promptfoo @opencode-ai/sdk@^1.19.6
  *
  * OpenCode is an open-source AI coding agent for the terminal with support for 75+ LLM providers.
  *
@@ -258,6 +260,8 @@ export interface OpenCodeSDKConfig {
    * Falls back to provider-specific environment variables
    */
   apiKey?: string;
+  /** Require a key visible to Promptfoo before starting the eval. */
+  apiKeyRequired?: boolean;
 
   /**
    * LLM provider ID (e.g., 'anthropic', 'openai', 'google', 'ollama')
@@ -437,25 +441,8 @@ interface OpenCodeClient {
   };
 }
 
-/**
- * OpenCode SDK server interface
- */
-interface OpenCodeServer {
-  url: string;
-  close(): void;
-}
-
-/**
- * OpenCode SDK module interface
- */
+/** The public SDK client entrypoints do not import its CLI launcher. */
 interface OpenCodeSDKModule {
-  createOpencode: (options: {
-    hostname?: string;
-    port?: number;
-    timeout?: number;
-    config?: Record<string, unknown>;
-    env?: Record<string, string>;
-  }) => Promise<{ client: OpenCodeClient; server: OpenCodeServer }>;
   createOpencodeClient: (options: {
     baseUrl: string;
     headers?: Record<string, string>;
@@ -471,14 +458,10 @@ interface OpenCodeSessionQuery {
   workspace?: string;
 }
 
-interface OpenCodeSessionPath {
-  id: string;
-  sessionID: string;
-}
-
 interface OpenCodeSessionHandle {
   id: string;
-  query?: OpenCodeSessionQuery;
+  query: OpenCodeSessionQuery | undefined;
+  ephemeral: boolean;
 }
 
 interface OpenCodePreparedCall {
@@ -486,12 +469,6 @@ interface OpenCodePreparedCall {
   inIsolatedWorkspace: boolean;
   isTempDir: boolean;
   workingDir?: string;
-}
-
-interface OpenCodeSessionContext {
-  sessionId: string;
-  sessionQuery?: OpenCodeSessionQuery;
-  ephemeralSession?: OpenCodeSessionHandle;
 }
 
 type OpenCodeTokenCache =
@@ -553,7 +530,7 @@ type OpenCodeSdkResult<T> =
  */
 function resolveEsmPackage(
   packageName: string,
-  exportPath: '.' | './v2',
+  exportPath: './client' | './v2/client',
   basePath: string,
 ): string {
   const require = createRequire(path.join(basePath, 'package.json'));
@@ -583,20 +560,13 @@ function resolveEsmPackage(
   let esmEntry: string | undefined;
 
   if (packageJson.exports) {
-    const mainExport =
-      packageJson.exports[exportPath] ||
-      (exportPath === '.' ? packageJson.exports['.'] || packageJson.exports : undefined);
+    const mainExport = packageJson.exports[exportPath];
     if (typeof mainExport === 'string') {
       esmEntry = mainExport;
     } else if (typeof mainExport === 'object') {
       // Prefer "import" condition for ESM
       esmEntry = mainExport.import || mainExport.default;
     }
-  }
-
-  // Fallback to module or main field
-  if (!esmEntry) {
-    esmEntry = packageJson.module || packageJson.main;
   }
 
   if (!esmEntry) {
@@ -667,11 +637,12 @@ function buildOpenCodeTokenUsage(
   };
 }
 
-function getSessionPath(sessionId: string): OpenCodeSessionPath {
-  return {
-    id: sessionId,
-    sessionID: sessionId,
-  };
+function getV1SessionPath({ id }: OpenCodeSessionHandle) {
+  return { id, sessionID: id };
+}
+
+function getV2SessionParameters({ id, query }: OpenCodeSessionHandle) {
+  return { sessionID: id, ...query };
 }
 
 /**
@@ -821,39 +792,6 @@ function isValidTraceparent(traceparent: string | undefined): traceparent is str
 
 const OPENCODE_TRACEPARENT_ENV = 'OPENCODE_TRACEPARENT';
 
-function setProcessEnvValue(key: string, value: string | undefined): void {
-  if (value === undefined) {
-    Reflect.deleteProperty(process.env, key);
-  } else {
-    Object.assign(process.env, { [key]: value });
-  }
-}
-
-/**
- * The SDK reads process.env synchronously when it starts the server. Apply overrides
- * until the startup function returns its promise, then restore the parent environment.
- * The real-SDK contract test guards this timing assumption across SDK upgrades.
- */
-export function spawnWithServerEnv<T>(
-  serverEnv: Record<string, string | undefined>,
-  spawn: () => Promise<T>,
-): Promise<T> {
-  const restore: [string, string | undefined][] = [];
-  try {
-    for (const [key, value] of Object.entries(serverEnv)) {
-      if (process.env[key] !== value) {
-        restore.push([key, process.env[key]]);
-        setProcessEnvValue(key, value);
-      }
-    }
-    return spawn();
-  } finally {
-    for (const [key, value] of restore) {
-      setProcessEnvValue(key, value);
-    }
-  }
-}
-
 /** Serialize server replacement with the calls using that server. */
 const SERVER_LIFECYCLE_QUEUE_KEY = 'opencode:sdk:server-lifecycle';
 
@@ -866,15 +804,29 @@ const SERVER_LIFECYCLE_QUEUE_KEY = 'opencode:sdk:server-lifecycle';
  */
 async function loadOpenCodeSDK(): Promise<LoadedOpenCodeSDKModule> {
   const directImports = [
-    { specifier: '@opencode-ai/sdk/v2', exportPath: './v2' as const, apiVersion: 'v2' as const },
-    { specifier: '@opencode-ai/sdk', exportPath: '.' as const, apiVersion: 'v1' as const },
+    {
+      specifier: '@opencode-ai/sdk/v2/client',
+      exportPath: './v2/client' as const,
+      apiVersion: 'v2' as const,
+    },
+    {
+      specifier: '@opencode-ai/sdk/client',
+      exportPath: './client' as const,
+      apiVersion: 'v1' as const,
+    },
   ];
 
   for (const candidate of directImports) {
     try {
       logger.debug(`Attempting dynamic import of ${candidate.specifier}`);
       const module = (await import(candidate.specifier)) as unknown as OpenCodeSDKModule;
-      return { ...module, apiVersion: candidate.apiVersion };
+      if (typeof module.createOpencodeClient !== 'function') {
+        throw new Error('OpenCode SDK client entrypoint does not export createOpencodeClient');
+      }
+      return {
+        createOpencodeClient: module.createOpencodeClient,
+        apiVersion: candidate.apiVersion,
+      };
     } catch (error) {
       logger.debug(`Dynamic import failed for ${candidate.specifier}`, { error });
     }
@@ -888,22 +840,58 @@ async function loadOpenCodeSDK(): Promise<LoadedOpenCodeSDKModule> {
       const modulePath = resolveEsmPackage('@opencode-ai/sdk', candidate.exportPath, basePath);
       logger.debug(`Resolved OpenCode SDK path (${candidate.apiVersion}): ${modulePath}`);
       const module = (await importModule(modulePath)) as OpenCodeSDKModule;
-      return { ...module, apiVersion: candidate.apiVersion };
+      if (typeof module.createOpencodeClient !== 'function') {
+        throw new Error('OpenCode SDK client entrypoint does not export createOpencodeClient');
+      }
+      return {
+        createOpencodeClient: module.createOpencodeClient,
+        apiVersion: candidate.apiVersion,
+      };
     } catch (error) {
       logger.debug(`Smart resolution failed for ${candidate.specifier}`, { error });
     }
   }
 
-  const err = new Error('Failed to resolve @opencode-ai/sdk');
-  logger.error(`Failed to load OpenCode SDK: ${err}`);
   throw new Error(
-    dedent`The @opencode-ai/sdk package is required but not installed.
-
-    To use the OpenCode SDK provider, install it with:
-      npm install @opencode-ai/sdk
-
-    For more information, see: https://www.promptfoo.dev/docs/providers/opencode-sdk/`,
+    'Could not load @opencode-ai/sdk. Install it in your project with ' +
+      'npm install promptfoo @opencode-ai/sdk@^1.19.6. ' +
+      'See https://www.promptfoo.dev/docs/providers/opencode-sdk/',
   );
+}
+
+// Both SDK entry points pass these options to the opencode CLI. On Windows
+// the executable can be a batch shim, so keep shell syntax out of its argv.
+function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfig): void {
+  if (
+    hostname !== undefined &&
+    (typeof hostname !== 'string' || !/^(?:[a-zA-Z0-9_.:-]+|\[[a-fA-F0-9:.]+\])$/.test(hostname))
+  ) {
+    throw new Error('OpenCode SDK hostname must be a hostname or IP address');
+  }
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error('OpenCode SDK port must be an integer from 0 through 65535');
+  }
+  if (
+    log_level !== undefined &&
+    (typeof log_level !== 'string' || !/^(debug|info|warn|error|off)$/i.test(log_level))
+  ) {
+    throw new Error('OpenCode SDK log_level must be debug, info, warn, error, or off');
+  }
+}
+
+// Provider config templates render as strings. Never silently drop a requested key check.
+function resolveApiKeyRequired(value: unknown = false): boolean {
+  if (typeof value === 'boolean' || value === 'true' || value === 'false') {
+    return value === true || value === 'true';
+  }
+  throw new Error('OpenCode apiKeyRequired must be true or false');
+}
+
+function credentialNames({ provider_id }: OpenCodeSDKConfig) {
+  const provider = provider_id?.toLowerCase();
+  return provider === 'anthropic' || provider === 'openai' || provider === 'google'
+    ? [`${provider.toUpperCase()}_API_KEY`]
+    : ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
 }
 
 export class OpenCodeSDKProvider implements ApiProvider {
@@ -932,8 +920,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       env?: EnvOverrides;
     } = {},
   ) {
-    const { config, env, id } = options;
-    this.config = config ?? {};
+    const { config = {}, env, id } = options;
+    const apiKeyRequired = resolveApiKeyRequired(config.apiKeyRequired);
+    // OpenCode can use stored credentials. When preflight is requested, name a
+    // credential we actually check instead of suggesting OPENCODE_API_KEY.
+    this.config = {
+      ...config,
+      apiKeyRequired,
+      ...(apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
+    };
     this.env = env;
     this.providerId = id ?? this.providerId;
   }
@@ -946,42 +941,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
    * Get API key based on provider_id or common environment variables
    */
   getApiKey(config: OpenCodeSDKConfig = this.config): string | undefined {
-    if (config?.apiKey) {
-      return config.apiKey;
+    if (config.apiKey) {
+      return config.apiKey.trim() ? config.apiKey : undefined;
     }
 
-    let env = this.env;
-    if (os.platform() === 'win32' && env) {
-      // Match the alias ordering used when building the spawned server environment.
-      // Preflight must recognize the winning credential before the server starts.
-      const configuredEnv = env;
-      env = {};
-      for (const key of Object.keys(configuredEnv).sort()) {
-        if (configuredEnv[key] !== undefined) {
-          env[key.toUpperCase()] = configuredEnv[key];
-        }
-      }
-    }
-
-    // Check provider-specific env vars based on provider_id
-    const providerId = config?.provider_id?.toLowerCase();
-    if (providerId === 'anthropic') {
-      return env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
-    }
-    if (providerId === 'openai') {
-      return env?.OPENAI_API_KEY || getEnvString('OPENAI_API_KEY');
-    }
-    if (providerId === 'google') {
-      return env?.GOOGLE_API_KEY || getEnvString('GOOGLE_API_KEY');
-    }
-
-    // Fall back to common env vars
-    return (
-      env?.ANTHROPIC_API_KEY ||
-      getEnvString('ANTHROPIC_API_KEY') ||
-      env?.OPENAI_API_KEY ||
-      getEnvString('OPENAI_API_KEY')
-    );
+    const { serverEnv, envKey } = this.getServerEnvironment();
+    return credentialNames(config)
+      .map((name) => serverEnv[envKey(name)])
+      .find((value) => value?.trim());
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {
@@ -1017,7 +984,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     // Close server if we started one
     if (this.server) {
       try {
-        this.server.close();
+        await this.server.close();
       } catch (err) {
         logger.debug(`Failed to close OpenCode server: ${err}`);
       }
@@ -1158,44 +1125,36 @@ export class OpenCodeSDKProvider implements ApiProvider {
     });
   }
 
+  // Use the same overrides, empty values and Windows aliases for preflight and launch.
+  private getServerEnvironment() {
+    const serverEnv: Record<string, string | undefined> = Object.create(null);
+    const aliases = os.platform() === 'win32' ? new Map<string, string>() : undefined;
+    const envKey = (key: string) => aliases?.get(key.toUpperCase()) ?? key;
+    for (const source of [getProcessEnv(), this.env]) {
+      if (!source) {
+        continue;
+      }
+      const keys = Object.keys(source);
+      // On Windows preserve the first spelling and resolve provider aliases deterministically.
+      for (const key of aliases && source === this.env ? keys.sort() : keys) {
+        const value = source[key];
+        if (value !== undefined) {
+          const name = envKey(key);
+          aliases?.set(key.toUpperCase(), name);
+          serverEnv[name] = value;
+        }
+      }
+    }
+    return { serverEnv, envKey };
+  }
+
   /** An undefined value removes a variable while the server starts. */
   private buildServerEnv(
     config: OpenCodeSDKConfig,
     traceparent?: string,
   ): Record<string, string | undefined> {
-    const serverEnv: Record<string, string | undefined> = {};
-    const processEnv = getProcessEnv();
-    const isWindows = os.platform() === 'win32';
-    const canonicalKeys = new Map<string, string>();
-    const envKey = (key: string): string => {
-      if (!isWindows) {
-        return key;
-      }
-      const normalized = key.toUpperCase();
-      const existing = canonicalKeys.get(normalized);
-      if (existing) {
-        return existing;
-      }
-      canonicalKeys.set(normalized, key);
-      return key;
-    };
-
-    for (const [key, value] of Object.entries(processEnv)) {
-      if (value !== undefined) {
-        serverEnv[envKey(key)] = value;
-      }
-    }
-
-    if (this.env) {
-      for (const key of Object.keys(this.env).sort()) {
-        const value = this.env[key];
-        if (value !== undefined) {
-          serverEnv[envKey(key)] = value;
-        }
-      }
-    }
-
-    if (config.log_level === 'debug' || isDebugMode()) {
+    const { serverEnv, envKey } = this.getServerEnvironment();
+    if (config.log_level?.toUpperCase() === 'DEBUG' || isDebugMode()) {
       const debugKey = envKey('DEBUG');
       serverEnv[debugKey] = serverEnv[debugKey] || 'opencode:*';
       logger.debug('[OpenCode SDK] Debug mode enabled, synced from promptfoo log level');
@@ -1228,8 +1187,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private buildServerConfig(config: OpenCodeSDKConfig): Record<string, unknown> {
     const serverConfig: Record<string, unknown> = {};
 
-    if (config.log_level) {
-      serverConfig.logLevel = config.log_level;
+    const logLevel = config.log_level?.toUpperCase();
+    if (logLevel && logLevel !== 'OFF') {
+      serverConfig.logLevel = logLevel;
     }
 
     if (config.mcp && Object.keys(config.mcp).length > 0) {
@@ -1311,35 +1271,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
       throw new Error('OpenCode SDK module is not loaded');
     }
 
-    if (this.opencodeModule.apiVersion === 'v2') {
-      return {
-        sessionID: session.id,
-        ...session.query,
-      };
-    }
-
-    return {
-      path: getSessionPath(session.id),
-      query: session.query,
-    };
+    return this.opencodeModule.apiVersion === 'v2'
+      ? getV2SessionParameters(session)
+      : { path: getV1SessionPath(session), query: session.query };
   }
 
-  private async deleteSession(session: OpenCodeSessionHandle | undefined): Promise<void> {
-    if (!session) {
-      return;
-    }
+  private async deleteSession(session: OpenCodeSessionHandle): Promise<void> {
     await this.client?.session?.delete?.(this.buildDeleteSessionParameters(session));
-  }
-
-  private buildAbortSessionParameters(
-    sessionId: string,
-    sessionQuery: OpenCodeSessionQuery | undefined,
-  ): Record<string, unknown> {
-    // session.abort is v2-only. v1 has no equivalent endpoint.
-    return {
-      sessionID: sessionId,
-      ...sessionQuery,
-    };
   }
 
   /**
@@ -1410,6 +1348,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     this.validateTraceRestartConfiguration(config);
+    if (!config.baseUrl) {
+      validateLaunchArguments(config);
+    }
 
     if (config.apiKey && !config.provider_id && !config.baseUrl) {
       logger.warn(
@@ -1523,7 +1464,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return this.clientInitialization;
     }
 
-    const { createOpencode, createOpencodeClient } = opencodeModule;
+    const { createOpencodeClient } = opencodeModule;
     let initialization: Promise<void>;
     initialization = (async () => {
       if (config.baseUrl) {
@@ -1534,34 +1475,20 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
 
       const serverEnv = this.buildServerEnv(config, desiredTraceparent);
-      const passThroughEnv: Record<string, string> = {};
-      for (const [key, value] of Object.entries(serverEnv)) {
-        if (value !== undefined) {
-          passThroughEnv[key] = value;
-        }
-      }
-
-      const serverOptions: {
-        hostname: string;
-        port: number;
-        timeout: number;
-        config?: Record<string, unknown>;
-        env?: Record<string, string>;
-      } = {
+      const serverOptions = {
         hostname: config.hostname ?? '127.0.0.1',
         port: config.port ?? 0,
         timeout: config.timeout ?? 30000,
-        env: passThroughEnv,
+        env: serverEnv,
+        config: this.buildServerConfig(config),
+        onCleanupError: (error: unknown) =>
+          logger.debug('[OpenCode] Failed to clean up the server after a process error', { error }),
       };
 
-      const serverConfig = this.buildServerConfig(config);
-      if (Object.keys(serverConfig).length > 0) {
-        serverOptions.config = serverConfig;
-      }
-
       this.serverHasRepositoryEnv = hasRepositoryEnv(serverEnv);
-      const opencode = await spawnWithServerEnv(serverEnv, () => createOpencode(serverOptions));
-      this.server = opencode.server;
+      const server = await startOpenCodeServer(serverOptions);
+      // Own the server before client construction, which can fail independently.
+      this.server = server;
       const authEnv =
         os.platform() === 'win32'
           ? Object.fromEntries(
@@ -1569,18 +1496,18 @@ export class OpenCodeSDKProvider implements ApiProvider {
             )
           : serverEnv;
       const password = authEnv.OPENCODE_SERVER_PASSWORD;
-      // createOpencode does not authenticate its client when the spawned server
-      // enables Basic auth. Use the same effective credentials as that server.
-      this.client = password
-        ? createOpencodeClient({
-            baseUrl: opencode.server.url,
-            headers: {
-              Authorization: `Basic ${Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`,
-            },
-          })
-        : opencode.client;
+      this.client = createOpencodeClient({
+        baseUrl: server.url,
+        ...(password
+          ? {
+              headers: {
+                Authorization: `Basic ${Buffer.from(`${authEnv.OPENCODE_SERVER_USERNAME ?? 'opencode'}:${password}`).toString('base64')}`,
+              },
+            }
+          : {}),
+      });
       this.activeTraceparent = desiredTraceparent;
-      logger.debug(`OpenCode server started at ${opencode.server.url}`);
+      logger.debug(`OpenCode server started at ${server.url}`);
     })();
     this.clientInitialization = initialization;
     try {
@@ -1627,29 +1554,24 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private async getOrCreateSession(
     config: OpenCodeSDKConfig,
     workingDir: string | undefined,
-  ): Promise<OpenCodeSessionContext> {
+  ): Promise<OpenCodeSessionHandle> {
     if (!this.client || !this.opencodeModule) {
       throw new Error('OpenCode SDK client is not initialized');
     }
 
-    const sessionQuery = this.buildQuery(config, workingDir);
+    const query = this.buildQuery(config, workingDir);
     if (config.session_id) {
-      return {
-        sessionId: config.session_id,
-        sessionQuery,
-      };
+      return { id: config.session_id, query, ephemeral: false };
     }
 
     const sessionCacheKey = this.buildSessionKey(config, workingDir);
-    if (config.persist_sessions && this.sessions.has(sessionCacheKey)) {
-      return {
-        sessionId: this.sessions.get(sessionCacheKey)!.id,
-        sessionQuery,
-      };
+    const cached = config.persist_sessions && this.sessions.get(sessionCacheKey);
+    if (cached) {
+      return { id: cached.id, query, ephemeral: false };
     }
 
     const createResult = await this.client.session.create(
-      this.buildCreateSessionParameters(config, sessionQuery),
+      this.buildCreateSessionParameters(config, query),
     );
     const createData = unwrapOpenCodeResult(createResult);
     const sessionId =
@@ -1660,24 +1582,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
       throw new Error('Failed to get session ID from OpenCode SDK response');
     }
 
-    const session = {
-      id: sessionId,
-      query: sessionQuery,
-    };
-
-    if (config.persist_sessions) {
+    const session = { id: sessionId, query, ephemeral: !config.persist_sessions };
+    if (!session.ephemeral) {
       this.addSession(sessionCacheKey, session);
-      return {
-        sessionId,
-        sessionQuery,
-      };
     }
-
-    return {
-      sessionId,
-      sessionQuery,
-      ephemeralSession: session,
-    };
+    return session;
   }
 
   private buildPromptBody(config: OpenCodeSDKConfig, prompt: string): Record<string, unknown> {
@@ -1778,8 +1687,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private buildPromptParameters(
     config: OpenCodeSDKConfig,
     prompt: string,
-    sessionId: string,
-    sessionQuery: OpenCodeSessionQuery | undefined,
+    session: OpenCodeSessionHandle,
   ): Record<string, unknown> {
     if (!this.opencodeModule) {
       throw new Error('OpenCode SDK module is not loaded');
@@ -1788,16 +1696,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const promptBody = this.buildPromptBody(config, prompt);
     if (this.opencodeModule.apiVersion === 'v2') {
       return {
-        sessionID: sessionId,
-        ...sessionQuery,
+        ...getV2SessionParameters(session),
         ...promptBody,
       };
     }
 
     return {
-      path: getSessionPath(sessionId),
+      path: getV1SessionPath(session),
       body: promptBody,
-      query: sessionQuery,
+      query: session.query,
     };
   }
 
@@ -1834,7 +1741,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
    */
   private async fetchCurrentPromptParts(
     client: OpenCodeClient,
-    session: OpenCodeSessionContext,
+    session: OpenCodeSessionHandle,
     response: OpenCodeSdkResult<OpenCodePromptResponse>,
     abortSignal?: AbortSignal,
   ): Promise<OpenCodePromptPart[]> {
@@ -1850,12 +1757,12 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const messagesResult =
       this.opencodeModule?.apiVersion === 'v2'
         ? await client.session.messages(
-            { sessionID: session.sessionId, ...session.sessionQuery },
+            getV2SessionParameters(session),
             abortSignal ? { signal: abortSignal } : undefined,
           )
         : await client.session.messages({
-            path: getSessionPath(session.sessionId),
-            query: session.sessionQuery,
+            path: getV1SessionPath(session),
+            query: session.query,
             ...(abortSignal ? { signal: abortSignal } : {}),
           });
     const messages = unwrapOpenCodeResult(messagesResult) ?? [];
@@ -1985,10 +1892,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
 
         The OpenCode SDK requires the 'opencode' CLI to be installed and available in your PATH.
 
-        Install it with:
-          curl -fsSL https://opencode.ai/install | bash
-
-        Or see: https://opencode.ai for other installation methods.`;
+        See https://opencode.ai/docs/ for installation options.`;
       logger.error(cliError);
       return { error: cliError };
     }
@@ -2044,7 +1948,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
         sensitiveMcpConfig ||
         sensitiveBaseUrl ||
         perCallTracing
-          ? { shouldReadCache: false, shouldWriteCache: false }
+          ? undefined
           : await initializeAgenticCache(
               {
                 cacheKeyPrefix: 'opencode:sdk',
@@ -2073,23 +1977,18 @@ export class OpenCodeSDKProvider implements ApiProvider {
         ? SERVER_LIFECYCLE_QUEUE_KEY
         : this.getSessionQueueKey(config, workingDir);
       return await this.sessionQueues.run(sessionQueueKey, callOptions?.abortSignal, async () => {
-        let ephemeralSession: OpenCodeSessionHandle | undefined;
+        let session: OpenCodeSessionHandle | undefined;
         let abortListener: (() => void) | undefined;
         try {
           await this.ensureClient(config, context?.traceparent);
           this.assertServerWorkspace(config, inIsolatedWorkspace);
-          const session = await this.getOrCreateSession(config, workingDir);
-          ephemeralSession = session.ephemeralSession;
+          session = await this.getOrCreateSession(config, workingDir);
           if (callOptions?.abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted before it started' };
           }
 
-          const promptOptions = this.buildPromptParameters(
-            config,
-            prompt,
-            session.sessionId,
-            session.sessionQuery,
-          );
+          const sessionId = session.id;
+          const promptOptions = this.buildPromptParameters(config, prompt, session);
           logger.debug(`OpenCode SDK prompt options:`, promptOptions);
 
           const client = this.client;
@@ -2103,13 +2002,10 @@ export class OpenCodeSDKProvider implements ApiProvider {
           // honor cancellation locally via the response check below.
           const abortSignal = callOptions?.abortSignal;
           if (abortSignal && client.session.abort && this.opencodeModule?.apiVersion === 'v2') {
-            const abortParams = this.buildAbortSessionParameters(
-              session.sessionId,
-              session.sessionQuery,
-            );
+            const abortParams = getV2SessionParameters(session);
             abortListener = () => {
               client.session.abort?.(abortParams).catch((err) => {
-                logger.debug(`[OpenCode SDK] Failed to abort session ${session.sessionId}: ${err}`);
+                logger.debug(`[OpenCode SDK] Failed to abort session ${sessionId}: ${err}`);
               });
             };
             abortSignal.addEventListener('abort', abortListener, { once: true });
@@ -2155,7 +2051,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
           const providerResponse = this.buildProviderResponse(
             config,
             response,
-            session.sessionId,
+            sessionId,
             allSessionParts,
           );
           await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
@@ -2165,13 +2061,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
           if (abortListener && callOptions?.abortSignal) {
             callOptions.abortSignal.removeEventListener('abort', abortListener);
           }
-          if (ephemeralSession) {
+          if (session?.ephemeral) {
             try {
-              await this.deleteSession(ephemeralSession);
+              await this.deleteSession(session);
             } catch (err) {
-              logger.debug(
-                `Failed to delete non-persistent session ${ephemeralSession.id}: ${err}`,
-              );
+              logger.debug(`Failed to delete non-persistent session ${session.id}: ${err}`);
             }
           }
         }

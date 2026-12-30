@@ -193,7 +193,7 @@ providers:
 description: Collect human feedback on AI responses
 
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
   - id: slack:C0123456789
     config:
       timeout: 300000 # 5 minutes
@@ -515,6 +515,8 @@ async function findBotId() {
 
 ### Missing messages
 
+If Promptfoo reports that Slack may have posted your message, check the destination channel or DM before rerunning the eval. Slack returned HTTP 200, but Promptfoo could not read a valid acknowledgement.
+
 - Ensure bot has `channels:history` permission
 - Check if messages are in threads
 - Verify channel ID is correct
@@ -535,8 +537,9 @@ async function findBotId() {
 description: Compare AI and human customer service responses
 
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6-sol
     config:
+      reasoning: { effort: none }
       temperature: 0.7
 
   - id: anthropic:messages:claude-sonnet-5
