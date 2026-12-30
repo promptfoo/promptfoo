@@ -35,6 +35,11 @@ html {
     scroll-behavior: auto !important;
   }
 
+  /* Firefox needs the new scroll margin immediately when the navbar wraps. */
+  :target {
+    transition-property: none;
+  }
+
   /* Disable specific animations that might be problematic */
   .personaTabActive,
   .walkthroughTabActive {
