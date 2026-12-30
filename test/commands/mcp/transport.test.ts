@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Server } from 'node:http';
+import { createServer, request as httpRequest, Server } from 'node:http';
 
+import { getRequestListener } from '@hono/node-server';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { Command } from 'commander';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -75,7 +76,53 @@ async function messages(response: Response): Promise<JSONRPCResponse[]> {
     .map((line) => JSON.parse(line.slice(6)));
 }
 
-it('rejects malformed requests and oversized MCP batches before dispatch, preserving the HTTP session', async () => {
+function rawRequest(
+  port: number,
+  path: string,
+  headers: Record<string, string> = {},
+  body?: string,
+) {
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+    const request = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path,
+        method: body === undefined ? 'GET' : 'POST',
+        headers,
+        agent: false,
+        signal: controller.signal,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.once('error', reject);
+        response.once('end', () =>
+          resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }),
+        );
+      },
+    );
+    request.once('error', reject);
+    request.end(body);
+  });
+}
+
+async function listenAdapter(handler: (request: Request) => Response) {
+  const server = createServer(getRequestListener(handler, { overrideGlobalObjects: false }));
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const started = createDeferred<void>();
+  server.once('error', started.reject);
+  server.listen(0, '127.0.0.1', () => started.resolve());
+  await started.promise;
+  return (server.address() as AddressInfo).port;
+}
+
+it('rejects invalid hosts, malformed requests and oversized MCP batches before dispatch, preserving the HTTP session', async () => {
   const original = { Request, Response };
   const { endpoint, running } = await listen();
   expect(globalThis.Request).toBe(original.Request);
@@ -152,9 +199,78 @@ it('rejects malformed requests and oversized MCP batches before dispatch, preser
   expect(JSON.stringify(log.mock.calls)).toContain('SyntaxError');
   expect(JSON.stringify(log.mock.calls)).not.toContain(canary);
   expect(run).toHaveBeenCalledTimes(100);
+
+  // The numeric hostname expands to 0.0.0.1, matching the malformed Host's length.
+  // Send it on the wire so URL normalization cannot remove the injected path first.
+  const invalidHost = await rawRequest(
+    Number(new URL(endpoint).port),
+    '/mcp',
+    {
+      Host: '1/admin',
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      'mcp-protocol-version': LATEST_PROTOCOL_VERSION,
+      'mcp-session-id': sessionId!,
+    },
+    JSON.stringify(request(101)),
+  );
+  expect(invalidHost).toEqual({ status: 400, body: '' });
+  expect(run).toHaveBeenCalledTimes(100);
+
   expect(await messages(await post(request(102)))).toMatchObject([
     { id: 102, result: { isError: false } },
   ]);
   expect(run).toHaveBeenCalledTimes(101);
   expect(await Promise.race([running, 'listening'])).toBe('listening');
+});
+
+it('rejects encoded dot segments before adapter dispatch while allowing ordinary paths and queries', async () => {
+  const handle = vi.fn((request: Request) => {
+    const url = new URL(request.url);
+    return new Response(url.pathname + url.search);
+  });
+  const port = await listenAdapter(handle);
+  for (const path of [
+    '/public/%2e%2e/admin',
+    '/public/%2E%2E/admin',
+    '/public/.%2e/admin',
+    '/public/%2e./admin',
+    '/public/%2e/admin',
+  ]) {
+    expect(await rawRequest(port, path), path).toEqual({ status: 400, body: '' });
+  }
+  expect(handle).not.toHaveBeenCalled();
+
+  for (const path of [
+    '/public?next=/%2e%2e/admin',
+    '/public/a%2e%2e/admin',
+    '/public/%2e%2e%2e/admin',
+    '/healthy',
+  ]) {
+    expect(await rawRequest(port, path)).toEqual({ status: 200, body: path });
+  }
+  expect(handle).toHaveBeenCalledTimes(4);
+});
+
+it('does not expose response-stream errors and keeps the adapter available', async () => {
+  const canary = 'private-adapter-error-canary';
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  const port = await listenAdapter((request) => {
+    if (new URL(request.url).pathname === '/healthy') {
+      return new Response('healthy');
+    }
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error(canary));
+        },
+      }),
+    );
+  });
+
+  const response = await rawRequest(port, '/broken');
+  expect(response).toEqual({ status: 500, body: 'Internal Server Error' });
+  expect(response.body).not.toContain(canary);
+  expect(await rawRequest(port, '/healthy')).toEqual({ status: 200, body: 'healthy' });
 });

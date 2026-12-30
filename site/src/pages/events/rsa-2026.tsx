@@ -60,16 +60,15 @@ export default function RSA2026(): React.ReactElement {
 
             <div className={page.cardGrid}>
               <EventCard icon="🎯" title="AI Red Teaming">
-                Live demos of LLM attack vectors and jailbreak techniques, plus how teams wire
-                automated red teaming into their workflow.
+                We demonstrated adversarial test workflows for AI applications.
               </EventCard>
               <EventCard icon="🤝" title="Conversations with AI Teams">
-                We talked with security professionals working on evals, guardrails, and MCP security
-                about how they protect AI applications in production.
+                We discussed evals, guardrails, and MCP security with teams working on AI
+                applications.
               </EventCard>
               <EventCard icon="🎬" title="Demos on the Floor">
-                Quick-fire walkthroughs of the latest AI security research, tools, and techniques
-                from our red teaming engineers.
+                Our engineers walked through the evaluation and red team workflows demonstrated at
+                the conference.
               </EventCard>
             </div>
           </div>
@@ -82,8 +81,8 @@ export default function RSA2026(): React.ReactElement {
               <div className={page.ctaCard}>
                 <h3 className={page.ctaCardTitle}>Want the same walkthrough?</h3>
                 <p className={page.ctaCardText}>
-                  Book time with our AI security and red teaming engineers and we'll run it against
-                  your stack.
+                  Contact the team to discuss an authorized demo, target scope, and data
+                  destinations.
                 </p>
                 <Link to="/contact" className={page.primaryCta}>
                   Book a Demo
@@ -91,7 +90,9 @@ export default function RSA2026(): React.ReactElement {
               </div>
               <div className={page.ctaCard}>
                 <h3 className={page.ctaCardTitle}>Can't make it?</h3>
-                <p className={page.ctaCardText}>Connect with our team and community on Discord.</p>
+                <p className={page.ctaCardText}>
+                  Continue the discussion with our team and community on Discord.
+                </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"

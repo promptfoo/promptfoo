@@ -64,10 +64,11 @@ module.exports = class OpenAIProvider {
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: this.config?.model || 'gpt-5-mini',
+          model: this.config?.model || 'gpt-6-luna',
           messages: [{ role: 'user', content: prompt }],
           max_completion_tokens: this.config?.max_tokens || 1024,
-          temperature: this.config?.temperature || 1,
+          reasoning_effort: 'none',
+          temperature: this.config?.temperature ?? 1,
         }),
       },
     );
@@ -244,7 +245,7 @@ module.exports = class TwoStageProvider {
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: 'gpt-5-mini',
+          model: 'gpt-5.4-mini',
           messages: [{ role: 'user', content: prompt }],
         }),
       },
@@ -441,7 +442,7 @@ module.exports = class MultimodalProvider {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gpt-5',
+        model: 'gpt-5.5',
         messages: [
           {
             role: 'user',
@@ -509,7 +510,7 @@ providers:
   - id: file://./myProvider.mjs # ES6 modules
     label: 'My Custom API' # Display name in UI
     config:
-      model: 'gpt-5'
+      model: 'gpt-6-luna'
       temperature: 0.7
       max_tokens: 2000
       custom_parameter: 'custom value'
