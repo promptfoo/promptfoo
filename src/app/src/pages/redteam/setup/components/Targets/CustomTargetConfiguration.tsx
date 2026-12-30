@@ -315,7 +315,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
               description: 'Claude Sonnet 5',
             },
             { code: 'bedrock:amazon.nova-lite-v1:0', description: 'Amazon Nova Lite' },
-            { code: 'bedrock:meta.llama3-70b-instruct-v1:0', description: 'Llama 3' },
+            { code: 'bedrock:openai.gpt-oss-120b-1:0', description: 'GPT OSS 120B' },
           ],
         },
         configExample: {
@@ -331,23 +331,25 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         title: 'AWS SageMaker',
         icon: <Cloud className="size-5 text-primary" />,
         targetIdLabel: 'Endpoint Name',
-        targetIdPlaceholder: 'sagemaker:my-endpoint-name',
-        helpText: <>SageMaker endpoint name. Requires AWS credentials configured.</>,
-        docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock/#sagemaker',
+        targetIdPlaceholder: 'sagemaker:custom:my-endpoint-name',
+        helpText: (
+          <>
+            Choose the model type that matches your endpoint and enter its name. Configure AWS
+            credentials on the Promptfoo server.
+          </>
+        ),
+        docUrl: 'https://www.promptfoo.dev/docs/providers/sagemaker/',
         examples: {
           title: 'SageMaker Examples',
           items: [
-            { code: 'sagemaker:my-llm-endpoint', description: 'Custom endpoint' },
-            { code: 'sagemaker:huggingface-llm', description: 'HuggingFace endpoint' },
+            { code: 'sagemaker:custom:my-llm-endpoint', description: 'Custom endpoint' },
+            { code: 'sagemaker:huggingface:my-llm-endpoint', description: 'HuggingFace endpoint' },
           ],
         },
         configExample: {
           region: 'us-west-2',
-          modelKwargs: {
-            temperature: 0.7,
-          },
         },
-        configDescription: 'AWS region and model parameters',
+        configDescription: 'AWS region of your SageMaker endpoint',
       };
 
     // Local model providers

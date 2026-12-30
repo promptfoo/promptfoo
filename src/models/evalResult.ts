@@ -87,11 +87,13 @@ export default class EvalResult {
       testCase,
     } = serializeResultProviderRefs(result);
 
-    const processedResponse = await extractAndStoreBinaryData(result.response, {
-      evalId,
-      testIdx: result.testIdx,
-      promptIdx: result.promptIdx,
-    });
+    const processedResponse = persist
+      ? await extractAndStoreBinaryData(result.response, {
+          evalId,
+          testIdx: result.testIdx,
+          promptIdx: result.promptIdx,
+        })
+      : result.response;
 
     // Sanitize all JSON fields to remove circular references and non-serializable values.
     // `testCase` and `prompt` can contain a resolved runtime provider under

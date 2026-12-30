@@ -8,6 +8,7 @@ import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
@@ -337,8 +338,15 @@ export async function fetchWithProxy(
     return fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   }
 
+  // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
+  const isHosted = isHostedOrigin(finalUrlString);
+  // A 307/308 would forward a private upload body even if fetch stripped Authorization.
+  if (isHosted && finalOptions.body) {
+    finalOptions.redirect ??= 'error';
+  }
   const tlsOptions: ConnectionOptions = {
-    rejectUnauthorized: requireSecureTransport || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
+    rejectUnauthorized:
+      isHosted || requireSecureTransport || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };
 
   const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
@@ -357,7 +365,9 @@ export async function fetchWithProxy(
   // Direct HTTP loopback workers do not use TLS. For HTTPS proposals the
   // suite directory must never determine which certificate authorities we trust.
   const caCertPath =
-    verifiedUrl?.protocol === 'http:' ? undefined : getEnvString('PROMPTFOO_CA_CERT_PATH');
+    isHosted || verifiedUrl?.protocol === 'http:'
+      ? undefined
+      : getEnvString('PROMPTFOO_CA_CERT_PATH');
   if (caCertPath) {
     const ca = await loadCustomCa(caCertPath, Boolean(verifiedUrl), logEnabled);
     if (ca !== undefined) {

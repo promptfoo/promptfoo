@@ -1,6 +1,6 @@
 import { LRUCache } from 'lru-cache';
 import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
-import { extractAndStoreBinaryData } from '../blobs/extractor';
+import { type BlobContext, extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
@@ -1127,10 +1127,9 @@ async function applyRunEvalResponseOutcome({
   abortSignal,
   deferGrading,
   deferredGradingAbortSignal,
-  evalId,
+  blobContext,
   latencyMs,
   prompt,
-  promptIdx,
   provider,
   providerCallQueue,
   rateLimitRegistry,
@@ -1138,7 +1137,6 @@ async function applyRunEvalResponseOutcome({
   response,
   ret,
   test,
-  testIdx,
   testSuite,
   traceContext,
   vars,
@@ -1146,10 +1144,9 @@ async function applyRunEvalResponseOutcome({
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
   deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
+  blobContext?: BlobContext;
   latencyMs: number;
   prompt: Prompt;
-  promptIdx: number;
   provider: ApiProvider;
   providerCallQueue?: ProviderCallQueue;
   rateLimitRegistry?: RateLimitRegistryRef;
@@ -1157,7 +1154,6 @@ async function applyRunEvalResponseOutcome({
   response: ProviderResponse;
   ret: EvaluateResult;
   test: AtomicTestCase;
-  testIdx: number;
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
@@ -1188,10 +1184,9 @@ async function applyRunEvalResponseOutcome({
     abortSignal,
     deferGrading,
     deferredGradingAbortSignal,
-    evalId,
+    blobContext,
     latencyMs,
     prompt,
-    promptIdx,
     provider,
     providerCallQueue,
     rateLimitRegistry,
@@ -1199,7 +1194,6 @@ async function applyRunEvalResponseOutcome({
     response,
     ret,
     test,
-    testIdx,
     testSuite,
     traceContext,
     vars,
@@ -1210,10 +1204,9 @@ async function gradeRunEvalResponse({
   abortSignal,
   deferGrading,
   deferredGradingAbortSignal,
-  evalId,
+  blobContext,
   latencyMs,
   prompt,
-  promptIdx,
   provider,
   providerCallQueue,
   rateLimitRegistry,
@@ -1221,7 +1214,6 @@ async function gradeRunEvalResponse({
   response,
   ret,
   test,
-  testIdx,
   testSuite,
   traceContext,
   vars,
@@ -1229,10 +1221,9 @@ async function gradeRunEvalResponse({
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
   deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
+  blobContext?: BlobContext;
   latencyMs: number;
   prompt: Prompt;
-  promptIdx: number;
   provider: ApiProvider;
   providerCallQueue?: ProviderCallQueue;
   rateLimitRegistry?: RateLimitRegistryRef;
@@ -1240,19 +1231,16 @@ async function gradeRunEvalResponse({
   response: ProviderResponse;
   ret: EvaluateResult;
   test: AtomicTestCase;
-  testIdx: number;
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
 }) {
   const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse({
-    evalId,
+    blobContext,
     prompt,
-    promptIdx,
     provider,
     response,
     test,
-    testIdx,
     vars,
   });
   const traceId = getTraceId(traceContext);
@@ -1320,22 +1308,18 @@ async function gradeRunEvalResponse({
 }
 
 async function transformRunEvalResponse({
-  evalId,
+  blobContext,
   prompt,
-  promptIdx,
   provider,
   response,
   test,
-  testIdx,
   vars,
 }: {
-  evalId?: string;
+  blobContext?: BlobContext;
   prompt: Prompt;
-  promptIdx: number;
   provider: ApiProvider;
   response: ProviderResponse;
   test: AtomicTestCase;
-  testIdx: number;
   vars: Vars;
 }): Promise<{
   processedResponse: ProviderResponse;
@@ -1360,11 +1344,9 @@ async function transformRunEvalResponse({
   }
 
   invariant(processedResponse.output != null, 'Response output should not be null');
-  const blobbedResponse = await extractAndStoreBinaryData(processedResponse, {
-    evalId,
-    testIdx,
-    promptIdx,
-  });
+  const blobbedResponse = blobContext
+    ? await extractAndStoreBinaryData(processedResponse, blobContext)
+    : undefined;
 
   return {
     processedResponse: blobbedResponse || processedResponse,
@@ -1648,10 +1630,13 @@ export async function runEvalInternal(
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
             deferGrading,
-            evalId,
+            // An in-memory run has a correlation ID but no database row to own blobs.
+            blobContext:
+              orchestrationOptions.evaluationPersisted === false
+                ? undefined
+                : { evalId, promptIdx: promptIndex, testIdx: testIndex },
             latencyMs,
             prompt,
-            promptIdx: promptIndex,
             provider,
             providerCallQueue,
             rateLimitRegistry,
@@ -1659,7 +1644,6 @@ export async function runEvalInternal(
             response,
             ret,
             test,
-            testIdx: testIndex,
             testSuite,
             traceContext: executionTraceContext,
             vars: persistedVars,

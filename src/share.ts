@@ -7,9 +7,10 @@ import { isBlobStorageEnabled } from './blobs/extractor';
 import { createRemoteBlobUploadCache, uploadBlobRefsForShare } from './blobs/shareUpload';
 import { getDefaultShareViewBaseUrl, getShareApiBaseUrl, getShareViewBaseUrl } from './constants';
 import { processConfigField } from './contracts/literalVars';
-import { getEnvBool, getEnvInt, getEnvString, isCI } from './envars';
+import { getEnvBool, getEnvInt, getEnvString, isCI, isNonInteractive } from './envars';
 import { getUserEmail, setUserEmail } from './globalConfig/accounts';
 import { cloudConfig } from './globalConfig/cloud';
+import { isHostedOrigin } from './globalConfig/hosted';
 import logger, { isDebugEnabled } from './logger';
 import {
   getStripFlags,
@@ -17,6 +18,7 @@ import {
   projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
+import { boundShareTeam, ensureShareLogin } from './node/hostedShare';
 import {
   checkCloudPermissions,
   getOrgContext,
@@ -59,49 +61,23 @@ interface AdaptiveChunkConfig {
 }
 
 export function isSharingEnabled(evalRecord: Eval): boolean {
-  const sharingConfigOnEval =
-    typeof evalRecord.config.sharing === 'object' ? evalRecord.config.sharing.apiBaseUrl : null;
-  const sharingEnvUrl = getShareApiBaseUrl();
-
-  const cloudSharingUrl = cloudConfig.isEnabled() ? cloudConfig.getApiHost() : null;
-
-  if (sharingConfigOnEval) {
-    return true;
+  const { sharing } = evalRecord.config;
+  if (typeof sharing === 'object' && sharing?.apiBaseUrl) {
+    return cloudConfig.isEnabled() || !isHostedOrigin(sharing.apiBaseUrl);
   }
-
-  if (sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app')) {
-    return true;
-  }
-
-  if (cloudSharingUrl) {
-    return true;
-  }
-
-  return false;
+  return isModelAuditSharingEnabled();
 }
 
 export function isModelAuditSharingEnabled(): boolean {
-  // Model audit sharing uses the same configuration as eval sharing
-  const sharingEnvUrl = getShareApiBaseUrl();
-  const cloudSharingUrl = cloudConfig.isEnabled() ? cloudConfig.getApiHost() : null;
-
-  if (sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app')) {
-    return true;
-  }
-
-  if (cloudSharingUrl) {
-    return true;
-  }
-
-  return false;
+  const url = getShareApiBaseUrl();
+  return (
+    cloudConfig.isEnabled() ||
+    Boolean(url && !url.includes('api.promptfoo.app') && !isHostedOrigin(url))
+  );
 }
 
 export function determineShareDomain(eval_: Eval): ShareDomainResult {
   const sharing = eval_.config.sharing;
-  logger.debug(
-    `Share config: isCloudEnabled=${cloudConfig.isEnabled()}, sharing=${JSON.stringify(sharing)}, evalId=${eval_.id}`,
-  );
-
   const envAppBaseUrl = getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL');
 
   // Determine domain: cloud config takes priority, then eval config, then env var, then default
@@ -111,7 +87,6 @@ export function determineShareDomain(eval_: Eval): ShareDomainResult {
       ? sharing.appBaseUrl
       : envAppBaseUrl || getDefaultShareViewBaseUrl();
 
-  logger.debug(`Share domain determined: domain=${domain}`);
   return { domain };
 }
 
@@ -129,16 +104,10 @@ function findLargestResultSize(results: EvalResult[], sampleSize: number = 1000)
   return maxSize;
 }
 
-function getEffectiveShareTeamId(eval_: Eval): string | undefined {
-  const unifiedConfigTeamId = eval_.config?.metadata?.configId
-    ? eval_.config.metadata.teamId
-    : undefined;
-  if (unifiedConfigTeamId) {
-    return unifiedConfigTeamId;
-  }
-
-  const currentOrgId = cloudConfig.getCurrentOrganizationId();
-  return cloudConfig.getCurrentTeamId(currentOrgId);
+function getEffectiveShareTeamId(eval_?: Eval): string | undefined {
+  return (
+    boundShareTeam(eval_) || cloudConfig.getCurrentTeamId(cloudConfig.getCurrentOrganizationId())
+  );
 }
 
 function stripFilePaths<T>(value: T): T {
@@ -764,11 +733,15 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
     return;
   }
 
-  if (!process.stdout.isTTY || isCI() || getEnvBool('PROMPTFOO_DISABLE_SHARE_EMAIL_REQUEST')) {
+  if (isNonInteractive() || getEnvBool('PROMPTFOO_DISABLE_SHARE_EMAIL_REQUEST')) {
     return;
   }
 
   let email = getUserEmail();
+  if (!email && cloudConfig.hasHostedLogin()) {
+    // Hosted shares use the authenticated project even if it omits the user's email.
+    return;
+  }
   if (!email) {
     email = await input({
       message: `${chalk.bold('Please enter your work email address')} (for managing shared URLs):`,
@@ -814,7 +787,7 @@ export async function getShareableUrl(
   eval_: Eval,
   remoteEvalId: string,
   showAuth: boolean = false,
-): Promise<string | null> {
+): Promise<string> {
   const { domain } = determineShareDomain(eval_);
 
   // For custom self-hosted setups, ensure we're using the same domain as the API
@@ -830,6 +803,33 @@ export async function getShareableUrl(
   return showAuth ? fullUrl : stripAuthFromUrl(fullUrl);
 }
 
+// Recheck at the upload boundary for background evals and model scans, without prompting.
+async function canUpload(evaluation?: Eval, silent = true) {
+  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
+    logger.debug('Sharing is explicitly disabled, returning null');
+    return false;
+  }
+  if (!(evaluation ? isSharingEnabled(evaluation) : isModelAuditSharingEnabled())) {
+    return false;
+  }
+  try {
+    const project = await ensureShareLogin(evaluation);
+    if (!silent) {
+      const org = project ? null : await getOrgContext();
+      const destination =
+        project || [org?.organizationName, org?.teamName].filter(Boolean).join(' > ');
+      if (destination) {
+        logger.info(`${chalk.dim('Sharing to:')} ${chalk.cyan(destination)}`);
+      }
+    }
+    return true;
+  } catch (error) {
+    // Background callers must finish writing local reports even when sharing fails.
+    logger.error(error instanceof Error ? error.message : 'Could not verify sharing destination.');
+    return false;
+  }
+}
+
 /**
  * Shares an eval and returns the shareable URL.
  * @param evalRecord The eval to share.
@@ -842,21 +842,8 @@ export async function createShareableUrl(
 ): Promise<string | null> {
   const { silent = false, showAuth = false } = options;
 
-  // If sharing is explicitly disabled, return null
-  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
-    logger.debug('Sharing is explicitly disabled, returning null');
+  if (!(await canUpload(evalRecord, silent))) {
     return null;
-  }
-
-  // Show org/team context before uploading (only when cloud is enabled and not silent)
-  if (!silent) {
-    const orgContext = await getOrgContext();
-    if (orgContext) {
-      const teamSuffix = orgContext.teamName ? ` > ${orgContext.teamName}` : '';
-      logger.info(
-        `${chalk.dim('Sharing to:')} ${chalk.cyan(orgContext.organizationName)}${teamSuffix}`,
-      );
-    }
   }
 
   // 1. Handle email collection
@@ -881,67 +868,24 @@ export async function createShareableUrl(
   return getShareableUrl(evalRecord, evalId, showAuth);
 }
 
-/**
- * Checks whether an eval has been shared to its effective runtime team.
- * @param eval_ The eval to check.
- * @returns True if the eval has been shared to the effective team, false otherwise.
- */
-export async function hasEvalBeenShared(eval_: Eval): Promise<boolean> {
-  try {
-    const effectiveTeamId = getEffectiveShareTeamId(eval_);
-
-    // GET /api/results/:id with optional teamId scope
-    const url = effectiveTeamId
-      ? `results/${eval_.id}?teamId=${encodeURIComponent(effectiveTeamId)}`
-      : `results/${eval_.id}`;
-    const res = await makeCloudRequest(url, 'GET');
-    switch (res.status) {
-      // 200: Eval already exists in the effective team.
-      case 200:
-        return true;
-      // 404: Eval not found in the effective team.
-      case 404:
-        return false;
-      default:
-        throw new Error(
-          `[hasEvalBeenShared]: unexpected API error: ${res.status}\n${res.statusText}`,
-        );
-    }
-  } catch (e) {
-    logger.error(`[hasEvalBeenShared]: error checking if eval has been shared: ${e}`);
-    return false;
+// A failed lookup must not authorize overwriting an existing share.
+async function hasCloudShare(path: string, teamId?: string) {
+  const scoped = teamId ? `${path}?teamId=${encodeURIComponent(teamId)}` : path;
+  const { status } = await makeCloudRequest(scoped, 'GET').catch(() => {
+    throw new Error('Could not check for an existing share. Check your connection and retry.');
+  });
+  if (status !== 200 && status !== 404) {
+    throw new Error(`Could not check for an existing share (HTTP ${status}).`);
   }
+  return status === 200;
 }
 
-/**
- * Checks whether a model audit has been shared.
- * @param audit The model audit to check.
- * @returns True if the model audit has been shared, false otherwise.
- */
-export async function hasModelAuditBeenShared(audit: ModelAudit): Promise<boolean> {
-  try {
-    const currentOrgId = cloudConfig.getCurrentOrganizationId();
-    const currentTeamId = cloudConfig.getCurrentTeamId(currentOrgId);
-    const url = currentTeamId
-      ? `model-audits/${audit.id}?teamId=${currentTeamId}`
-      : `model-audits/${audit.id}`;
-    const res = await makeCloudRequest(url, 'GET');
-    switch (res.status) {
-      // 200: Model audit already exists i.e. it has been shared before.
-      case 200:
-        return true;
-      // 404: Model audit not found i.e. it has not been shared before.
-      case 404:
-        return false;
-      default:
-        throw new Error(
-          `[hasModelAuditBeenShared]: unexpected API error: ${res.status}\n${res.statusText}`,
-        );
-    }
-  } catch (e) {
-    logger.debug(`[hasModelAuditBeenShared]: error checking if model audit has been shared: ${e}`);
-    return false;
-  }
+export function hasEvalBeenShared(eval_: Eval): Promise<boolean> {
+  return hasCloudShare(`results/${encodeURIComponent(eval_.id)}`, getEffectiveShareTeamId(eval_));
+}
+
+export function hasModelAuditBeenShared(audit: ModelAudit): Promise<boolean> {
+  return hasCloudShare(`model-audits/${encodeURIComponent(audit.id)}`, getEffectiveShareTeamId());
 }
 
 /**
@@ -954,15 +898,10 @@ export async function createShareableModelAuditUrl(
   auditRecord: ModelAudit,
   showAuth: boolean = false,
 ): Promise<string | null> {
-  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
-    logger.debug('Skipping model audit share because PROMPTFOO_DISABLE_SHARING is enabled');
+  if (!(await canUpload())) {
     return null;
   }
 
-  // 1. Handle email collection (skip for model audits as they don't have eval config)
-  // Model audits use cloud config directly
-
-  // 2. Get API configuration
   const apiBaseUrl = cloudConfig.isEnabled() ? cloudConfig.getApiHost() : getShareApiBaseUrl();
 
   const headers = {
@@ -976,9 +915,7 @@ export async function createShareableModelAuditUrl(
   logger.debug(`Sharing model audit ${auditRecord.id} to ${url}`);
 
   try {
-    const currentOrgId = cloudConfig.getCurrentOrganizationId();
-    const currentTeamId = cloudConfig.getCurrentTeamId(currentOrgId);
-    const payload = {
+    const body = JSON.stringify({
       scanId: auditRecord.id,
       createdAt: auditRecord.createdAt,
       updatedAt: auditRecord.updatedAt,
@@ -1001,17 +938,17 @@ export async function createShareableModelAuditUrl(
       modelSource: auditRecord.modelSource,
       sourceLastModified: auditRecord.sourceLastModified,
       scannerVersion: auditRecord.scannerVersion,
-      ...(currentTeamId && { teamId: currentTeamId }),
-    };
+      teamId: getEffectiveShareTeamId(),
+    });
 
     // Log payload size for debugging large model audits
-    const payloadSize = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    const payloadSize = Buffer.byteLength(body, 'utf8');
     logger.debug(`Model audit payload size: ${(payloadSize / 1024 / 1024).toFixed(2)} MB`);
 
     const response = await fetchWithProxy(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body,
     });
 
     if (!response.ok) {
