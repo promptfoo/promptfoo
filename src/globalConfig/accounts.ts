@@ -28,9 +28,7 @@ export interface UserAuthInfo {
 }
 
 export type EmailValidationFailureReason =
-  | 'prompt_cancelled'
-  | 'exceeded_limit'
-  | 'email_verification_required';
+  'prompt_cancelled' | 'exceeded_limit' | 'email_verification_required';
 
 export class EmailValidationError extends Error {
   constructor(
