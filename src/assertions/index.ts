@@ -39,7 +39,6 @@ import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
 import { handleBleuScore } from './bleu';
@@ -57,7 +56,6 @@ import { handleContextRecall } from './contextRecall';
 import { handleContextRelevance } from './contextRelevance';
 import { handleCost } from './cost';
 import { handleEquals } from './equals';
-import { handleFactuality } from './factuality';
 import { handleFinishReason } from './finishReason';
 import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
@@ -68,18 +66,16 @@ import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
 import { handleLatency } from './latency';
 import { handleLevenshtein } from './levenshtein';
-import { handleLlmRubric } from './llmRubric';
-import { handleModelGradedClosedQa } from './modelGradedClosedQa';
+import { handleFactualityOrClosedQa, handleRubric } from './modelGraded';
 import { handleModeration } from './moderation';
 import { handleIsValidOpenAiToolsCall } from './openai';
 import { handlePerplexity, handlePerplexityScore } from './perplexity';
 import { handlePiScorer } from './pi';
-import { handlePython } from './python';
 import { handleRedteam } from './redteam';
 import { handleIsRefusal } from './refusal';
 import { handleRegex } from './regex';
 import { handleRougeScore } from './rouge';
-import { handleRuby } from './ruby';
+import { handleScript } from './script';
 import { handleSearchRubric } from './searchRubric';
 import { handleSimilar } from './similar';
 import { handleSkillUsed } from './skill';
@@ -151,6 +147,22 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:tool-sequence',
   'trajectory:tool-used',
 ]);
+
+/** Resolve static verifier settings before a target can change receipt or configuration files. */
+export function resolveCodingAgentValues<T extends AssertionOrSet>(assertions: T[]): T[] {
+  return assertions.map((assertion) => {
+    if (assertion.type === 'assert-set') {
+      return { ...assertion, assert: resolveCodingAgentValues(assertion.assert) };
+    }
+    const value = assertion.value;
+    return assertion.type.startsWith('promptfoo:redteam:coding-agent:') &&
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      /\.(?:json|ya?ml)$/.test(value)
+      ? { ...assertion, value: processFileReference(value) }
+      : assertion;
+  });
+}
 
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
@@ -232,7 +244,7 @@ const ASSERTION_HANDLERS: Record<
   BaseAssertionTypes,
   (params: AssertionParams) => GradingResult | Promise<GradingResult>
 > = {
-  'agent-rubric': handleAgentRubric,
+  'agent-rubric': handleRubric,
   'answer-relevance': handleAnswerRelevance,
   bleu: handleBleuScore,
   classifier: handleClassifier,
@@ -249,7 +261,7 @@ const ASSERTION_HANDLERS: Record<
   'conversation-relevance': handleConversationRelevance,
   cost: handleCost,
   equals: handleEquals,
-  factuality: handleFactuality,
+  factuality: handleFactualityOrClosedQa,
   'finish-reason': handleFinishReason,
   'g-eval': handleGEval,
   gleu: handleGleuScore,
@@ -268,38 +280,20 @@ const ASSERTION_HANDLERS: Record<
   javascript: handleJavascript,
   latency: handleLatency,
   levenshtein: handleLevenshtein,
-  'llm-rubric': handleLlmRubric,
+  'llm-rubric': handleRubric,
   meteor: async (params: AssertionParams) => {
-    try {
-      const { handleMeteorAssertion } = await import('./meteor.js');
-      // Await so missing-dependency rejections reach the catch below.
-      return await handleMeteorAssertion(params);
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.message.includes('Cannot find module') ||
-          error.message.includes('natural" package is required'))
-      ) {
-        return {
-          pass: false,
-          score: 0,
-          reason:
-            'METEOR assertion requires the natural package. Please install it using: npm install natural@^8.2.6',
-          assertion: params.assertion,
-        };
-      }
-      throw error;
-    }
+    const { handleMeteorAssertion } = await import('./meteor.js');
+    return handleMeteorAssertion(params);
   },
-  'model-graded-closedqa': handleModelGradedClosedQa,
-  'model-graded-factuality': handleFactuality,
+  'model-graded-closedqa': handleFactualityOrClosedQa,
+  'model-graded-factuality': handleFactualityOrClosedQa,
   moderation: handleModeration,
   perplexity: handlePerplexity,
   'perplexity-score': handlePerplexityScore,
   pi: handlePiScorer,
-  python: handlePython,
+  python: handleScript,
   regex: handleRegex,
-  ruby: handleRuby,
+  ruby: handleScript,
   'rouge-l': handleRougeScore,
   'rouge-n': handleRougeScore,
   'rouge-s': handleRougeScore,
@@ -772,6 +766,10 @@ export async function runAssertions({
   const mainAssertResult = new AssertionsResult({
     threshold: test.threshold,
   });
+  if (test.assert.length === 1 && test.assert[0].type === 'select-best') {
+    // The comparison keeps the winner's score and zeros the others.
+    return mainAssertResult.testResult(assertScoringFunction, 1);
+  }
   const subAssertResults: AssertionsResult[] = [];
   const asserts: {
     assertion: Assertion;
@@ -913,8 +911,10 @@ export async function runCompareAssertion(
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
   // contain a provider with a circular SDK client, which getFinalTest cannot deep-clone.
   test = getFinalTest({ ...test, assert: undefined }, assertion);
+  const resolvedVars = context?.vars ?? test.vars ?? {};
+  const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
   const comparisonResults = await matchesSelectBest(
-    assertion.value,
+    renderedCriteria,
     outputs,
     test.options,
     test.vars,
@@ -930,6 +930,12 @@ export async function runCompareAssertion(
   };
   return comparisonResults.map((result) => ({
     ...result,
+    ...(renderedCriteria !== assertion.value && {
+      metadata: {
+        ...result.metadata,
+        renderedAssertionValue: renderedCriteria,
+      },
+    }),
     assertion: safeAssertion,
   }));
 }

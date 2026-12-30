@@ -1,5 +1,6 @@
 import { fetchWithCache } from '../cache';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
 
@@ -90,10 +91,9 @@ export class LlamaProvider implements ApiProvider {
     let response;
     try {
       response = await fetchWithCache<
-        | {
-            content?: string;
+        | (LlamaCompletionResponse & {
             error?: string | { message?: string };
-          }
+          })
         | string
       >(
         `${url}/completion`,
@@ -132,6 +132,6 @@ export class LlamaProvider implements ApiProvider {
     if (typeof data === 'string' || typeof data?.content !== 'string') {
       return { error: 'API response error: Missing completion content' };
     }
-    return { output: data.content, cached, latencyMs };
+    return decodeLlamaResponse(data, cached, latencyMs);
   }
 }

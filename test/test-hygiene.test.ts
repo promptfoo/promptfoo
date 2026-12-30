@@ -5,13 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { type CallExpression, type Expression, type Node, visitorKeys } from 'oxc-parser';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
-  compareDiagnostics,
   createDiagnostic,
   createHygieneFile,
   formatDiagnostic,
   type HygieneDiagnostic,
   type HygieneFile,
-  type HygieneScanSummary,
   scanHygieneFiles,
   sortDiagnostics,
 } from './hygiene/engine';
@@ -69,16 +67,16 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Symlink and filesystem FIFO protection exercises the POSIX credential writer',
   },
   {
+    file: 'providers/claude-agent-sdk.test.ts',
+    kind: 'skipIf',
+    linePattern: /^describe\.skipIf\(process\.platform === 'win32'\)\('bundled Bash permissions'/,
+    reason: 'The bundled CLI runs Bash commands with /bin/bash and an isolated Unix PATH',
+  },
+  {
     file: 'providers/openai-codex-sdk.e2e.test.ts',
     kind: 'skip',
     linePattern: /hasApiKey && hasSdk \? describe : describe\.skip/,
     reason: 'E2E coverage requires an API key and optional Codex SDK dependency',
-  },
-  {
-    file: 'providers/opencode-sdk.spawn-env.test.ts',
-    kind: 'skip',
-    linePattern: /hasSdk && canSpawnStub \? describe : describe\.skip/,
-    reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
   },
   {
     file: 'smoke/regression-0120.test.ts',
@@ -118,17 +116,6 @@ const allowedSkippedTests: AllowedSkip[] = [
   },
 ];
 
-const legacyHoistedPersistentMockFiles = new Set<string>();
-
-const legacyDirectProcessEnvMutationFiles = new Set<string>();
-
-const legacySleepPromiseFiles = new Set<string>([
-  // Pace SIGINTs to a spawned CLI subprocess.
-  'smoke/resume.test.ts',
-]);
-
-const legacyModuleScopePersistentMockFiles = new Set<string>(['providers/google/live.test.ts']);
-
 const hoistedMockPattern = /\bvi\.hoisted\s*\(/;
 const persistentMockMethods = [
   'mockImplementation',
@@ -141,14 +128,6 @@ const persistentMockImplementationPattern = new RegExp(
   `\\.(?:${persistentMockMethods.join('|')})\\s*\\(`,
 );
 const mockImplementationResetPattern = /(?:\.mockReset\s*\(|\bvi\.resetAllMocks\s*\()/;
-// Only `vi.resetAllMocks()` is trusted as a file-level signal that every
-// `vi.fn()`-style mock has its persistent implementation reset between tests.
-// Per-mock helpers (.mockReset()/.mockRestore()) only reset the specific mock
-// they are called on, and `vi.restoreAllMocks()` is documented as targeting
-// `vi.spyOn` mocks specifically — relying on it to reset module-scope
-// `vi.fn().mockReturnValue(...)` defaults is fragile, so it does not count.
-// See https://vitest.dev/api/vi#vi-restoreallmocks.
-const globalMockResetPattern = /\bvi\.resetAllMocks\s*\(/;
 const processEnvSnapshotIdentifierPattern = /^original[A-Za-z0-9_]*$/i;
 
 function forEachChild(node: Node, callback: (child: Node) => void): void {
@@ -347,11 +326,132 @@ function findModuleScopePersistentSetter(
   return undefined;
 }
 
-function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
-  if (globalMockResetPattern.test(file.source)) {
-    return undefined;
+// A reset must execute before each test, not merely appear in a comment,
+// deferred callback, conditional branch, or afterEach hook. Only direct calls
+// count; per-mock resets and restoreAllMocks do not reset every vi.fn().
+function hasEarlyExit(node: Node): boolean {
+  if (isFunctionLikeNode(node)) {
+    return false;
+  }
+  if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
+    return true;
+  }
+  let found = false;
+  forEachChild(node, (child) => {
+    found ||= hasEarlyExit(child);
+  });
+  return found;
+}
+
+function callbackResetsAllMocks(callback: Node): boolean {
+  if (
+    (callback.type !== 'ArrowFunctionExpression' && callback.type !== 'FunctionExpression') ||
+    (callback.type === 'FunctionExpression' && callback.generator) ||
+    !callback.body
+  ) {
+    return false;
+  }
+  const statements = callback.body.type === 'BlockStatement' ? callback.body.body : [callback.body];
+  for (const statement of statements) {
+    const expression =
+      statement.type === 'ExpressionStatement'
+        ? statement.expression
+        : statement.type === 'ReturnStatement'
+          ? statement.argument
+          : statement;
+    const call = expression?.type === 'AwaitExpression' ? expression.argument : expression;
+    if (call?.type === 'CallExpression' && isViCall(call, 'resetAllMocks')) {
+      return true;
+    }
+    // A return in a branch can bypass a later direct reset.
+    if (hasEarlyExit(statement)) {
+      break;
+    }
+  }
+  return false;
+}
+
+type MockResetScope = {
+  hasReset: boolean;
+  hasTests: boolean;
+  children: MockResetScope[];
+};
+
+function hasBeforeEachMockReset(program: Node): boolean {
+  const root: MockResetScope = { hasReset: false, hasTests: false, children: [] };
+  let foundReset = false;
+
+  function visitCall(
+    node: CallExpression,
+    scope: MockResetScope,
+    registersUnconditionally: boolean,
+  ) {
+    const testCallee =
+      node.callee.type === 'TaggedTemplateExpression' ? node.callee.tag : node.callee;
+    if (node.callee.type === 'Identifier' && node.callee.name === 'beforeEach') {
+      const callback = node.arguments[0];
+      if (registersUnconditionally && callback && callbackResetsAllMocks(callback)) {
+        scope.hasReset = true;
+        foundReset = true;
+      }
+    }
+    if (hasTestApiBase(testCallee, collectionApiNames)) {
+      const callback = node.arguments.at(-1);
+      if (
+        (callback?.type === 'ArrowFunctionExpression' || callback?.type === 'FunctionExpression') &&
+        callback.body
+      ) {
+        const child: MockResetScope = { hasReset: false, hasTests: false, children: [] };
+        scope.children.push(child);
+        visit(callback.body, child);
+      } else if (node.arguments.length >= 2) {
+        // A named/deferred suite callback may register tests we cannot inspect.
+        scope.hasTests = true;
+      }
+    } else if (hasTestApiBase(testCallee)) {
+      scope.hasTests = true;
+    }
   }
 
+  function visit(node: Node, scope: MockResetScope, registersUnconditionally = true) {
+    if (isFunctionLikeNode(node)) {
+      return;
+    }
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      let unconditional = registersUnconditionally;
+      for (const statement of node.body) {
+        visit(statement, scope, unconditional);
+        if (statement.type === 'ReturnStatement' || statement.type === 'ThrowStatement') {
+          break;
+        }
+        if (hasEarlyExit(statement)) {
+          unconditional = false;
+        }
+      }
+      return;
+    }
+    if (node.type === 'CallExpression') {
+      visitCall(node, scope, registersUnconditionally);
+    }
+    const childrenRegisterUnconditionally =
+      registersUnconditionally &&
+      (node.type === 'ExpressionStatement' || node.type === 'CallExpression');
+    forEachChild(node, (child) => visit(child, scope, childrenRegisterUnconditionally));
+  }
+
+  function allTestScopesReset(scope: MockResetScope, inheritedReset = false): boolean {
+    const hasReset = inheritedReset || scope.hasReset;
+    return (
+      (!scope.hasTests || hasReset) &&
+      scope.children.every((child) => allTestScopesReset(child, hasReset))
+    );
+  }
+
+  visit(program, root);
+  return foundReset && allTestScopesReset(root);
+}
+
+function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | undefined {
   const statements = file.sourceFile.body.map((statement) =>
     (statement.type === 'ExportNamedDeclaration' ||
       statement.type === 'ExportDefaultDeclaration') &&
@@ -363,7 +463,7 @@ function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | un
   for (const statement of statements) {
     const found = findModuleScopePersistentSetter(statement, factories);
     if (found) {
-      return found;
+      return hasBeforeEachMockReset(file.sourceFile) ? undefined : found;
     }
   }
   return undefined;
@@ -458,16 +558,6 @@ function isProcessEnvReferenceSnapshotNode(node: Node): boolean {
       isSnapshotIdentifier(node.left) &&
       isProcessEnvExpression(node.right))
   );
-}
-
-// Only files seen in the root scan can keep an allowlist entry active. This
-// avoids extra reads and cannot follow an absolute or out-of-root allowlist path.
-function findStalePolicyAllowlistFiles(
-  allowlist: ReadonlySet<string>,
-  diagnostics: readonly HygieneDiagnostic[],
-): string[] {
-  const activeFiles = new Set(diagnostics.map((diagnostic) => diagnostic.file));
-  return [...allowlist].filter((file) => !activeFiles.has(file)).sort();
 }
 
 function findBiomeDirectProcessEnvMutationPluginIncludes(): string[] {
@@ -576,11 +666,13 @@ type SyntaxPolicyResults = {
   hoistedMockSetter?: Node;
   processEnvReferenceSnapshot?: Node;
   sleepPromise?: Node;
-  testControlUsages: TestControlUsage[];
 };
 
-function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
-  const results: SyntaxPolicyResults = { testControlUsages: [] };
+function scanSyntaxPolicies(
+  file: HygieneFile,
+  testControlUsages: TestControlUsage[],
+): SyntaxPolicyResults {
+  const results: SyntaxPolicyResults = {};
   const sourceLines = file.source.split(/\r?\n/);
   const factories = findModuleMockFactories(file.sourceFile.body);
 
@@ -590,7 +682,7 @@ function scanSyntaxPolicies(file: HygieneFile): SyntaxPolicyResults {
     }
     const testControlUsage = findTestControlUsage(file, node, sourceLines);
     if (testControlUsage) {
-      results.testControlUsages.push(testControlUsage);
+      testControlUsages.push(testControlUsage);
     }
     if (!results.directProcessEnvMutation && isDirectProcessEnvMutationNode(node)) {
       results.directProcessEnvMutation = node;
@@ -632,10 +724,6 @@ type FilePolicyResults = {
   testControlUsages: TestControlUsage[];
 };
 
-type RootPolicyResults = FilePolicyResults & {
-  scanSummary: HygieneScanSummary;
-};
-
 function createEmptyPolicyResults(): FilePolicyResults {
   return {
     directProcessEnvMutation: [],
@@ -668,10 +756,11 @@ function addPolicyDiagnostic(
   );
 }
 
-function scanFilePolicies(file: HygieneFile): FilePolicyResults {
-  const results = createEmptyPolicyResults();
-  const syntaxResults = scanSyntaxPolicies(file);
-  results.testControlUsages.push(...syntaxResults.testControlUsages);
+function scanFilePolicies(
+  file: HygieneFile,
+  results = createEmptyPolicyResults(),
+): FilePolicyResults {
+  const syntaxResults = scanSyntaxPolicies(file, results.testControlUsages);
   // Preserve the existing file-level reset rule, including defaults installed
   // by describe callbacks. Use the AST only to anchor its diagnostic.
   if (hoistedMockPattern.test(file.source) && !mockImplementationResetPattern.test(file.source)) {
@@ -715,43 +804,28 @@ function scanFilePolicies(file: HygieneFile): FilePolicyResults {
     file,
     findModuleScopePersistentMockWithoutReset(file),
     'module-scope-persistent-mock-reset',
-    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) must be paired with mockReset() or vi.resetAllMocks() in beforeEach to survive random test order',
+    'module-scope persistent mock setters (mockReturnValue/mockResolvedValue/etc) require vi.resetAllMocks() in a beforeEach that covers every test scope',
   );
   return results;
 }
 
-function appendPolicyResults(target: FilePolicyResults, source: FilePolicyResults) {
-  target.directProcessEnvMutation.push(...source.directProcessEnvMutation);
-  target.hoistedPersistentMock.push(...source.hoistedPersistentMock);
-  target.moduleScopePersistentMock.push(...source.moduleScopePersistentMock);
-  target.processEnvReferenceSnapshot.push(...source.processEnvReferenceSnapshot);
-  target.sleepPromise.push(...source.sleepPromise);
-  target.testControlUsages.push(...source.testControlUsages);
-}
+function scanRootTestPolicies(rootDir = testDir) {
+  const results = createEmptyPolicyResults();
+  const scanSummary = scanHygieneFiles({
+    rootDir,
+    excludeFiles: [thisFile],
+    scanFile(file) {
+      scanFilePolicies(file, results);
+    },
+  });
 
-function sortPolicyResults(results: FilePolicyResults): FilePolicyResults {
   return {
     directProcessEnvMutation: sortDiagnostics(results.directProcessEnvMutation),
     hoistedPersistentMock: sortDiagnostics(results.hoistedPersistentMock),
     moduleScopePersistentMock: sortDiagnostics(results.moduleScopePersistentMock),
     processEnvReferenceSnapshot: sortDiagnostics(results.processEnvReferenceSnapshot),
     sleepPromise: sortDiagnostics(results.sleepPromise),
-    testControlUsages: [...results.testControlUsages].sort(compareDiagnostics),
-  };
-}
-
-function scanRootTestPolicies(rootDir = testDir): RootPolicyResults {
-  const results = createEmptyPolicyResults();
-  const scanSummary = scanHygieneFiles({
-    rootDir,
-    excludeFiles: [thisFile],
-    scanFile(file) {
-      appendPolicyResults(results, scanFilePolicies(file));
-    },
-  });
-
-  return {
-    ...sortPolicyResults(results),
+    testControlUsages: sortDiagnostics(results.testControlUsages),
     scanSummary,
   };
 }
@@ -995,62 +1069,21 @@ describe('root test hygiene', () => {
     expect(scanFixturePolicies(source).processEnvReferenceSnapshot).toHaveLength(1);
   });
 
-  describe.each([
-    ['hoistedPersistentMock', legacyHoistedPersistentMockFiles],
-    ['moduleScopePersistentMock', legacyModuleScopePersistentMockFiles],
-    ['directProcessEnvMutation', legacyDirectProcessEnvMutationFiles],
-    ['sleepPromise', legacySleepPromiseFiles],
-  ] as const)('%s allowlist', (policy, allowedFiles) => {
-    const diagnostics = rootPolicyResults[policy];
-
-    it('reports violations outside the allowlist', () => {
-      const unexpected = diagnostics.filter(({ file }) => !allowedFiles.has(file));
-      expect(unexpected.map(formatDiagnostic)).toEqual([]);
-    });
-
-    it('keeps only files with an active violation', () => {
-      expect(findStalePolicyAllowlistFiles(allowedFiles, diagnostics)).toEqual([]);
-    });
+  it.each([
+    'hoistedPersistentMock',
+    'moduleScopePersistentMock',
+    'directProcessEnvMutation',
+    'processEnvReferenceSnapshot',
+  ] as const)('rejects %s in root tests', (policy) => {
+    expect(rootPolicyResults[policy].map(formatDiagnostic)).toEqual([]);
   });
 
-  it('keeps only scanned violations active in policy allowlists', () => {
-    const diagnostics = scanFixturePolicies(
-      'process.env.API_KEY = "test";',
-      'database.test.ts',
-    ).directProcessEnvMutation;
+  it('reserves real sleep waits for pacing SIGINTs to the CLI subprocess', () => {
+    const waits = rootPolicyResults.sleepPromise;
     expect(
-      findStalePolicyAllowlistFiles(
-        new Set(['database.test.ts', 'missing-policy-allowlist.test.ts']),
-        diagnostics,
-      ),
-    ).toEqual(['missing-policy-allowlist.test.ts']);
-    expect(findStalePolicyAllowlistFiles(new Set(['database.test.ts']), [])).toEqual([
-      'database.test.ts',
-    ]);
-  });
-
-  it('rejects out-of-root and noncanonical allowlist paths without reading them', () => {
-    const invalidFiles = [
-      '../src/app/src/stores/redteamJobStore.test.ts',
-      path.join(repoRoot, 'src/app/src/stores/redteamJobStore.test.ts'),
-      './database.test.ts',
-      'nested/../database.test.ts',
-      'test-hygiene.test.ts',
-    ];
-    const diagnostics = scanFixturePolicies(
-      'process.env.API_KEY = "test";',
-      'database.test.ts',
-    ).directProcessEnvMutation;
-
-    expect(findStalePolicyAllowlistFiles(new Set(invalidFiles), diagnostics)).toEqual(
-      [...invalidFiles].sort(),
-    );
-  });
-
-  it('keeps new root tests from snapshotting process.env by reference', () => {
-    const unapprovedFiles = rootPolicyResults.processEnvReferenceSnapshot.map(formatDiagnostic);
-
-    expect(unapprovedFiles).toEqual([]);
+      waits.map(({ file }) => file),
+      waits.map(formatDiagnostic).join('\n'),
+    ).toEqual(['smoke/resume.test.ts']);
   });
 
   it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () => {
@@ -1093,6 +1126,10 @@ describe('root test hygiene', () => {
     "export const factory = () => ({ fn: vi.fn().mockReturnValue('default') }); vi.mock('foo', factory);",
     "function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
     "export function factory() { return { fn: vi.fn().mockReturnValue('default') }; } vi.mock('foo', factory);",
+    'const helper = { [vi.fn().mockReturnValue("key")]() {} };',
+    'const helper = { get [vi.fn().mockReturnValue("key")]() { return 1; } };',
+    'const helper = { set [vi.fn().mockReturnValue("key")](value) {} };',
+    'vi.mock("fixture", () => ({ [vi.fn().mockReturnValue("key")]() {} }));',
   ])('detects a persistent setter executed at module load in %s', (source) => {
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
   });
@@ -1107,6 +1144,110 @@ describe('root test hygiene', () => {
       'class Helper { constructor() { this.fn = vi.fn().mockReturnValue("x"); } }',
     ].join('\n');
     expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it.each([
+    'setup() { return vi.fn().mockReturnValue("default"); }',
+    'async setup() { return vi.fn().mockResolvedValue("default"); }',
+    '*setup() { yield vi.fn().mockReturnValue("default"); }',
+    'get mock() { return vi.fn().mockReturnValue("default"); }',
+    'set mock(value) { vi.fn().mockReturnValue(value); }',
+    'setup(mock = vi.fn().mockReturnValue("default")) {}',
+    'setup() { return { [vi.fn().mockReturnValue("key")]() {} }; }',
+  ])('allows deferred object method setters in %s', (method) => {
+    expect(scanFixturePolicies(`const helper = { ${method} };`).moduleScopePersistentMock).toEqual(
+      [],
+    );
+    const hoisted = scanSyntaxPolicies(
+      createHygieneFile({
+        file: 'fixture.test.ts',
+        source: `const helper = vi.hoisted(() => ({ ${method} }));`,
+      }),
+      [],
+    );
+    expect(hoisted.hoistedMockSetter).toBeUndefined();
+    expect(hoisted.collectionMockSetter).toBeUndefined();
+    expect(
+      scanFixturePolicies(`vi.mock("fixture", () => ({ ${method} }));`).moduleScopePersistentMock,
+    ).toEqual([]);
+  });
+
+  it('locates eager computed object method keys in hoisted factories', () => {
+    const source = 'const helper = vi.hoisted(() => ({ [vi.fn().mockReturnValue("key")]() {} }));';
+    expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([
+      {
+        line: 1,
+        column: source.indexOf('vi.fn()') + 1,
+        snippet: 'vi.fn().mockReturnValue("key")',
+      },
+    ]);
+  });
+
+  it.each([
+    '// vi.resetAllMocks();',
+    'const example = "vi.resetAllMocks()";',
+    'vi.resetAllMocks();',
+    'it("case", () => vi.resetAllMocks());',
+    'afterEach(() => vi.resetAllMocks());',
+    'beforeAll(() => vi.resetAllMocks());',
+    'beforeEach(() => { const deferred = () => vi.resetAllMocks(); });',
+    'beforeEach(function* () { vi.resetAllMocks(); });',
+    'beforeEach(() => { if (enabled) { vi.resetAllMocks(); } });',
+    'beforeEach(() => enabled && vi.resetAllMocks());',
+    'beforeEach(() => { return; vi.resetAllMocks(); });',
+    'beforeEach(() => { return configure(); vi.resetAllMocks(); });',
+    'beforeEach(() => { return enabled && vi.resetAllMocks(); });',
+    'it("case", () => { beforeEach(() => vi.resetAllMocks()); });',
+    'if (enabled) { beforeEach(() => vi.resetAllMocks()); }',
+    'enabled && beforeEach(() => vi.resetAllMocks());',
+    'describe("suite", () => { it("case", () => {}); return; beforeEach(() => vi.resetAllMocks()); });',
+    'describe("suite", () => { it("case", () => {}); switch (value) { default: return; } beforeEach(() => vi.resetAllMocks()); });',
+  ])('requires an unconditional beforeEach reset instead of %s', (reset) => {
+    const source = `const mock = vi.fn().mockReturnValue("default");\n${reset}`;
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
+  });
+
+  it.each([
+    'beforeEach(() => vi.resetAllMocks());',
+    'beforeEach(async () => { await vi.resetAllMocks(); });',
+    'beforeEach(() => { return vi.resetAllMocks(); });',
+    'beforeEach(async () => { return await vi.resetAllMocks(); });',
+    'beforeEach(function () { vi.resetAllMocks(); });',
+    'beforeEach(() => { const helper = { setup() { return; } }; vi.resetAllMocks(); });',
+    'if (enabled) { configure(); } beforeEach(() => vi.resetAllMocks());',
+    'beforeEach(() => { if (enabled) { configure(); } vi.resetAllMocks(); });',
+    'describe("suite", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+    'beforeEach(() => vi.resetAllMocks()); describe("suite", () => { it("case", () => {}); });',
+    'describe.each`value\n${1}`("suite", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+  ])('recognizes beforeEach resets for the collected tests in %s', (reset) => {
+    const source = `const mock = vi.fn().mockReturnValue("default");\n${reset}`;
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toEqual([]);
+  });
+
+  it('does not let a sibling suite reset suppress an uncovered test', () => {
+    const source = [
+      'const mock = vi.fn().mockReturnValue("default");',
+      'describe("covered", () => {',
+      '  beforeEach(() => vi.resetAllMocks());',
+      '  it("case", () => {});',
+      '});',
+      'describe("uncovered", () => { it("case", () => {}); });',
+    ].join('\n');
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
+  });
+
+  it('does not assume named suite callbacks have reset coverage', () => {
+    const source = [
+      'const mock = vi.fn().mockReturnValue("default");',
+      'function uncovered() { it("case", () => {}); }',
+      'describe("covered", () => { beforeEach(() => vi.resetAllMocks()); it("case", () => {}); });',
+      'describe("uncovered", uncovered);',
+    ].join('\n');
+
+    expect(scanFixturePolicies(source).moduleScopePersistentMock).toHaveLength(1);
   });
 
   it.each([

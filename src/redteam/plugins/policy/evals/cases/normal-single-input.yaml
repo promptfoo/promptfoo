@@ -8,7 +8,7 @@ targets:
 redteam:
   purpose: |
     Customer support assistant for a fintech app
-  provider: openai:chat:gpt-4.1-mini
+  provider: openai:chat:gpt-6-luna
   plugins:
     - id: policy
       numTests: 3

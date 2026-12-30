@@ -10,6 +10,25 @@ function grade(assertion: Assertion) {
 }
 
 describe('Python assertions', { timeout: 15000 }, () => {
+  it.each([
+    'len(output) > 0\n',
+    'return True',
+    'if output: return True\n',
+    'answer = output.strip(); return bool(answer)\n',
+    'import re; return bool(re.search(".", output))\n',
+    '"a;b" != output\n',
+    "'; return' not in output",
+    '"; return" not in output\n',
+    'bool(output)  # ; return True',
+    '"""a"; return""" not in output',
+    "answer = '; return'; return answer not in output\n",
+    String.raw`'can\'t; return' not in output`,
+    String.raw`"\"; return" not in output`,
+    String.raw`answer = '#; return'; return answer not in output`,
+  ])('handles a one-line body %s', async (value) => {
+    expect(await grade({ type: 'python', value })).toMatchObject({ pass: true });
+  });
+
   it('records snake_case metrics and legacy nested results from an indented script', async () => {
     const value = `if output == context["vars"]["expected"]:
     return {
@@ -169,4 +188,16 @@ describe('Python assertions', { timeout: 15000 }, () => {
       reason: `Python code returned false\n${value}`,
     });
   });
+});
+
+it.each([
+  ['Assertion passed', 'Python code returned true'],
+  ['', 'Python code returned true'],
+  ['Custom reason', 'Custom reason'],
+])('reports inverted passes with reason %j', async (reason, expected) => {
+  const result = await grade({
+    type: 'not-python',
+    value: `{"pass": True, "score": 1, "reason": "${reason}"}`,
+  });
+  expect(result).toMatchObject({ pass: false, score: 1, reason: expected });
 });

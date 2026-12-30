@@ -373,3 +373,23 @@ describe('Completion errors', () => {
     expect(result.error).not.toContain('TypeError');
   });
 });
+
+it.each(['before', 'during', 'late'])('cancels a legacy completion %s transport', async (stage) => {
+  const controller = new AbortController();
+  const stop = () => controller.abort(new Error('stop completion'));
+  http.mockImplementationOnce(async (request) => {
+    stop();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json(response);
+  });
+  if (stage === 'before') {
+    stop();
+  }
+  await expect(
+    provider().callApi('prompt', undefined, { abortSignal: controller.signal }),
+  ).rejects.toMatchObject({ name: 'AbortError', message: 'stop completion' });
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+});

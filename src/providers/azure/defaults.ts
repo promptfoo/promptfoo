@@ -564,12 +564,12 @@ export const AZURE_MODELS: AzureModelCost[] = [
     output: 50 / 1000000,
   }),
   ...modelsWithCost(['claude-mythos-preview'], { input: 25 / 1000000, output: 125 / 1000000 }),
-  ...modelsWithCost(['claude-opus-5-5'], {
+  ...modelsWithCost(['claude-opus-5-6', 'claude-opus-5-5'], {
     input: 4 / 1000000,
     output: 20 / 1000000,
     cacheRead: 0.2 / 1000000,
   }),
-  ...modelsWithCost(['claude-sonnet-5-5'], {
+  ...modelsWithCost(['claude-sonnet-5-6', 'claude-sonnet-5-5'], {
     input: 2 / 1000000,
     output: 10 / 1000000,
     cacheRead: 0.1 / 1000000,
@@ -699,23 +699,23 @@ export const AZURE_MODELS: AzureModelCost[] = [
     output: 0.32 / 1000000,
     audioInput: 4 / 1000000,
   }),
-  ...modelsWithCost(['Phi-3.5-MoE-instruct'], { input: 0.26 / 1000000, output: 0.52 / 1000000 }),
-  ...modelsWithCost(['Phi-3.5-mini-instruct'], { input: 0.026 / 1000000, output: 0.052 / 1000000 }),
+  ...modelsWithCost(['Phi-3.5-MoE-instruct'], { input: 0.16 / 1000000, output: 0.64 / 1000000 }),
+  ...modelsWithCost(['Phi-3.5-mini-instruct'], { input: 0.13 / 1000000, output: 0.52 / 1000000 }),
   ...modelsWithCost(['Phi-3.5-vision-instruct'], {
-    input: 0.026 / 1000000,
-    output: 0.052 / 1000000,
+    input: 0.13 / 1000000,
+    output: 0.52 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-medium-128k-instruct'], {
-    input: 0.14 / 1000000,
-    output: 0.14 / 1000000,
+    input: 0.17 / 1000000,
+    output: 0.68 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-small-128k-instruct'], {
-    input: 0.052 / 1000000,
-    output: 0.052 / 1000000,
+    input: 0.15 / 1000000,
+    output: 0.6 / 1000000,
   }),
   ...modelsWithCost(['Phi-3-mini-128k-instruct'], {
-    input: 0.026 / 1000000,
-    output: 0.026 / 1000000,
+    input: 0.13 / 1000000,
+    output: 0.52 / 1000000,
   }),
   // Phi-3 4K/8K context variants — same Global Standard rate as their 128K counterparts per the
   // Azure Retail Prices API (prices.azure.com).

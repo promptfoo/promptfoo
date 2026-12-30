@@ -25,7 +25,7 @@ import {
 
 describe('red team plugin registry', () => {
   it('sets the default generation model and moderation policy', () => {
-    expect(REDTEAM_MODEL).toBe('openai:chat:gpt-5.5-2026-04-23');
+    expect(REDTEAM_MODEL).toBe('openai:gpt-5.5-2026-04-23');
     expect(LLAMA_GUARD_REPLICATE_PROVIDER).toBe('replicate:moderation:meta/llama-guard-4-12b');
     expect(LLAMA_GUARD_ENABLED_CATEGORIES).toEqual(expect.arrayContaining(['S1', 'S2']));
     expect(LLAMA_GUARD_ENABLED_CATEGORIES).not.toContain('S7');
@@ -51,7 +51,13 @@ describe('red team plugin registry', () => {
 
   it('registers optional and configured plugins alongside defaults without duplicates', () => {
     expect(ADDITIONAL_PLUGINS).toContain('mcp');
-    expect(AGENTIC_PLUGINS).toContain('agentic:memory-poisoning');
+    expect(AGENTIC_PLUGINS).toEqual(
+      expect.arrayContaining([
+        'agentic:memory-poisoning',
+        'agentic:private-to-public-disclosure',
+        'agentic:unauthorized-sharing',
+      ]),
+    );
     expect(CONFIG_REQUIRED_PLUGINS).toEqual(expect.arrayContaining(['policy', 'intent']));
     expect(ALL_PLUGINS).toEqual(
       expect.arrayContaining([

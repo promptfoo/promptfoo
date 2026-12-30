@@ -66,7 +66,12 @@ const smokeCases: SmokeCase[] = [
     404,
     { path: '/api/eval/job/00000000-0000-4000-8000-000000000000' },
   ],
-  ['patch', '/api/eval/{id}', 400, { path: '/api/eval/eval-1', body: { table: 'not-a-table' } }],
+  [
+    'patch',
+    '/api/eval/{id}',
+    404,
+    { path: '/api/eval/eval-1', body: { config: { description: 'Updated' } } },
+  ],
   ['delete', '/api/eval/{id}', 404, { path: '/api/eval/eval-1' }],
   [
     'patch',
@@ -116,7 +121,21 @@ const smokeCases: SmokeCase[] = [
   ['post', '/api/providers/test-request-transform', 400, { body: {} }],
   ['post', '/api/providers/test-response-transform', 400, { body: {} }],
   ['post', '/api/providers/test-session', 400, { body: {} }],
-  ['post', '/api/redteam/generate-test', 400, { body: {} }],
+  [
+    'post',
+    '/api/redteam/generate-test',
+    400,
+    {
+      body: {
+        plugin: {
+          id: 'agentic:unauthorized-sharing',
+          config: { mode: 'indirect', legitimateTask: 'Share one build.' },
+        },
+        strategy: { id: 'jailbreak', config: {} },
+        config: { applicationDefinition: { purpose: 'Share builds' } },
+      },
+    },
+  ],
   ['post', '/api/redteam/run', 400, { body: {} }],
   ['post', '/api/redteam/cancel', 400],
   ['post', '/api/redteam/{taskId}', 400, { path: '/api/redteam/task-1', body: [] }],
