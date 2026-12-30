@@ -1173,7 +1173,8 @@ tests:
 - When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
   deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
 - An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
-  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
+  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates
+  and leaves cache reads and writes out of the estimate.
 - A model with no built-in price is estimated when its config sets `cost`, or both `inputCost` and `outputCost`.
 - Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 

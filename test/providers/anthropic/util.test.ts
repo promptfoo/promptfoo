@@ -605,7 +605,23 @@ it('bills cache reads and writes for an unlisted model at the rates in its confi
     0.00001 + 1 + 0.4 + 0.000002,
     12,
   );
-  expect(calculateAnthropicCost('future-model', { inputCost: 1e-6 }, 0, 1, 100)).toBeUndefined();
+  // A flat rate leaves cache tokens out, as it does for a listed model.
+  expect(
+    calculateAnthropicCost('future-model', { cost: 1e-6 }, 0, 1, 100, 1_000_000, 200_000),
+  ).toBeCloseTo(1e-6, 12);
+});
+
+it.each([
+  ['only an input rate', { inputCost: 1e-6 }, 10, 100],
+  ['only an output rate', { outputCost: 2e-6 }, 10, 100],
+  ['a NaN rate', { inputCost: Number.NaN, outputCost: 2e-6 }, 10, 100],
+  ['a negative rate', { inputCost: -1e-6, outputCost: 2e-6 }, 10, 100],
+  ['an infinite rate', { inputCost: 1e-6, outputCost: Number.POSITIVE_INFINITY }, 10, 100],
+  ['rates given as strings', { inputCost: '0.000001', outputCost: '0.000002' }, 10, 100],
+  ['a negative prompt count', { inputCost: 1e-6, outputCost: 2e-6 }, -10, 100],
+  ['a negative cache count', { inputCost: 1e-6, outputCost: 2e-6 }, 10, -100],
+])('leaves cache usage of an unlisted model unpriced with %s', (_case, config, prompt, reads) => {
+  expect(calculateAnthropicCost('future-model', config as never, prompt, 5, reads)).toBeUndefined();
 });
 
 it('keeps the last valid thinking directive out of Claude message text', () => {

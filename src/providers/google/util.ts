@@ -823,7 +823,9 @@ export function calculateGoogleCost(
     ) {
       return undefined;
     }
-    return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
+    // A modality with no tokens can still have an unusable rate, and 0 * Infinity is NaN.
+    const total = charges.reduce((sum, [tokens, rate]) => sum + tokens * (rate ?? 0), 0);
+    return isSafeCost(total) ? total : undefined;
   }
 
   const vertexRegionalMultiplier =

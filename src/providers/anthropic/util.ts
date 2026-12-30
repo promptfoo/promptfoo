@@ -1,4 +1,5 @@
 import { parseDataUrl } from '../../util/dataUrl';
+import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { parseRoleMessages } from '../roleMessages';
 import {
   calculateCost as calculateCostBase,
@@ -1019,6 +1020,16 @@ export function calculateAnthropicCost(
     Number.isFinite(promptTokens) &&
     Number.isFinite(completionTokens)
   ) {
+    // A model with no built-in price is billed only from usable rates and token counts.
+    const counts = [promptTokens, completionTokens, cacheRead, cacheCreation];
+    const usable =
+      isSafeCost(inputCost) &&
+      isSafeCost(outputCost) &&
+      counts.every(isSafeTokenCount) &&
+      isSafeTokenCount(cacheCreation1hTokens ?? 0);
+    if (!modelInfo && !usable) {
+      return undefined;
+    }
     return withPricingMultipliers(
       calculateCacheInputCost(
         inputCost,
