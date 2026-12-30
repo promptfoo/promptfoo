@@ -49,7 +49,9 @@ providers:
 
 ## Reconciled cost reporting
 
-Every GenMagic chat response returns an `X-Cost-Cents` HTTP header containing the exact charge in cents (`0` on `:free` models and failed calls). Unless you override `config.cost`, `config.inputCost`, or `config.outputCost`, Promptfoo automatically records `cost` in USD from `X-Cost-Cents` and stores the raw cent value in `metadata.genmagic.costCents`.
+GenMagic [reports image generation charges](https://genmagic.co/developers) in the `X-Cost-Cents` response header. Promptfoo converts the charge to USD and keeps the original value in `metadata.genmagic.costCents`. Explicit `cost`, `inputCost`, and `outputCost` settings take precedence.
+
+Chat completions report token counts in `usage`. Set `inputCost` and `outputCost` to the model’s per-token prices in USD when Promptfoo has no pricing for your model. If a custom chat gateway supplies `X-Cost-Cents`, Promptfoo also recognizes it.
 
 ## Custom base URL or key variable
 
