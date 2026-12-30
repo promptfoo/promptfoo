@@ -33,11 +33,10 @@ import {
   type EvaluateTableRow,
   type Prompt,
   type RepeatStabilitySummary,
-  ResultFailureReason,
   type ResultsFile,
   type UnifiedConfig,
 } from '../types/index';
-import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
+import { calculateFilteredMetrics, outcomeSql } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
@@ -981,12 +980,8 @@ export default class Eval {
     // Build filter conditions as SQL fragments
     const conditions: SQL<unknown>[] = [sql`eval_id = ${this.id}`];
 
-    if (mode === 'errors') {
-      conditions.push(sql`failure_reason = ${ResultFailureReason.ERROR}`);
-    } else if (mode === 'failures') {
-      conditions.push(sql`success = 0 AND failure_reason != ${ResultFailureReason.ERROR}`);
-    } else if (mode === 'passes') {
-      conditions.push(sql`success = 1`);
+    if (mode === 'errors' || mode === 'failures' || mode === 'passes') {
+      conditions.push(outcomeSql[mode]);
     } else if (mode === 'highlights') {
       conditions.push(sql`json_extract(grading_result, '$.comment') LIKE ${'!highlight%'}`);
     } else if (mode === 'user-rated') {

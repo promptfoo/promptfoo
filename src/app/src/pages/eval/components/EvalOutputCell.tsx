@@ -627,7 +627,7 @@ function getPassFailCounts(output: EvaluateTableOutput): {
   return {
     passCount,
     failCount,
-    errorCount: output.failureReason === ResultFailureReason.ERROR ? 1 : 0,
+    errorCount: !output.pass && output.failureReason === ResultFailureReason.ERROR ? 1 : 0,
   };
 }
 

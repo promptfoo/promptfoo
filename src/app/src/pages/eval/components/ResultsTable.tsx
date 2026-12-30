@@ -522,7 +522,6 @@ type ManualRatingUpdate = {
   pass: EvaluateTableOutput['pass'];
   score: EvaluateTableOutput['score'];
   componentResults?: NonNullable<GradingResult['componentResults']>;
-  modifiedComponentResults: boolean;
 };
 
 function formatProviderString(prompt: EvaluateTable['head']['prompts'][number]): string {
@@ -844,11 +843,16 @@ function getManualRatingUpdate({
     return {
       pass: finalPass,
       score: finalScore,
-      modifiedComponentResults: false,
     };
   }
 
-  const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
+  const stored = existingOutput.gradingResult?.componentResults;
+  // Legacy counters used truthiness. Normalize retained records only for an explicit rating.
+  const componentResults = Array.isArray(stored)
+    ? stored
+        .filter((result) => result && typeof result === 'object' && !Array.isArray(result))
+        .map((result) => ({ ...result, pass: Boolean(result.pass) }))
+    : [];
   const humanResultIndex = componentResults.findIndex(
     (result) => result.assertion?.type === HUMAN_ASSERTION_TYPE,
   );
@@ -859,8 +863,7 @@ function getManualRatingUpdate({
     }
 
     if (componentResults.length > 0) {
-      finalPass =
-        componentResults.filter((result) => result.pass).length === componentResults.length;
+      finalPass = componentResults.every((result) => result.pass);
       finalScore = averageComponentResultScore(componentResults, finalScore);
     }
 
@@ -868,7 +871,6 @@ function getManualRatingUpdate({
       pass: finalPass,
       score: finalScore,
       componentResults,
-      modifiedComponentResults: true,
     };
   }
 
@@ -892,7 +894,6 @@ function getManualRatingUpdate({
     pass: finalPass,
     score: finalScore,
     componentResults,
-    modifiedComponentResults: true,
   };
 }
 
@@ -909,20 +910,15 @@ function buildManualGradingResult({
   score?: number;
   comment?: string;
 }): GradingResult {
-  const { componentResults: _, ...existingGradingResultWithoutComponents } =
-    existingOutput.gradingResult || {};
-
   const gradingResult: GradingResult = {
-    ...existingGradingResultWithoutComponents,
-    pass: existingOutput.gradingResult?.pass ?? ratingUpdate.pass,
-    score: existingOutput.gradingResult?.score ?? ratingUpdate.score,
+    ...existingOutput.gradingResult,
+    pass: ratingUpdate.pass,
+    score: ratingUpdate.score,
     reason: existingOutput.gradingResult?.reason ?? 'Manual result',
     comment,
   };
 
   if (isPass === null) {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
     if (gradingResult.reason === 'Manual result (overrides all other grading results)') {
       gradingResult.reason = ratingUpdate.componentResults?.[0]?.reason || 'Manual rating cleared';
     }
@@ -930,56 +926,31 @@ function buildManualGradingResult({
       delete gradingResult.assertion;
     }
   } else if (typeof isPass !== 'undefined' || typeof score !== 'undefined') {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
     gradingResult.reason = 'Manual result (overrides all other grading results)';
-    if (existingOutput.gradingResult?.assertion) {
-      gradingResult.assertion = existingOutput.gradingResult.assertion;
-    }
   }
 
-  if (ratingUpdate.modifiedComponentResults && ratingUpdate.componentResults) {
+  if (ratingUpdate.componentResults) {
     gradingResult.componentResults = ratingUpdate.componentResults;
-  } else if (existingOutput.gradingResult?.componentResults?.length) {
-    gradingResult.componentResults = existingOutput.gradingResult.componentResults;
   }
 
   return gradingResult;
 }
 
-function buildRatingTableUpdate({
-  head,
-  body,
-  rowIndex,
-  promptIndex,
-  ratingUpdate,
-  gradingResult,
-}: {
-  head: EvaluateTable['head'];
-  body: EvaluateTable['body'];
-  rowIndex: number;
-  promptIndex: number;
-  ratingUpdate: ManualRatingUpdate;
-  gradingResult: GradingResult;
-}): EvaluateTable {
-  const updatedData = [...body];
-  const updatedRow = { ...updatedData[rowIndex] };
-  const updatedOutputs = [...updatedRow.outputs];
-
-  updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
-    pass: ratingUpdate.pass,
-    score: ratingUpdate.score,
-    gradingResult,
-  };
-  updatedRow.outputs = updatedOutputs;
-  updatedData[rowIndex] = updatedRow;
-
-  return {
-    head,
-    body: updatedData,
-  };
+function replaceOutput(
+  table: EvaluateTable,
+  rowIndex: number,
+  promptIndex: number,
+  output: EvaluateTable['body'][number]['outputs'][number],
+): EvaluateTable {
+  const body = [...table.body];
+  const outputs = [...body[rowIndex].outputs];
+  outputs[promptIndex] = output;
+  body[rowIndex] = { ...body[rowIndex], outputs };
+  return { ...table, body };
 }
+
+// A later save can hold a rejected optimistic edit as its rollback baseline.
+const rejectedRatings = new WeakMap<EvaluateTableOutput, EvaluateTableOutput>();
 
 async function saveManualRating({
   evalId,
@@ -996,25 +967,17 @@ async function saveManualRating({
 }): Promise<void> {
   invariant(evalId, 'Cannot save manual rating without an evaluation ID');
 
-  const response =
-    version && version >= 4
-      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ...gradingResult }),
-        })
-      : await callApi(EVAL_ROUTES.DETAIL(evalId), {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ table }),
-        });
-
+  const modern = version != null && version >= 4;
+  const response = await callApi(
+    modern ? EVAL_ROUTES.RESULT_RATING(evalId, resultId) : EVAL_ROUTES.DETAIL(evalId),
+    {
+      method: modern ? 'POST' : 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(modern ? gradingResult : { table }),
+    },
+  );
   if (!response.ok) {
-    throw new Error('Network response was not ok');
+    throw new Error(`Rating update failed (HTTP ${response.status})`);
   }
 }
 
@@ -1697,15 +1660,13 @@ function ResultsTable({
         score,
         comment,
       });
-      const newTable = buildRatingTableUpdate({
-        head,
-        body,
-        rowIndex,
-        promptIndex,
-        ratingUpdate,
+      const optimistic = {
+        ...existingOutput,
+        pass: ratingUpdate.pass,
+        score: ratingUpdate.score,
         gradingResult,
-      });
-
+      };
+      const newTable = replaceOutput({ head, body }, rowIndex, promptIndex, optimistic);
       setTable(newTable);
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
@@ -1715,15 +1676,26 @@ function ResultsTable({
             evalId,
             resultId,
             version,
-            gradingResult,
+            // Omitting unchanged components lets the server preserve legacy evidence.
+            gradingResult: { ...gradingResult, componentResults: ratingUpdate.componentResults },
             table: newTable,
           });
         } catch (error) {
+          let previous = existingOutput;
+          while (rejectedRatings.has(previous)) {
+            previous = rejectedRatings.get(previous)!;
+          }
+          rejectedRatings.set(optimistic, previous);
+          const current = useTableStore.getState().table;
+          if (current?.body[rowIndex]?.outputs[promptIndex] === optimistic) {
+            setTable(replaceOutput(current, rowIndex, promptIndex, previous));
+          }
+          showToast('The rating was not saved. Check the result and retry.', 'error');
           console.error('Failed to update table:', error);
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, version, inComparisonMode, showToast],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

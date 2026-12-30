@@ -1,16 +1,23 @@
 import { existsSync, readFileSync } from 'node:fs';
 
+import { sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb, getDbSignalPath } from '../../src/database';
-import { readSignalEvalId } from '../../src/database/signal';
+import * as signalFiles from '../../src/database/signal';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { createApp } from '../../src/server/server';
+import {
+  type EvaluateResult,
+  type GradingResult,
+  ResultFailureReason,
+} from '../../src/types/index';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { clearStandaloneEvalCache } from '../../src/util/database';
 import { STRIPPED_TABLE_CELL_PROMPT } from '../../src/util/eval/evalTableUtils';
+import invariant from '../../src/util/invariant';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
@@ -126,7 +133,7 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   }
 
   const { body: second } = await share('xyz').expect(200);
-  expect(readSignalEvalId()).toBe(second.id);
+  expect(signalFiles.readSignalEvalId()).toBe(second.id);
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
 });
 
@@ -197,14 +204,623 @@ it('returns a JSON error and redacts provider credentials when the initial promp
 });
 
 describe('manual ratings', () => {
-  const rating = (record: Eval, row: EvalResult) =>
+  const ratingUrl = (record: Eval, row: Pick<EvaluateResult, 'id'>) =>
     endpoint(record) + '/results/' + row.id + '/rating';
+
+  async function ratedRow(index = 0) {
+    const eval_ = await EvalFactory.create();
+    const result = (await eval_.getResults())[index];
+    invariant(result instanceof EvalResult, 'Expected a stored result');
+    return { eval_, result };
+  }
+
+  async function repeatRating(
+    eval_: Eval,
+    result: EvalResult,
+    payload: { pass: boolean; score: number },
+    expectedMetrics: unknown,
+  ) {
+    for (let i = 0; i < 2; i++) {
+      const res = await api.post(ratingUrl(eval_, result)).send(payload).expect(200);
+      expect(res.body).toMatchObject({ success: payload.pass, score: payload.score });
+      expect(res.body.gradingResult).toEqual(payload);
+      expect((await EvalResult.findById(result.id))?.gradingResult).toEqual(payload);
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(
+        expectedMetrics,
+      );
+    }
+  }
+
+  function createManualRatingPayload(
+    originalResult: Pick<EvaluateResult, 'gradingResult'>,
+    pass: boolean,
+  ): GradingResult {
+    const score = pass ? 1 : 0;
+    const reason = 'Manual result (overrides all other grading results)';
+    return {
+      ...originalResult.gradingResult,
+      pass,
+      score,
+      reason,
+      componentResults: [
+        ...(originalResult.gradingResult?.componentResults?.filter(
+          (result) => result.assertion?.type !== 'human',
+        ) ?? []),
+        { pass, score, reason, assertion: { type: 'human' } },
+      ],
+    };
+  }
+
+  it('rejects an empty rating before looking up the result', async () => {
+    await api.post('/api/eval/eval-1/results/result-1/rating').send({}).expect(400);
+  });
+
+  it('accepts unchanged historical components on a full annotation round-trip', async () => {
+    const record = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(record.id);
+    const grade = {
+      ...row.gradingResult,
+      pass: true,
+      score: 1,
+      componentResults: [{ pass: 'true', score: 1, reason: 'Legacy' }],
+    };
+    const db = await getDb();
+    await db.run(
+      sql`UPDATE eval_results SET grading_result = ${JSON.stringify(grade)} WHERE id = ${row.id}`,
+    );
+    const request = { ...grade, comment: 'Reviewed' };
+    const response = await api.post(ratingUrl(record, row)).send(request).expect(200);
+    expect(response.body.gradingResult).toEqual(request);
+    expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
+    for (const change of [
+      { componentResults: [{ pass: 'false', reason: 'Changed' }] },
+      { score: 0.5 },
+      { pass: false },
+    ]) {
+      await api
+        .post(ratingUrl(record, row))
+        .send({ ...request, ...change })
+        .expect(400);
+    }
+    expect((await EvalResult.findById(row.id))?.gradingResult).toEqual(request);
+    expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
+  });
+
+  it.each([
+    { label: 'an object', componentResults: {} },
+    { label: 'a string', componentResults: 'invalid' },
+    { label: 'a null entry', componentResults: [null] },
+    { label: 'an entry without pass', componentResults: [{}] },
+    { label: 'an entry with a non-boolean pass', componentResults: [{ pass: 'true' }] },
+  ])(
+    'rejects componentResults containing $label without persisting changes',
+    async ({ componentResults }) => {
+      const { eval_, result } = await ratedRow();
+      const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+
+      const res = await api.post(ratingUrl(eval_, result)).send({
+        pass: false,
+        score: 0,
+        componentResults,
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('componentResults');
+      const updatedResult = await EvalResult.findById(result.id);
+      expect(updatedResult?.gradingResult).toEqual(result.gradingResult);
+      expect(updatedResult?.success).toBe(result.success);
+      expect(updatedResult?.score).toBe(result.score);
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(
+        originalMetrics,
+      );
+    },
+  );
+
+  it('replaces a persisted legacy manual grade containing malformed components', async () => {
+    const { eval_, result } = await ratedRow();
+    invariant(result.gradingResult, 'Grading result is required');
+    const metrics = eval_.prompts[result.promptIdx].metrics;
+    invariant(metrics, 'Metrics are required');
+    const originalMetrics = structuredClone(metrics);
+    const manualGrade = createManualRatingPayload(result, true);
+    const human = manualGrade.componentResults?.find(
+      (component) => component.assertion?.type === 'human',
+    );
+    invariant(human, 'Manual assertion is required');
+    const legacyGrade = {
+      ...manualGrade,
+      componentResults: [
+        human,
+        null,
+        { pass: 'true' },
+        ...(result.gradingResult.componentResults ?? []),
+      ],
+    };
+    const db = await getDb();
+    await db.run(sql`
+      UPDATE eval_results
+      SET grading_result = ${JSON.stringify(legacyGrade)}
+      WHERE id = ${result.id}
+    `);
+    metrics.assertPassCount += 2;
+    await eval_.save();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const annotationRes = await api
+        .post(ratingUrl(eval_, result))
+        .send({ pass: true, score: 1, comment: 'Reviewed' });
+      expect(annotationRes.status).toBe(200);
+      expect(annotationRes.body.gradingResult.componentResults).toEqual([
+        human,
+        { pass: 'true' },
+        ...(result.gradingResult.componentResults ?? []),
+      ]);
+      const annotatedEval = await Eval.findById(eval_.id);
+      expect(annotatedEval?.prompts[result.promptIdx].metrics).toEqual(metrics);
+    }
+
+    const payload = createManualRatingPayload(result, false);
+    await repeatRating(eval_, result, payload, {
+      ...originalMetrics,
+      score: 0,
+      testPassCount: 0,
+      testFailCount: 2,
+      assertPassCount: 1,
+      assertFailCount: 2,
+    });
+  });
+
+  it.each([
+    { resultIndex: 0, legacyPass: 'true', pass: false, score: 0, passes: 0, failures: 2 },
+    { resultIndex: 1, legacyPass: 0, pass: true, score: 1, passes: 2, failures: 0 },
+  ])(
+    'reconciles legacy human pass=$legacyPass on replacement and retry',
+    async ({ resultIndex, legacyPass, pass, score, passes, failures }) => {
+      const { eval_, result } = await ratedRow(resultIndex);
+      invariant(result.id, 'Result ID is required');
+      const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+      const legacyGrade = {
+        pass: result.success,
+        score: result.score,
+        reason: 'Legacy manual rating',
+        componentResults: [
+          {
+            pass: legacyPass,
+            score: result.score,
+            reason: 'Legacy manual rating',
+            assertion: { type: 'human' },
+          },
+        ],
+      };
+      const db = await getDb();
+      await db.run(sql`
+      UPDATE eval_results
+      SET grading_result = ${JSON.stringify(legacyGrade)}
+      WHERE id = ${result.id}
+    `);
+      const annotation = await api.post(ratingUrl(eval_, result)).send({
+        pass: result.success,
+        score: result.score,
+        comment: 'Reviewed',
+      });
+      expect(annotation.status).toBe(200);
+      expect(annotation.body.gradingResult.componentResults).toEqual(legacyGrade.componentResults);
+      const payload = {
+        pass,
+        score,
+        reason: 'Manual correction',
+        componentResults: [
+          { pass, score, reason: 'Manual correction', assertion: { type: 'human' } },
+        ],
+      };
+
+      await repeatRating(eval_, result, payload, {
+        ...originalMetrics,
+        score: resultIndex === 0 ? 0 : 2,
+        testPassCount: passes,
+        testFailCount: failures,
+        assertPassCount: passes,
+        assertFailCount: failures,
+      });
+    },
+  );
+
+  it('returns the persisted result row so SDK clients see refreshed metrics', async () => {
+    const eval_ = await EvalFactory.create();
+
+    const results = await eval_.getResults();
+    // Pick the failing result so flipping `pass=true` produces a real
+    // state transition. With `results[0]` (already passing), every numeric
+    // field would be unchanged and the test couldn't distinguish a fresh
+    // post-rating row from a pre-rating snapshot.
+    const result = results[1];
+    invariant(result.id, 'Result ID is required');
+    expect(result.gradingResult?.pass).toBe(false);
+    expect(result.score).toBe(0);
+    expect(result.success).toBe(false);
+
+    const res = await api
+      .post(ratingUrl(eval_, result))
+      .send(createManualRatingPayload(result, true));
+
+    expect(res.status).toBe(200);
+    // The body must reflect the *post-rating* state, not just include the
+    // row's id — external SDK consumers depend on reading refreshed
+    // grading state without a follow-up GET. If the route ever regressed
+    // to returning a pre-save snapshot or a generic `{message}` envelope,
+    // the strict equality on flipped fields below would catch it.
+    expect(res.body.id).toBe(result.id);
+    expect(res.body.success).toBe(true);
+    expect(res.body.score).toBe(1);
+    expect(res.body.gradingResult?.pass).toBe(true);
+    expect(res.body.gradingResult?.score).toBe(1);
+    expect(res.body.gradingResult?.reason).toContain('Manual result');
+  });
+
+  it('rolls back a score edit if saving totals fails and notifies only after a successful retry', async () => {
+    const { eval_, result } = await ratedRow();
+    const rate = () =>
+      api.post(ratingUrl(eval_, result)).send({
+        pass: result.success,
+        score: 0.25,
+      });
+    const db = await getDb();
+    isolateSignalFile();
+    const updateSignalFile = vi.spyOn(signalFiles, 'updateSignalFile');
+    await db.run(sql`CREATE TRIGGER reject_rating BEFORE UPDATE OF prompts ON evals
+      BEGIN SELECT RAISE(ABORT, 'blocked'); END`);
+    try {
+      const res = await rate();
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ error: 'Failed to submit rating' });
+      expect((await EvalResult.findById(result.id))?.score).toBe(result.score);
+      expect(updateSignalFile).not.toHaveBeenCalled();
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_rating`);
+    }
+    expect((await rate()).status).toBe(200);
+    expect(updateSignalFile).toHaveBeenCalledExactlyOnceWith(eval_.id);
+    expect((await EvalResult.findById(result.id))?.score).toBe(0.25);
+    expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics?.score).toBe(0.25);
+  });
+
+  it('preserves partial legacy metrics on annotation and rejects a delta without a baseline', async () => {
+    const { eval_, result } = await ratedRow();
+    const metrics = { testPassCount: 1, assertPassCount: 1, assertFailCount: null };
+    const prompts = JSON.stringify(eval_.prompts.map((prompt) => ({ ...prompt, metrics })));
+    const db = await getDb();
+    await db.run(sql`UPDATE evals SET prompts = ${prompts} WHERE id = ${eval_.id}`);
+    const url = ratingUrl(eval_, result);
+
+    const annotation = await api.post(url).send({ pass: true, score: 1, comment: 'Reviewed' });
+    expect(annotation.status).toBe(200);
+    expect(annotation.body.gradingResult).toEqual({ ...result.gradingResult, comment: 'Reviewed' });
+    expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(metrics);
+
+    isolateSignalFile();
+    const updateSignalFile = vi.spyOn(signalFiles, 'updateSignalFile');
+    const rating = await api.post(url).send({ pass: true, score: 0.5 });
+    expect(rating.status).toBe(400);
+    expect(rating.body).toEqual({ error: 'Prompt metrics not found' });
+    expect((await EvalResult.findById(result.id))?.gradingResult).toEqual(
+      annotation.body.gradingResult,
+    );
+    expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(metrics);
+    expect(updateSignalFile).not.toHaveBeenCalled();
+  });
+
+  it('moves a rated provider error between the pass and error totals', async () => {
+    const eval_ = await EvalFactory.createEmpty();
+    await eval_.addResult(
+      createEvaluateResult({
+        success: false,
+        score: 0,
+        failureReason: ResultFailureReason.ERROR,
+        error: 'Provider unavailable',
+      }),
+    );
+
+    const [result] = await eval_.getResults();
+    const metrics = eval_.prompts[result.promptIdx].metrics;
+    invariant(metrics, 'Metrics are required');
+    Object.assign(metrics, {
+      score: result.score,
+      testPassCount: 0,
+      testFailCount: 0,
+      testErrorCount: 1,
+    });
+    await eval_.save();
+    const url = ratingUrl(eval_, result);
+
+    for (const pass of [true, false]) {
+      const res = await api.post(url).send({ pass, score: Number(pass) });
+      expect(res.status).toBe(200);
+      const table = await eval_.getTablePage({ filterMode: 'errors' });
+      expect(table.filteredCount).toBe(Number(!pass));
+      expect(
+        (await eval_.getFilteredMetrics({ filterMode: 'all' }))[result.promptIdx],
+      ).toMatchObject({
+        testPassCount: Number(pass),
+        testErrorCount: Number(!pass),
+      });
+      expect(await EvalResult.getErrorIndexRows(eval_.id)).toHaveLength(Number(!pass));
+      expect(res.body.failureReason).toBe(result.failureReason);
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+        ...metrics,
+        score: Number(pass),
+        testPassCount: Number(pass),
+        testErrorCount: Number(!pass),
+      });
+    }
+  });
+
+  it('keeps both score deltas when two results for the same prompt are rated concurrently', async () => {
+    const eval_ = await EvalFactory.create();
+
+    const results = await eval_.getResults();
+
+    const responses = await Promise.all(
+      results.map((result, index) =>
+        api.post(ratingUrl(eval_, result)).send({
+          pass: result.success,
+          score: index === 0 ? 0.25 : 0.5,
+        }),
+      ),
+    );
+
+    expect(responses.map((res) => res.status)).toEqual([200, 200]);
+    expect(responses.map((res) => res.body.score)).toEqual([0.25, 0.5]);
+    expect((await Eval.findById(eval_.id))?.prompts[0].metrics).toEqual({
+      ...eval_.prompts[0].metrics,
+      score: 0.75,
+    });
+  });
+
+  it.each([
+    { name: 'verdict', payload: { pass: false, score: 0 }, score: 0, passes: 0, failures: 2 },
+    { name: 'score', payload: { pass: true, score: 0.25 }, score: 0.25, passes: 1, failures: 1 },
+    {
+      name: 'annotation',
+      payload: { pass: true, score: 1, comment: '!highlight Note' },
+      score: 1,
+      passes: 1,
+      failures: 1,
+    },
+  ])(
+    'preserves assertions for a partial $name update and retry',
+    async ({ payload, score, passes, failures }) => {
+      const { eval_, result } = await ratedRow();
+      const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await api.post(ratingUrl(eval_, result)).send(payload);
+        expect(res.status).toBe(200);
+        const updatedResult = await EvalResult.findById(result.id);
+        expect(updatedResult?.gradingResult?.componentResults).toEqual(
+          result.gradingResult?.componentResults,
+        );
+        expect(updatedResult?.success).toBe(payload.pass);
+        expect(updatedResult?.score).toBe(payload.score);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+          ...originalMetrics,
+          score,
+          testPassCount: passes,
+          testFailCount: failures,
+        });
+      }
+    },
+  );
+
+  it('updates an existing human rating on partial verdict and score changes', async () => {
+    const { eval_, result } = await ratedRow();
+    const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+    const manualGrade = createManualRatingPayload(result, false);
+    const human = manualGrade.componentResults?.find(
+      (component) => component.assertion?.type === 'human',
+    );
+    invariant(human, 'Manual assertion is required');
+    human.reason = 'Reviewer marked this result as failing';
+    human.comment = 'Review note';
+    const url = ratingUrl(eval_, result);
+    expect((await api.post(url).send(manualGrade)).status).toBe(200);
+
+    for (const payload of [
+      { pass: true, score: 1 },
+      { pass: true, score: 1 },
+      { pass: true, score: 0.5, reason: 'Adjusted score after review' },
+      { pass: false, score: 0 },
+      { pass: false, score: 0 },
+    ]) {
+      const { pass, score } = payload;
+      const res = await api.post(url).send(payload);
+      expect(res.status).toBe(200);
+      const updatedResult = await EvalResult.findById(result.id);
+      const components = updatedResult?.gradingResult?.componentResults;
+      expect(components).toHaveLength(2);
+      expect(components?.[0]).toEqual(result.gradingResult?.componentResults?.[0]);
+      expect(components?.[1]).toEqual({
+        ...human,
+        pass,
+        score,
+        reason: payload.reason ?? 'Manual result (overrides all other grading results)',
+      });
+      const tableRes = await api.get(`/api/eval/${eval_.id}/table`);
+      const output = tableRes.body.table.body[0].outputs[result.promptIdx];
+      expect(output.pass).toBe(pass);
+      expect(output.gradingResult.componentResults[1].pass).toBe(pass);
+      expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+        ...originalMetrics,
+        score,
+        testPassCount: pass ? 1 : 0,
+        testFailCount: pass ? 1 : 2,
+        assertPassCount: pass ? 2 : 1,
+        assertFailCount: pass ? 1 : 2,
+      });
+    }
+  });
+
+  it.each([{ componentResults: [] }, { componentResults: null }])(
+    'clears assertions only when components are supplied ($componentResults)',
+    async ({ componentResults }) => {
+      const { eval_, result } = await ratedRow();
+      const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await api.post(ratingUrl(eval_, result)).send({
+          pass: true,
+          score: 1,
+          componentResults,
+        });
+        expect(res.status).toBe(200);
+        const updatedResult = await EvalResult.findById(result.id);
+        expect(updatedResult?.gradingResult?.componentResults).toEqual(componentResults);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+          ...originalMetrics,
+          assertPassCount: 0,
+        });
+      }
+    },
+  );
+
+  it.each([
+    { resultIndex: 0, manualOverride: false },
+    { resultIndex: 1, manualOverride: false },
+    { resultIndex: 0, manualOverride: true },
+    { resultIndex: 1, manualOverride: true },
+  ])(
+    'keeps metrics unchanged across repeated annotations ($resultIndex, manual=$manualOverride)',
+    async ({ resultIndex, manualOverride }) => {
+      const { eval_, result } = await ratedRow(resultIndex);
+      const url = ratingUrl(eval_, result);
+      const gradingResult = manualOverride
+        ? createManualRatingPayload(result, !result.success)
+        : result.gradingResult;
+      invariant(gradingResult, 'Grading result is required');
+
+      if (manualOverride) {
+        expect((await api.post(url).send(gradingResult)).status).toBe(200);
+      }
+      const before = await Eval.findById(eval_.id);
+      invariant(before, 'Eval is required');
+      const expectedMetrics = before.prompts[result.promptIdx].metrics;
+
+      for (const comment of ['Note', '!highlight Note', '!highlight Edited', 'Edited', '', '']) {
+        const payload = { ...gradingResult, comment };
+        const res = await api.post(url).send(payload);
+        expect(res.status).toBe(200);
+        expect(res.body.gradingResult).toEqual(payload);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual(
+          expectedMetrics,
+        );
+      }
+    },
+  );
+
+  it.each([{ componentResults: undefined }, { componentResults: [] }])(
+    'handles a grading result without assertion components ($componentResults)',
+    async ({ componentResults }) => {
+      const { eval_, result } = await ratedRow();
+      invariant(result.gradingResult, 'Grading result is required');
+      result.gradingResult.componentResults = componentResults;
+      await result.save();
+      const metrics = eval_.prompts[result.promptIdx].metrics;
+      invariant(metrics, 'Metrics are required');
+      metrics.assertPassCount = 0;
+      await eval_.save();
+      const url = ratingUrl(eval_, result);
+
+      for (const [gradingResult, assertPassCount] of [
+        [{ ...result.gradingResult, comment: '!highlight Note' }, 0],
+        [{ ...result.gradingResult, componentResults: null, comment: 'Note' }, 0],
+        [createManualRatingPayload(result, true), 1],
+        [{ ...result.gradingResult, componentResults: [] }, 0],
+      ] as const) {
+        expect((await api.post(url).send(gradingResult)).status).toBe(200);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+          ...metrics,
+          assertPassCount,
+        });
+      }
+    },
+  );
+
+  it.each([0, 1])(
+    'accounts for adding, flipping, and clearing manual assertions on result %i',
+    async (resultIndex) => {
+      const { eval_, result } = await ratedRow(resultIndex);
+      const originalGradingResult = result.gradingResult;
+      invariant(originalGradingResult, 'Grading result is required');
+      const originalMetrics = eval_.prompts[result.promptIdx].metrics;
+      const passingMetrics = {
+        ...originalMetrics,
+        score: resultIndex === 0 ? 1 : 2,
+        testPassCount: resultIndex === 0 ? 1 : 2,
+        testFailCount: resultIndex === 0 ? 1 : 0,
+        assertPassCount: 2,
+        assertFailCount: 1,
+      };
+      const failingMetrics = {
+        ...originalMetrics,
+        score: resultIndex === 0 ? 0 : 1,
+        testPassCount: resultIndex === 0 ? 0 : 1,
+        testFailCount: resultIndex === 0 ? 2 : 1,
+        assertPassCount: 1,
+        assertFailCount: 2,
+      };
+
+      for (const [gradingResult, expectedMetrics] of [
+        [createManualRatingPayload(result, true), passingMetrics],
+        [createManualRatingPayload(result, false), failingMetrics],
+        [originalGradingResult, originalMetrics],
+        [createManualRatingPayload(result, true), passingMetrics],
+        [originalGradingResult, originalMetrics],
+      ] as const) {
+        await repeatRating(eval_, result, gradingResult, expectedMetrics);
+      }
+    },
+  );
+
+  it.each([
+    { resultIndex: 0, manualOverride: false },
+    { resultIndex: 1, manualOverride: false },
+    { resultIndex: 0, manualOverride: true },
+    { resultIndex: 1, manualOverride: true },
+  ])(
+    'updates score totals without changing counts ($resultIndex, manual=$manualOverride)',
+    async ({ resultIndex, manualOverride }) => {
+      const { eval_, result } = await ratedRow(resultIndex);
+      const url = ratingUrl(eval_, result);
+      const gradingResult = manualOverride
+        ? createManualRatingPayload(result, !result.success)
+        : result.gradingResult;
+      invariant(gradingResult, 'Grading result is required');
+      if (manualOverride) {
+        expect((await api.post(url).send(gradingResult)).status).toBe(200);
+      }
+      const before = await Eval.findById(eval_.id);
+      const originalMetrics = before?.prompts[result.promptIdx].metrics;
+      invariant(originalMetrics, 'Metrics are required');
+
+      for (const score of [0.25, 0.75, 0.75]) {
+        const res = await api.post(url).send({ ...gradingResult, score });
+        expect(res.status).toBe(200);
+        expect(res.body.score).toBe(score);
+        expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
+          ...originalMetrics,
+          score: originalMetrics.score - gradingResult.score + score,
+        });
+      }
+    },
+  );
 
   it('rejects a rating for a row owned by another eval before updating either record', async () => {
     const first = await EvalFactory.create();
     const second = await EvalFactory.create();
     const [row] = await EvalResult.findManyByEvalId(second.id);
-    const response = await api.post(rating(first, row)).send({ pass: false, score: 0 }).expect(404);
+    const response = await api
+      .post(ratingUrl(first, row))
+      .send({ pass: false, score: 0 })
+      .expect(404);
     expect(response.body.error).toBe('Result not found');
     expect(await EvalResult.findById(row.id)).toMatchObject({
       gradingResult: row.gradingResult,
@@ -216,6 +832,26 @@ describe('manual ratings', () => {
     }
   });
 
+  it('isolates ratings when imported evaluations share a result ID', async () => {
+    const first = await EvalFactory.create();
+    const copy = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(first.id);
+    const [other] = await EvalResult.findManyByEvalId(copy.id);
+    const db = await getDb();
+    await db.run(sql`UPDATE eval_results SET id = ${row.id} WHERE id = ${other.id}`);
+    await api.post(ratingUrl(first, row)).send({ pass: false, score: 0 }).expect(200);
+    expect(await EvalResult.findManyByEvalId(first.id)).toContainEqual(
+      expect.objectContaining({ id: row.id, success: false, score: 0 }),
+    );
+    expect(await EvalResult.findManyByEvalId(copy.id)).toContainEqual(
+      expect.objectContaining({ id: row.id, gradingResult: other.gradingResult, success: true }),
+    );
+    expect((await Eval.findById(first.id))?.prompts[row.promptIdx].metrics?.testPassCount).toBe(
+      first.prompts[row.promptIdx].metrics!.testPassCount - 1,
+    );
+    expect((await Eval.findById(copy.id))?.prompts).toEqual(copy.prompts);
+  });
+
   it('reports a storage error when the ownership lookup fails', async () => {
     const record = await EvalFactory.create();
     const [row] = await EvalResult.findManyByEvalId(record.id);
@@ -223,7 +859,7 @@ describe('manual ratings', () => {
     await db.run('ALTER TABLE eval_results RENAME TO unavailable_results');
     try {
       const response = await api
-        .post(rating(record, row))
+        .post(ratingUrl(record, row))
         .send({ pass: true, score: 1 })
         .expect(500);
       expect(response.body).toEqual({ error: 'Failed to submit rating' });
@@ -238,7 +874,7 @@ describe('manual ratings', () => {
     await rejectWrites('eval_results');
     isolateSignalFile();
     const response = await api
-      .post(rating(record, row))
+      .post(ratingUrl(record, row))
       .send({ pass: false, score: 0 })
       .expect(500);
     expect(response.body).toEqual({ error: 'Failed to submit rating' });
@@ -268,7 +904,7 @@ describe('manual ratings', () => {
       };
       const expected = { id: row.id, gradingResult, score, success: pass };
       isolateSignalFile();
-      const response = await api.post(rating(record, row)).send(gradingResult).expect(200);
+      const response = await api.post(ratingUrl(record, row)).send(gradingResult).expect(200);
       expect(response.body).toMatchObject(expected);
       expect(await EvalResult.findById(row.id)).toMatchObject(expected);
       expect((await Eval.findById(record.id))?.prompts[row.promptIdx].metrics).toMatchObject({
@@ -278,7 +914,7 @@ describe('manual ratings', () => {
         assertFailCount: 3 - assertions,
         score: total,
       });
-      expect(readSignalEvalId()).toBe(record.id);
+      expect(signalFiles.readSignalEvalId()).toBe(record.id);
     },
   );
 
@@ -294,7 +930,7 @@ describe('manual ratings', () => {
           { ...verdict, assertion: { type: 'human' } },
         ],
       };
-      await api.post(rating(record, row)).send(gradingResult).expect(200);
+      await api.post(ratingUrl(record, row)).send(gradingResult).expect(200);
       expect(await EvalResult.findById(row.id)).toMatchObject({
         gradingResult,
         score: verdict.score,

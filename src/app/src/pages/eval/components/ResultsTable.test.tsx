@@ -651,6 +651,35 @@ describe('local and persisted grades', () => {
     expect(writes()).toHaveLength(2);
   });
 
+  it('restores a rejected rating without discarding later changes', async () => {
+    renderGrade(high);
+    const original = store.getState().table;
+    request.mockResolvedValueOnce(new Response(null, { status: 400 }));
+    await userEvent.click(button(bad));
+    await waitFor(() => expect(store.getState().table).toEqual(original));
+    const pending = deferred<Response>();
+    request.mockReturnValueOnce(pending.promise);
+    await userEvent.click(button(bad));
+    await userEvent.click(button(good));
+    const newer = store.getState().table;
+    await act(async () => pending.resolve(new Response(null, { status: 400 })));
+    expect(store.getState().table).toBe(newer);
+  });
+
+  it.each([0, 1])('skips rejected edits when save %i fails first', async (first) => {
+    renderGrade(high);
+    const original = store.getState().table;
+    const saves = [deferred<Response>(), deferred<Response>()];
+    request.mockReturnValueOnce(saves[0].promise);
+    await userEvent.click(button(bad));
+    request.mockReturnValueOnce(saves[1].promise);
+    await userEvent.click(button(good));
+    for (const save of [saves[first], saves[1 - first]]) {
+      await act(async () => save.resolve(new Response(null, { status: 400 })));
+    }
+    expect(store.getState().table).toEqual(original);
+  });
+
   it('keeps the highlight on a rating chosen before its save completes', async () => {
     const user = userEvent.setup();
     const comment = 'Check coast';
@@ -730,35 +759,49 @@ describe('local and persisted grades', () => {
   });
 
   it.each([
-    { grade: undefined, expected: { pass: false, score: 0.2, reason: 'Manual result' } },
+    { grade: undefined, reason: 'Manual result' },
+    { grade: { reason: 'Legacy' } as GradingResult, reason: 'Legacy' },
+    { grade: { ...low, score: 0, componentResults: [] }, reason: low.reason },
+    { grade: { ...high, componentResults: [high] }, reason: high.reason },
     {
-      grade: { reason: 'Legacy' } as GradingResult,
-      expected: { pass: false, score: 0.2, reason: 'Legacy' },
-    },
-    { grade: { ...low, score: 0, componentResults: [] }, expected: { ...low, score: 0 } },
-    {
-      grade: { ...high, componentResults: [high] },
-      expected: { ...high, componentResults: [high] },
+      grade: { ...high, componentResults: [{ ...high, pass: 'true' as unknown as boolean }] },
+      reason: high.reason,
     },
   ])(
-    'highlights without replacing an automated grade or inventing components ($expected.reason)',
-    async ({ grade, expected }) => {
+    'keeps existing assertions locally but omits them from highlight edits ($reason)',
+    async ({ grade, reason }) => {
       const initial = { pass: false, score: 0.2 };
       renderGrade(grade, initial);
-      await userEvent.hover(button(good));
-      await userEvent.click(button(highlight));
-      expect(writes()[0].body).toEqual({ ...expected, comment: '!highlight' });
-      expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
-        ...initial,
-        gradingResult: writes()[0].body,
-      });
-      expect(store.getState().highlightedResultsCount).toBe(1);
-      await userEvent.hover(button(good));
-      await userEvent.click(button(highlight));
-      expect(writes()[1].body).toEqual({ ...expected, comment: '' });
-      expect(store.getState().highlightedResultsCount).toBe(0);
+      const expected = { ...grade, ...initial, reason };
+      const payload: GradingResult = { ...expected };
+      delete payload.componentResults;
+      for (const [index, comment] of ['!highlight', ''].entries()) {
+        await userEvent.hover(button(good));
+        await userEvent.click(button(highlight));
+        expect(writes()[index].body).toEqual({ ...payload, comment });
+        expect(writes()[index].body).not.toHaveProperty('componentResults');
+        expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
+          ...initial,
+          gradingResult: { ...expected, comment },
+        });
+        expect(store.getState().highlightedResultsCount).toBe(index === 0 ? 1 : 0);
+      }
     },
   );
+
+  it('normalizes legacy verdicts only when submitting a manual rating', async () => {
+    const stored = [null, { ...high, pass: 'true' }];
+    renderGrade({
+      ...high,
+      componentResults: stored as unknown as GradingResult['componentResults'],
+    });
+    await userEvent.click(button(bad));
+    expect(writes()[0].body.componentResults).toEqual([
+      high,
+      expect.objectContaining({ pass: false, score: 0, assertion: human }),
+    ]);
+    expect(stored[1]?.pass).toBe('true');
+  });
 
   it('patches a legacy table with an explicit zero from the score dialog', async () => {
     store.setState({ version: 3 });

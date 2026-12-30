@@ -3,6 +3,7 @@ import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import logger from '../logger';
+import { outcomeSql } from '../util/calculateFilteredMetrics';
 
 import type { EvalResultsFilterMode } from '../types/index';
 
@@ -153,12 +154,8 @@ export async function queryTestIndicesOptimized(
   let baseQuery = sql`eval_id = ${evalId}`;
 
   // Add mode filter (these can use indexes)
-  if (mode === 'errors') {
-    baseQuery = sql`${baseQuery} AND failure_reason = ${2}`; // ResultFailureReason.ERROR
-  } else if (mode === 'failures') {
-    baseQuery = sql`${baseQuery} AND success = 0 AND failure_reason != ${2}`;
-  } else if (mode === 'passes') {
-    baseQuery = sql`${baseQuery} AND success = 1`;
+  if (mode === 'errors' || mode === 'failures' || mode === 'passes') {
+    baseQuery = sql`${baseQuery} AND ${outcomeSql[mode]}`;
   } else if (mode === 'highlights') {
     baseQuery = sql`${baseQuery} AND json_extract(grading_result, '$.comment') LIKE '!highlight%'`;
   } else if (mode === 'user-rated') {

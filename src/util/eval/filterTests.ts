@@ -167,7 +167,7 @@ async function filterErrorTests(
   return filterTestsByResults(
     testSuite,
     pathOrId,
-    (result) => result.failureReason === ResultFailureReason.ERROR,
+    (result) => !result.success && result.failureReason === ResultFailureReason.ERROR,
     extractedTestFilter,
   );
 }

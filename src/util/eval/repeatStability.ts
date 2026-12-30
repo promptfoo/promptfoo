@@ -150,7 +150,7 @@ export class RepeatStabilityCalculator {
     if (isCachedResult(result)) {
       group.cached++;
     }
-    if (result.failureReason === ERROR_FAILURE_REASON) {
+    if (!result.success && result.failureReason === ERROR_FAILURE_REASON) {
       group.errors++;
     } else if (result.success) {
       group.passed++;
