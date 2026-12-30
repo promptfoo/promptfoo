@@ -291,6 +291,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
     const cacheKey = `openai:tts:${sha256(
       JSON.stringify(
         canonicalizeCacheValue({
+          restrictAuthRedirects: 'provider',
           url: hasSensitiveUrlPath ? '[sensitive]' : sanitizeUrl(url),
           body: hasSensitiveBody ? '[sensitive]' : body,
           headers: cacheHeaders,
@@ -312,6 +313,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
           url,
           {
             method: 'POST',
+            restrictAuthRedirects: 'provider',
             headers: requestHeaders,
             body: JSON.stringify(body),
             ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),

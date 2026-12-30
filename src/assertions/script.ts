@@ -9,15 +9,15 @@ function buildScriptBody(value: string, language: 'Python' | 'Ruby'): string {
   const defaultIndent = language === 'Python' ? '    ' : '  ';
   // YAML block scalars often append a newline to a single expression.
   const body = value.trimEnd();
-  // Ruby implicitly returns the last expression. In Python keep one-line statement
-  // bodies intact, including assignments or imports followed by an explicit return.
-  if (
-    language === 'Python' &&
-    !body.includes('\n') &&
-    !/^\s*(?:return|if|for|while|with|from|import|raise|assert)\b/.test(body) &&
-    !/;[ \t]*return\b/.test(body)
-  ) {
-    return `${defaultIndent}return ${body}`;
+  if (language === 'Python' && !body.includes('\n')) {
+    // Only statement separators outside strings and comments can introduce a return.
+    const code = body.replace(/\\.|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|#.*/g, '_');
+    if (
+      !/^\s*(?:return|if|for|while|with|from|import|raise|assert)\b/.test(code) &&
+      !/;[ \t]*return\b/.test(code)
+    ) {
+      return `${defaultIndent}return ${body}`;
+    }
   }
   const indent = body.match(/^[ \t]+(?=\S)/m)?.[0] ?? defaultIndent;
   return indent + body.replaceAll('\n', `\n${indent}`);

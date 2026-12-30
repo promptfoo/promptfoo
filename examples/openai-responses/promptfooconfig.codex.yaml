@@ -1,15 +1,15 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Codex
+description: Python code generation with GPT-6.2 Sol
 
 prompts:
   - |
     Please write a function in Python that {{func_purpose}} and is named {{func_name}}.
 
 providers:
-  - id: openai:responses:gpt-5.3-codex
-    label: gpt-5.3-codex
+  - id: openai:responses:gpt-6.2-sol
+    label: gpt-6.2-sol
     config:
-      max_output_tokens: 1000
+      max_output_tokens: 4000
       reasoning_effort: 'medium'
 
 tests:

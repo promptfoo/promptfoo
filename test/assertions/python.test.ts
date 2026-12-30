@@ -17,6 +17,10 @@ describe('Python assertions', { timeout: 15000 }, () => {
     'answer = output.strip(); return bool(answer)\n',
     'import re; return bool(re.search(".", output))\n',
     '"a;b" != output\n',
+    "'; return' not in output",
+    '"; return" not in output\n',
+    'bool(output)  # ; return True',
+    "answer = '; return'; return answer not in output\n",
   ])('handles a one-line body %s', async (value) => {
     expect(await grade({ type: 'python', value })).toMatchObject({ pass: true });
   });
