@@ -621,14 +621,17 @@ it('prices GPT OSS Standard using the region of the actual AWS endpoint', async 
 });
 
 it('sends Ultrafast for GPT-6.2 Astra and rejects it for GPT-6.2 Sol on Mantle', async () => {
-  const region = 'us-west-2';
-  const options = { config: { apiKey: 'test', region, service_tier: 'ultrafast' as const } };
+  const options = {
+    config: { apiKey: 'test', region: 'us-west-2', service_tier: 'ultrafast' as const },
+  };
   const astra = createProvider('openai.gpt-6.2-astra', options);
   expect((await astra.callApi('hello')).output).toBe('Paris');
   const { url } = sent();
   expect(url).toBe('https://bedrock-mantle.us-west-2.api.aws/openai/v1/responses');
-  const expected = { model: 'openai.gpt-6.2-astra', service_tier: 'ultrafast' };
-  expect(await sentBody()).toMatchObject(expected);
+  expect(await sentBody()).toMatchObject({
+    model: 'openai.gpt-6.2-astra',
+    service_tier: 'ultrafast',
+  });
 
   const sol = createProvider('openai.gpt-6.2-sol', options);
   await expect(sol.callApi('hello')).rejects.toThrow(/does not support the requested service tier/);
