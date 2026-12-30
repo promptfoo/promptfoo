@@ -559,6 +559,44 @@ it('cancels an unsuccessful image response body before failing', async () => {
   expect(cancelled).toBe(true);
 });
 
+it('aborts a discarded transient download response when the call finishes', async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      config: { pollIntervalMs: 1 },
+    });
+    submitOk();
+    respond({
+      status: 'success',
+      data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+    });
+    // The shared fetch layer retries a streaming 503 and discards the first
+    // response without cancelling it. Wire the mock body to the request
+    // signal the way undici does, so only aborting that signal stops it.
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    fetch.mockImplementationOnce(async (_url, opts) => {
+      opts?.signal?.addEventListener('abort', () => void body.cancel(), { once: true });
+      return new Response(body, { status: 503, statusText: 'Service Unavailable' });
+    });
+    imageOk();
+    const resultPromise = provider.callApi('a cat');
+    // Advance through the transient-retry backoff.
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await resultPromise;
+    expect(result.images?.[0].mimeType).toBe('image/png');
+    expect(fetch).toHaveBeenCalledTimes(4);
+    // The successful retry must not leave the discarded 503 transferring.
+    expect(cancelled).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('cancels an oversized chunked image download instead of buffering it', async () => {
   const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
     config: { pollIntervalMs: 1 },

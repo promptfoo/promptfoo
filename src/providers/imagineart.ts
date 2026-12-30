@@ -278,6 +278,12 @@ export class ImagineArtProvider implements ApiProvider {
       return { error: `ImagineArt API call error: ${message}` };
     } finally {
       clearTimeout(deadlineTimer);
+      // The shared fetch layer retries transient download errors (for
+      // example a streaming 503 from the image CDN) without cancelling the
+      // discarded response, so aborting the generation signal here is what
+      // stops that transfer once the call is finished. The result above is
+      // already materialized, so this cannot cut off a successful download.
+      deadlineController.abort();
     }
   }
 
