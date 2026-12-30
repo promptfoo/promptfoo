@@ -94,9 +94,9 @@ Prompts and replies can contain private data, and nothing redacts them.
   is graded, or in `failed/` when it could not be. `prompts/` keeps the latest prompt of each
   session until the next one replaces it; the worker deletes week-old prompts when it starts.
 - **Evals:** like any eval, each graded batch is stored in the Promptfoo database
-  (`~/.promptfoo/promptfoo.db`), and the debug logs in `~/.promptfoo/logs` include reply
-  previews. The worker warns at start-up when other users can read that directory. Nothing is
-  deleted automatically; `promptfoo delete eval <id>` removes an eval.
+  (`~/.promptfoo/promptfoo.db`), and the debug logs in `~/.promptfoo/logs` record the requests
+  sent to a judge, text included. The worker warns at start-up when other users can read that
+  directory. Nothing is deleted automatically; `promptfoo delete eval <id>` removes an eval.
 - **Judges:** model-graded assertions send the text to the grading provider you configure.
 
 Each graded batch becomes the most recent eval. Commands that default to the most recent eval,

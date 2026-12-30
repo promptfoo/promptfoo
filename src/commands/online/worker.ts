@@ -76,8 +76,8 @@ export async function runOnlineWorker(options: {
   for (const folder of [directory, events, processing, failed, prompts]) {
     await prepareDirectory(folder);
   }
-  // Grading stores each turn like any eval: in the database, and a preview of each reply in
-  // the debug log. Both live in the config directory, which the queue checks do not cover.
+  // Like any eval, a graded turn is stored in the database, and requests to a judge are
+  // written to the debug log. Both live in the config directory, outside the queue checks.
   const configDirectory = getConfigDirectoryPath();
   const mode = (await fs.stat(configDirectory).catch(() => undefined))?.mode ?? 0;
   if (process.platform !== 'win32' && (mode & 0o077) !== 0) {
