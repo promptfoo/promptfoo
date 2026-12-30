@@ -27,7 +27,7 @@ import { getTraceStore } from '../../src/tracing/store';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
-import { message, streamed, textResponse } from './anthropic/wireMessage';
+import { message, streamed } from './anthropic/wireMessage';
 import { receiveHttp } from './http/receiver';
 import { installTracerSpy } from './openai/tracing';
 import type {
@@ -2241,13 +2241,18 @@ describe('ClaudeCodeSDKProvider', () => {
           const commands =
             mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
           const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
+          const reply = message([
+            { type: 'text', text: 'Task' },
+            { type: 'text', text: '42' },
+            { type: 'text', text: 'done' },
+          ]);
           let turns = 0;
           const { origin } = await receiveHttp(async (req, res) => {
             if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
               res.writeHead(404).end();
               return;
             }
-            const frame = ++turns === 1 ? message(tools, 'tool_use') : textResponse('done');
+            const frame = ++turns === 1 ? message(tools, 'tool_use') : reply;
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.end(await streamed(frame).text());
           });
@@ -2287,7 +2292,8 @@ describe('ClaudeCodeSDKProvider', () => {
             max_turns: 2,
           }).callApi('Run the tool');
           expect(result.error).toBeUndefined();
-          expect(result.output).toBe('done');
+          // Promptfoo grades the CLI result, which used to contain only the last text block.
+          expect(result.output).toMatch(/^Task\s*42\s*done$/);
           const calls = result.metadata?.toolCalls;
           expect(calls).toHaveLength(commands.length);
           expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
