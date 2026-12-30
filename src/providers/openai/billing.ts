@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { BEDROCK_OPENAI_MANTLE_REGIONS, BEDROCK_ULTRAFAST_MODELS } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -725,12 +726,25 @@ export function getBedrockBillingEndpoint(
 }
 
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
-export function getBedrockGptInferenceProfile(modelId: string) {
+export function getBedrockGptInferenceProfile(modelId: string, region?: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
+    /^(?:arn:(aws|aws-us-gov):bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
       modelId,
     );
-  return match && { scope: match[1], model: match[2] };
+  if (!match) {
+    return null;
+  }
+  const [, partition, arnRegion, scope, model] = match;
+  const billingRegion = region || arnRegion;
+  const gov = scope === 'us-gov';
+  if (
+    (arnRegion && arnRegion !== billingRegion) ||
+    (partition && (partition === 'aws-us-gov') !== gov) ||
+    (billingRegion && billingRegion.startsWith('us-gov-') !== gov)
+  ) {
+    return null;
+  }
+  return { scope, model, region: billingRegion };
 }
 
 function applyOpenAIProcessingRates(
@@ -883,6 +897,19 @@ function getBedrockGeoRates(
   return undefined;
 }
 
+function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
+  if (/^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region)) {
+    return profile === 'us' || profile === 'global';
+  }
+  // Additional Global CRIS source regions listed in the AWS model cards.
+  return (
+    profile === 'global' &&
+    (/^eu-(?:central-[12]|north-1|south-[12]|west-[123])$/.test(region) ||
+      /^ap-(?:east-2|northeast-[123]|south-[12]|southeast-[1-7])$/.test(region) ||
+      ['af-south-1', 'il-central-1', 'mx-central-1', 'sa-east-1'].includes(region))
+  );
+}
+
 function getBedrockGptRates(
   model: string,
   inputTokens: number,
@@ -890,31 +917,32 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
-  const isGpt62 = GPT_6_2_MODELS.has(model);
-  const ultrafast =
-    tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
+  const modelId = `openai.${model}`;
+  const ultrafast = tier === 'ultrafast' && BEDROCK_ULTRAFAST_MODELS.has(modelId);
   if (
     (!route.standardTier && !ultrafast) ||
     route.unpricedCacheWrite ||
     !route.region ||
-    route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    route.govCloud
   ) {
     return null;
   }
-  if (
-    route.runtime
-      ? !['us', 'global'].includes(route.profile ?? '')
-      : !isGpt62 &&
-        route.region !== 'us-east-1' &&
-        !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
-  ) {
+  const regions = BEDROCK_OPENAI_MANTLE_REGIONS.get(modelId);
+  if (route.runtime) {
+    // The catalog's GPT-6 models and general-purpose GPT-5.6 models have Runtime rates.
+    const priced =
+      regions && (model.startsWith('gpt-6') || /^gpt-5\.6-(sol|terra|luna)$/.test(model));
+    if (!priced || !isBedrockGptProfileRegion(route.profile, route.region)) {
+      return null;
+    }
+  } else if (!regions?.includes(route.region) || (ultrafast && route.region !== 'us-east-1')) {
     return null;
   }
   // Commercial Bedrock token prices match the equivalent OpenAI service. Global
   // CRIS uses global rates; Mantle and US profiles include the regional premium.
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
@@ -924,6 +952,14 @@ function getBedrockGptRates(
   return route.runtime && route.profile === 'global'
     ? rates
     : applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
+}
+
+function requiresBedrockRoute(model: string): boolean {
+  return (
+    GPT_6_3_ASTRA_MODELS.has(model) ||
+    GPT_6_2_MODELS.has(model) ||
+    BEDROCK_ULTRAFAST_MODELS.has(`openai.${model}`)
+  );
 }
 
 function getBedrockTextRates(
@@ -944,14 +980,12 @@ function getBedrockTextRates(
   // Generic OpenAI clients send Bedrock's wire model ID. Only interpret its
   // namespace and inference profile on the corresponding AWS service endpoint.
   const runtimeProfile =
-    endpoint?.service === 'runtime' ? getBedrockGptInferenceProfile(modelId) : null;
+    endpoint?.service === 'runtime'
+      ? getBedrockGptInferenceProfile(modelId, endpoint.region)
+      : null;
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  // No Bedrock rates are published for GPT-6.3 Astra.
-  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
-    return null;
-  }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
@@ -967,27 +1001,19 @@ function getBedrockTextRates(
     standardTier,
     unpricedCacheWrite,
     profile,
-    govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
+    govCloud: region ? BEDROCK_GOVCLOUD_REGION.test(region) : profile === 'us-gov',
   };
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
-  if (
-    runtimeGptProfile &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
-      billingModelName,
-    )
-  ) {
-    // GPT-5.4 and GPT-5.5 publish Runtime profile IDs but only Mantle In-Region rates.
-    return null;
-  }
+  // Preserve legacy standard estimates without a route, but never fall through
+  // to first-party pricing for a known Bedrock region or a nonstandard tier.
   if (
     runtimeGptProfile ||
-    GPT_6_2_MODELS.has(billingModelName) ||
-    billingModelName === 'gpt-6-astra' ||
-    billingModelName === 'gpt-6.1-sol'
+    requiresBedrockRoute(billingModelName) ||
+    (isGpt6Model(billingModelName) && (region || !standardTier))
   ) {
     return getBedrockGptRates(
       billingModelName,
@@ -1089,12 +1115,7 @@ export function calculateOpenAIUsageCostFromTokenUsage(
 
   const billingModelName = modelName.replace(/^openai\./, '');
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
-  if (
-    modelName.startsWith('openai.') &&
-    (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
-      GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
-      GPT_6_2_MODELS.has(billingModelName))
-  ) {
+  if (modelName.startsWith('openai.') && requiresBedrockRoute(billingModelName)) {
     return undefined;
   }
   const cacheWriteTokens = tokenUsage.completionDetails?.cacheCreationInputTokens;
@@ -1618,16 +1639,6 @@ export function calculateOpenAIUsageCost(
   const usageParts = getOpenAIUsageParts(rawUsage);
   const usage = extractOpenAIBillingUsage(rawUsage);
   const gpt6Variant = getGpt6Variant(modelName);
-  // AWS publishes Terra Standard rates matching the Global OpenAI rates, with the
-  // existing 1.1 regional multiplier for In-Region/Geo. Other tiers are not published.
-  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html
-  if (
-    options.provider === 'bedrock' &&
-    gpt6Variant === '6.1-terra' &&
-    ![undefined, null, 'default', 'standard'].includes(options.serviceTier)
-  ) {
-    return calculateCustomUsageCost(usage, config, options.cachedResponse);
-  }
   if (
     gpt6Variant !== undefined &&
     gpt6Variant !== 'astra' &&
