@@ -9,7 +9,7 @@ Measures what fraction of retrieved context is minimally needed to answer the qu
 
 **Use when**: You want to check if your retrieval is returning too much irrelevant content.
 
-**How it works**: Extracts only the sentences absolutely required to answer the query. Score = required sentences / total sentences.
+**How it works**: The grader quotes the text needed to answer the query. The score is the fraction of context units selected. If several quotes identify the same unique unit, it counts once.
 
 :::warning
 This metric finds the MINIMUM needed, not all relevant content. A low score might mean good retrieval (found answer plus supporting context) or bad retrieval (lots of irrelevant content).
@@ -51,7 +51,7 @@ tests:
 
 ### Array context
 
-Context can be provided as an array of chunks:
+Set `options.disableVarExpansion` to `true` to pass all chunks to one test. Each nonempty chunk is one unit. In this example, if the grader quotes the first three chunks, the score is 3/4 = 0.75.
 
 ```yaml
 tests:
@@ -62,9 +62,11 @@ tests:
         - 'They reduce hallucinations in large language models through grounded responses.'
         - 'RAG enables up-to-date information retrieval beyond training data cutoffs.'
         - 'The weather forecast shows rain this weekend.' # irrelevant chunk
+    options:
+      disableVarExpansion: true
     assert:
       - type: context-relevance
-        threshold: 0.5 # Score: 3/4 = 0.75
+        threshold: 0.5
 ```
 
 ### Dynamic context extraction
