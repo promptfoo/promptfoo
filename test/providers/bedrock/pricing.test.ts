@@ -8,8 +8,12 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
   it.each([
     ['us.openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
     ['global.openai.gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
+    ['us.openai.gpt-6.3-astra', 8.8, 0.44, 11, 44],
+    ['global.openai.gpt-6.3-astra', 8, 0.4, 10, 40],
     ['us.openai.gpt-6.2-astra', 8.8, 0.44, 11, 44],
     ['global.openai.gpt-6.2-sol', 2, 0.1, 2.5, 10],
+    ['us.openai.gpt-6.2-cyber', 44, 2.2, 55, 220],
+    ['global.openai.gpt-6.2-cyber', 40, 2, 50, 200],
     ['us.openai.gpt-6.1-sol', 2.2, 0.11, 2.75, 11],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.1-sol',
@@ -22,6 +26,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     ['global.openai.gpt-6.1-terra', 1, 0.05, 1.25, 5],
     ['us.openai.gpt-6-sol', 2.2, 0.22, 2.75, 11],
     ['global.openai.gpt-6-sol', 2, 0.2, 2.5, 10],
+    ['us.openai.gpt-daybreak-blue-6-sol', 2.2, 0.22, 2.75, 11],
+    ['global.openai.gpt-daybreak-blue-6-luna', 0.1, 0.01, 0.125, 0.5],
     ['us.openai.gpt-6-astra', 11, 1.1, 13.75, 55],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6-astra',
@@ -50,6 +56,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     'eu.openai.gpt-6-luna',
     'us.openai.gpt-6.1-sol-future',
     'us.openai.gpt-6.99-fakemodel',
+    'us.openai.gpt-daybreak-blue-6-astra',
     'eu.openai.gpt-6.1-terra',
     'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.openai.gpt-6-luna',
   ])('leaves unsupported profile %s unpriced', (model) => {
@@ -64,9 +71,14 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [usLuna, undefined],
     [usLuna, 'eu-west-1'],
     [profileArn, 'us-west-2'],
+    [profileArn.replace('gpt-6', 'gpt-daybreak-blue-6'), 'us-west-2'],
     [globalLuna, 'cn-north-1'],
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
+    ['global.openai.gpt-daybreak-blue-6-sol', 'me-south-1'],
+    ['global.openai.gpt-daybreak-blue-6-luna', 'ap-east-1'],
+    ['global.openai.gpt-6.3-astra', 'me-south-1'],
+    ['global.openai.gpt-6.3-astra', 'ap-east-1'],
   ] as const)('leaves an incompatible billing route unpriced: %s / %s', (model, region) => {
     expect(calculateBedrockCost(model, 1000, 100, 0, 0, region)).toBeUndefined();
   });
@@ -108,6 +120,13 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
 });
 
 describe('Bedrock GovCloud OpenAI inference profiles', () => {
+  it('requires the source region to match an inference profile ARN', () => {
+    const id = 'us-gov.openai.gpt-5.6-terra';
+    const arn = `arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/${id}`;
+    expect(calculateBedrockCost(id, 1000, 0)).toBeCloseTo(0.0027, 8);
+    expect(calculateBedrockCost(arn, 1000, 0, 0, 0, 'us-gov-west-1')).toBeUndefined();
+  });
+
   it.each([
     ['us-gov.openai.gpt-5.6-terra', 2.7, 16.2],
     [
@@ -246,6 +265,8 @@ describe('Bedrock Ergo profile pricing', () => {
 describe('Bedrock Converse Daybreak 5.6 profiles', () => {
   it.each([
     ['global.openai.gpt-5.6-cyber', 'us-east-1', 0.0855625],
+    ['global.openai.gpt-5.6-cyber', 'me-south-1', 0.0855625],
+    ['global.openai.gpt-daybreak-blue-5.6-sol', 'me-central-1', 0.034225],
     ['us.openai.gpt-daybreak-blue-5.6-sol', 'us-east-1', 0.0376475],
     [
       'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
@@ -256,6 +277,18 @@ describe('Bedrock Converse Daybreak 5.6 profiles', () => {
     'prices uncached input and cache meters separately for %s',
     (model, region, expected) => {
       expect(calculateBedrockCost(model, 700, 1000, 200, 100, region)).toBeCloseTo(expected, 12);
+    },
+  );
+
+  it.each(['mx-central-1', 'ap-east-1'])(
+    'leaves unpublished GPT-5.6 Global routes unpriced in %s',
+    (region) => {
+      expect(
+        calculateBedrockCost('global.openai.gpt-daybreak-blue-5.6-sol', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
+      expect(
+        calculateBedrockCost('global.openai.gpt-5.6-cyber', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
     },
   );
 

@@ -9,20 +9,17 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
+import {
+  calculateOpenAIUsageCost,
+  getBedrockBillingEndpoint,
+  getBedrockGptInferenceProfile,
+} from '../openai/billing';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
-  if (!endpoint) {
-    return region;
-  }
-  const hostname = URL.parse(endpoint)?.hostname.replace(/\.+$/, '');
-  return (
-    /^(?:[a-z0-9-]+\.)?bedrock-runtime(?:-fips)?\.([a-z0-9-]+)(?:\.vpce)?\.(?:api\.aws|amazonaws\.com(?:\.cn)?)$/.exec(
-      hostname ?? '',
-    )?.[1] ?? region
-  );
+  const host = endpoint ? getBedrockBillingEndpoint(URL.parse(endpoint)?.hostname) : null;
+  return host?.service === 'runtime' ? host.region : region;
 }
 
 export type BedrockServiceTier = {
@@ -542,7 +539,6 @@ export function calculateBedrockCost(
   const normalizedModelId = modelId.toLowerCase();
   const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
   if (gptProfile) {
-    const { scope: profile, model, region: sourceRegion } = gptProfile;
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
@@ -555,7 +551,7 @@ export function calculateBedrockCost(
     // Converse reports uncached input separately. The shared AWS Runtime billing path
     // expects total input, with the cache meters identified inside that total.
     return calculateOpenAIUsageCost(
-      model,
+      gptProfile.model,
       {},
       {
         input_tokens: inputTokens,
@@ -567,8 +563,8 @@ export function calculateBedrockCost(
       },
       {
         provider: 'bedrock',
-        region: sourceRegion,
-        bedrockProfile: profile,
+        region: gptProfile.region,
+        bedrockProfile: gptProfile.scope,
         serviceTier: serviceTier?.type,
       },
     );
