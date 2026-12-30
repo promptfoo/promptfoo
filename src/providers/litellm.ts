@@ -1,13 +1,10 @@
-import {
-  getProviderCallExecutionContext,
-  withTargetProviderCall,
-} from '../scheduler/providerCallExecutionContext';
 import { resolveProviderCreatorInput } from './creator';
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { hasOpenAiGatewayCredentials } from './openai/util';
+import { callTargetDelegate } from './targetResponse';
 
 import type {
   ApiEmbeddingProvider,
@@ -82,10 +79,7 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
         ? (context?.prompt?.config?.headers ?? this.config.headers)
         : this.config.headers;
     const call = () => this.provider.callApi(prompt, context, options);
-    // Forward only this target invocation through the transparent adapter.
-    const response = await (getProviderCallExecutionContext()?.targetProvider === this
-      ? withTargetProviderCall(this.provider, call)
-      : call());
+    const response = await callTargetDelegate(this, this.provider, call);
     return this.withAuthHint(response, headers);
   }
 

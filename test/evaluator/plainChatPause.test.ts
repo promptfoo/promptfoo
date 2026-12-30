@@ -5,7 +5,9 @@ import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
+import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { PromptfooSimulatedUserProvider } from '../../src/providers/promptfoo';
 import { SimulatedUser } from '../../src/providers/simulatedUser';
 import telemetry from '../../src/telemetry';
@@ -47,7 +49,7 @@ class DeliveryPausingChat extends OpenAiChatCompletionProvider {
   }
 }
 
-describeCancellationEvaluator('plain OpenAI chat delivery pause', () => {
+describeCancellationEvaluator('plain chat delivery pause', () => {
   let requests: number;
 
   beforeEach(() => {
@@ -176,6 +178,141 @@ describeCancellationEvaluator('plain OpenAI chat delivery pause', () => {
       expect(requests).toBe(1);
     },
   );
+
+  function pauseAfterBody(controller: AbortController, rejectDuringPublication = false) {
+    const transport = cache.fetchWithCache;
+    return vi.spyOn(cache, 'fetchWithCache').mockImplementation(async (...args) => {
+      const response = await transport(...args);
+      controller.abort(new Error('pause after body delivery'));
+      if (rejectDuringPublication) {
+        // Model the transport rejecting the caller's wait after onResponsePrepared.
+        args[1]?.signal?.throwIfAborted();
+      }
+      return response;
+    });
+  }
+
+  function geminiTarget(interactions: boolean, callback?: () => Promise<string>) {
+    const model = interactions ? 'gemini-3.8-flash' : 'gemini-2.5-flash';
+    const endpoint = interactions
+      ? 'https://generativelanguage.googleapis.com/v1beta/interactions'
+      : 'https://plain-chat.fixture.test/v1beta/models/gemini-2.5-flash:generateContent';
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      expect(url).toBe(endpoint);
+      requests++;
+      const part = callback
+        ? { functionCall: { name: 'send', args: {} } }
+        : { text: 'paid plain answer' };
+      return Response.json(
+        interactions
+          ? {
+              status: 'completed',
+              steps: [
+                { type: 'model_output', content: [{ type: 'text', text: 'paid plain answer' }] },
+              ],
+              usage: { total_input_tokens: 2, total_output_tokens: 3, total_tokens: 5 },
+            }
+          : {
+              candidates: [{ content: { role: 'model', parts: [part] } }],
+              usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 },
+            },
+      );
+    });
+    return new AIStudioChatProvider(model, {
+      preferInteractions: interactions,
+      config: {
+        apiKey: 'fixture-key',
+        cost: 0.05,
+        ...(!interactions && { apiHost: 'plain-chat.fixture.test' }),
+        ...(callback && { functionToolCallbacks: { send: callback } }),
+      },
+    });
+  }
+
+  function responsesTarget() {
+    return new OpenAiResponsesProvider('gpt-4o-mini', {
+      preserveChatDefaults: true,
+      config: {
+        apiKey: 'fixture-key',
+        cost: 0.05,
+        apiBaseUrl: 'https://plain-chat.fixture.test/v1',
+      },
+    });
+  }
+
+  it.each(['Gemini', 'Gemini publication', 'Gemini Interactions', 'Responses-to-Chat'] as const)(
+    'retains a delivered %s target exactly once when the simulation pauses',
+    async (route) => {
+      const controller = new AbortController();
+      const target =
+        route === 'Responses-to-Chat'
+          ? responsesTarget()
+          : geminiTarget(route === 'Gemini Interactions');
+      const suite = suiteFor(target);
+      if (route === 'Responses-to-Chat') {
+        // Only the prompt-level override selects the Chat fallback.
+        suite.prompts[0].config = { seed: 42 };
+      }
+      const spy = pauseAfterBody(controller, route === 'Gemini publication');
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+      spy.mockRestore();
+      expect(requests).toBe(1);
+      const rows = await record.getResults();
+      expect(rows).toHaveLength(1);
+      const completed = {
+        output: 'paid plain answer',
+        cost: 0.25,
+        cached: false,
+        tokenUsage: { prompt: 2, completion: 3, total: 5, numRequests: 1 },
+      };
+      expect(rows[0]).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        cost: 0.25,
+        response: {
+          ...completed,
+          incurredCost: 0.25,
+          metadata: {
+            interruptedStrategy: true,
+            completedTargetResponses: [{ response: completed }],
+          },
+        },
+      });
+      cliState.resume = true;
+      await evaluate(suite, record, { maxConcurrency: 1 });
+      expect(await record.getResults()).toEqual(rows);
+      expect(requests).toBe(1);
+    },
+  );
+
+  it('does not run or mark a pending Gemini callback as complete after cancellation', async () => {
+    const controller = new AbortController();
+    const callback = vi.fn(async () => 'sent');
+    const suite = suiteFor(geminiTarget(false, callback));
+    pauseAfterBody(controller);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(requests).toBe(1);
+    expect(callback).not.toHaveBeenCalled();
+    expect(await record.getResults()).toHaveLength(0);
+  });
+
+  it('does not publish auxiliary Responses-to-Chat calls as the active target', async () => {
+    const controller = new AbortController();
+    const auxiliary = responsesTarget();
+    const suite = suiteFor(targetWithPause(), {
+      id: () => 'auxiliary-responses',
+      callApi: (prompt, context, options) => auxiliary.callApi(prompt, context, options),
+    });
+    suite.prompts[0].config = { seed: 42 };
+    pauseAfterBody(controller);
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1, pauseSignal: controller.signal });
+    expect(requests).toBe(1);
+    expect(await record.getResults()).toHaveLength(0);
+  });
 
   it.each(['reasoning', 'audio'] as const)(
     'retains normalized %s fields when delivery races with pause',

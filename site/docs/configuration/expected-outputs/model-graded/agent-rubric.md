@@ -63,7 +63,7 @@ assert:
         working_dir: ./sample-project
 ```
 
-A plain text provider such as `openai:responses:gpt-5` is rejected for `agent-rubric`. Use `llm-rubric` when the grader only needs the output and rubric text.
+A plain text provider such as `openai:responses:gpt-5.5` is rejected for `agent-rubric`. Use `llm-rubric` when the grader only needs the output and rubric text.
 
 ## Safety and side effects
 

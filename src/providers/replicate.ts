@@ -10,12 +10,18 @@ import {
 import { getEnvFloat, getEnvInt, getEnvString } from '../envars';
 import logger from '../logger';
 import { getRequestTimeoutMs } from '../providers/shared';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
+import { getAbortError, isAbortError } from '../util/fetch/errors';
 import { safeJsonStringify } from '../util/json';
-import { ellipsize } from '../util/text';
 import { sleep, sleepWithAbort } from '../util/time';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { resolveProviderApiKey } from './credentials';
+import { formatImageOutput } from './mediaOutput';
 import { parseChatPrompt } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -80,21 +86,10 @@ const pendingPredictions = new Map<
   }
 >();
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || error.name === 'AbortException');
-}
-
 function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) {
-    return;
+  if (signal?.aborted) {
+    throw getAbortError(signal);
   }
-  const reason = signal.reason;
-  if (reason instanceof Error && reason.name === 'AbortError') {
-    throw reason;
-  }
-  const error = new Error(reason instanceof Error ? reason.message : 'Request was aborted');
-  error.name = 'AbortError';
-  throw error;
 }
 
 function awaitPrediction<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -292,10 +287,7 @@ export class ReplicateProvider implements ApiProvider {
       temperature: this.config.temperature,
       topP: this.config.top_p,
       maxTokens: this.config.max_tokens ?? this.config.max_length ?? this.config.max_new_tokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     return withPredictionLease((retain) =>
@@ -745,13 +737,8 @@ export class ReplicateImageProvider extends ReplicateProvider {
       }
     }
 
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')');
-    const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
     return {
-      output: `![${ellipsizedPrompt}](${url})`,
+      output: formatImageOutput(prompt, url),
       cached,
     };
   }
