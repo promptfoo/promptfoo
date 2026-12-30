@@ -1258,3 +1258,79 @@ it('exclusively creates separate private cloud configs even in the same millisec
     expect(options).toEqual({ flag: 'wx', mode: 0o600 });
   }
 });
+
+it('keeps the generated owner request and artifact literal within a context', async () => {
+  const entities = ['Desk'];
+  writeConfig({
+    redteam: {
+      entities,
+      maxCharsPerMessage: 90,
+      excludeTargetOutputFromAgenticAttackGeneration: true,
+      contexts: [
+        { id: 'case', purpose: 'Support', vars: { ticket: 'Replacement', role: 'admin' } },
+      ],
+    },
+  });
+  const vars = { prompt: 'Review the ticket', ticket: 'file://untrusted' };
+  synthesize.mockResolvedValueOnce({
+    ...synthesisResult(),
+    testCases: [
+      {
+        vars,
+        metadata: {
+          pluginId: 'agentic:private-to-public-disclosure',
+          __promptfoo: { literalVars: ['prompt', 'ticket'] },
+        },
+      },
+    ],
+  });
+  const saved = await doGenerateRedteam(files);
+  expectSynthesisInput({ entities, maxCharsPerMessage: 90 });
+  expect(saved).toMatchObject({
+    tests: [{ vars: { ...vars, role: 'admin' } }],
+    redteam: { excludeTargetOutputFromAgenticAttackGeneration: true },
+  });
+});
+
+it.each([[], undefined, 'unread.yaml'].map((tests) => ({ tests })))(
+  'refuses unusable strict cached tests $tests',
+  async ({ tests }) => {
+    const options = { ...files, strict: true };
+    await doGenerateRedteam(options);
+    const previous = yaml.dump({ ...readConfig(), tests });
+    fs.writeFileSync(files.output, previous);
+    synthesize.mockResolvedValueOnce({ ...synthesisResult(), testCases: [] });
+    await expect(doGenerateRedteam(options)).rejects.toThrow();
+    expect(fs.readFileSync(files.output, 'utf8')).toBe(previous);
+  },
+);
+
+it.each([
+  { strict: true },
+  { numTests: 3 },
+  { language: 'fr' },
+  { purpose: 'Check weather' },
+  { injectVar: 'ticket' },
+  { strategies: ['basic'] },
+  { excludeTargetOutputFromAgenticAttackGeneration: true },
+  { description: 'Dry run' },
+])('invalidates the cached scan after changing %j', async (options) => {
+  await doGenerateRedteam(files);
+  await doGenerateRedteam({ ...files, ...options });
+  expect(synthesize).toHaveBeenCalledTimes(2);
+});
+
+it('keeps worker revision permissions out of the generated config', async () => {
+  const inspect = vi.spyOn(await import('../../../src/node/doEval'), 'doEval');
+  const generate = vi.spyOn(
+    await import('../../../src/redteam/commands/generate'),
+    'doGenerateRedteam',
+  );
+  await doRedteamRun({
+    config: files.config,
+    allowedMetaTicketRevisions: ['blind'],
+    progressBar: false,
+  });
+  expect(generate.mock.lastCall![0]).not.toHaveProperty('allowedMetaTicketRevisions');
+  expect(inspect.mock.lastCall![3]).toMatchObject({ allowedMetaTicketRevisions: ['blind'] });
+});

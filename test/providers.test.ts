@@ -435,7 +435,7 @@ describe('native OpenAI routes', () => {
     ['chat', { model: 'DeepSeek-R1' }, 'DeepSeek-R1', 'chat/completions'],
     ['responses', {}, 'gpt-6-sol', 'responses'],
     ['responses', { model: 'DeepSeek-R1' }, 'DeepSeek-R1', 'responses'],
-    ['tts', {}, 'gpt-4o-mini-tts', 'audio/speech'],
+    ['tts', { model: 'gpt-4o-mini-tts' }, 'gpt-4o-mini-tts', 'audio/speech'],
     [
       'tts:gpt-4o-mini-tts-2025-03-20',
       { passthrough: { model: 'gpt-4o-mini-tts' } },
@@ -522,7 +522,7 @@ describe('native OpenAI routes', () => {
   ])('rejects a Codex-only model for API route %s', async (route) => {
     const model = route.split(':').at(-1);
     await expect(loadApiProvider('openai:' + route)).rejects.toThrow(
-      `OpenAI model ${model} is only available through openai:codex-sdk`,
+      `OpenAI model ${model} was only available through openai:codex-sdk and has been retired`,
     );
   });
 

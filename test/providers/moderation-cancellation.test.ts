@@ -14,7 +14,7 @@ beforeEach(() => {
   vi.mocked(isCacheEnabled).mockReturnValue(true);
   vi.mocked(getScopedCacheKey).mockImplementation((key) => key);
   vi.mocked(fetchWithCache).mockResolvedValue({
-    data: { results: [] },
+    data: { results: [{ flagged: false }] },
     status: 200,
     statusText: 'OK',
     cached: false,
