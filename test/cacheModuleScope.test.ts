@@ -100,6 +100,18 @@ describe('cache policy across module copies', () => {
     expect(second.isCacheEnabled()).toBe(true);
   });
 
+  it('shares API overrides while honoring scoped policy first', async () => {
+    const { first, second } = await loadCopies();
+    first.disableCache();
+    expect(second.isCacheEnabled()).toBe(false);
+    await second.withCacheEnabled(true, async () => {
+      expect(first.isCacheEnabled()).toBe(true);
+    });
+    expect(second.isCacheEnabled()).toBe(false);
+    second.enableCache();
+    expect(first.isCacheEnabled()).toBe(true);
+  });
+
   it('restores the enclosing policy after a nested scope throws', async () => {
     const { first, second } = await loadCopies();
     await first.withCacheEnabled(false, async () => {

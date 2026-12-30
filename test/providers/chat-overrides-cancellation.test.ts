@@ -92,7 +92,7 @@ describe.each([
   });
 
   it('leaves the completed response reusable after a cancelled cache read', async () => {
-    const backing = cache.getCache();
+    const backing = await cache.withCacheEnabled(true, async () => cache.getCache());
     await withCompletedCache(async () => {
       const ask = (abortSignal?: AbortSignal) =>
         target.callApi('fixture', undefined, { includeLogProbs: true, abortSignal });
