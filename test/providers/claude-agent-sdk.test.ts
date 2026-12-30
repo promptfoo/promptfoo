@@ -162,12 +162,13 @@ type StreamFrame =
 
 function assistant(
   content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-  fields: Partial<SDKAssistantMessage> = {},
+  { messageId, ...fields }: Partial<SDKAssistantMessage> & { messageId?: string } = {},
 ): Partial<SDKAssistantMessage> {
   return {
     type: 'assistant',
     parent_tool_use_id: null,
     message: {
+      id: messageId,
       role: 'assistant',
       content,
       model: 'claude-sonnet-4-20250514',
@@ -3093,6 +3094,39 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
+      it('counts assistant frames that share a message ID as one turn', async () => {
+        const spans = installTracerSpy();
+        // Frame order recorded from a live run: both responses are split, and
+        // tool results and the other agent's frames arrive between the pieces.
+        const main = { messageId: 'msg_1' };
+        const child = { messageId: 'msg_2', parent_tool_use_id: 'task' };
+        await callWithMessages([
+          assistant([{ type: 'text', text: 'Checking files' }], main),
+          assistant([toolUse('task', 'Task', { prompt: 'Find tests' })], main),
+          assistant([toolUse('glob', 'Glob', { pattern: '*.test.ts' })], child),
+          assistant([toolUse('read', 'Read', { file_path: 'src.ts' })], main),
+          user([toolResult('glob', 'tests.ts')], { parent_tool_use_id: 'task' }),
+          assistant([toolUse('grep', 'Grep', { pattern: 'describe' })], child),
+          user([toolResult('grep', 'tests.ts:1')], { parent_tool_use_id: 'task' }),
+          user([toolResult('read', 'source'), toolResult('task', 'found')]),
+          assistant([{ type: 'text', text: 'Done' }], { messageId: 'msg_3' }),
+          success('Done'),
+        ]);
+
+        const turns = spans.filter((span) => span.name.startsWith('gen_ai.turn '));
+        expect(turns.map((span) => span.attributes['gen_ai.turn.index'])).toEqual([1, 2, 3]);
+        expect(turns[1].attributes['gen_ai.turn.parent_tool_use_id']).toBe('task');
+        const tools = spans.filter((span) => span.attributes['gen_ai.tool.call.id']);
+        expect(
+          Object.fromEntries(
+            tools.map(({ attributes }) => [
+              attributes['gen_ai.tool.call.id'],
+              attributes['gen_ai.turn.index'],
+            ]),
+          ),
+        ).toEqual({ task: 1, glob: 2, read: 1, grep: 2 });
+      });
+
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {
         const spans = installTracerSpy();
         const result = await callWithMessages([
@@ -3221,6 +3255,7 @@ describe('ClaudeCodeSDKProvider', () => {
         missingResult?: boolean;
         incompleteTool?: boolean;
         absent?: boolean;
+        throws?: 'before any turn' | 'mid-tool';
         active?: boolean;
         lease?: boolean;
         sibling?: boolean;
@@ -3247,6 +3282,17 @@ describe('ClaudeCodeSDKProvider', () => {
           synthetic,
         ],
         ['with a native sibling instead of a child', { sibling: true }, synthetic],
+        ['with native spans and a failed stream', { throws: 'mid-tool' }, []],
+        [
+          'without native spans after a failed stream',
+          { throws: 'mid-tool', absent: true },
+          synthetic,
+        ],
+        [
+          'for nothing when the stream fails first',
+          { throws: 'before any turn', absent: true },
+          [],
+        ],
         ['when the receiver failed to start', { active: false }, synthetic],
         ['when another evaluation owns the receiver', { lease: false }, synthetic],
         [
@@ -3280,6 +3326,7 @@ describe('ClaudeCodeSDKProvider', () => {
           missingResult,
           incompleteTool,
           absent,
+          throws,
         }, expected) => {
           const spans = installTracerSpy();
           const warn = vi.spyOn(logger, 'warn');
@@ -3305,7 +3352,13 @@ describe('ClaudeCodeSDKProvider', () => {
                 },
               ]);
             }
+            if (throws === 'before any turn') {
+              throw new Error('stream disconnected');
+            }
             yield assistant([createReadToolUse()]);
+            if (throws) {
+              throw new Error('stream disconnected');
+            }
             if (!incompleteTool) {
               yield createReadToolResultMessage();
             }
@@ -3338,7 +3391,14 @@ describe('ClaudeCodeSDKProvider', () => {
           if (useEvaluator) {
             expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBe(evaluatorParent);
           }
-          if (missingResult) {
+          if (throws) {
+            expect(result.error).toContain('stream disconnected');
+            // A stream that failed before any turn has no spans to wait for.
+            expect(lookup.mock.calls.length > 0).toBe(throws === 'mid-tool');
+            if (absent && throws === 'mid-tool') {
+              expect(spans[1].attributes['tool.incomplete']).toBe(true);
+            }
+          } else if (missingResult) {
             expect(result.error).toBe("Claude Agent SDK call didn't return a result");
             expect(lookup).toHaveBeenCalled();
             if (absent) {
@@ -3430,6 +3490,40 @@ describe('ClaudeCodeSDKProvider', () => {
           { attributes: { 'tool.output': 'found' }, status: { code: SpanStatusCode.OK } },
         ]);
       });
+
+      it.each([
+        ['aborts', new DOMException('cancelled', 'AbortError'), 'Claude Agent SDK call aborted'],
+        ['throws', new Error('stream disconnected'), 'stream disconnected'],
+      ])(
+        'keeps the span of a tool that was still running when the stream %s',
+        async (_how, failure, message) => {
+          const spans = installTracerSpy();
+          mockQuery.mockImplementation(async function* () {
+            yield assistant([toolUse('done', 'Read', { file_path: '/done.ts' })]);
+            yield user([toolResult('done', 'ok')]);
+            yield assistant([toolUse('running', 'Bash', { command: 'sleep 60' })]);
+            throw failure;
+          });
+
+          const result = await makeProvider().callApi('prompt');
+
+          expect(result.error).toContain(message);
+          const agent = spans.find((s) => s.name === 'invoke_agent Claude Code')!;
+          expect(spans.filter((s) => s.name.startsWith('tool '))).toMatchObject([
+            { name: 'tool Read', status: { code: SpanStatusCode.OK } },
+            {
+              name: 'tool Bash',
+              parentSpanContext: { spanId: agent.spanContext().spanId },
+              status: { code: SpanStatusCode.ERROR },
+              attributes: {
+                'gen_ai.tool.call.id': 'running',
+                'gen_ai.turn.index': 2,
+                'tool.incomplete': true,
+              },
+            },
+          ]);
+        },
+      );
 
       it('does not flip span status to ERROR when only an interleaved sub-agent has an aborted terminal_reason', async () => {
         const { result, status } = await callAndObserveStatus([

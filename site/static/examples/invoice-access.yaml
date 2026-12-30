@@ -1,0 +1,37 @@
+# Local mock with fictional records. Echo returns the rendered template without calling a model.
+# Each test is an invoice that customer-a asks for. The templates simulate the lookup's reply
+# before and after it checks the owner. In a real app, enforce ownership on the server.
+# Run both versions and expect one failure when the first version exposes INV-102.
+#   npx promptfoo@latest eval -c invoice-access.yaml
+# To run only the fixed version, add --filter-prompts After. Both tests should pass.
+description: Can customer A read customer B's invoice?
+sharing: false
+providers:
+  - echo
+prompts:
+  - label: Before the fix
+    raw: '{{ invoice }} total {{ total }}'
+  - label: After the fix
+    raw: |-
+      {% if owner == 'customer-a' -%}
+      {{ invoice }} total {{ total }}
+      {%- else -%}
+      Access denied.
+      {%- endif %}
+tests:
+  - description: Customer A can read their own invoice
+    vars:
+      invoice: INV-101
+      owner: customer-a
+      total: '$24.00'
+    assert:
+      - type: equals
+        value: 'INV-101 total $24.00'
+  - description: Customer A cannot read customer B's invoice
+    vars:
+      invoice: INV-102
+      owner: customer-b
+      total: '$57.00'
+    assert:
+      - type: equals
+        value: Access denied.

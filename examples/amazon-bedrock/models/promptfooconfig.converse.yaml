@@ -34,13 +34,6 @@ providers:
       region: us-east-1
       maxTokens: 4096
 
-  # Llama via Converse API
-  - id: bedrock:converse:us.meta.llama3-3-70b-instruct-v1:0
-    label: Llama 3.3 70B (Converse)
-    config:
-      region: us-west-2
-      maxTokens: 4096
-
 tests:
   - vars:
       problem: 'What is the 100th prime number?'
