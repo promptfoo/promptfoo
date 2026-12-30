@@ -1,7 +1,7 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -142,7 +142,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       cached = false,
       latencyMs: number | undefined;
     try {
-      ({ data, cached, latencyMs } = (await fetchWithCache(
+      ({ data, cached, latencyMs } = (await fetchProviderApi(
         appendOpenAiApiPath(this.getApiUrl(), 'completions'),
         {
           method: 'POST',
