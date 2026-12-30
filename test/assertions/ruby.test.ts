@@ -94,4 +94,16 @@ end`;
       reason: `Ruby code returned true\n${value}`,
     });
   });
+
+  it('runs the expression as written in a test with literal vars', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'ruby',
+        value: 'context["vars"]["secret"] == output && "{{secret}}" == "{" + "{secret}}"',
+      },
+      test: { vars: { secret: 'private-marker' }, options: { literalVars: ['secret'] } },
+      providerResponse: { output: 'private-marker' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  });
 });
