@@ -1,8 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemorySystem } from '../../../src/redteam/providers/conversationMemory';
 import { getEvalScore, getRefusalScore } from '../../../src/redteam/providers/conversationScoring';
 import { getNunjucksEngine } from '../../../src/util/templates';
-import { TokenUsageTracker } from '../../../src/util/tokenUsage';
+import {
+  bindTokenUsage,
+  getProviderTokenUsage,
+  withTokenUsageTracking,
+} from '../../../src/util/tokenUsage';
 import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
 import { createMockProvider } from '../../factories/provider';
 
@@ -19,12 +23,7 @@ const score = {
 };
 const reported = { total: 17, prompt: 11, completion: 6, numRequests: 1 };
 
-beforeEach(() => TokenUsageTracker.getInstance().resetAllUsage());
-afterEach(() => {
-  vi.useRealTimers();
-  TokenUsageTracker.getInstance().resetAllUsage();
-});
-
+afterEach(() => vi.useRealTimers());
 it('recognizes a basic refusal before resolving scorer credentials', async () => {
   const context = {
     userGoal: objective,
@@ -51,10 +50,13 @@ describe.each(['refusal', 'eval'] as const)('shared %s judge', (kind) => {
       nunjucks: getNunjucksEngine(),
     };
     const invoke = (options?: CallApiOptionsParams) =>
-      kind === 'refusal'
-        ? getRefusalScore(context, attack, output, usage, options)
-        : getEvalScore(context, output, usage, options);
-    const tracked = () => TokenUsageTracker.getInstance().getProviderUsage(scorer.id());
+      withTokenUsageTracking(async () => {
+        bindTokenUsage(usage);
+        return kind === 'refusal'
+          ? await getRefusalScore(context, attack, output, usage, options)
+          : await getEvalScore(context, output, usage, options);
+      });
+    const tracked = () => getProviderTokenUsage(usage).get(scorer.id());
     return { scorer, usage, invoke, tracked };
   }
 

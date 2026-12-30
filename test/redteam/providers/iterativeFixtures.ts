@@ -1,6 +1,5 @@
 import { onTestFinished, vi } from 'vitest';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import { createMockProvider } from '../../factories/provider';
 
 export const attack = (prompt: string, improvement = 'try again') => ({
@@ -25,11 +24,8 @@ export async function createActors(question: string, answer: string) {
   const target = createMockProvider({ id: 'target', response: { output: answer } });
   const judge = createMockProvider({ id: 'judge', response: rating(5) });
   const grader = createMockProvider({ id: 'grader', response: verdict(true, 'Benign output') });
-  const tracker = TokenUsageTracker.getInstance();
-  tracker.resetAllUsage();
   onTestFinished(() => {
     redteamProviderManager.clearProvider();
-    tracker.resetAllUsage();
   });
   vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
   vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');

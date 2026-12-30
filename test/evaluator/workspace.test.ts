@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { runDbMigrations } from '../../src/migrate';
 import { isAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { ResultFailureReason } from '../../src/types/index';
+import { getProviderTokenUsage } from '../../src/util/tokenUsage';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { evaluateSuite, toPrompt } from './helpers';
 
@@ -43,7 +44,7 @@ describe('evaluator copy_working_dir workspaces', () => {
         dirs.push(dir);
         maxLive = Math.max(maxLive, dirs.filter((d) => fs.existsSync(d)).length);
         write(dir, output);
-        return { output };
+        return { output, tokenUsage: { total: 7, prompt: 4, completion: 3 } };
       }),
     };
   }
@@ -60,6 +61,7 @@ describe('evaluator copy_working_dir workspaces', () => {
     };
   }
   const verdict = (pass: boolean) => ({
+    tokenUsage: { total: 3, prompt: 2, completion: 1 },
     output: JSON.stringify({ pass, score: pass ? 1 : 0, reason: 'checked' }),
   });
 
@@ -86,6 +88,10 @@ describe('evaluator copy_working_dir workspaces', () => {
       );
       const summary = await record.toEvaluateSummary();
       expect(summary.stats.successes).toBe(2);
+      expect(summary.stats.tokenUsage.assertions).toMatchObject({ total: 6, numRequests: 2 });
+      expect([...getProviderTokenUsage(record).values()]).toEqual([
+        expect.objectContaining({ total: 14, prompt: 8, completion: 6, numRequests: 2 }),
+      ]);
       expect(new Set(dirs).size).toBe(2);
       expect(maxLive).toBeLessThanOrEqual(maxConcurrency);
       expect(summary.results).toHaveLength(2);

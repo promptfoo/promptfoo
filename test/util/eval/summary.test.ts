@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { generateEvalSummary } from '../../../src/util/eval/summary';
-import { TokenUsageTracker } from '../../../src/util/tokenUsage';
+import {
+  getProviderTokenUsage,
+  trackResponseUsage,
+  withTokenUsageTracking,
+} from '../../../src/util/tokenUsage';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -8,9 +12,6 @@ import {
 import { stripAnsi } from '../utils';
 
 import type { EvalSummaryParams } from '../../../src/util/eval/summary';
-
-const tracker = TokenUsageTracker.getInstance();
-afterEach(() => tracker.resetAllUsage());
 
 function summary(options: Partial<EvalSummaryParams> = {}) {
   const lines = generateEvalSummary({
@@ -27,7 +28,7 @@ function summary(options: Partial<EvalSummaryParams> = {}) {
     errors: 0,
     duration: 5,
     maxConcurrency: 4,
-    tracker,
+    providerUsage: new Map(),
     ...options,
   });
   return stripAnsi(lines.join('\n'));
@@ -164,7 +165,7 @@ describe('token usage', () => {
     expect(output).toContain('Probes: 1');
   });
 
-  it('lists providers by incurred usage while showing the full evaluation footprint', () => {
+  it('lists providers by incurred usage while showing the full evaluation footprint', async () => {
     const responses = {
       'anthropic:claude-3 (AnthropicProvider)': {
         tokenUsage: {
@@ -179,11 +180,14 @@ describe('token usage', () => {
       },
     };
     const tokenUsage = createEmptyTokenUsage();
-    for (const [id, response] of Object.entries(responses)) {
-      tracker.trackResponseUsage(id, response);
-      accumulateResponseTokenUsage(tokenUsage, response);
-    }
-    const output = summary({ tokenUsage });
+    const record = await withTokenUsageTracking(async () => {
+      for (const [id, response] of Object.entries(responses)) {
+        trackResponseUsage(id, response);
+        accumulateResponseTokenUsage(tokenUsage, response);
+      }
+      return {};
+    });
+    const output = summary({ tokenUsage, providerUsage: getProviderTokenUsage(record) });
     expect(output).toContain('Total Tokens: 2,250');
     expect(output).toContain('Incurred Tokens: 1,500');
     expect(output).toContain('Actual Target Requests: 2');
