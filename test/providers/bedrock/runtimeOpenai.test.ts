@@ -258,6 +258,52 @@ describe.each([
     },
   );
 
+  it.each([
+    ['global.openai.gpt-6.2-cyber', 'eu-west-1', 0.2334],
+    ['us.openai.gpt-6.2-cyber', 'ca-central-1', 0.25674],
+    ['us.openai.gpt-6.2-cyber', 'eu-west-1', undefined],
+    [
+      'arn:aws-us-gov:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-cyber',
+      'us-east-1',
+      undefined,
+    ],
+  ] as const)('preserves %s and uses Bedrock rates in %s', async (model, region, expected) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, expected);
+  });
+
+  it('does not price a GPT profile ARN outside its source region', async () => {
+    const model = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6-cyber';
+    serveUsage();
+    expect((await call(model, { region: 'us-east-1' })).cost).toBeUndefined();
+  });
+
+  it('preserves the GPT-6 Cyber profile with reasoning disabled', async () => {
+    const model = 'us.openai.gpt-6-cyber';
+    serveUsage();
+    await call(model, { reasoning_effort: 'none' });
+    expect(await lastRequest().json()).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+    });
+  });
+
+  it('rejects disabled reasoning for GPT-6.2 Cyber', async () => {
+    const provider = new Provider('us.openai.gpt-6.2-cyber', {
+      config: { reasoning_effort: 'none' },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow(
+      'GPT-6.2 Cyber supports reasoning effort low',
+    );
+  });
+
   describe('GPT-6.1 Sol Ultrafast billing', () => {
     it.each([
       ['us.openai.gpt-6.1-sol', 3.650955, 7.2689364],

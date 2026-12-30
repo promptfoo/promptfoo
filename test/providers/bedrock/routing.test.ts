@@ -15,6 +15,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'openai.gpt-5.6-sol',
     'openai.gpt-6.2-sol',
     'openai.gpt-6.3-astra',
+    'openai.gpt-6-cyber',
+    'openai.gpt-6.2-cyber',
   ])('rejects unsupported profiles for the known model %s', (model) => {
     expect(getBedrockModelRouteError(mode, model)).toContain(`us.${model}`);
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {
@@ -54,6 +56,10 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'global.openai.gpt-5.5',
     'global.openai.gpt-6.3-astra',
     'us.openai.gpt-6.2-astra',
+    'us.openai.gpt-6-cyber',
+    'global.openai.gpt-6-cyber',
+    'us.openai.gpt-6.2-cyber',
+    'global.openai.gpt-6.2-cyber',
     'in.openai.gpt-5.6-luna',
     'in.openai.gpt-5.6-terra',
     'us-gov.openai.gpt-5.6-terra',
@@ -85,6 +91,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
 
   it.each([
     'eu.openai.gpt-7-future',
+    'eu.openai.gpt-6.2-cyber-future',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-5.6-sol',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-daybreak-blue-6-sol',
     'eu.zai.glm-5.4',

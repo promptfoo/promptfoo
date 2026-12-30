@@ -147,6 +147,7 @@ describe('Bedrock Runtime settings', () => {
         'anthropic.claude-haiku-4-5',
         'openai.gpt-oss-20b',
         'openai.gpt-oss-120b',
+        'google.gemma-4-31b',
       ]) {
         await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
           'configured AWS Runtime endpoint',
@@ -1939,7 +1940,6 @@ describe('native model selectors', () => {
     'writer.palmyra-x5-v1:0',
     'writer.palmyra-x4-v1:0',
     'zai.glm-4.6',
-    'google.gemma-4-31b',
   ])('rejects unknown or retired %s before dispatch', async (id) => {
     await expect(
       provider({}, id).callApi('Hi', context({ inferenceModelType: 'claude' })),
