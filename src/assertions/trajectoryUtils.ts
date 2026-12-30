@@ -170,7 +170,13 @@ function extractToolName(span: TraceSpan): string | undefined {
       return trimmed;
     }
 
-    if (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key)) {
+    if (
+      /(^|[._])tool($|[._])/i.test(key) &&
+      !/result|output|definition/i.test(key) &&
+      !/(^|[._])(type|description|id|schema|parameters?|choice|version|metadata|count|duration|latency|status|error|kind)($|[._])/i.test(
+        key,
+      )
+    ) {
       return trimmed;
     }
   }
@@ -196,11 +202,14 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (/result|output|error|status/i.test(key)) {
-      continue;
-    }
-
-    if (!/(^|[._])(arguments|args|input)($|[._])/i.test(key)) {
+    // Match complete telemetry segments so payloads such as input.account still qualify.
+    if (
+      !/(^|[._])(arguments|args|input)($|[._])/i.test(key) ||
+      /result|output|error|status/i.test(key) ||
+      /(^|[._])(tokens?|usage|mime(?:type)?|type|format|cost|count|length|size|bytes|encoding|schema|messages)($|[._])/i.test(
+        key,
+      )
+    ) {
       continue;
     }
 
