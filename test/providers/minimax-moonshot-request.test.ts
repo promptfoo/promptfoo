@@ -133,6 +133,10 @@ describe.each([
 
   it.each([
     [{ max_tokens: 7 }, {}],
+    [
+      { max_completion_tokens: 100 },
+      { passthrough: { max_completion_tokens: null, max_tokens: 7 } },
+    ],
     [{ max_completion_tokens: 100, passthrough: { max_tokens: 7 } }, {}],
     [{ max_tokens: 100, passthrough: { max_completion_tokens: 7 } }, {}],
     [{ max_tokens: 100 }, { max_completion_tokens: 7 }],

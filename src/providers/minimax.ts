@@ -1,5 +1,5 @@
 import { resolveConfiguredApiKey } from './credentials';
-import { OpenAiChatCompletionProvider } from './openai/chat';
+import { applyExplicitChatParameters, OpenAiChatCompletionProvider } from './openai/chat';
 import { prepareOpenAiReasoningEffort } from './openai/prepare';
 import { getOpenAICacheReadInputTokens } from './openai/util';
 import { serializeProvider } from './serialization';
@@ -156,14 +156,13 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     callApiOptions?: CallApiOptionsParams,
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    const { body, config } = result;
-
-    if (body.function_call !== undefined) {
+    if (result.body.function_call !== undefined) {
       throw new Error(
         'MiniMax does not support function_call. Use tools and tool_choice for tool calling instead.',
       );
     }
 
+    const { body, config } = result;
     // The base provider forwards reasoning_effort only for models it recognizes.
     if (
       config.reasoning_effort != null &&
@@ -173,35 +172,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       body.reasoning_effort = prepareOpenAiReasoningEffort(config.reasoning_effort, context?.vars);
     }
 
-    // Normalize explicit token limits without letting a provider-level alias
-    // override a prompt-level limit. Passthrough wins within each layer.
-    const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
-    const promptPassthrough = promptConfig.passthrough as
-      | { max_completion_tokens?: unknown; max_tokens?: unknown }
-      | undefined;
-    const maxCompletionTokens =
-      promptPassthrough?.max_completion_tokens ??
-      promptPassthrough?.max_tokens ??
-      promptConfig.max_completion_tokens ??
-      promptConfig.max_tokens ??
-      config.passthrough?.max_completion_tokens ??
-      config.passthrough?.max_tokens ??
-      config.max_completion_tokens ??
-      config.max_tokens;
-    if (maxCompletionTokens === undefined) {
-      delete body.max_completion_tokens;
-    } else {
-      body.max_completion_tokens = maxCompletionTokens;
-    }
-    delete body.max_tokens;
-
-    // Leave sampling to MiniMax unless configured, even if OPENAI_* defaults are set.
-    for (const key of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty'] as const) {
-      if (config[key] === undefined && config.passthrough?.[key] === undefined) {
-        delete body[key];
-      }
-    }
-
+    applyExplicitChatParameters(result, context?.prompt?.config, true);
     return result;
   }
 

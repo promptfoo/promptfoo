@@ -96,10 +96,13 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
     if (url.hash) {
       throw new Error('GPT-Live session URLs do not accept fragments.');
     }
-    if (url.hostname === 'api.openai.com' && !this.modelName.startsWith('gpt-live-')) {
+    if (isOpenAiFirstPartyApiUrl(url.href) && !this.modelName.startsWith('gpt-live-')) {
       throw new Error(
         'The OpenAI Live API requires a gpt-live-* model. Use the matching provider or configure a compatible apiBaseUrl.',
       );
+    }
+    if (config.delegation?.type === 'responses') {
+      assertOpenAiApiModel(config.delegation.responses?.model, url.href);
     }
     // Send URL userinfo as an explicit Basic credential, which diagnostics redact, instead of
     // leaving it in the socket URL.

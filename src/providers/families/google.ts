@@ -5,7 +5,11 @@ import {
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '../constants';
 import { getLiveModelRouteError } from '../google/liveModels';
-import { GEMINI_DECISION_MODELS } from '../google/modelCatalog';
+import {
+  DECISIONS_ROUTE_ERROR,
+  GEMINI_DECISION_MODELS,
+  VERTEX_DECISION_MODEL,
+} from '../google/modelCatalog';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from '../google/transcription';
 
 import type { ProviderFactory } from '../registryTypes';
@@ -21,9 +25,7 @@ function validateGoogleModelRoute(
     );
   }
   if (GEMINI_DECISION_MODELS.has(modelName)) {
-    throw new Error(
-      `Model "${modelName}" requires the Gemini Decisions API. Use google:decisions:${modelName}.`,
-    );
+    throw new Error(DECISIONS_ROUTE_ERROR);
   }
   const liveError = getLiveModelRouteError(modelName, serviceType);
   if (liveError) {
@@ -68,8 +70,16 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'decisions') {
-        const model = GEMINI_DECISION_MODELS.has(splits[2]) ? splits[2] : 'gemini-decision-2';
-        throw new Error(`Use google:decisions:${model} for Gemini Decisions.`);
+        if (splits.slice(2).join(':') !== VERTEX_DECISION_MODEL) {
+          throw new Error(DECISIONS_ROUTE_ERROR);
+        }
+        const { GoogleDecisionsProvider } = await import('../google/decisions');
+        return new GoogleDecisionsProvider(VERTEX_DECISION_MODEL, {
+          ...providerOptions,
+          id: providerOptions.id ?? providerPath,
+          env: providerOptions.env ?? context.env,
+          config: { ...providerOptions.config, vertexai: true },
+        });
       }
       if (firstPart === 'live') {
         const modelName = splits.slice(2).join(':');

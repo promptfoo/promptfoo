@@ -34,4 +34,6 @@ export function getGeminiTargetModels(provider: string) {
   return GEMINI_TARGET_MODELS.filter(({ id }) => provider === 'vertex' || id !== 'gemini-4-argon');
 }
 
-export const GEMINI_DECISION_MODELS = new Set(['gemini-decision-1', 'gemini-decision-2']);
+export const VERTEX_DECISION_MODEL = 'gemini-decision-2';
+export const GEMINI_DECISION_MODELS = new Set(['gemini-decision-1', VERTEX_DECISION_MODEL]);
+export const DECISIONS_ROUTE_ERROR = `For Decisions use google:decisions:${VERTEX_DECISION_MODEL} or vertex:decisions:${VERTEX_DECISION_MODEL}.`;

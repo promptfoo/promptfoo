@@ -64,6 +64,9 @@ describe('native trusted-access models', () => {
       for (const serviceTier of [undefined, null, 'default', 'standard']) {
         expect(catalogCost(model, mixedCache, { ...options, serviceTier })).toBeCloseTo(cost, 10);
       }
+      expect(
+        catalogCost(model, mixedCache, { apiUrl: 'https://mtls.api.openai.com./v1' }),
+      ).toBeCloseTo(cost, 10);
       for (const serviceTier of ['auto', 'batch', 'flex', 'priority', 'fast', 'future-tier']) {
         expect(catalogCost(model, short, { ...options, serviceTier }), serviceTier).toBeUndefined();
       }
@@ -237,13 +240,17 @@ describe('Ultrafast', () => {
 });
 
 describe('regional pricing', () => {
-  it('bills GPT-5.6 on the FedRAMP endpoint at its regional rate', () => {
-    expect(
-      catalogCost('gpt-5.6', mixedCache, {
-        apiUrl: 'https://gov.api.openai.com/v1',
-      }),
-    ).toBeCloseTo(0.029095, 10);
-  });
+  it.each(['gov', 'mtls-us', 'mtls-eu', 'eu'])(
+    'bills GPT-5.6 on %s at its regional rate, including absolute DNS names',
+    (region) => {
+      const host = `${region}.api.openai.com`;
+      for (const suffix of ['', '.']) {
+        expect(
+          catalogCost('gpt-5.6', mixedCache, { apiUrl: `https://${host}${suffix}/v1` }),
+        ).toBeCloseTo(0.029095, 10);
+      }
+    },
+  );
   it.each([
     ['gpt-5.2', 0.0167125],
     ['gpt-5.4', 0.0207625],

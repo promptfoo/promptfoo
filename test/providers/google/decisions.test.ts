@@ -167,6 +167,13 @@ describe('GoogleDecisionsProvider', () => {
     expect(result.output).toEqual(namedAnswer);
   });
 
+  it('does not echo a malformed API key in header errors', async () => {
+    const result = await provider({ apiKey: 'private\nkey' }).callApi('sample');
+    expect(result.error).toContain('Invalid Gemini Decisions request headers');
+    expect(result.error).not.toContain('private');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('uses a scoped Gemini key and forwards caller cancellation to transport', async () => {
     const instance = new GoogleDecisionsProvider(model, {
       config: { questions },
