@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
-import { API } from 'typescript/unstable/sync';
+import { API } from 'typescript/sync';
 import { writePackedConsumerSbom } from './packedConsumerSbom';
 
 type PackFile = {
@@ -340,12 +340,12 @@ export function runInstalledBinVersion(
   return run(binPath, ['--version'], consumerDir, envOverrides);
 }
 
-function assertProviderTypeDocumentation(installedPackageDir: string): void {
+export function assertProviderTypeDocumentation(installedPackageDir: string): void {
   const api = new API();
   try {
     for (const declaration of ['contracts.d.ts', 'contracts.d.cts']) {
       const declarationPath = path.join(installedPackageDir, 'dist', 'src', declaration);
-      const snapshot = api.updateSnapshot({ openFiles: [declarationPath] });
+      const snapshot = api.createSnapshot({ openFiles: [declarationPath] });
       const project = snapshot.getDefaultProjectForFile(declarationPath);
       assert(project, `Missing declaration project: ${declaration}`);
       const checker = project.checker;
@@ -995,7 +995,7 @@ const expectedSdkErrors = {
     install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
   },
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.180.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -1047,17 +1047,22 @@ for (const result of results) {
       npmEnv,
     );
     await runChecks('incompatible');
-    // Match the documented consumer override; the SDK still pins an unsafe v7 release.
+    // Consumers must apply scoped overrides before installing the optional SDKs.
     runNpm(
-      'apply OpenCode SDK compatibility override',
-      ['pkg', 'set', 'overrides[@opencode-ai/sdk].cross-spawn=^7.1.2'],
+      'apply OpenCode and Agents SDK overrides',
+      [
+        'pkg',
+        'set',
+        'overrides[@opencode-ai/sdk].cross-spawn=^7.1.2',
+        'overrides[@openai/agents-core][tar@8.1.0]=^8.2.3',
+      ],
       consumerDir,
       npmEnv,
     );
     installConsumerPackages(
       'install supported coding SDKs',
       [
-        '@openai/codex-sdk@^0.178.0',
+        '@openai/codex-sdk@^0.179.0',
         '@anthropic-ai/claude-agent-sdk@^0.3.273',
         '@opencode-ai/sdk@1.19.6',
       ],
@@ -1106,7 +1111,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.23.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.24.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1168,7 +1173,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.23.0'],
+      ['@openai/agents@^0.24.0'],
       consumerDir,
       npmEnv,
     );
