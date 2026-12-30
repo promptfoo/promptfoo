@@ -730,6 +730,34 @@ function getGoogleCatalogCost(
 }
 
 /**
+ * Prices a model that has no catalog price. Each modality is billed at its configured rate,
+ * cached tokens included. A modality with no tokens needs no rate and is not billed.
+ */
+function calculateUnlistedGoogleCost(
+  config: ProviderConfig,
+  [textInput, audioInput, imageInput, textOutput, audioOutput, videoOutput]: number[],
+): number | undefined {
+  const input = config.inputCost ?? config.cost;
+  const output = config.outputCost ?? config.cost;
+  const charges: [tokens: number, rate: number | undefined][] = [
+    [textInput, input],
+    [audioInput, config.audioInputCost ?? config.audioCost ?? input],
+    [imageInput, config.imageInputCost ?? input],
+    [textOutput, output],
+    [audioOutput, config.audioOutputCost ?? config.audioCost ?? output],
+    [videoOutput, config.videoOutputCost ?? output],
+  ];
+  if (
+    charges.every(([, rate]) => rate === undefined) ||
+    charges.some(([tokens, rate]) => tokens < 0 || (tokens > 0 && !isSafeCost(rate)))
+  ) {
+    return undefined;
+  }
+  const total = charges.reduce((sum, [tokens, rate]) => sum + (tokens && tokens * (rate ?? 0)), 0);
+  return isSafeCost(total) ? total : undefined;
+}
+
+/**
  * Calculates the cost for a Google API call.
  *
  * Handles tiered pricing for models where cost varies by prompt size.
@@ -805,27 +833,14 @@ export function calculateGoogleCost(
   );
 
   if (!baseModelCost) {
-    // With no catalog price, each modality is billed at its configured rate, cached tokens
-    // included. A modality that reports no tokens needs no rate.
-    const input = config.inputCost ?? config.cost;
-    const output = config.outputCost ?? config.cost;
-    const charges: [tokens: number, rate: number | undefined][] = [
-      [promptTokens - audioInputTokens - imageInputTokens, input],
-      [audioInputTokens, config.audioInputCost ?? config.audioCost ?? input],
-      [imageInputTokens, config.imageInputCost ?? input],
-      [completionTokens - audioOutputTokens - videoOutputTokens, output],
-      [audioOutputTokens, config.audioOutputCost ?? config.audioCost ?? output],
-      [videoOutputTokens, config.videoOutputCost ?? output],
-    ];
-    if (
-      charges.every(([, rate]) => rate === undefined) ||
-      charges.some(([tokens, rate]) => tokens < 0 || (tokens > 0 && !isSafeCost(rate)))
-    ) {
-      return undefined;
-    }
-    // A modality with no tokens can still have an unusable rate, and 0 * Infinity is NaN.
-    const total = charges.reduce((sum, [tokens, rate]) => sum + tokens * (rate ?? 0), 0);
-    return isSafeCost(total) ? total : undefined;
+    return calculateUnlistedGoogleCost(config, [
+      promptTokens - audioInputTokens - imageInputTokens,
+      audioInputTokens,
+      imageInputTokens,
+      completionTokens - audioOutputTokens - videoOutputTokens,
+      audioOutputTokens,
+      videoOutputTokens,
+    ]);
   }
 
   const vertexRegionalMultiplier =

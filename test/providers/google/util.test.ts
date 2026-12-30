@@ -667,9 +667,11 @@ it('leaves invalid usage or rates unpriced for an unlisted Google model', () => 
   expect(
     calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2, false, 1),
   ).toBeUndefined();
-  // The same rate with no audio tokens to bill.
-  expect(calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: -1 }, 1, 2, false, 1)).toBeUndefined();
+  // A modality with no tokens is not billed, whatever its rate.
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2)).toBe(3);
   expect(calculateGoogleCost('future', { cost: -1 }, 1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
   expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
   expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
 });
