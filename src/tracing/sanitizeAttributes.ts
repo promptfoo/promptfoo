@@ -4,6 +4,8 @@ export interface AttributeSanitizationOptions {
   redactAttributes?: string[];
   sanitizeSensitiveAttributes?: boolean;
   truncateValues?: boolean;
+  redactedValues?: Set<string>;
+  displayValues?: Map<string, string>;
 }
 
 // Match normalized names; the cookie pattern also covers set-cookie.
@@ -62,7 +64,11 @@ export function sanitizeTraceAttributes(
     }
     if (typeof value === 'string') {
       const text = sanitizeUrlAttribute(key, value);
-      return truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;
+      const result = truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;
+      if (result !== value) {
+        options.displayValues?.set(value, result);
+      }
+      return result;
     }
     if (Array.isArray(value)) {
       return value.map((item) => sanitizeValue(key, item));
@@ -73,10 +79,30 @@ export function sanitizeTraceAttributes(
     return value;
   };
 
+  const collectRedactedValues = (value: unknown): void => {
+    if (!options.redactedValues) {
+      return;
+    }
+    const pending = [value];
+    const seen = new WeakSet<object>();
+    while (pending.length > 0) {
+      const item = pending.pop();
+      if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+        options.redactedValues.add(String(item));
+      } else if (item && typeof item === 'object' && !seen.has(item)) {
+        seen.add(item);
+        for (const value of Object.values(item)) {
+          pending.push(value);
+        }
+      }
+    }
+  };
+
   const sanitized: Record<string, any> = {};
   for (const [key, value] of Object.entries(attributes)) {
     const lowerKey = key.toLowerCase();
     if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
+      collectRedactedValues(value);
       sanitized[key] = '[REDACTED]';
       continue;
     }
@@ -85,6 +111,7 @@ export function sanitizeTraceAttributes(
       !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
       SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
     ) {
+      collectRedactedValues(value);
       sanitized[key] = '<redacted>';
       continue;
     }

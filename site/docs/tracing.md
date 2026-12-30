@@ -607,6 +607,12 @@ Trace reads redact credential-like attribute keys such as authorization headers,
 
 Evaluation result exports and sharing also apply the eval's saved `PROMPTFOO_STRIP_*` settings to trace metadata, test variables, and Promptfoo request/response bodies. These settings do not change locally stored spans.
 
+Span events from OTLP and the local SDK exporter retain their names, timestamps, and attributes. Event attributes follow the span redaction and export rules, including configured redaction in local trace context. Event names that exactly match a redacted value or stripped prompt/response body are masked too, including the text form of numeric and boolean values. Local trace context applies configured redaction before shortening values for display.
+
+OTLP integer attributes outside the JavaScript safe-integer range remain decimal strings, preserving their exact values for storage and redaction.
+
+Event timestamps use milliseconds, including fractions within JavaScript number precision. Missing, null, or zero OTLP timestamps use the span start. JSON integer timestamps accept exponent notation. Null event attribute lists are treated as absent, and individual attributes with missing or null values are skipped. Invalid OTLP event shapes return HTTP 400. Invalid event entries in imported or older stored traces are omitted while valid spans remain available.
+
 With `--no-write` or `commandLineOptions.write: false`, Promptfoo keeps local traces in memory for assertions and exports. It skips SQLite trace storage and retention cleanup. Explicitly configured external OpenTelemetry exporters still receive spans.
 
 ### Exporting Traces

@@ -5,6 +5,7 @@ import path from 'path';
 import protobuf from 'protobufjs';
 import { expect, it, vi } from 'vitest';
 import { bytesToHex, decodeExportTraceServiceRequest } from '../../src/tracing/protobuf';
+import { encodeOTLPRequest } from './otlpRequestFixture';
 
 it('pads short or absent IDs to the requested width', () => {
   expect(bytesToHex(new Uint8Array([10, 255]), 8)).toBe('00000aff');
@@ -72,4 +73,14 @@ it('shares first schema loads and retries after a missing type is repaired', asy
     vi.resetModules();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('keeps protobuf timestamps and integer attributes as exact decimal strings', async () => {
+  const span = {
+    startTimeUnixNano: '1700000000000000001',
+    attributes: [{ key: 'int.attr', value: { intValue: '123' } }],
+    events: [{ name: 'check', timeUnixNano: '1700000000000999999' }],
+  };
+  const data = { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] };
+  expect(await decodeExportTraceServiceRequest(encodeOTLPRequest(data))).toMatchObject(data);
 });

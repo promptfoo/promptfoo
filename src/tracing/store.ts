@@ -6,7 +6,7 @@ import { sanitizeTraceAttributes } from './sanitizeAttributes';
 import { isRelevantSpan, matchesSpanFilter } from './spanFilter';
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
-import type { TraceData } from '../types/tracing';
+import type { TraceData, TraceSpanEvent } from '../types/tracing';
 
 interface StoreTraceData extends Omit<TraceData, 'spans'> {
   evaluationId: string;
@@ -21,6 +21,7 @@ export interface SpanData {
   startTime: number;
   endTime?: number;
   attributes?: Record<string, any>;
+  events?: TraceSpanEvent[];
   statusCode?: number;
   statusMessage?: string;
 }
@@ -47,6 +48,34 @@ export interface AddSpansOptions {
   warnIfMissingTrace?: boolean;
 }
 
+function normalizeEvents(events: unknown): TraceSpanEvent[] | undefined {
+  if (!Array.isArray(events)) {
+    return undefined;
+  }
+  return events.flatMap((event) => {
+    if (
+      !event ||
+      typeof event !== 'object' ||
+      typeof event.name !== 'string' ||
+      typeof event.timestamp !== 'number' ||
+      !Number.isFinite(event.timestamp)
+    ) {
+      return [];
+    }
+    return [
+      {
+        name: event.name,
+        timestamp: event.timestamp,
+        ...(event.attributes &&
+        typeof event.attributes === 'object' &&
+        !Array.isArray(event.attributes)
+          ? { attributes: event.attributes }
+          : {}),
+      },
+    ];
+  });
+}
+
 type StoredSpan = typeof spansTable.$inferSelect | SpanData;
 
 interface MemoryTrace {
@@ -54,43 +83,55 @@ interface MemoryTrace {
   spans: Map<string, SpanData>;
 }
 
-function attributesForStorage({ attributes }: SpanData) {
-  // Scrub URL credentials but retain untruncated assertion inputs.
-  return (
-    attributes &&
-    sanitizeTraceAttributes(attributes, {
-      sanitizeSensitiveAttributes: false,
-      truncateValues: false,
-    })
-  );
-}
-
 function serializeMemoryTrace({ trace, spans }: MemoryTrace, sanitize: boolean): TraceData {
   return {
     ...trace,
-    spans: Array.from(spans.values(), (span) => serializeSpan(span, sanitize)),
+    spans: Array.from(spans.values(), (span) => serializeSpan(span, sanitize ? 'display' : 'raw')),
   };
 }
 
 function serializeSpan(
   span: StoredSpan,
-  shouldSanitizeAttributes = true,
+  mode: 'display' | 'storage' | 'raw',
   rawAttributes = span.attributes || undefined,
 ): SpanData {
+  const redactedValues = new Set<string>();
+  const displayValues = new Map<string, string>();
+  // Storage always scrubs URL credentials and normalizes non-finite numbers.
+  // Only display reads mask sensitive keys and shorten long assertion inputs.
+  const sanitization = {
+    redactedValues,
+    displayValues,
+    sanitizeSensitiveAttributes: mode === 'display',
+    truncateValues: mode === 'display',
+  };
+  const attributes =
+    rawAttributes && mode !== 'raw'
+      ? sanitizeTraceAttributes(rawAttributes, sanitization)
+      : rawAttributes;
+  const events = normalizeEvents(span.events)?.map((event) => ({
+    ...event,
+    attributes:
+      mode === 'raw' ? event.attributes : sanitizeTraceAttributes(event.attributes, sanitization),
+  }));
+  // Keep exact echoes aligned with their attributes for later export/custom redaction.
+  const scrubEcho = <T extends string | null | undefined>(value: T): T =>
+    typeof value === 'string'
+      ? ((redactedValues.has(value) ? '<redacted>' : (displayValues.get(value) ?? value)) as T)
+      : value;
+
   return {
     spanId: span.spanId,
     parentSpanId: span.parentSpanId ?? undefined,
-    name: span.name,
+    name: scrubEcho(span.name),
     startTime: span.startTime,
     endTime: span.endTime ?? undefined,
-    attributes:
-      rawAttributes === undefined
-        ? undefined
-        : shouldSanitizeAttributes
-          ? sanitizeTraceAttributes(rawAttributes)
-          : rawAttributes,
+    attributes,
+    ...(events
+      ? { events: events.map((event) => ({ ...event, name: scrubEcho(event.name) })) }
+      : {}),
     statusCode: span.statusCode ?? undefined,
-    statusMessage: span.statusMessage ?? undefined,
+    statusMessage: scrubEcho(span.statusMessage) ?? undefined,
   };
 }
 
@@ -202,7 +243,7 @@ export class TraceStore {
     if (memory) {
       for (const span of spans) {
         if (!memory.spans.has(span.spanId)) {
-          memory.spans.set(span.spanId, { ...span, attributes: attributesForStorage(span) });
+          memory.spans.set(span.spanId, serializeSpan(span, 'storage'));
         }
       }
       return { stored: true };
@@ -236,26 +277,17 @@ export class TraceStore {
         logger.debug(`[TraceStore] Trace ${traceId} found, proceeding with span insertion`);
       }
 
-      const spanRecords = spans.map((span) => {
-        return {
-          id: crypto.randomUUID(),
-          traceId,
-          spanId: span.spanId,
-          parentSpanId: span.parentSpanId,
-          name: span.name,
-          startTime: span.startTime,
-          endTime: span.endTime,
-          attributes: attributesForStorage(span),
-          statusCode: span.statusCode,
-          statusMessage: span.statusMessage,
-        };
-      });
+      const spanRecords = spans.map((span) => ({
+        id: crypto.randomUUID(),
+        traceId,
+        ...serializeSpan(span, 'storage'),
+      }));
 
       if (spanRecords.length === 0) {
         return { stored: true };
       }
 
-      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+      // Eleven parameters per span must fit SQLite's portable limit of 999 per statement.
       const batchSize = 90;
       const insert = (offset: number) =>
         db
@@ -332,7 +364,7 @@ export class TraceStore {
         .innerJoin(tracesTable, eq(tracesTable.traceId, spansTable.traceId))
         .where(eq(tracesTable.evaluationId, evaluationId));
       for (const { span } of spans) {
-        byId.get(span.traceId)?.spans.push(serializeSpan(span, shouldSanitize));
+        byId.get(span.traceId)?.spans.push(serializeSpan(span, shouldSanitize ? 'display' : 'raw'));
       }
       return Array.from(byId.values());
     } catch (error) {
@@ -376,7 +408,7 @@ export class TraceStore {
         evaluationId: trace.evaluationId,
         testCaseId: trace.testCaseId,
         metadata: trace.metadata ?? undefined,
-        spans: spans.map((span) => serializeSpan(span, shouldSanitize)),
+        spans: spans.map((span) => serializeSpan(span, shouldSanitize ? 'display' : 'raw')),
       };
     } catch (error) {
       logger.error(`[TraceStore] Failed to get trace: ${error}`);
@@ -459,6 +491,7 @@ export class TraceStore {
       sanitizeAttributes: shouldSanitize = true,
     } = options;
 
+    const mode = shouldSanitize ? 'display' : 'raw';
     try {
       logger.debug(`[TraceStore] Fetching spans for trace ${traceId}`);
       const memory = this.activeTraces.get(traceId);
@@ -514,23 +547,21 @@ export class TraceStore {
           }
         }
 
-        const spanData = serializeSpan(row, shouldSanitize, rawAttributes);
-
         const hasExplicitFilter = Boolean(spanFilter?.length);
 
-        if (hasExplicitFilter && !matchesSpanFilter(spanData.name, spanFilter!)) {
+        if (hasExplicitFilter && !matchesSpanFilter(row.name, spanFilter!)) {
           continue;
         }
 
         if (
           !includeInternalSpans &&
           !hasExplicitFilter &&
-          !isRelevantSpan({ attributes: rawAttributes, statusCode: spanData.statusCode })
+          !isRelevantSpan({ attributes: rawAttributes, statusCode: row.statusCode ?? undefined })
         ) {
           continue;
         }
 
-        spanMap.set(spanData.spanId, spanData);
+        spanMap.set(row.spanId, serializeSpan(row, mode, rawAttributes));
       }
 
       let spans = Array.from(spanMap.values());

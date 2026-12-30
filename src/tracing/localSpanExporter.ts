@@ -22,6 +22,34 @@ function toStoredAttribute(value: unknown): unknown {
   return value;
 }
 
+function storeAttributes(attributes: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(attributes).map(([key, value]) => [key, toStoredAttribute(value)]),
+  );
+}
+
+function milliseconds([seconds, nanoseconds]: [number, number]) {
+  return seconds * 1e3 + nanoseconds / 1e6;
+}
+
+function toStoredSpan(span: ReadableSpan, spanId: string): SpanData {
+  return {
+    spanId,
+    parentSpanId: span.parentSpanContext?.spanId || undefined,
+    name: span.name,
+    startTime: milliseconds(span.startTime),
+    endTime: milliseconds(span.endTime),
+    attributes: storeAttributes({ ...span.resource.attributes, ...span.attributes }),
+    events: span.events?.map((event) => ({
+      name: event.name,
+      timestamp: milliseconds(event.time),
+      attributes: storeAttributes(event.attributes ?? {}),
+    })),
+    statusCode: span.status.code,
+    statusMessage: span.status.message,
+  };
+}
+
 /**
  * A span exporter that writes spans to the local TraceStore (SQLite).
  * This allows OTEL spans to be stored locally for analysis in the promptfoo UI.
@@ -49,36 +77,10 @@ export class LocalSpanExporter implements SpanExporter {
       const spansByTrace = new Map<string, SpanData[]>();
 
       for (const span of spans) {
-        const traceId = span.spanContext().traceId;
-        /**
-         * Convert an OTEL ReadableSpan to our SpanData format.
-         */
-        const spanContext = span.spanContext();
-
-        // Convert OTEL hrtime (seconds, nanoseconds) to milliseconds for consistency
-        // with OTLPReceiver which also stores times in milliseconds
-        const startTimeMs = span.startTime[0] * 1e3 + span.startTime[1] / 1e6;
-        const endTimeMs = span.endTime[0] * 1e3 + span.endTime[1] / 1e6;
-
-        const spanData: SpanData = {
-          spanId: spanContext.spanId,
-          parentSpanId: span.parentSpanContext?.spanId || undefined,
-          name: span.name,
-          startTime: startTimeMs,
-          endTime: endTimeMs,
-          attributes: Object.fromEntries(
-            Object.entries({ ...span.resource.attributes, ...span.attributes }).map(
-              ([key, value]) => [key, toStoredAttribute(value)],
-            ),
-          ),
-          statusCode: span.status.code,
-          statusMessage: span.status.message,
-        };
-
-        if (!spansByTrace.has(traceId)) {
-          spansByTrace.set(traceId, []);
-        }
-        spansByTrace.get(traceId)!.push(spanData);
+        const { traceId, spanId } = span.spanContext();
+        const group = spansByTrace.get(traceId) ?? [];
+        group.push(toStoredSpan(span, spanId));
+        spansByTrace.set(traceId, group);
       }
 
       // Store each trace's spans, tracking first error

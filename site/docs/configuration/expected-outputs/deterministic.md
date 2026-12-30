@@ -1209,6 +1209,8 @@ assert:
 
 A span must match both `pattern` and every attribute. Attribute keys are literal, including dots; values use case-sensitive exact equality without glob matching or type conversion. Values must be strings, booleans, or finite numbers. Non-finite trace attributes are stored as canonical strings; use `"NaN"`, `"Infinity"`, or `"-Infinity"` to match them. Missing attributes do not match, while an empty object adds no restriction. Duration percentiles and error percentages use only the selected spans. If matching spans must exist, include a `trace-span-count` assertion with `min: 1`; duration and error assertions retain their existing behavior when no spans match.
 
+These filters match span attributes, not event attributes. To check an event, inspect the span’s `events` array in a JavaScript assertion using `context.trace.spans`. Event timestamps are in milliseconds.
+
 ### Trace-Span-Duration
 
 The `trace-span-duration` assertion checks if span durations in a trace are within acceptable limits. It can check individual spans or percentiles across all matching spans.

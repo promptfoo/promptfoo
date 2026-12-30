@@ -113,6 +113,192 @@ it('persists the linked spans in an independent SDK protobuf export', async () =
   ]);
 });
 
+describe('span events', () => {
+  async function send(events: unknown, type = json, start = nanos, end = '1700000000000750000') {
+    const batch = traces([
+      {
+        ...span,
+        attributes: link(),
+        traceId: base64(traceId),
+        spanId: base64(parent),
+        startTimeUnixNano: start,
+        endTimeUnixNano: end,
+        events,
+      },
+    ]);
+    await postTraces(type === protobuf ? encodeOTLPRequest(batch) : batch, type).expect(200);
+    return (await stored())[0];
+  }
+
+  it.each(
+    [
+      {},
+      [null],
+      [{ name: 'event', timeUnixNano: 'invalid' }],
+      [{ name: 'event', timeUnixNano: '1e-1' }],
+      [{ name: 'event', attributes: {} }],
+      [{ name: 'event', attributes: [null] }],
+    ].map((events) => ({ events })),
+  )('rejects malformed event data: $events', async ({ events }) => {
+    await createTrace();
+    await postTraces(traces([{ ...span, events }])).expect(400);
+    expect(await stored()).toEqual([]);
+  });
+
+  it.each([json, protobuf])(
+    'retains event timing, binary values and optional fields in %s',
+    async (type) => {
+      const bytes = Buffer.from('ordinary event bytes').toString('base64');
+      const result = await send(
+        [
+          {
+            name: 'guardrail decision',
+            timeUnixNano: '1700000000500000000',
+            attributes: [attr('guardrails.decision', 'blocked')],
+          },
+          { name: 'precise', timeUnixNano: '1700000000000350000' },
+          { name: 'fallback' },
+          { name: 'bytes', attributes: [{ key: 'detail', value: { bytesValue: bytes } }] },
+          { name: 'unset', timeUnixNano: null, attributes: null },
+          {
+            name: 'optional values',
+            attributes: [
+              { key: 'omitted' },
+              { key: 'null', value: null },
+              { key: 'empty', value: {} },
+              { key: 'ready', value: { boolValue: false } },
+              { key: 'count', value: { intValue: '0' } },
+              {
+                key: 'nonfinite',
+                value: { doubleValue: type === protobuf ? Infinity : 'Infinity' },
+              },
+            ],
+          },
+        ],
+        type,
+        '1700000000000250000',
+      );
+      expect(result.startTime).toBe(1700000000000.25);
+      expect(result.endTime).toBe(1700000000000.75);
+      expect(result.events).toEqual([
+        {
+          name: 'guardrail decision',
+          timestamp: 1700000000500,
+          attributes: { 'guardrails.decision': 'blocked' },
+        },
+        { name: 'precise', timestamp: 1700000000000.35, attributes: {} },
+        { name: 'fallback', timestamp: result.startTime, attributes: {} },
+        { name: 'bytes', timestamp: result.startTime, attributes: { detail: bytes } },
+        { name: 'unset', timestamp: result.startTime, attributes: {} },
+        {
+          name: 'optional values',
+          timestamp: result.startTime,
+          attributes: { empty: null, ready: false, count: 0, nonfinite: 'Infinity' },
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ['1.70000000000025e18', '1.70000000000075e18'],
+    ['17000000000002500000e-1', '17000000000007500000e-1'],
+  ])('accepts integer exponent-form timestamps: %s', async (start, end) => {
+    const result = await send(
+      [
+        { name: 'exponent', timeUnixNano: start },
+        { name: 'zero', timeUnixNano: '0e+10' },
+      ],
+      json,
+      start,
+      end,
+    );
+    expect(result).toMatchObject({
+      startTime: 1700000000000.25,
+      endTime: 1700000000000.75,
+      events: [
+        { name: 'exponent', timestamp: 1700000000000.25 },
+        { name: 'zero', timestamp: 1700000000000.25 },
+      ],
+    });
+  });
+
+  it.each([json, protobuf])(
+    'applies configured redaction to nested values and scalar echoes in %s',
+    async (type) => {
+      receiver.setRedactAttributes(['private_marker']);
+      const values = [
+        { intValue: '123456' },
+        { intValue: '0' },
+        { doubleValue: 1.5 },
+        { boolValue: false },
+      ];
+      const result = await send(
+        [
+          ...values.map((value) => ({
+            name: String(Object.values(value)[0]),
+            attributes: [{ key: 'private_marker', value }],
+          })),
+          {
+            name: 'fixture-private-value',
+            attributes: [
+              {
+                key: 'arguments',
+                value: {
+                  kvlistValue: { values: [attr('private_marker', 'fixture-private-value')] },
+                },
+              },
+            ],
+          },
+          { name: 'ordinary event', attributes: [{ key: 'count', value: { intValue: '7' } }] },
+        ],
+        type,
+      );
+      expect(result.events).toEqual([
+        ...values.map(() => ({
+          name: '[REDACTED]',
+          timestamp: 1700000000000,
+          attributes: { private_marker: '[REDACTED]' },
+        })),
+        {
+          name: '[REDACTED]',
+          timestamp: 1700000000000,
+          attributes: { arguments: { private_marker: '[REDACTED]' } },
+        },
+        { name: 'ordinary event', timestamp: 1700000000000, attributes: { count: 7 } },
+      ]);
+    },
+  );
+
+  it.each([
+    [json, false],
+    [protobuf, false],
+    [json, true],
+    [protobuf, true],
+  ] as const)('retains exact int64 values in %s before redaction: %s', async (type, redact) => {
+    if (redact) {
+      receiver.setRedactAttributes(['private_marker']);
+    }
+    const values = ['9223372036854775807', '-9223372036854775808'];
+    const result = await send(
+      values.map((value) => ({
+        name: value,
+        attributes: [
+          { key: 'private_marker', value: { intValue: value } },
+          { key: 'count', value: { intValue: '42' } },
+        ],
+      })),
+      type,
+    );
+    expect(result.events).toEqual(
+      values.map((value) => ({
+        name: redact ? '[REDACTED]' : value,
+        timestamp: 1700000000000,
+        attributes: { private_marker: redact ? '[REDACTED]' : value, count: 42 },
+      })),
+    );
+  });
+});
+
 describe('trace ingestion', () => {
   it.each(['application/json; charset=utf-8', protobuf])(
     'links and stores a batch sent as %s',

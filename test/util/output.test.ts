@@ -1051,3 +1051,76 @@ it('ignores missing, negative and nonfinite legacy latency when summing JUnit su
   expect(suites.testsuite['@_time']).toBe('2');
   expect(suites['@_time']).toBe('2');
 });
+
+it.each([
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  'projects event-only spans and removes body echoes (prompt %s, response %s)',
+  async (prompt, response) => {
+    await resetRecords();
+    const record = await Eval.create({}, []);
+    record.config.env = {
+      ...flags(false),
+      PROMPTFOO_STRIP_PROMPT_TEXT: String(prompt),
+      PROMPTFOO_STRIP_RESPONSE_OUTPUT: String(response),
+    };
+    const store = getTraceStore();
+    await store.createTrace({ traceId: 'events', evaluationId: record.id, testCaseId: 'case' });
+    await store.addSpans('events', [
+      {
+        spanId: 'first',
+        name: 'provider',
+        startTime: 1,
+        attributes: { operation: 'tool' },
+        events: [
+          {
+            name: 'event prompt',
+            timestamp: 1,
+            attributes: {
+              'promptfoo.request.body': 'event prompt',
+              'promptfoo.response.body': 'event response',
+              detail: 'visible',
+            },
+          },
+        ],
+      },
+      {
+        spanId: 'second',
+        name: 'event only',
+        startTime: 2,
+        events: [
+          {
+            name: 'event response',
+            timestamp: 2,
+            attributes: { 'promptfoo.response.body': 'event response' },
+          },
+          { name: 'ordinary event', timestamp: 3 },
+        ],
+      },
+    ]);
+    const written = await artifact('json', record);
+    const spans = JSON.parse(written).traces[0].spans;
+    expect(spans[0].attributes).toEqual({ operation: 'tool' });
+    expect(spans[0].events).toEqual([
+      {
+        name: prompt ? '[prompt stripped]' : 'event prompt',
+        timestamp: 1,
+        attributes: {
+          detail: 'visible',
+          ...(!prompt && { 'promptfoo.request.body': 'event prompt' }),
+          ...(!response && { 'promptfoo.response.body': 'event response' }),
+        },
+      },
+    ]);
+    expect(spans[1].events[0]).toEqual({
+      name: response ? '[output stripped]' : 'event response',
+      timestamp: 2,
+      ...(!response && { attributes: { 'promptfoo.response.body': 'event response' } }),
+    });
+    expect(spans[1].events[1].name).toBe('ordinary event');
+    expect(written.includes('event prompt')).toBe(!prompt);
+    expect(written.includes('event response')).toBe(!response);
+  },
+);

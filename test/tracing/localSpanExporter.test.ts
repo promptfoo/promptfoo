@@ -40,6 +40,7 @@ async function sampleBatch() {
       },
       trace.setSpan(ROOT_CONTEXT, parent),
     );
+    child.addEvent('guardrail decision', { 'guardrails.decision': 'blocked' }, [101, 250000000]);
     child.setStatus({ code: 2, message: 'request failed' });
     const other = tracer.startSpan('other');
     child.end([101, 750000000]);
@@ -75,6 +76,13 @@ it('stores a mixed SDK batch under its trace IDs with parentage, timestamps and 
       name: 'child',
       startTime: 100500,
       endTime: 101750,
+      events: [
+        {
+          name: 'guardrail decision',
+          timestamp: 101250,
+          attributes: { 'guardrails.decision': 'blocked' },
+        },
+      ],
       statusCode: 2,
       statusMessage: 'request failed',
       attributes: {

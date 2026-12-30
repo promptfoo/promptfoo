@@ -13,6 +13,52 @@ describe('TraceStore', () => {
   });
   const store = new TraceStore();
 
+  it.each([true, false])(
+    'stores safe event attributes in memory or SQLite (memory: %s)',
+    async (memory) => {
+      const evaluation = await Eval.create({}, []);
+      if (memory) {
+        const release = store.beginInMemoryEvaluation(evaluation);
+        onTestFinished(() => release());
+      }
+      const traceId = memory ? 'memory-events' : 'db-events';
+      await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
+      const url = 'https://reader:fixture@example.org/path';
+      await store.addSpans(traceId, [
+        {
+          spanId: 'span',
+          name: 'operation',
+          startTime: 1,
+          events: [
+            {
+              name: 'tool error',
+              timestamp: 2250,
+              attributes: {
+                authorization: 'fixture-private',
+                safe: 'ok',
+                values: [NaN, Infinity, -Infinity],
+              },
+            },
+            { name: url, timestamp: 2300, attributes: { 'url.full': url } },
+          ],
+        },
+      ]);
+      const raw = (await store.getSpans(traceId, { sanitizeAttributes: false }))[0].events!;
+      expect(raw[0].attributes).toEqual({
+        authorization: 'fixture-private',
+        safe: 'ok',
+        values: ['NaN', 'Infinity', '-Infinity'],
+      });
+      expect(raw[1].name).toBe(raw[1].attributes?.['url.full']);
+      expect(raw[1].name).not.toContain('fixture');
+      expect((await store.getTrace(traceId))?.spans[0].events?.[0]).toMatchObject({
+        name: 'tool error',
+        timestamp: 2250,
+        attributes: { authorization: '<redacted>', safe: 'ok' },
+      });
+    },
+  );
+
   it('scopes traces by evaluation and spans by trace, preserving their fields', async () => {
     const evaluation = await Eval.create({}, []);
     const other = await Eval.create({}, []);

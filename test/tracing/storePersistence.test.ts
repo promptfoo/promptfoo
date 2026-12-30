@@ -1,12 +1,15 @@
 import { readFile } from 'node:fs/promises';
 
 import { createClient } from '@libsql/client/node';
+import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { TraceStore } from '../../src/tracing/store';
+import { fetchTraceContext } from '../../src/tracing/traceContext';
+import { createOutputData } from '../../src/util/output';
 
 import type { SpanData, TraceSpanQueryOptions } from '../../src/tracing/store';
 
@@ -71,6 +74,230 @@ describe('TraceStore span persistence', () => {
     await db.delete(spansTable).run();
     await db.delete(tracesTable).run();
     await create(traceId);
+  });
+
+  it('preserves events and sanitizes matching names on every public read', async () => {
+    await create('events-roundtrip');
+    await store.addSpans('events-roundtrip', [
+      {
+        spanId: 'event-span',
+        name: 'span',
+        startTime: 1,
+        events: [
+          {
+            name: 'fixture-private-value',
+            timestamp: 2,
+            attributes: { nested: { authorization: 'fixture-private-value' }, detail: 'visible' },
+          },
+        ],
+      },
+    ]);
+    const expected = [
+      {
+        name: '<redacted>',
+        timestamp: 2,
+        attributes: { nested: { authorization: '<redacted>' }, detail: 'visible' },
+      },
+    ];
+    expect((await store.getSpans('events-roundtrip'))[0].events).toEqual(expected);
+    const trace = await store.getTrace('events-roundtrip');
+    expect(trace?.spans[0].events).toEqual(expected);
+    expect(
+      (await store.getTracesByEvaluation(evaluationId)).find(
+        (row) => row.traceId === 'events-roundtrip',
+      )?.spans[0].events,
+    ).toEqual(expected);
+    expect(
+      (await store.getSpans('events-roundtrip', { sanitizeAttributes: false }))[0].events?.[0].name,
+    ).toBe('fixture-private-value');
+  });
+
+  it.each([123456, 0, false, '9223372036854775807', '-9223372036854775808'])(
+    'redacts scalar event-name echoes on reads and exports: %s',
+    async (value) => {
+      const evaluation = await Eval.create({}, []);
+      const traceId = 'scalar-event-redaction';
+      await store.createTrace({ evaluationId: evaluation.id, testCaseId: 'ordinary', traceId });
+      await store.addSpans(traceId, [
+        {
+          spanId: 'scalar-span',
+          name: 'ordinary span',
+          startTime: 1,
+          events: [
+            { name: String(value), timestamp: 2, attributes: { password: value } },
+            { name: 'ordinary event', timestamp: 3, attributes: { count: 7 } },
+          ],
+        },
+      ]);
+      const expected = [
+        { name: '<redacted>', timestamp: 2, attributes: { password: '<redacted>' } },
+        { name: 'ordinary event', timestamp: 3, attributes: { count: 7 } },
+      ];
+      expect((await store.getSpans(traceId))[0].events).toEqual(expected);
+      expect((await store.getTrace(traceId))?.spans[0].events).toEqual(expected);
+      expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].events).toEqual(
+        expected,
+      );
+      expect((await createOutputData(evaluation, null)).traces?.[0].spans[0].events).toEqual(
+        expected,
+      );
+      const raw = (await store.getSpans(traceId, { sanitizeAttributes: false }))[0].events!;
+      expect(raw[0]).toEqual({
+        name: String(value),
+        timestamp: 2,
+        attributes: { password: value },
+      });
+    },
+  );
+
+  it.each(
+    [
+      ['promptfoo.request.body', 'PROMPTFOO_STRIP_PROMPT_TEXT', '[prompt stripped]'],
+      ['promptfoo.response.body', 'PROMPTFOO_STRIP_RESPONSE_OUTPUT', '[output stripped]'],
+    ].flatMap(([key, flag, marker]) =>
+      ['ordinary body text '.repeat(30), 123456, 0, false].map((body) => ({
+        key,
+        flag,
+        marker,
+        body,
+      })),
+    ),
+  )(
+    'strips event-name body echoes from actual exports: $key = $body',
+    async ({ key, flag, marker, body }) => {
+      const evaluation = await Eval.create({}, []);
+      evaluation.config.env = { [flag]: 'true' };
+      const traceId = 'long-body-export';
+      await store.createTrace({ evaluationId: evaluation.id, testCaseId: 'ordinary', traceId });
+      await store.addSpans(traceId, [
+        {
+          spanId: 'body-span',
+          name: 'ordinary span',
+          startTime: 1,
+          attributes: { [key]: body },
+          events: [
+            { name: String(body), timestamp: 2 },
+            { name: String(body), timestamp: 3, attributes: { [key]: body } },
+            { name: 'ordinary event', timestamp: 4 },
+          ],
+        },
+      ]);
+      const output = await createOutputData(evaluation, null);
+      expect(output.traces?.[0].spans[0].events?.map((event) => event.name)).toEqual([
+        marker,
+        marker,
+        'ordinary event',
+      ]);
+      expect(output.traces?.[0].spans[0].attributes).toBeUndefined();
+      expect(output.traces?.[0].spans[0].events?.[1].attributes).toBeUndefined();
+      expect(
+        (await store.getSpans(traceId, { sanitizeAttributes: false }))[0].events?.[0].name,
+      ).toBe(String(body));
+    },
+  );
+
+  it('matches long event-name echoes before local custom redaction', async () => {
+    const traceId = 'long-local-redaction';
+    await create(traceId);
+    const value = 'ordinary customer note '.repeat(25);
+    const unrelated = 'unrelated event name '.repeat(25);
+    await store.addSpans(traceId, [
+      {
+        spanId: 'customer-span',
+        name: 'ordinary span',
+        startTime: 1,
+        events: [
+          { name: value, timestamp: 2, attributes: { details: { customer_note: value } } },
+          { name: unrelated, timestamp: 3 },
+          {
+            name: 'note:' + value,
+            timestamp: 4,
+            attributes: {
+              customer_note: value,
+              password: 'display-only-fixture',
+              summary: 'z'.repeat(500),
+            },
+          },
+        ],
+      },
+    ]);
+    const displayed = (await store.getSpans(traceId))[0].events!;
+    expect(displayed[0].name).toBe(displayed[0].attributes?.details.customer_note);
+    expect(displayed[0].name).toHaveLength(401);
+    expect(displayed[1].name).toBe(unrelated);
+    const context = await fetchTraceContext(traceId, {
+      maxRetries: 0,
+      includeInternalSpans: true,
+      redactAttributes: ['customer_note'],
+    });
+    expect(context?.spans[0].events[0]).toMatchObject({
+      name: '[REDACTED]',
+      attributes: { details: { customer_note: '[REDACTED]' } },
+    });
+    expect(context?.spans[0].events[2]).toEqual({
+      name: 'note:[REDACTED]',
+      timestamp: 4,
+      attributes: {
+        customer_note: '[REDACTED]',
+        password: '<redacted>',
+        summary: 'z'.repeat(400) + '…',
+      },
+    });
+    expect(JSON.stringify(context)).not.toContain(value);
+    expect(context?.spans[0].events[1].name).toBe(unrelated);
+    expect((await store.getSpans(traceId, { sanitizeAttributes: false }))[0].events?.[0].name).toBe(
+      value,
+    );
+  });
+
+  it('ignores malformed legacy event data without hiding otherwise valid spans', async () => {
+    await create('legacy-events');
+    await store.addSpans('legacy-events', [{ spanId: 'legacy-span', name: 'span', startTime: 1 }]);
+    const db = await getDb();
+    await db
+      .update(spansTable)
+      .set({ events: 'invalid events' as any })
+      .where(eq(spansTable.traceId, 'legacy-events'))
+      .run();
+    expect(await store.getSpans('legacy-events')).toMatchObject([{ spanId: 'legacy-span' }]);
+    expect((await store.getTrace('legacy-events'))?.spans[0].events).toBeUndefined();
+    await db
+      .update(spansTable)
+      .set({
+        events: [null, { name: 'bad', timestamp: null }, { name: 'valid', timestamp: 2 }] as any,
+      })
+      .where(eq(spansTable.traceId, 'legacy-events'))
+      .run();
+    expect((await store.getSpans('legacy-events'))[0].events).toEqual([
+      { name: 'valid', timestamp: 2, attributes: {} },
+    ]);
+  });
+
+  it('normalizes imported events and filters names before shortening them', async () => {
+    const original = 'invoice.'.repeat(60) + 'done';
+    const valid = { name: 'decision', timestamp: 12, attributes: { detail: 'ok' } };
+    await insert([
+      { name: 'invalid', events: 'invalid' as never },
+      {
+        name: original,
+        attributes: { summary: original },
+        events: [null as never, { name: 'bad', timestamp: NaN }, valid],
+      },
+    ]);
+    const rows = await (await getDb())
+      .select()
+      .from(spansTable)
+      .where(eq(spansTable.traceId, traceId));
+    expect(rows.find((row) => row.name === 'invalid')?.events).toBeNull();
+    expect(rows.find((row) => row.name === original)?.events).toEqual([valid]);
+    const displayed = original.slice(0, 400) + '…';
+    expect(await select({ spanFilter: [original] })).toEqual([displayed]);
+    expect(await select({ spanFilter: ['*done'] })).toEqual([displayed]);
+    expect(await select({ spanFilter: [displayed] })).toEqual([]);
+    expect((await store.getSpans(traceId, { sanitizeAttributes: false }))[1]).toMatchObject({
+      name: original,
+      attributes: { summary: original },
+    });
   });
 
   function makeSpans(length: number) {
