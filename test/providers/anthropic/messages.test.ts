@@ -49,10 +49,14 @@ function rejection(message: string) {
   );
 }
 
-function throttled(headers: Record<string, string> = {}, details?: { error_code: string }) {
+function throttled(
+  headers: Record<string, string> = { 'retry-after-ms': '1' },
+  error_code?: string,
+) {
+  const details = error_code ? { error_code } : undefined;
   return Response.json(
     { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down', details } },
-    { status: 429, headers: { 'retry-after-ms': '1', ...headers } },
+    { status: 429, headers },
   );
 }
 
@@ -598,42 +602,58 @@ describe('AnthropicMessagesProvider', () => {
 
   describe('request errors', () => {
     it.each([
-      ['a delay', {}, undefined, { headers: { 'retry-after-ms': '1' } }],
-      [
-        'both delay headers',
-        { 'retry-after': '7' },
-        undefined,
-        {
-          headers: { 'retry-after-ms': '1', 'retry-after': '7' },
-        },
-      ],
-      [
-        'a spend limit',
-        {},
-        { error_code: 'enforced_spend_limit_reached' },
-        {
-          rateLimitKind: 'quota',
-        },
-      ],
-      ['a retry veto', { 'x-should-retry': 'false' }, undefined, { rateLimitRetryable: false }],
-    ])('tells the scheduler about %s on a 429', async (_, headers, details, metadata) => {
-      http.mockImplementation(async () => throttled(headers, details));
+      ['passes on a wait the scheduler can make', '60', { 'retry-after-ms': '60000' }],
+      ['keeps a longer wait from the scheduler', '61', undefined],
+    ])('%s', async (_, seconds, headers) => {
+      http.mockImplementation(async () => throttled({ 'retry-after': seconds }));
 
       const result = await createProvider(undefined, { config: { maxRetries: 0 } }).callApi('hi');
 
       expect(result.error).toBe('API call error: Slow down, status 429, type rate_limit_error');
-      expect(result.metadata).toEqual(metadata);
+      expect(result.metadata).toEqual({ rateLimitKind: 'rate_limit', ...(headers && { headers }) });
     });
 
-    it('reports an error body that has no nested error', async () => {
+    it('tells the scheduler nothing about an error that is not a 429', async () => {
       http.mockImplementation(async () =>
-        Response.json({ message: 'Upstream throttled' }, { status: 400 }),
+        Response.json(
+          { message: 'Bad key' },
+          { status: 401, headers: { 'retry-after': '7', 'x-should-retry': 'false' } },
+        ),
       );
 
       const result = await createProvider().callApi('hi');
 
-      expect(result.error).toContain('Upstream throttled');
+      expect(result.error).toContain('Bad key');
       expect(result.metadata).toBeUndefined();
+    });
+
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+
+      it('retries a 429 whose body names no error type', async () => {
+        // The SDK's three attempts at the first call.
+        reply(...[1, 2, 3].map(() => Response.json({ message: 'Busy' }, { status: 429 })));
+
+        const result = await invoke(createProvider());
+
+        expect(result.output).toBe('ok');
+        expect(http).toHaveBeenCalledTimes(4);
+      });
+
+      it.each([
+        ['an enforced spend limit', {}, 'enforced_spend_limit_reached', 3],
+        ['a contract spend limit', {}, 'contract_spend_limit_reached', 3],
+        ['a 429 the API said not to retry', { 'x-should-retry': 'false' }, undefined, 1],
+      ])('leaves %s to the SDK', async (_, headers, error_code, sdkAttempts) => {
+        http.mockImplementation(async () =>
+          throttled({ 'retry-after-ms': '1', ...headers }, error_code),
+        );
+
+        const result = await invoke(createProvider());
+
+        expect(result.error).toContain('status 429');
+        expect(http).toHaveBeenCalledTimes(sdkAttempts);
+      });
     });
   });
 
@@ -1253,17 +1273,33 @@ describe('AnthropicMessagesProvider', () => {
 
     describe('under the scheduler', () => {
       const { invoke } = scheduledCalls();
+      const rateLimitEvent =
+        'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Over your rate limit"}}\n\n';
 
-      it('does not replay a completed tool turn when the next request is rate limited', async () => {
-        const provider = mcpProvider();
-        reply(searchTurn('toolu_first', 'solar'));
-        http.mockImplementation(async () => throttled());
+      // The SDK tries a 429 three times, and does not retry a stream that has started.
+      it.each([
+        ['a 429', false, () => throttled(), 4],
+        [
+          'a rate limit event in the stream',
+          true,
+          () => new Response(rateLimitEvent, { headers: { 'content-type': 'text/event-stream' } }),
+          2,
+        ],
+      ])('does not replay a completed tool turn after %s', async (_, stream, failure, requests) => {
+        const toolTurn = searchTurn('toolu_first', 'solar');
+        // Every attempt at the call starts with the tool turn, so a replay would run the tool again.
+        http.mockImplementation(async (request: Request) =>
+          (await request.clone().text()).includes('tool_result')
+            ? failure()
+            : stream
+              ? streamed(toolTurn)
+              : Response.json(toolTurn),
+        );
 
-        const result = await invoke(provider, { prompt: 'Find companies' });
+        const result = await invoke(mcpProvider({ stream }), { prompt: 'Find companies' });
 
-        expect(result.error).toContain('status 429');
-        // The tool turn, then the SDK's three attempts at the continuation.
-        expect(http).toHaveBeenCalledTimes(4);
+        expect(result.error).toContain('rate_limit_error');
+        expect(http).toHaveBeenCalledTimes(requests);
         expect(searchCompanies).toHaveBeenCalledOnce();
         expect(result.tokenUsage?.total).toBe(15);
         expect(result.metadata).toMatchObject({
