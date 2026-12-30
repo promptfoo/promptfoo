@@ -71,7 +71,11 @@ export default function HostedPromptfooSetup({
       </p>
       <p>
         Ask your OpenAI account team to enable Promptfoo for your project. If you don’t have an
-        account team, <a href="https://openai.com/contact-sales/">contact OpenAI Sales</a>.
+        account team,{' '}
+        <a href="https://openai.com/contact-sales/" target="_blank" rel="noopener noreferrer">
+          contact OpenAI Sales
+        </a>
+        .
       </p>
       <div className={styles.request}>
         <h3>Access request</h3>

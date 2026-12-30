@@ -39,6 +39,11 @@ it('explains enterprise API access and links to the setup guide and OpenAI sales
     'href',
     'https://promptfoo.openai.com/',
   );
+  // Each link leaves the dialog open behind a new tab, so the request text is not lost.
+  for (const link of screen.getAllByRole('link')) {
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
   await user.click(screen.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog')).toBeNull();
 });

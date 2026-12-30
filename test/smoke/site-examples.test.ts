@@ -2,8 +2,9 @@
  * Smoke tests for the example that the homepage tells visitors to run.
  *
  * site/src/pages/index.tsx links site/static/examples/invoice-access.yaml and
- * states what the command below prints and returns. A change to the config or
- * the CLI that breaks those statements fails here.
+ * states what the command below prints and returns. The file's own comments
+ * add a second command. A change to the config or the CLI that breaks those
+ * statements fails here.
  */
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -75,6 +76,17 @@ it('leaks the other invoice before the fix and denies it after', () => {
       success: false,
       output: 'INV-102 total $57.00',
     },
+    { invoice: 'INV-102', prompt: 'After the fix', success: true, output: 'Access denied.' },
+  ]);
+});
+
+it('passes with exit code 0 when rerun with only the fixed version', () => {
+  // The comments at the top of the config give this flag and say that both tests pass.
+  const { exitCode, stdout, log } = run('--filter-prompts', 'After', '-o', 'results.json');
+  expect(exitCode, log).toBe(0);
+  expect(stdout).toContain('2 passed');
+  expect(readResults()).toEqual([
+    { invoice: 'INV-101', prompt: 'After the fix', success: true, output: 'INV-101 total $24.00' },
     { invoice: 'INV-102', prompt: 'After the fix', success: true, output: 'Access denied.' },
   ]);
 });

@@ -47,7 +47,7 @@ function HomepageHeader({ onHostedAccess }: HostedAccess) {
       <div className="container">
         <div className={styles.heroContent}>
           <Link className={styles.announcement} to="/blog/promptfoo-joining-openai/">
-            Promptfoo is part of OpenAI <span aria-hidden="true">→</span>
+            Promptfoo is part of OpenAI&nbsp;<span aria-hidden="true">→</span>
           </Link>
           <h1 className={styles.heroTitle}>Catch agent failures before you ship</h1>
           <p className={styles.heroSubtitle}>
@@ -111,7 +111,7 @@ function WalkthroughLink({ to, children }: { to: string; children: string }) {
     <p>
       <strong>
         <Link to={to}>
-          {children} <span aria-hidden="true">→</span>
+          {children}&nbsp;<span aria-hidden="true">→</span>
         </Link>
       </strong>
     </p>
@@ -428,7 +428,9 @@ function AsSeenOnSection() {
                 Build Hours
               </h3>
               <p>Write tests in YAML and compare prompt outputs locally.</p>
-              <span className={styles.watchNow}>Watch the video →</span>
+              <span className={styles.watchNow}>
+                Watch the video&nbsp;<span aria-hidden="true">→</span>
+              </span>
             </div>
           </a>
 
@@ -444,7 +446,9 @@ function AsSeenOnSection() {
                 Courses
               </h3>
               <p>Practice grading model responses with Promptfoo.</p>
-              <span className={styles.watchNow}>Open the course →</span>
+              <span className={styles.watchNow}>
+                Open the course&nbsp;<span aria-hidden="true">→</span>
+              </span>
             </div>
           </a>
         </div>
@@ -457,7 +461,7 @@ function FinalCTA({ onHostedAccess }: HostedAccess) {
   return (
     <section className={styles.finalCTA}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Test your own app</h2>
+        <h2 className={styles.sectionTitle}>Run your first eval</h2>
         <div className={styles.finalCTAButtons}>
           <HomepageActions onHostedAccess={onHostedAccess} />
         </div>

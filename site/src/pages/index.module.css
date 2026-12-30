@@ -875,11 +875,6 @@ html {
   margin-top: 0.8rem;
 }
 
-/* Keep a command-line flag on one line so it can be copied whole. */
-.startPanel p code {
-  white-space: nowrap;
-}
-
 .startPanel table {
   display: table;
   width: 100%;
@@ -939,10 +934,6 @@ html {
   gap: 0.75rem 2rem;
   font-weight: 600;
 }
-
-/* Stagger the stat card animations */
-/* Add shimmer effect on stat cards */
-/* Hover animations removed */
 
 @media screen and (max-width: 768px) {
   .communityLinks {
