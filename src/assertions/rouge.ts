@@ -1,6 +1,6 @@
 import * as rouge from 'js-rouge';
 import invariant from '../util/invariant';
-import { countNGrams } from './ngrams';
+import { countNGrams, countOverlap } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -15,20 +15,15 @@ function rougeNScore(candidate: string, reference: string, n = 1, beta = 1): num
     return 0;
   }
 
-  const candidateNGrams = rouge.nGram(candidateTokens, n);
-  const referenceNGrams = rouge.nGram(referenceTokens, n);
-  const referenceCounts = countNGrams(referenceNGrams);
-
-  let overlap = 0;
-  for (const [ngram, count] of countNGrams(candidateNGrams)) {
-    overlap += Math.min(count, referenceCounts.get(ngram) ?? 0);
-  }
+  const output = countNGrams(rouge.nGram(candidateTokens, n));
+  const target = countNGrams(rouge.nGram(referenceTokens, n));
+  const overlap = countOverlap(output.counts, target.counts);
   if (overlap === 0) {
     return 0;
   }
 
-  const precision = overlap / candidateNGrams.length;
-  const recall = overlap / referenceNGrams.length;
+  const precision = overlap / output.total;
+  const recall = overlap / target.total;
   return rouge.fMeasure(precision, recall, beta);
 }
 
