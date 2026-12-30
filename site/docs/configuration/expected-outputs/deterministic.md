@@ -690,7 +690,14 @@ For example, this OpenAI Responses item matches `value: [get_weather]`:
 
 Responses providers serialize calls this way when `functionToolCallbacks` is not configured, so no output transform is needed. The assertion compares tool names only; it does not validate arguments.
 
-Simple array entries such as `[{"name":"get_weather"}]` are also supported. Named invocation arrays also accept Anthropic `server_tool_use` and `mcp_tool_use`, OpenAI `custom_tool_call` and `mcp_call`, and LangChain `tool_call` and `server_tool_call` items. A name alone does not identify a call when the entry declares a metadata, result, catalog, or approval type, such as `response_metadata`, `function_call_output`, or `mcp_approval_request`.
+Simple array entries such as `[{"name":"get_weather"}]` are also supported. The following typed entries also count as named calls in arrays.
+
+- OpenAI `custom_tool_call` and `mcp_call`, Realtime `mcp_tool_call`, and ChatKit `chatkit.client_tool_call`
+- Anthropic `server_tool_use` and `mcp_tool_use`, plus Managed Agents `agent.tool_use`, `agent.mcp_tool_use`, and `agent.custom_tool_use`
+- LangChain `tool_call` and `server_tool_call`
+- OpenAI Agents SDK `hosted_tool_call` using its top-level `name` (for example, `mcp_call`), unless `name` or `providerData.type` identifies `mcp_list_tools`, `mcp_approval_request`, or `mcp_approval_response`
+
+A name alone does not identify a call when the entry declares a metadata, result, catalog, or approval type, such as `response_metadata`, `function_call_output`, or `mcp_approval_request`.
 
 The F1 score is the harmonic mean of precision and recall, originally introduced by [van Rijsbergen (1979)](http://www.dcs.gla.ac.uk/Keith/Preface.html) for information retrieval evaluation:
 

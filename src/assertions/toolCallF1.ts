@@ -5,9 +5,14 @@ import type { AssertionParams, GradingResult } from '../types/index';
 const NAMED_INVOCATIONS = new Set([
   'function_call',
   'custom_tool_call',
+  'chatkit.client_tool_call',
+  'agent.tool_use',
+  'agent.mcp_tool_use',
+  'agent.custom_tool_use',
   'server_tool_use',
   'mcp_tool_use',
   'mcp_call',
+  'mcp_tool_call',
   'tool_call',
   'server_tool_call',
 ]);
@@ -220,6 +225,12 @@ function addName(names: Set<string>, call: unknown) {
   }
 }
 
+function isMcpControl(type: unknown) {
+  return (
+    type === 'mcp_list_tools' || type === 'mcp_approval_request' || type === 'mcp_approval_response'
+  );
+}
+
 // A direct array item selects one format, even if its nested name is missing.
 function arrayCall(item: unknown) {
   if (!isObject(item)) {
@@ -233,6 +244,16 @@ function arrayCall(item: unknown) {
   }
   if (isObject(item.function)) {
     return item.function;
+  }
+  // The Agents SDK also wraps MCP discovery and approvals as hosted calls.
+  if (item.type === 'hosted_tool_call') {
+    if (
+      isMcpControl(item.name) ||
+      (isObject(item.providerData) && isMcpControl(item.providerData.type))
+    ) {
+      return;
+    }
+    return item;
   }
   // Metadata and result items can carry the same name as a real invocation.
   if (
