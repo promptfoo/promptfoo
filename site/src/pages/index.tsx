@@ -46,6 +46,9 @@ function HomepageHeader({ onHostedAccess }: HostedAccess) {
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
         <div className={styles.heroContent}>
+          <Link className={styles.announcement} to="/blog/promptfoo-joining-openai/">
+            Promptfoo is part of OpenAI <span aria-hidden="true">→</span>
+          </Link>
           <h1 className={styles.heroTitle}>Catch agent failures before you ship</h1>
           <p className={styles.heroSubtitle}>
             Test your AI agent for prompt injection, data leaks, and unsafe tool calls.{' '}
@@ -341,15 +344,15 @@ function InvoiceExample() {
             <h3>Run the example</h3>
             <ol>
               <li>
-                Download{' '}
+                Create a new, empty folder. Save{' '}
                 <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
                   {INVOICE_EVAL}
-                </a>
-                .
+                </a>{' '}
+                there with that exact filename.
               </li>
               <li>
                 With <Link to="/docs/installation/">a supported version of Node.js</Link> and npm
-                installed, open a terminal in the folder where you saved the file and run:
+                installed, open a terminal in the new folder and run this command.
               </li>
             </ol>
             <CopyCodeBox
@@ -357,8 +360,8 @@ function InvoiceExample() {
               command={`npx promptfoo@latest eval -c ${INVOICE_EVAL}`}
             />
             <p>
-              On the first run, npx asks to install Promptfoo. Press Enter to continue; the download
-              can take a minute.
+              If npx asks to install Promptfoo, press Enter to continue. The download can take a
+              minute.
             </p>
           </div>
           <div>
@@ -409,17 +412,17 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Open source and MIT licensed</h2>
+        <h2 className={styles.sectionTitle}>Open source at OpenAI</h2>
         <p className={styles.sectionSubtitle}>
-          Browse the{' '}
-          <a href="https://github.com/promptfoo/promptfoo/tree/main/examples">example configs</a>{' '}
-          and adapt one to your app.
+          We founded Promptfoo in 2024 to help developers test AI applications. We joined OpenAI to
+          bring security testing closer to the models and infrastructure behind those apps. The CLI
+          remains open source and works across <Link to="/docs/providers/">model providers</Link>.
         </p>
 
         <div className={styles.communityStats}>
           <div className={styles.communityStatCard}>
-            <div className={styles.communityStatNumber}>{SITE_CONSTANTS.GITHUB_STARS_DISPLAY}</div>
-            <div className={styles.communityStatLabel}>GitHub stars</div>
+            <div className={styles.communityStatNumber}>MIT</div>
+            <div className={styles.communityStatLabel}>Open-source license</div>
             <a href="https://github.com/promptfoo/promptfoo">Browse the source</a>
           </div>
           <div className={styles.communityStatCard}>
@@ -455,7 +458,10 @@ function AsSeenOnSection() {
             className={styles.asSeenOnCard}
           >
             <div className={styles.asSeenOnContent}>
-              <h3>OpenAI Build Hours</h3>
+              <h3>
+                <img src="/img/brands/openai-logo.svg" alt="OpenAI" width="118" height="32" />
+                Build Hours
+              </h3>
               <p>
                 Watch a walkthrough of writing tests in YAML and comparing prompt outputs locally.
               </p>
@@ -470,7 +476,10 @@ function AsSeenOnSection() {
             className={styles.asSeenOnCard}
           >
             <div className={styles.asSeenOnContent}>
-              <h3>Anthropic Courses</h3>
+              <h3>
+                <img src="/img/brands/anthropic-logo.svg" alt="Anthropic" width="160" height="18" />
+                Courses
+              </h3>
               <p>Work through the prompt evaluation course and practice grading model responses.</p>
               <span className={styles.watchNow}>Open the course →</span>
             </div>
@@ -487,7 +496,9 @@ function FinalCTA({ onHostedAccess }: HostedAccess) {
       <div className="container">
         <h2 className={styles.finalCTATitle}>Start with one test case</h2>
         <p className={styles.finalCTASubtitle}>
-          Ask your coding agent for a first eval, or run the invoice example by hand.
+          Ask your coding agent for a first eval, or run the invoice example by hand and adapt an{' '}
+          <a href="https://github.com/promptfoo/promptfoo/tree/main/examples">example config</a> for
+          your own app.
         </p>
         <div className={styles.finalCTAButtons}>
           <HomepageActions onHostedAccess={onHostedAccess} />

@@ -109,7 +109,7 @@ html {
 }
 
 .heroBanner {
-  padding: 4.5rem 0 5.5rem;
+  padding: 2.25rem 0 5.5rem;
   text-align: center;
   position: relative;
   overflow: hidden;
@@ -117,6 +117,24 @@ html {
   background: transparent;
   /* Add entrance animation */
   animation: fadeInUpScroll 0.8s var(--animation-ease-smooth) backwards;
+}
+
+.announcement {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--pf-red-darker);
+}
+
+.announcement:hover {
+  color: var(--pf-red-darker);
+}
+
+[data-theme='dark'] .announcement {
+  color: var(--pf-red-lighter);
 }
 
 .heroBanner h1 {
@@ -150,7 +168,7 @@ html {
 
 @media screen and (max-width: 996px) {
   .heroBanner {
-    padding: 2.75rem 0 1rem;
+    padding: 1.5rem 0 1rem;
   }
 }
 
@@ -587,9 +605,14 @@ html {
   font-size: 1.25rem;
   margin-bottom: 0.75rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
+}
+
+[data-theme='dark'] .asSeenOnContent img {
+  filter: invert(1);
 }
 
 .asSeenOnContent p {
@@ -622,6 +645,10 @@ html {
   color: var(--pf-red-darker);
 }
 
+[data-theme='dark'] .asSeenOnCard .watchNow {
+  color: var(--pf-red-lighter);
+}
+
 .asSeenOnCard:hover .watchNow::after {
   width: 100%;
 }
@@ -637,6 +664,12 @@ html {
 
 [data-theme='dark'] .asSeenOnSection h2 {
   color: white;
+}
+
+@media screen and (max-width: 900px) {
+  .asSeenOnCard {
+    padding: 2rem 1.125rem;
+  }
 }
 
 @media screen and (max-width: 768px) {
@@ -896,6 +929,10 @@ html {
   font-weight: 700;
 }
 
+[data-theme='dark'] .startPanel td:not(.failed) {
+  color: #7ee2ac;
+}
+
 .startPanel .failed {
   color: var(--pf-red-darker);
 }
@@ -922,10 +959,6 @@ html {
 /* Community Section */
 .communitySection {
   padding: 4rem 0;
-  background: transparent;
-}
-
-[data-theme='dark'] .communitySection {
   background: transparent;
 }
 
@@ -1091,8 +1124,11 @@ html {
   }
 }
 
-/* Keep the start button inside narrow phones. */
 @media (max-width: 360px) {
+  .asSeenOnContent h3 {
+    flex-direction: column;
+  }
+
   .heroButtons :global(.button),
   .finalCTAButtons :global(.button) {
     padding-inline: 1.1rem;
@@ -1125,8 +1161,15 @@ html {
 }
 
 .startSection a,
-.communitySection a {
+.communitySection a,
+.finalCTASubtitle a {
   color: var(--pf-red-darker);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+[data-theme='dark'] .startSection,
+[data-theme='dark'] .communitySection,
+[data-theme='dark'] .finalCTASubtitle {
+  --pf-red-darker: var(--pf-red-lighter);
 }

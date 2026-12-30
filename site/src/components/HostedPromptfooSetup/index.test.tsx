@@ -27,6 +27,10 @@ it('links to the OpenAI setup guide and sign-in, then closes', async () => {
     'OpenAI-hosted Promptfoo',
     'Request access',
   ]);
+  expect(screen.getByRole('link', { name: 'Contact us about a demo' })).toHaveAttribute(
+    'href',
+    '/contact/',
+  );
   expect(screen.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
     'href',
     'https://developers.openai.com/api/docs/guides/promptfoo-enterprise',

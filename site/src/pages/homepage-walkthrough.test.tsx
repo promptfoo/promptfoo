@@ -97,6 +97,23 @@ it('keeps the selected step when the cookie settings link is used', () => {
   expectStep('Code Scanning', '/code-scanning');
 });
 
+it('links the founders’ announcement and identifies both learning resources with their logos', () => {
+  render(<Home />);
+  expect(screen.getByRole('link', { name: 'Promptfoo is part of OpenAI' })).toHaveAttribute(
+    'href',
+    '/blog/promptfoo-joining-openai/',
+  );
+  const openai = screen.getByRole('img', { name: 'OpenAI' });
+  expect(openai).toHaveAttribute('src', '/img/brands/openai-logo.svg');
+  expect(openai.closest('a')).toHaveAttribute('href', 'https://vimeo.com/1023317525/be082a1029');
+  const anthropic = screen.getByRole('img', { name: 'Anthropic' });
+  expect(anthropic).toHaveAttribute('src', '/img/brands/anthropic-logo.svg');
+  expect(anthropic.closest('a')).toHaveAttribute(
+    'href',
+    'https://github.com/anthropics/courses/tree/master/prompt_evaluations',
+  );
+});
+
 it('keeps a hand-picked step when going back from a section link', () => {
   render(<Home />);
   fireEvent.click(screen.getByRole('button', { name: 'Code Scanning' }));
@@ -170,9 +187,9 @@ it('points every in-page link at a heading and keeps demo requests out of the pa
     // The link moves focus to the heading, so keyboard and screen reader users continue from it.
     expect(heading).toHaveAttribute('tabindex', '-1');
   }
-  // The navbar and footer, which this test does not render, keep their contact links.
-  expect(container.querySelector('a[href="/contact/"]')).toBeNull();
-  expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
+  // The hosted dialog keeps a contact link, as do the navbar and footer, which this test does
+  // not render.
+  expect(screen.getByRole('main').querySelector('a[href="/contact/"]')).toBeNull();
 });
 
 it('puts both ways to start ahead of the product tour', () => {
@@ -308,6 +325,7 @@ it('opens hosted setup from the link under each set of start buttons', () => {
 it('ships the local, key-free eval that the example describes', () => {
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(file.closest('li')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
 
