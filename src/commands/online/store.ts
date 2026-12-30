@@ -80,9 +80,15 @@ export async function readJson(file: string): Promise<unknown> {
   return parseJson(await readText(file), 'Online record');
 }
 
+/** Hooks can append at the same time. `fs.appendFile` writes a long line in parts that would mix. */
 export async function appendLine(file: string, line: string): Promise<void> {
-  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_SPECIAL_FILES;
-  await fs.appendFile(file, `${line}\n`, { flag, mode: 0o600 });
+  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_SPECIAL_FILES;
+  const handle = await fs.open(file, flags, 0o600);
+  try {
+    await handle.write(`${line}\n`);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Windows can deny a change while another process has the file open. Retry for 2.5 seconds. */
