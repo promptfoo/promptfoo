@@ -29,6 +29,7 @@ import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
+import { sanitizeProviderIdForLog } from '../../src/util/provider';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { toPrompt } from './helpers';
@@ -906,3 +907,42 @@ it('preserves literal Nunjucks delimiters in templated comparison criteria', asy
     );
   }
 });
+
+it.each([false, true])(
+  'matches the live target by redacted URL (duplicate identity: %s)',
+  async (duplicate) => {
+    const { grader, suite, target } = comparison();
+    target.id.mockReturnValue('https://example.test/target?api_key=target-fixture');
+    if (duplicate) {
+      suite.providers.push({ ...target });
+    }
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(grader.callApi).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(grader.callApi).mock.calls[0][1]?.originalProvider).toBe(target);
+    const rows = await record.fetchResultsByTestIdx(0);
+    expect(JSON.stringify(rows)).not.toContain('target-fixture');
+  },
+);
+
+it.each([false, true])(
+  'rejects ambiguous redacted target identities (literal redaction: %s)',
+  async (literal) => {
+    const { grader, suite, target } = comparison();
+    target.id.mockReturnValue('https://example.test/target?api_key=target-one');
+    suite.providers.push({
+      id: () =>
+        literal
+          ? sanitizeProviderIdForLog(target.id())
+          : 'https://example.test/target?api_key=target-two',
+      callApi: vi.fn(async () => ({ output: 'candidate' })),
+    });
+    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect(grader.callApi).not.toHaveBeenCalled();
+    const rows = await record.fetchResultsByTestIdx(0);
+    expect(rows.every((row) => !row.success && row.error?.includes('unique provider labels'))).toBe(
+      true,
+    );
+  },
+);

@@ -1,8 +1,8 @@
 import { parse as parseCsv } from 'csv-parse/sync';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
-import { evalsTable } from '../../src/database/tables';
+import { evalResultsTable, evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../src/migrate';
 import Eval, { EvalQueries, getEvalSummaries } from '../../src/models/eval';
@@ -24,12 +24,175 @@ import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
   createEvaluateResult,
+  createEvaluateSummaryV2,
   createPromptMetrics,
 } from '../factories/eval';
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
 
 describe('evaluator', () => {
+  it.each(['create', 'setResults', 'save', 'update'])(
+    'redacts provider credentials at the %s persistence boundary',
+    async (method) => {
+      const result = await EvalResult.createFromEvaluateResult('fixture', createEvaluateResult(), {
+        persist: false,
+      });
+      let evaluation = method === 'create' ? undefined : await Eval.create({}, []);
+      if (evaluation) {
+        result.evalId = evaluation.id;
+      }
+      if (method === 'update') {
+        await result.save();
+      }
+      result.provider = {
+        id: 'fixture',
+        config: { apiKey: 'provider-fixture', region: 'local' },
+      };
+      result.testCase.options = {
+        provider: { id: 'fixture', config: { apiKey: 'grader-fixture' } },
+      };
+      result.prompt.config = { provider: { id: 'fixture', config: { apiKey: 'prompt-fixture' } } };
+      result.prompt.raw = 'x'.repeat(100);
+      result.testCase.vars = {
+        digest: 'abcdef0123456789'.repeat(4),
+        image: Buffer.from('fixture image bytes '.repeat(8)).toString('base64'),
+        apiKey: 'vars-fixture',
+      };
+
+      if (method === 'create') {
+        evaluation = await Eval.create({}, [], { results: [result] });
+      } else if (method === 'setResults') {
+        await evaluation!.setResults([result]);
+      } else {
+        await result.save();
+      }
+
+      const stored = await (await getDb())
+        .select()
+        .from(evalResultsTable)
+        .where(eq(evalResultsTable.evalId, evaluation!.id))
+        .all();
+      expect(stored).toHaveLength(1);
+      expect(stored[0].provider.config).toEqual({ apiKey: '[REDACTED]', region: 'local' });
+      expect(JSON.stringify(stored)).not.toContain('grader-fixture');
+      expect(JSON.stringify(stored)).not.toContain('prompt-fixture');
+      expect(stored[0].prompt.raw).toBe(result.prompt.raw);
+      expect(stored[0].testCase.vars).toEqual({
+        ...result.testCase.vars,
+        apiKey: '[REDACTED]',
+      });
+      expect(result.provider.config?.apiKey).toBe('provider-fixture');
+    },
+  );
+
+  it.each(['create', 'addPrompts', 'save', 'copy'])(
+    'redacts completed-prompt provider IDs at the %s boundary without changing runtime prompts',
+    async (method) => {
+      const prompt = createCompletedPrompt('literal prompt', {
+        config: { apiKey: 'fixture-prompt-key' },
+        provider: 'https://example.test/eval?api_key=fixture-header-id',
+      });
+      const evaluation = await Eval.create({}, [], {
+        completedPrompts: method === 'create' ? [prompt] : [],
+      });
+      let savedId = evaluation.id;
+      if (method === 'addPrompts') {
+        await evaluation.addPrompts([prompt]);
+      } else if (method === 'save' || method === 'copy') {
+        evaluation.prompts = [prompt];
+        if (method === 'save') {
+          await evaluation.save();
+        } else {
+          savedId = (await evaluation.copy()).id;
+        }
+      }
+      const saved = await Eval.findById(savedId);
+      expect(saved?.prompts[0]).toEqual({
+        ...prompt,
+        config: { apiKey: '[REDACTED]' },
+        provider: 'https://example.test/eval?api_key=%5BREDACTED%5D',
+      });
+      const summary = await (method === 'create' ? saved! : evaluation).toEvaluateSummary();
+      expect('prompts' in summary && summary.prompts[0].provider).toBe(
+        'https://example.test/eval?api_key=%5BREDACTED%5D',
+      );
+      expect(evaluation.prompts).toEqual(method === 'create' ? [] : [prompt]);
+      expect(JSON.stringify(summary)).not.toContain('fixture-prompt-key');
+      expect(prompt.config?.apiKey).toBe('fixture-prompt-key');
+      expect(prompt.provider).toContain('fixture-header-id');
+    },
+  );
+
+  it('retains repeat identities and drops trace linkage without copied trace records', async () => {
+    const eval_ = await Eval.create({}, []);
+    const sourceResult = createEvaluateResult({
+      repeatIndex: 0,
+      repeatGroupId: 'copied-group',
+      traceId: 'copy-source-trace',
+      evaluationId: eval_.id,
+      metadata: {
+        source: 'copy-path',
+        __promptfoo: { retained: 'internal-metadata' },
+      },
+    });
+    await EvalResult.createFromEvaluateResult(eval_.id, sourceResult);
+    await (await getDb())
+      .update(evalResultsTable)
+      .set({
+        testCase: {
+          ...sourceResult.testCase,
+          vars: { apiKey: 'legacy-copy-secret' },
+        },
+      })
+      .where(eq(evalResultsTable.evalId, eval_.id))
+      .run();
+
+    const copy = await eval_.copy();
+    const [copiedResult] = await EvalResult.findManyByEvalId(copy.id);
+
+    expect(copiedResult.toEvaluateResult()).toMatchObject({
+      repeatIndex: 0,
+      repeatGroupId: 'copied-group',
+      metadata: {
+        source: 'copy-path',
+        __promptfoo: { retained: 'internal-metadata' },
+      },
+    });
+    expect(copiedResult.toEvaluateResult().traceId).toBeUndefined();
+    expect(copiedResult.toEvaluateResult().evaluationId).toBeUndefined();
+    expect(JSON.stringify(copiedResult.testCase)).not.toContain('legacy-copy-secret');
+  });
+  it('redacts credentials in legacy result rows and table copies without changing data', async () => {
+    const results = createEvaluateSummaryV2();
+    const provider = { id: 'fixture-provider', config: { apiKey: 'fixture-only' } };
+    results.results[0].provider = provider;
+    results.table.head.vars = ['apiKey', 'topic'];
+    results.table.body[0].vars = ['fixture-only', 'visible'];
+    results.table.body[0].test.options = { provider };
+    results.table.body[0].outputs[0].testCase.options = { provider };
+    results.table.head.prompts[0].config = { provider };
+    results.table.body[0].outputs[0].metadata = {
+      http: { requestHeaders: { Authorization: 'fixture-table-header' } },
+      note: 'ordinary metadata',
+    };
+    await writeResultsToDatabase(results, {});
+    const db = await getDb();
+    const saved = await db.select({ results: evalsTable.results }).from(evalsTable).get();
+    expect(JSON.stringify(saved?.results)).not.toContain('fixture-only');
+    const savedResults = saved?.results as typeof results;
+    expect(savedResults.table.body[0].vars).toEqual(['[REDACTED]', 'visible']);
+    expect(savedResults.table.body[0].outputs[0].metadata).toEqual({
+      http: { requestHeaders: { Authorization: '[REDACTED]' } },
+      note: 'ordinary metadata',
+    });
+    expect(results.table.body[0].outputs[0].metadata?.http.requestHeaders.Authorization).toBe(
+      'fixture-table-header',
+    );
+    expect(savedResults.results[0].response?.output).toEqual(results.results[0].response?.output);
+    expect(savedResults.table.body[0].outputs[0].text).toBe(results.table.body[0].outputs[0].text);
+    expect(provider.config.apiKey).toBe('fixture-only');
+  });
+
   beforeAll(async () => {
     await runDbMigrations();
   });
@@ -1274,24 +1437,24 @@ describe('evaluator', () => {
       }
 
       evaluation.setVars(['z', 'sessionId', 'a']);
-      const expected = ['', 'single', 'only', 'first\n0\nlast', 'user', 'old', 'legacy', ''];
+      const expected = ['', 'single', 'only', 'first\n0\nlast', '[REDACTED]', 'old', 'legacy', ''];
       for (const table of [await evaluation.getTablePage({}), await evaluation.getTable()]) {
         expect(table.head.vars).toEqual(['z', 'sessionId', 'a']);
         expect(table.body.map((row) => row.vars[1])).toEqual(expected);
       }
     });
 
-    it('shows zero and compact object session IDs on a page', async () => {
+    it('redacts explicit session variables and keeps recorded zero and object session IDs', async () => {
       const evaluation = await uploadedRows(
         [
-          { testCase: { vars: { sessionId: 0 } }, metadata: { sessionId: 'ignored' } },
+          { metadata: { sessionIds: [0] } },
           { testCase: { vars: { sessionId: { id: 1 } } } },
           { metadata: { sessionIds: [], sessionId: { id: 42 } } },
         ],
         ['sessionId'],
       );
       const page = await evaluation.getTablePage({});
-      expect(page.body.map((row) => row.vars)).toEqual([['0'], ['{"id":1}'], ['{"id":42}']]);
+      expect(page.body.map((row) => row.vars)).toEqual([['0'], ['[REDACTED]'], ['{"id":42}']]);
     });
 
     it('searches each visible field of a filtered page and excludes private metadata', async () => {

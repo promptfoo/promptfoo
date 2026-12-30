@@ -171,6 +171,19 @@ it('falls back to the result timestamp when generating an ID from corrupt metada
   expect(info).toHaveBeenCalledWith(expect.stringContaining(record.id));
 });
 
+it('redacts imported result and completed-prompt credentials', async () => {
+  const data = sample();
+  const config = { apiKey: 'fixture-import-secret' };
+  Object.assign(data.results.results[0].provider, { config });
+  Object.assign(data.results.prompts[0], { config });
+  expect(await importData(data)).toBe(0);
+  const imported = await Eval.findById(data.evalId);
+  expect(imported!.prompts[0].config.apiKey).toBe('[REDACTED]');
+  const rows = await imported!.fetchResultsByTestIdx(data.results.results[0].testIdx);
+  expect(rows.some((r) => r.provider.config?.apiKey === '[REDACTED]')).toBe(true);
+  expect(JSON.stringify(rows)).not.toContain('fixture-import-secret');
+});
+
 it('reads a legacy table and drops imported trace credentials before saving it', async () => {
   const legacy = oldStyleEval();
   const evalId = legacy.id;

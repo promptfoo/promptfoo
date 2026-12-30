@@ -6,10 +6,10 @@ beforeAll(() => runDbMigrations());
 afterEach(() => vi.resetAllMocks());
 
 it.each([
-  ['openai:codex-sdk', { threadRunQueues: {} }],
-  ['openai:codex-app-server', { threadPromiseConnectionInstances: {}, threadRunQueues: {} }],
-  ['opencode:sdk', { sessionQueues: {} }],
-] as const)('preserves %s queue fields in fallback export serialization', async (id, expected) => {
+  ['openai:codex-sdk', ['threadRunQueues']],
+  ['openai:codex-app-server', ['threadPromiseConnectionInstances', 'threadRunQueues']],
+  ['opencode:sdk', ['sessionQueues']],
+] as const)('omits %s runtime queues in fallback export serialization', async (id, expected) => {
   const provider = await loadApiProvider(id);
   provider.config.toJSON = (key: string) => (key === '' ? undefined : { model: 'fixture' });
   provider.callApi = vi.fn().mockResolvedValue({ output: 'fixture output' });
@@ -26,7 +26,7 @@ it.each([
   expect(exported.results.results).toMatchObject([
     { success: true, response: { output: 'fixture output' } },
   ]);
-  for (const [key, value] of Object.entries(expected)) {
-    expect(exported.config.providers[0][key]).toEqual(value);
+  for (const key of expected) {
+    expect(exported.config.providers[0]).not.toHaveProperty(key);
   }
 });

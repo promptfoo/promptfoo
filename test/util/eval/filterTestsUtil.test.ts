@@ -301,3 +301,21 @@ it.each([
     ]);
   },
 );
+
+it('requires matching vars or a unique label before restoring a redacted provider session', async () => {
+  const url = 'https://example.test/?api_key=';
+  const tests = ['one', 'two'].map((name) => ({ provider: { id: url + name }, vars: { name } }));
+  const vars = { name: 'two', sessionId: 'second' };
+  const saved = { success: false, vars, provider: { id: url + '%5BREDACTED%5D' } };
+  const failing = resultsFile([saved]);
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual([{ ...tests[1], vars }]);
+  tests[0].vars.name = 'two';
+  await expect(filterTests({ ...suite, tests }, { failing })).rejects.toThrow(
+    'unique provider labels',
+  );
+  const labelled = tests.map((t, i) => ({ ...t, provider: { ...t.provider, label: String(i) } }));
+  const file = resultsFile([{ ...saved, provider: { ...saved.provider, label: '1' } }]);
+  expect(await filterTests({ ...suite, tests: labelled }, { failing: file })).toEqual([
+    { ...labelled[1], vars },
+  ]);
+});

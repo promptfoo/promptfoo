@@ -71,10 +71,10 @@ import EvalResult, {
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
-  persistRepeatMetadata,
-  persistTraceMetadata,
   projectPrompt,
   projectTracesForOutput,
+  sanitizeLegacyResults,
+  sanitizeResultFieldsForDb,
   stripTraceLinkageFromMetadata,
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
@@ -113,6 +113,9 @@ export async function insertEval(
   db: EvalInsertDb,
   values: Omit<typeof evalsTable.$inferInsert, 'id'> & { id?: string; createdAt: number },
 ): Promise<string> {
+  if ('table' in values.results) {
+    values = { ...values, results: sanitizeLegacyResults(values.results as EvaluateSummaryV2) };
+  }
   const insert = (id: string) => db.insert(evalsTable).values({ ...values, id });
   if (values.id) {
     await insert(values.id).run();
@@ -571,7 +574,7 @@ export default class Eval {
         results: durationResults,
         vars: opts?.vars || [],
         runtimeOptions: sanitizeRuntimeOptions(opts?.runtimeOptions),
-        prompts: opts?.completedPrompts || [],
+        prompts: opts?.completedPrompts?.map((p) => projectPrompt(p, false)) || [],
         isRedteam: config.redteam !== undefined,
       });
 
@@ -583,11 +586,7 @@ export default class Eval {
           .values(
             opts.results?.map((r) => ({
               ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-                r.traceId,
-                r.evaluationId,
-              ),
+              ...sanitizeResultFieldsForDb(r),
               evalId: id,
               id: crypto.randomUUID(),
             })),
@@ -682,7 +681,7 @@ export default class Eval {
     const updateObj: Record<string, unknown> = {
       config: sanitizeTracingConfigForPersistence(this.config),
       isRedteam: this.config.redteam !== undefined,
-      prompts: this.prompts,
+      prompts: this.prompts.map((p) => projectPrompt(p, false)),
       description: this.description ?? null,
       author: this.author,
       updatedAt: getCurrentTimestamp(),
@@ -692,7 +691,7 @@ export default class Eval {
 
     if (this.useOldResults()) {
       invariant(this.oldResults, 'Old results not found');
-      updateObj.results = this.oldResults;
+      updateObj.results = sanitizeLegacyResults(this.oldResults);
     } else if (
       this.durationMs !== undefined ||
       this.generationDurationMs !== undefined ||
@@ -1434,7 +1433,11 @@ export default class Eval {
     this.prompts = prompts;
     if (this.persisted) {
       const db = await getDb();
-      await db.update(evalsTable).set({ prompts }).where(eq(evalsTable.id, this.id)).run();
+      await db
+        .update(evalsTable)
+        .set({ prompts: prompts.map((prompt) => projectPrompt(prompt, false)) })
+        .where(eq(evalsTable.id, this.id))
+        .run();
       // Notify the view server after prompt metadata changes so cached /api/prompts
       // responses and socket listeners can pick up prompts added after eval creation.
       notifyEvaluationChanged(this.id);
@@ -1449,11 +1452,7 @@ export default class Eval {
         .values(
           results.map((r) => ({
             ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-              r.traceId,
-              r.evaluationId,
-            ),
+            ...sanitizeResultFieldsForDb(r),
             evalId: this.id,
           })),
         )
@@ -1685,10 +1684,11 @@ export default class Eval {
         description: copyDescription,
         config: sanitizeTracingConfigForPersistence(newConfig),
         // The parent row stores the entire legacy summary, or duration metadata for newer runs.
-        results: this.persisted
-          ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
-          : (this.oldResults ?? {}),
-        prompts: newPrompts,
+        results:
+          this.persisted && !this.oldResults
+            ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
+            : (this.oldResults ?? {}),
+        prompts: newPrompts.map((p) => projectPrompt(p, false)),
         vars: newVars,
         runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),
         isRedteam: newConfig.redteam !== undefined,
@@ -1732,14 +1732,20 @@ export default class Eval {
 
         // Map to new eval with new IDs and timestamps
         const now = Date.now();
-        const copiedResults = batch.map((result) => ({
-          ...result,
-          id: crypto.randomUUID(),
-          evalId: id,
-          createdAt: now,
-          metadata: stripTraceLinkageFromMetadata(result.metadata),
-          updatedAt: now,
-        }));
+        const copiedResults = batch.map((result) => {
+          // Database rows already contain repeat linkage inside metadata, without
+          // the top-level fields used to build it when saving a new result.
+          const sanitizedFields = sanitizeResultFieldsForDb(result, result.metadata ?? undefined);
+          return {
+            ...result,
+            ...sanitizedFields,
+            id: crypto.randomUUID(),
+            evalId: id,
+            createdAt: now,
+            metadata: stripTraceLinkageFromMetadata(sanitizedFields.metadata),
+            updatedAt: now,
+          };
+        });
 
         // Insert batch
         await tx.insert(evalResultsTable).values(copiedResults).run();

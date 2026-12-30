@@ -270,7 +270,7 @@ it.each([
   expect(record.config.tracing?.provider?.auth).toEqual(auth(secret));
 });
 
-it('isolates a failing provider serializer and keeps sibling references when stripping prompts', async () => {
+it('rejects provider serializers and keeps ordinary sibling references when stripping prompts', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const provider = { id: 'custom-provider', runtimeOnly: 'private-state' };
   const broken = {
@@ -279,33 +279,24 @@ it('isolates a failing provider serializer and keeps sibling references when str
       throw new Error('private-details');
     },
   };
-  const references = ['echo', null, ['other']];
   const brokenGetter = {
     ...provider,
     get toJSON(): never {
       throw new Error('private-getter');
     },
   };
-  const serialized = [[{ id: 'echo', prompts: ['private-selector'] }], ...references];
   const record = new Eval({
-    providers: [
-      broken,
-      brokenGetter,
-      ...serialized.map((value) => ({ ...provider, toJSON: () => value })),
-    ],
+    providers: [broken, brokenGetter, { id: 'echo', prompts: ['private-selector'] }, 'echo'],
     env: { PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
   });
   const json = await artifact('json', record);
   expect(JSON.parse(json).config.providers).toEqual([
     '[REDACTED]',
     '[REDACTED]',
-    [{ id: 'echo' }],
-    ...references,
+    { id: 'echo' },
+    'echo',
   ]);
-  expect(errors.mock.calls).toEqual([
-    ['Error sanitizing provider output'],
-    ['Error sanitizing provider output'],
-  ]);
+  expect(errors).not.toHaveBeenCalled();
   expect(json).not.toContain('private-');
   expect(broken.runtimeOnly).toBe('private-state');
 });

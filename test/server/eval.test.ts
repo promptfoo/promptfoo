@@ -153,17 +153,34 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
       createdAt: 0,
       config: {},
       prompts: [{ raw: 'template', label: 'chat' }],
-      results: [createEvaluateResult(initial)],
+      results: [
+        {
+          ...createEvaluateResult(initial),
+          provider: { id: 'echo', config: { cfAigToken: 'initial-secret' } },
+        },
+      ],
     })
     .expect(200);
   const { id } = response.body;
-  for (const row of [appended, final]) {
+  for (const row of [
+    {
+      ...appended,
+      provider: { ...appended.provider, config: { apiBearerToken: 'append-secret' } },
+    },
+    final,
+  ]) {
     await api
       .post('/api/eval/' + id + '/results')
       .send([{ ...createEvaluateResult(row), id: 'chunk-' + row.testIdx }])
       .expect(204);
   }
   const stored = await Eval.findById(id);
+  expect((await stored!.fetchResultsByTestIdx(0))[0].provider.config?.cfAigToken).toBe(
+    '[REDACTED]',
+  );
+  expect((await stored!.fetchResultsByTestIdx(1))[0].provider.config?.apiBearerToken).toBe(
+    '[REDACTED]',
+  );
   const summary = await stored!.toEvaluateSummary();
   expect(stored!.prompts).toMatchObject([{ raw: 'template', label: 'chat' }]);
   expect(JSON.stringify(summary)).not.toContain('__promptfoo');

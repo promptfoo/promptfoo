@@ -28,9 +28,11 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
     | OpenAiCompletionProvider
     | OpenAiEmbeddingProvider;
   protected providerType: string;
+  readonly config: LiteLLMProviderWrapper['provider']['config'];
 
   constructor(provider: LiteLLMProviderWrapper['provider'], providerType: string, id?: string) {
     this.provider = provider;
+    this.config = provider.config;
     this.providerType = providerType;
     if (id !== undefined) {
       this.id = () => id;
@@ -39,10 +41,6 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
 
   get modelName(): string {
     return this.provider.modelName;
-  }
-
-  get config(): any {
-    return this.provider.config;
   }
 
   id(): string {
