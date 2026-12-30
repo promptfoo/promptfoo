@@ -45,9 +45,14 @@ describeCancellationEvaluator('Bedrock Runtime paid error pause', () => {
     enableCache();
   });
 
-  it.each([false, true])(
-    'retains billed Runtime JSON errors at body delivery (pause=%s)',
-    async (pause) => {
+  it.each(
+    [false, true].flatMap((pause) => [
+      { pause, created: '2026-11-30T23:59:59Z', cost: 0.0007216 },
+      { pause, created: '2026-12-01T00:00:00Z', cost: 0.001012 },
+    ]),
+  )(
+    'retains billed Runtime JSON errors at $created (pause=$pause)',
+    async ({ pause, created, cost }) => {
       const controller = new AbortController();
       let requests = 0;
       let parsed = 0;
@@ -57,7 +62,7 @@ describeCancellationEvaluator('Bedrock Runtime paid error pause', () => {
           'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/chat/completions',
         );
         requests++;
-        return Response.json(billedFailure);
+        return Response.json({ ...billedFailure, created: Date.parse(created) / 1000 });
       });
       const target = Object.assign(
         new DeliveryPausingRuntime('us.openai.gpt-5.6-sol', {
@@ -105,8 +110,8 @@ describeCancellationEvaluator('Bedrock Runtime paid error pause', () => {
           },
         });
         expect(rows[0].response?.output).toBeUndefined();
-        expect(rows[0].cost).toBeCloseTo(0.0007216, 12);
-        expect(rows[0].response?.cost).toBeCloseTo(0.0007216, 12);
+        expect(rows[0].cost).toBeCloseTo(cost, 12);
+        expect(rows[0].response?.cost).toBeCloseTo(cost, 12);
         target.onParsed = undefined;
         cliState.resume = true;
         await evaluate(suite, record, { maxConcurrency: 1 });
