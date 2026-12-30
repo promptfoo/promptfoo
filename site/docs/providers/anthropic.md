@@ -159,7 +159,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
 | apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
-| maxRetries      | -                     | Maximum retries for each SDK request and each [scheduler call](/docs/configuration/rate-limits/). Set to `0` to disable both. Defaults to 2 for the SDK and 3 for the scheduler.      |
+| maxRetries      | -                     | Maximum retries for the SDK (default 2) and [scheduler](/docs/configuration/rate-limits/) (default 3). Set to `0` to disable both. See [Messages retries](#messages-retries).         |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
 | cost            | -                     | Legacy per-token override applied to both input and output pricing                                                                                                                    |
@@ -237,9 +237,15 @@ prompts:
 
 If a Messages response is interrupted or times out after HTTP 2xx, Promptfoo won't replay
 the call because it may already have been billed. This applies to streaming and non-streaming
-responses. The scheduler can still retry an explicit rate-limit refusal before the first
-streamed message starts. The SDK can retry connection failures before headers arrive and
-transient HTTP errors.
+responses.
+
+For scheduled calls, the scheduler handles an initial HTTP 429 or an explicit rate-limit
+refusal before the first streamed message starts. It respects valid retry delays and skips
+retries for billing limits. If every attempt returns HTTP 429, `maxRetries: 3` allows
+at most four requests, including the first attempt.
+
+The SDK handles HTTP 429 for direct calls outside the scheduler. It can also retry
+connection failures before headers arrive and transient HTTP errors such as HTTP 503.
 
 For older Promptfoo builds without this protection, gateways can prevent the SDK from resending
 accepted requests by returning `x-should-retry: false` on successful Messages responses.
