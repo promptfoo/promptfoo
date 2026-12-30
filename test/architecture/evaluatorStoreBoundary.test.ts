@@ -11,6 +11,8 @@ it('keeps the evaluator independent from concrete models and Node composition', 
   const imports = extractModuleSpecifiers(source, importer).map(
     (specifier) => resolveInternalModule(fileURLToPath(root), importer, specifier) ?? specifier,
   );
-  const actual = imports.filter((specifier) => /(?:^|\/)(?:models|node)(?:\/|$)/.test(specifier));
+  const actual = imports.filter((specifier) =>
+    /(?:^|\/)(?:models|node|cli-progress|util\/readline(?:\.ts)?)(?:\/|$)/.test(specifier),
+  );
   expect(actual).toEqual([]);
 });

@@ -609,6 +609,7 @@ it.each([
     const result = await run(
       { evaluateOptions: evaluation, commandLineOptions: command, tests: [tests[0]] },
       { ...flags, cache: false },
+      { eventSource: 'cli' },
     );
     const expected = Array.from({ length: count }, (_, i) => `variant ${i + 1} Alice`);
     expect(calls).toHaveLength(count);
@@ -624,10 +625,7 @@ it('offers successful variants of the first prompt and evaluates only the accept
   process.exitCode = 7;
   const replies = ['declined {{name}}', '', 'selected {{name}}'];
   const sent = chat((i) => replies[i - 1]);
-  const ask = vi
-    .spyOn(readline, 'promptYesNo')
-    .mockResolvedValueOnce(false)
-    .mockResolvedValueOnce(true);
+  const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const log = vi.spyOn(logger, 'warn');
   const result = await run(
     {
@@ -636,7 +634,7 @@ it('offers successful variants of the first prompt and evaluates only the accept
       evaluateOptions: generate,
     },
     { cache: false },
-    { eventSource: 'library' },
+    { eventSource: 'library', selectPrompt: ask },
   );
   expect(log).toHaveBeenCalledWith(
     expect.stringContaining('Only 2 of 3 requested prompt variants'),
