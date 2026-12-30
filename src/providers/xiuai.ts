@@ -131,7 +131,7 @@ export class XiuAiChatProvider extends OpenAiChatCompletionProvider {
   }
 
   override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
-    return resolveProviderApiKey(config, this.env, [XIUAI_API_KEY_ENV_VAR]);
+    return config.apiKey ?? resolveProviderApiKey(config, this.env, [XIUAI_API_KEY_ENV_VAR]);
   }
 
   override getApiUrl(config: OpenAiSharedOptions = this.config): string {
@@ -177,7 +177,7 @@ export class XiuAiResponsesProvider extends OpenAiResponsesProvider {
   }
 
   override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
-    return resolveProviderApiKey(config, this.env, [XIUAI_API_KEY_ENV_VAR]);
+    return config.apiKey ?? resolveProviderApiKey(config, this.env, [XIUAI_API_KEY_ENV_VAR]);
   }
 
   override getApiUrl(config: OpenAiSharedOptions = this.config): string {
@@ -238,7 +238,9 @@ export class XiuAiAnthropicMessagesProvider extends AnthropicMessagesProvider {
   }
 
   override getApiKey(): string | undefined {
-    return resolveProviderApiKey(this.config, this.env, [XIUAI_API_KEY_ENV_VAR]);
+    return (
+      this.config.apiKey ?? resolveProviderApiKey(this.config, this.env, [XIUAI_API_KEY_ENV_VAR])
+    );
   }
 
   override getApiBaseUrl(): string {
@@ -292,30 +294,26 @@ export function createXiuAiProvider(
   const splits = providerPath.split(':');
   const subtype = splits[1];
 
-  if (subtype === 'chat' || subtype === 'responses' || subtype === 'messages') {
-    const modelName = splits.slice(2).join(':').trim();
-    if (!modelName) {
-      throw new Error(`XiuAI provider requires a model name. Use format: ${XIUAI_ROUTE_FORMAT}`);
-    }
-    if (subtype === 'responses') {
-      return new XiuAiResponsesProvider(modelName, providerOptions);
-    }
-    if (subtype === 'messages') {
-      return new XiuAiAnthropicMessagesProvider(modelName, providerOptions);
-    }
-    return new XiuAiChatProvider(modelName, providerOptions);
-  }
-
   if (subtype && UNSUPPORTED_XIUAI_SUBTYPES.has(subtype)) {
     throw new Error(
       `Unsupported XiuAI provider route "${providerPath}". Use format: ${XIUAI_ROUTE_FORMAT}`,
     );
   }
 
-  const modelName = splits.slice(1).join(':').trim();
+  const explicit = subtype === 'chat' || subtype === 'responses' || subtype === 'messages';
+  const modelName = splits
+    .slice(explicit ? 2 : 1)
+    .join(':')
+    .trim();
   if (!modelName) {
     throw new Error(`XiuAI provider requires a model name. Use format: ${XIUAI_ROUTE_FORMAT}`);
   }
 
+  if (subtype === 'responses') {
+    return new XiuAiResponsesProvider(modelName, providerOptions);
+  }
+  if (subtype === 'messages') {
+    return new XiuAiAnthropicMessagesProvider(modelName, providerOptions);
+  }
   return new XiuAiChatProvider(modelName, providerOptions);
 }

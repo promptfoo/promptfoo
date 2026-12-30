@@ -320,6 +320,20 @@ describe('XiuAI multi-protocol provider', () => {
     });
   });
 
+  it.each(['chat', 'responses', 'messages'])(
+    'honors an empty inline API key for %s',
+    async (route) => {
+      const provider = createXiuAiProvider(`xiuai:${route}:example`, {
+        providerOptions: {
+          config: { apiKey: '' },
+          env: { [XIUAI_API_KEY_ENV_VAR]: 'do-not-send' },
+        },
+      });
+      await expect(provider.callApi('Hi')).rejects.toThrow(XIUAI_API_KEY_ENV_VAR);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it('enforces XIUAI_API_KEY, honors empty-string credential masks, and allows apiKeyRequired: false', async () => {
     // Explicit empty string masks ambient XIUAI_API_KEY instead of falling through.
     const maskedChat = createXiuAiProvider(`xiuai:${chatModel}`, {
