@@ -40,7 +40,11 @@ export class CIProgressReporter {
     if (percentage > this.highestPercentageSeen) {
       this.highestPercentageSeen = percentage;
 
-      if (this.remainingMilestones.delete(percentage)) {
+      // Small or concurrent evals can step over an exact milestone, so log once for any
+      // milestones crossed since the last update. finish() reports 100%.
+      const crossed = [...this.remainingMilestones].filter((milestone) => milestone <= percentage);
+      if (crossed.length > 0 && percentage < 100) {
+        crossed.forEach((milestone) => this.remainingMilestones.delete(milestone));
         this.logMilestone(percentage);
       }
     }

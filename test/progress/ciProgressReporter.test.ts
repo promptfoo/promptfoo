@@ -54,6 +54,32 @@ it('reports milestones once as evaluations progress, even after delayed and repe
   ]);
 });
 
+it.each([
+  { total: 7, expected: [28, 57, 85] },
+  { total: 30, expected: [26, 50, 76] },
+  { total: 100, expected: [25, 50, 75] },
+])(
+  'reports each milestone when $total tests step over the exact percentage',
+  ({ total, expected }) => {
+    const { workflow } = capture(true);
+    const reporter = new CIProgressReporter(total);
+    for (let completed = 1; completed <= total; completed++) {
+      reporter.update(completed);
+    }
+    expect(workflow.mock.calls.map(([s]) => s)).toEqual(
+      expected.map((percentage) => `::notice::Evaluation ${percentage}% complete`),
+    );
+  },
+);
+
+it('reports one milestone when concurrent tests finish together and none at 100%', () => {
+  const { workflow } = capture(true);
+  const reporter = new CIProgressReporter(100);
+  reporter.update(60);
+  reporter.update(100);
+  expect(workflow.mock.calls.map(([s]) => s)).toEqual(['::notice::Evaluation 60% complete']);
+});
+
 it('ignores a delayed lower milestone after a higher update', () => {
   const { info, workflow } = capture();
   const reporter = new CIProgressReporter(100);
