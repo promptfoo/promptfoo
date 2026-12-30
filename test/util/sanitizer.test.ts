@@ -421,9 +421,10 @@ describe('sanitizeObject', () => {
       expect(sanitized).toContain('[REDACTED]');
     });
 
-    // These keys are shorter than the 64-character fallback, so only their prefix
-    // marks them as credentials when they sit under a field name that is not secret.
+    // The generic length check misses short tokens, dotted values and padded credentials.
     it.each([
+      ['Basic auth', `Basic ${'a1B2'.repeat(6)}`],
+      ['a bearer token', `Bearer ${'a1B2'.repeat(6)}`],
       ['an AWS temporary access key ID', `ASIA${'A'.repeat(16)}`],
       ['a GitHub personal access token', `ghp_${'a1B2'.repeat(9)}`],
       ['a GitHub app installation token', `ghs_${'a1B2'.repeat(9)}`],
@@ -442,6 +443,7 @@ describe('sanitizeObject', () => {
     });
 
     it.each([
+      ' Basic arithmetic exercises',
       'ghp_short',
       'ghs_123456_eyJ',
       'github_pat_short',
@@ -450,6 +452,16 @@ describe('sanitizeObject', () => {
       'r8_tag',
     ])('keeps %s, which only shares a prefix', (value) => {
       expect(sanitizeObject({ note: value })).toEqual({ note: value });
+    });
+
+    it('redacts credentials before an equals sign on the first export', () => {
+      const value = `ASIA${'A'.repeat(16)}`;
+      const entries = [
+        `sk-${'a'.repeat(20)}=${value}`,
+        `${'a'.repeat(64)}=${value}`,
+        `note=${value}`,
+      ];
+      expect(sanitizeObject(entries)).toEqual(['[REDACTED]', '[REDACTED]', 'note=%5BREDACTED%5D']);
     });
 
     it('should return invalid JSON strings unchanged', () => {

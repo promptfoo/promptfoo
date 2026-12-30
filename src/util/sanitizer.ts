@@ -365,6 +365,11 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
+  // Keep the existing auth heuristic, but don't confuse indented prose with a padded token.
+  if (/^(?:Basic|Bearer)\s+.{20,}/i.test(value) || /^\s+(?:Basic|Bearer)\s+\S{20,}/i.test(value)) {
+    return true;
+  }
+
   // Allow leading whitespace only for recognizable credential formats.
   if (hasCredentialPrefix(value.trimStart())) {
     return true;
@@ -389,16 +394,6 @@ function hasCredentialPrefix(value: string): boolean {
 
   // Generic API key patterns (key-...)
   if (/^key-[a-zA-Z0-9]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Bearer tokens
-  if (/^Bearer\s+.{20,}/i.test(value)) {
-    return true;
-  }
-
-  // Basic auth
-  if (/^Basic\s+.{20,}/i.test(value)) {
     return true;
   }
 
@@ -1225,16 +1220,12 @@ function sanitizeJsonString(
       return JSON.stringify(sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls));
     }
   } catch {
-    if (looksLikeUrlEncodedFormData(str)) {
-      const sanitizedUrlEncoded = sanitizeUrlEncodedString(str);
-      if (sanitizedUrlEncoded !== str) {
-        return sanitizedUrlEncoded;
-      }
-    }
-
-    // Not JSON - check if it looks like a secret
+    // As for object fields, check the whole credential before treating it as a form key.
     if (looksLikeSecret(str)) {
       return REDACTED;
+    }
+    if (looksLikeUrlEncodedFormData(str)) {
+      return sanitizeUrlEncodedString(str);
     }
   }
   return str;
