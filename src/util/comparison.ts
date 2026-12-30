@@ -1,14 +1,10 @@
-import * as path from 'path';
-
 import deepEqual from 'fast-deep-equal';
-import cliState from '../cliState';
 import logger from '../logger';
-import { type EvaluateResult, type TestCase } from '../types';
-import { localFilePath } from './functions/loadFunction';
+import { resolveLocalFilePath } from './functions/loadFunction';
 import { providerToIdentifier } from './provider';
 import { mapVarFileReferences } from './varFileReferences';
 
-import type { Vars } from '../types/index';
+import type { EvaluateResult, TestCase, Vars } from '../types/index';
 
 /**
  * Explicit runtime variable names that don't follow the underscore convention.
@@ -134,8 +130,8 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   // rewriting authored vars, interpreting globs, or changing nested data.
   const normalizeFileVars = (vars: Vars | undefined) =>
     mapVarFileReferences(
-      vars,
-      (reference) => `file://${path.resolve(cliState.basePath || '', localFilePath(reference))}`,
+      { vars, metadata: testCase.metadata },
+      (reference) => `file://${resolveLocalFilePath(reference)}`,
     );
   const doVarsMatch =
     varsMatch(testVars, resultVars) ||

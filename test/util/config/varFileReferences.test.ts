@@ -521,6 +521,47 @@ describe('file:// var references in loaded configs', () => {
     },
   );
 
+  it('keeps generated literal values intact while pinning authored vars', async () => {
+    const first = writeProject('first', { tests: [] });
+    const literal = 'file://docs/a.txt';
+    const items = [literal, 'file://missing.txt'];
+    const second = writeProject('second', {
+      tests: [
+        {
+          vars: { doc: literal, generated: literal, items },
+          metadata: { __promptfoo: { literalVars: ['generated', 'items'] } },
+        },
+      ],
+    });
+    const { testSuite } = await resolve({
+      config: [first, second].map((root) => path.join(root, 'promptfooconfig.json')),
+    });
+    const [row] = testSuite.tests as TestCase[];
+    const vars = { doc: 'file://' + path.join(second, 'docs', 'a.txt'), generated: literal, items };
+    expect(row.vars).toEqual(vars);
+    expect(generateVarCombinations(row.vars ?? {}, ['generated', 'items'])).toEqual([vars]);
+  });
+
+  it('does not expand a pinned directory when a default file is missing', async () => {
+    const first = writeProject('first', { tests: [{ vars: { q: 'one' } }] });
+    const second = writeProject('work[ab]', { defaultTest: 'file://defaults.yaml' });
+    fs.writeFileSync(path.join(second, 'defaults.yaml'), 'vars:\n  doc: file://missing.txt\n');
+    const sibling = path.join(directory, 'worka');
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(path.join(sibling, 'missing.txt'), 'sibling');
+
+    const { testSuite } = await resolve({
+      config: [
+        path.join(first, 'promptfooconfig.json'),
+        escapeGlob(path.join(second, 'promptfooconfig.json'), { windowsPathsNoEscape: true }),
+      ],
+    });
+    const defaults = testSuite.defaultTest as TestCase;
+    expect(() => generateVarCombinations(defaults.vars ?? {})).toThrow(
+      'No files found for variable doc',
+    );
+  });
+
   it('keeps existing literal var filenames when pinning from a bracketed directory', async () => {
     const first = writeProject('first', { tests: [] });
     const second = writeProject('second [acme]', {

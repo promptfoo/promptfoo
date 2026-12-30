@@ -23,7 +23,7 @@ Expect one passing row. To see a failure, run `npx promptfoo@latest eval -c prom
 
 ## Environment Variables
 
-The provider defaults to `http://127.0.0.1:4318/v1/traces`. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Otherwise the provider appends `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT` unless the suffix is already present. To change ports, update both the exporter and `tracing.otlp.http.port`.
+The provider defaults to `http://127.0.0.1:4318/v1/traces`. It sends HTTP spans directly to loopback addresses even when `HTTP_PROXY` is set. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` overrides the full URL. Otherwise the provider appends `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT` unless the suffix is already present. To change ports, update both the exporter and `tracing.otlp.http.port`.
 
 ## Troubleshooting
 

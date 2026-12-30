@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { escape as escapeGlob, hasMagic } from 'glob/raw';
+import { escape as escapeGlob } from 'glob/raw';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { localFilePath } from './functions/loadFunction';
 
 import type { TestCase } from '../types/index';
@@ -9,13 +10,15 @@ import type { TestCase } from '../types/index';
 type FileVars = TestCase['vars'];
 
 /**
- * Map top-level file strings and array entries; strings nested in objects remain data.
+ * Map authored file strings and array entries. Literal vars and nested objects remain data.
  * Return the original vars object when no reference changes.
  */
 export function mapVarFileReferences(
-  vars: FileVars,
+  row: Pick<TestCase, 'vars' | 'metadata'>,
   mapReference: (reference: string) => string,
 ): FileVars {
+  const { vars } = row;
+  const literalVars = getLiteralVarNames(row);
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
     return vars;
   }
@@ -31,7 +34,11 @@ export function mapVarFileReferences(
   const prepared = Object.fromEntries(
     Object.entries(vars).map(([name, value]) => [
       name,
-      Array.isArray(value) ? value.map(prepare) : prepare(value),
+      literalVars?.includes(name)
+        ? value
+        : Array.isArray(value)
+          ? value.map(prepare)
+          : prepare(value),
     ]),
   );
   return changed ? (prepared as FileVars) : vars;
@@ -41,12 +48,10 @@ export function mapVarFileReferences(
 export function pinVarFileReference(reference: string, basePath: string): string {
   const filePath = localFilePath(reference);
   const resolved = path.resolve(basePath, filePath);
-  if (
-    fs.existsSync(resolved) ||
-    !hasMagic(filePath, { windowsPathsNoEscape: true, magicalBraces: true })
-  ) {
+  if (fs.existsSync(resolved)) {
     return `file://${resolved}`;
   }
+  // Even a missing literal filename goes through glob expansion in the evaluator.
   const literalBase = escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true });
   return `file://${path.resolve(literalBase, filePath)}`;
 }

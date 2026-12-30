@@ -6,7 +6,7 @@ prompts:
 
 providers:
   - anthropic:claude-sonnet-5
-  # - openai:gpt-4.1
+  # - openai:gpt-6.1-terra
 
 tests:
   - vars:

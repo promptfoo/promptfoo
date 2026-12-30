@@ -8,6 +8,7 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -509,7 +510,7 @@ function prepareRowForSuite(row: TestCase, pinTo?: string): TestCase {
   if (isRemoteTestCase(row)) {
     return row;
   }
-  const vars = mapVarFileReferences(row.vars, (value) => {
+  const vars = mapVarFileReferences(row, (value) => {
     const reference = renderEnvOnlyInObject(value);
     return pinTo === undefined ? reference : pinVarFileReference(reference, pinTo);
   });
@@ -623,7 +624,7 @@ async function readTestWithEnv(
   if (!loadProviders) {
     // Env templates in file vars are rendered here, for the default test as for any other
     // row. The references stay relative; `readTestConfigs` pins the ones that need it.
-    testCase.vars = mapVarFileReferences(testCase.vars, renderEnvOnlyInObject);
+    testCase.vars = mapVarFileReferences(testCase, renderEnvOnlyInObject);
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = resolveVarsFileReferences(testCase.provider, effectiveBasePath) as string;
     } else if (
@@ -1117,6 +1118,7 @@ function collectConfigFileReferences(
   value: unknown,
   basePath: string,
   seen: WeakSet<object> = new WeakSet(),
+  literalKeys?: string[],
 ): string[] {
   if (typeof value === 'string') {
     return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
@@ -1130,8 +1132,11 @@ function collectConfigFileReferences(
     return [];
   }
   seen.add(value);
-  const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+  return Object.entries(value).flatMap(([key, item]) =>
+    literalKeys?.includes(key)
+      ? []
+      : collectConfigFileReferences(item, basePath, seen, getLiteralVarNames(value, key)),
+  );
 }
 
 /**
@@ -1197,8 +1202,9 @@ export function resolveTestsWatchPaths(
         );
       }
       // A mapping: only file:// values are file references, the rest are literal vars.
-      return Object.values(entry.vars).flatMap((value) =>
-        typeof value === 'string' && value.startsWith('file://')
+      const literal = getLiteralVarNames(entry, 'vars');
+      return Object.entries(entry.vars).flatMap(([key, value]) =>
+        !literal?.includes(key) && typeof value === 'string' && value.startsWith('file://')
           ? resolveTestsFileReference(value, basePath)
           : [],
       );
