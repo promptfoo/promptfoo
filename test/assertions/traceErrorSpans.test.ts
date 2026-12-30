@@ -30,6 +30,9 @@ describe('trace-error-spans', () => {
   it.each([
     ['timeout', false],
     ['_OTHER', false],
+    ['0', false],
+    [[], true],
+    [true, true],
     ['', true],
     [undefined, true],
   ])('grades a span with error.type %j', async (errorType, pass) => {
