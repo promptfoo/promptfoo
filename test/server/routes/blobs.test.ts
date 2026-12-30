@@ -309,6 +309,9 @@ it('filters by evaluation and joins its matching result, returning heavy fields 
       cost: 0.01,
     },
   ]);
+  await db.run(
+    "UPDATE eval_results SET grading_result = json_insert(grading_result, '$.componentResults[#]', NULL)",
+  );
   await db.run("UPDATE eval_results SET provider = '\"legacy provider\"' WHERE id = 'legacy'");
   const context = {
     evalId: 'first',

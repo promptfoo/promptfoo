@@ -36,7 +36,7 @@ import type { ApiProvider, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
-type Flags = Parameters<typeof doEval>[0] & { resume?: string | boolean };
+type Flags = Parameters<typeof doEval>[0];
 type Options = Parameters<typeof doEval>[3];
 const cli = { eventSource: 'cli' } as const;
 const base = { providers: ['echo'], prompts: ['hello'] };
@@ -1077,11 +1077,16 @@ describe('resume and retry', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('reports a conflicting option to CLI callers', async () => {
+  it.each([
+    [['--resume', '--retry-errors'], '--resume and --retry-errors'],
+    [['--resume'], 'Could not find evaluation to resume: latest'],
+    [['--resume', 'missing'], 'Could not find evaluation to resume: missing'],
+    [['--retry-errors'], 'No previous evaluation found to retry errors from'],
+  ] as const)('reports replay errors to CLI callers for %j', async (args, message) => {
     const error = vi.spyOn(logger, 'error');
-    await parse('--resume', '--retry-errors');
+    await parse(...args);
     expect(process.exitCode).toBe(1);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining('--resume and --retry-errors'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(message));
   });
 
   async function pendingCopy(original: Eval, prompts = original.config.prompts) {

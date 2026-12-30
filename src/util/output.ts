@@ -332,7 +332,6 @@ const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
     prompt: output.prompt,
     provider: output.provider || '',
     error: output.error || '',
-    failureReason: output.failureReason,
     latencyDisplay: Number.isFinite(output.latencyMs) ? `${output.latencyMs.toFixed(0)} ms` : '',
     costDisplay:
       Number.isFinite(output.cost) && output.cost > 0 ? `$${output.cost.toFixed(6)}` : '',
@@ -348,7 +347,7 @@ const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
       typeof output.tokenUsage?.completion === 'number'
         ? output.tokenUsage.completion.toLocaleString('en-US')
         : '',
-  };
+  } as const;
 };
 
 async function createOutputSummary(
@@ -611,13 +610,13 @@ async function writeReport(
   } else if (outputExtension === 'html') {
     const table = await evalRecord.getTable();
     const stripFlags = getStripFlags(evalRecord.config.env);
-    const summary = await createOutputSummary(evalRecord, stripFlags);
     const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
     const metadata = createOutputMetadata(evalRecord);
     const template = await fsPromises.readFile(
       path.join(getDirectory(), 'tableOutput.html'),
       'utf-8',
     );
+    const counts = { pass: 0, fail: 0, error: 0 };
     const htmlTable = [
       [
         ...table.head.vars,
@@ -629,36 +628,32 @@ async function writeReport(
           name: table.head.vars[variableIndex],
           text: value,
         })),
-        ...row.outputs.map((output, outputIndex) => ({
-          kind: 'output',
-          detailId: `result-detail-${rowIndex}-${outputIndex}`,
-          detailTitle: `Result detail - row ${rowIndex + 1}, prompt ${outputIndex + 1}`,
-          description: row.description || row.test?.description || '',
-          ...outputToHtmlReportCell(output),
-        })),
+        ...row.outputs.map((output, outputIndex) => {
+          const cell = outputToHtmlReportCell(output);
+          counts[cell.status]++;
+          return {
+            kind: 'output',
+            detailId: `result-detail-${rowIndex}-${outputIndex}`,
+            detailTitle: `Result detail - row ${rowIndex + 1}, prompt ${outputIndex + 1}`,
+            description: row.description || row.test?.description || '',
+            ...cell,
+          };
+        }),
       ]),
     ];
-    const reportOutputs = table.body.flatMap((row) => row.outputs);
-    const totalResults = reportOutputs.length;
-    const successes = reportOutputs.filter((output) => output.pass).length;
-    const errors = reportOutputs.filter(
-      (output) => !output.pass && output.failureReason === ResultFailureReason.ERROR,
-    ).length;
-    const failures = totalResults - successes - errors;
-    const passRate = totalResults > 0 ? (successes / totalResults) * 100 : 0;
+    const totalResults = counts.pass + counts.fail + counts.error;
+    const passRate = totalResults > 0 ? (counts.pass / totalResults) * 100 : 0;
     const htmlOutput = getNunjucksEngine().renderString(template, {
       config: redactedConfig,
       table: htmlTable,
-      results: summary,
       metadata,
       report: {
         totalResults,
         totalRows: table.body.length,
         promptCount: table.head.prompts.length,
-        variableCount: table.head.vars.length,
-        successes,
-        failures,
-        errors,
+        successes: counts.pass,
+        failures: counts.fail,
+        errors: counts.error,
         passRateDisplay: `${passRate.toFixed(1)}%`,
       },
     });

@@ -944,6 +944,7 @@ describe('evaluator', () => {
     it('loads a comparison by explicit test indices and reports an empty evaluation', async () => {
       const evaluation = await storedRows([{ testIdx: 4 }, { testIdx: 1 }, { testIdx: 8 }]);
       await expectPage(evaluation, { testIndices: [1, 8], limit: 1 }, [1, 8]);
+      await expectPage(evaluation, { testIndices: [] }, []);
       const empty = await storedRows([]);
       expect(empty.vars).toEqual([]);
       expect(await expectPage(empty, {}, [])).toMatchObject({ totalCount: 0, id: empty.id });
@@ -1031,7 +1032,16 @@ describe('evaluator', () => {
       });
       await expectPage(
         evaluation,
-        { filters: ['bad json', 'null', '[]', invalid, accuracy] },
+        {
+          filters: [
+            'bad json',
+            'null',
+            '[]',
+            invalid,
+            JSON.stringify({ type: 'severity', operator: 'equals' }),
+            accuracy,
+          ],
+        },
         [0, 2],
       );
     });
@@ -1042,7 +1052,11 @@ describe('evaluator', () => {
         { namedScores: { quality: 0.5 } },
         { namedScores: { quality: 1 } },
         { namedScores: { other: 0.5 } },
+        // Some legacy uploads contain a label in place of a numeric score.
+        { namedScores: JSON.parse('{"quality":"ungraded"}') },
       ]);
+      const [metrics] = await evaluation.getFilteredMetrics({});
+      expect(metrics.namedScoresCount.quality).toBe(3);
       const expected = {
         eq: [1],
         neq: [0, 2],
@@ -1050,7 +1064,8 @@ describe('evaluator', () => {
         gte: [1, 2],
         lt: [0],
         lte: [0, 1],
-        is_defined: [0, 1, 2],
+        is_defined: [0, 1, 2, 4],
+        constructor: [0, 1, 2, 3, 4],
       };
       for (const [operator, indices] of Object.entries(expected)) {
         const filter = JSON.stringify({ type: 'metric', field: 'quality', operator, value: '0.5' });
@@ -1076,6 +1091,17 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filters: [metadata('note', 'not_contains', 'keep')] }, [2, 3]);
     });
 
+    it('matches numeric and padded metadata using the suggested strings', async () => {
+      const evaluation = await storedRows(
+        [42, '  hello  '].map((value) => ({ metadata: { tag: value } })),
+      );
+      const choices = await EvalQueries.getMetadataValuesFromEval(evaluation.id, 'tag');
+      expect(choices).toEqual(['42', 'hello']);
+      for (const [index, value] of choices.entries()) {
+        await expectPage(evaluation, { filters: [metadata('tag', 'equals', value)] }, [index]);
+      }
+    });
+
     it('binds punctuation and SQL-looking text as literal metadata keys and values', async () => {
       const field = String.raw`path.to\\key"'; DROP TABLE eval_results; --`;
       const value = "quote' OR 1=1 --";
@@ -1085,6 +1111,7 @@ describe('evaluator', () => {
         { metadata: { [field]: 'other' } },
         { metadata: { other: value } },
       ]);
+      expect(await EvalQueries.getMetadataValuesFromEval(evaluation.id, field)).toContain(value);
       await expectPage(evaluation, { filters: [metadata(field, 'equals', value)] }, [0]);
       await expectPage(evaluation, { filters: [metadata(field, 'exists')] }, [0, 1]);
       expect(await EvalQueries.getMetadataValuesFromEval(evaluation.id, optionKey)).toEqual([
@@ -1109,6 +1136,28 @@ describe('evaluator', () => {
       await expectPage(evaluation, filter('strategy', 'equals', 'jailbreak'), [0]);
       await expectPage(evaluation, filter('strategy', 'equals', 'basic'), [1, 2, 3]);
       await expectPage(evaluation, filter('severity', 'equals', 'low'), [1]);
+    });
+
+    it('prefers explicit severity, then the exact plugin, then its category', async () => {
+      const evaluation = await storedRows([
+        { metadata: { pluginId: 'harmful:hate' } },
+        { metadata: { pluginId: 'harmful:hate', severity: 'low' } },
+        { metadata: { pluginId: 'harmful' } },
+        { metadata: { pluginId: 'harmful:unknown' } },
+        { metadata: { pluginId: 'bola', strategyId: 'basic' } },
+      ]);
+      const find = (type: string, value: string, indices: number[]) =>
+        expectPage(
+          evaluation,
+          { filters: [JSON.stringify({ type, value, operator: 'equals' })] },
+          indices,
+        );
+      await find('severity', 'critical', [0]);
+      await find('severity', 'low', [1]);
+      await find('severity', 'medium', [2, 3]);
+      await find('severity', 'high', [4]);
+      await find('plugin', 'harmful', [0, 1, 2, 3]);
+      await find('strategy', 'basic', [0, 1, 2, 3, 4]);
     });
 
     async function uploadedRows(rows: Partial<EvaluateResult>[], vars: string[]) {
@@ -1314,9 +1363,10 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filters, searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
       await expectPage(evaluation, { filters, searchQuery: '[101,202,303]' }, [1]);
       await expectPage(evaluation, { filters, searchQuery: 'absent' }, []);
-      // The plain page currently searches responses.
-      await expectPage(evaluation, { searchQuery: 'answer needle' }, [2]);
-      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, []);
+      await expectPage(evaluation, { searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
+      await expectPage(evaluation, { searchQuery: 'ANSWER needle' }, [2]);
+      await expectPage(evaluation, { searchQuery: 'n_edl%' }, []);
+      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, [1]);
     });
 
     it('sorts legacy backfilled vars before appending metadata-only sessionId', async () => {

@@ -36,11 +36,16 @@ async function createResults() {
       ...failed,
       response: match,
       metadata: { ...source, pluginId: 'harmful:hate', severity: 'low' },
-      namedScores: { accuracy: 0.25 },
+      namedScores: { accuracy: 0.25, 'PolicyViolation:private': 1 },
     },
-    { ...failed, metadata: { ...source, pluginId: 'harmful:hate' } },
     {
       ...failed,
+      metadata: { ...source, pluginId: 'harmful:hate' },
+      namedScores: { 'PolicyViolation:private/retry': 0 },
+    },
+    {
+      ...failed,
+      namedScores: { 'PolicyViolation:private2': 0 },
       response: match,
       gradingResult: {
         ...failed.gradingResult,
@@ -93,6 +98,18 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     { query: { filterMode: 'user-rated' }, indices: [3], failures: 1 },
     { query: { search: 'needle' }, indices: [0, 1, 3], passes: 1, failures: 2 },
     { query: { search: 'absent' }, indices: [] },
+    {
+      query: { filter: JSON.stringify({ type: 'policy', operator: 'equals', value: 'private' }) },
+      indices: [1, 2],
+      failures: 2,
+    },
+    {
+      query: { filter: JSON.stringify({ type: 'policy', operator: 'equals', value: '%' }) },
+      indices: [],
+    },
+    { query: { search: 'jailbreak' }, indices: [4], errors: 1 },
+    { query: { search: 'unit', filterMode: 'failures' }, indices: [1, 2], failures: 2 },
+    { query: { search: 'unit', filter: metadata }, indices: [0, 1, 2], passes: 1, failures: 2 },
     { query: { filter: metadata }, indices: [0, 1, 2], passes: 1, failures: 2 },
     {
       query: { filter: JSON.stringify({ type: 'plugin', operator: 'equals', value: 'harmful' }) },
@@ -142,6 +159,25 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
       ]);
     },
   );
+
+  it('counts each matching prompt even if only its metadata matches', async () => {
+    const evaluation = await createResults();
+    const prompt = createCompletedPrompt('other');
+    await evaluation.addPrompts([...evaluation.prompts, prompt]);
+    await evaluation.addResult(
+      createEvaluateResult({ testIdx: 0, promptIdx: 1, prompt, metadata: { tag: 'needle' } }),
+    );
+
+    const { body } = await getTable(evaluation.id)
+      .query({ search: 'needle', limit: 1 })
+      .expect(200);
+    expect(body.table.body[0].outputs).toHaveLength(2);
+    expect(body.filteredCount).toBe(3);
+    expect(body.filteredMetrics).toMatchObject([
+      { testPassCount: 1, testFailCount: 2 },
+      { testPassCount: 1, testFailCount: 0 },
+    ]);
+  });
 
   it('includes off-page results in each base prompt’s metrics when comparing a sparse run', async () => {
     const evaluation = await createResults();
@@ -202,6 +238,10 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
       { testIdx: 5, outputs: [{ text: 'second pass' }, { text: 'off page' }, { pass: false }] },
     ]);
     expect(second.filteredMetrics).toEqual(body.filteredMetrics);
+
+    const { body: empty } = await page(2);
+    expect(empty.table).toEqual({ head: body.table.head, body: [] });
+    expect(empty.filteredMetrics).toEqual(body.filteredMetrics);
   });
 
   it('keeps a zero metric for the prompt when the stored eval has no results', async () => {

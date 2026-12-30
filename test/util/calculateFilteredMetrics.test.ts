@@ -23,7 +23,6 @@ describe('calculateFilteredMetrics', () => {
   const add = (row: Partial<EvaluateResult>) => record.addResult(createEvaluateResult(row));
   function metrics(filter = sql`1`, numPrompts = 1) {
     return calculateFilteredMetrics({
-      evalId: record.id,
       numPrompts,
       whereSql: sql`eval_id = ${record.id} AND (${filter})`,
     });
@@ -100,6 +99,37 @@ describe('calculateFilteredMetrics', () => {
         totalLatencyMs: 5,
         tokenUsage: { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: 0 },
       },
+    ]);
+  });
+
+  it('keeps valid verdicts and test counts alongside malformed components', async () => {
+    await add({});
+    await add({ testIdx: 1 });
+    const db = await getDb();
+    const components = [
+      'invalid',
+      { pass: '1', assertion: { type: 'human' } },
+      { pass: 'invalid' },
+      { pass: 1.5 },
+      { pass: false },
+      { pass: 2 },
+      { pass: null },
+      { componentResults: [{ pass: true }] },
+    ];
+    await db.run(sql`
+      UPDATE eval_results SET grading_result = CASE test_idx
+        WHEN 0 THEN ${JSON.stringify({ componentResults: components })}
+        ELSE '{"componentResults":"invalid"}'
+      END WHERE eval_id = ${record.id}
+    `);
+    expect(await record.getTablePage({ filterMode: 'user-rated' })).toMatchObject({
+      filteredCount: 1,
+    });
+    expect(await metrics(sql`test_idx = 0`)).toMatchObject([
+      { testPassCount: 1, assertPassCount: 1, assertFailCount: 1 },
+    ]);
+    expect(await metrics()).toMatchObject([
+      { testPassCount: 2, assertPassCount: 1, assertFailCount: 1 },
     ]);
   });
 

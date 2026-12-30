@@ -185,7 +185,7 @@ const failedPlugin = (pluginId: string) =>
   });
 
 it('recomputes plugin counts after each appended and uploaded result', async () => {
-  const record = await create();
+  const record = await create({ tags: { suite: 'example', env: 'local' } });
   const counts = async () => (await row(record)).pluginFailCount;
   expect(await counts()).toEqual({});
   removeSignal();
@@ -202,6 +202,20 @@ it('recomputes plugin counts after each appended and uploaded result', async () 
   ]);
   expect(readSignalEvalId()).toBe(record.id);
   expect(await counts()).toEqual({ added: 1, uploaded: 1 });
+  const [first, second] = await getStandaloneEvals();
+  expect(second.pluginFailCount).toEqual(first.pluginFailCount);
+  expect(second.pluginPassCount).not.toBe(first.pluginPassCount);
+  expect(second.pluginFailCount).not.toBe(first.pluginFailCount);
+  expect(second.uuid).not.toBe(first.uuid);
+});
+
+it('skips absent providers and counts plugin IDs that collide with object properties', async () => {
+  const record = await create();
+  await record.addPrompts([prompt, createCompletedPrompt('other')]);
+  await record.addResult({ ...failedPlugin('constructor'), promptIdx: 1 });
+  const [first, second] = await getStandaloneEvals();
+  expect(first.pluginFailCount).toEqual({});
+  expect(second.pluginFailCount).toEqual({ constructor: 1 });
 });
 
 it('refreshes cached plugin counts on direct insert and edit', async () => {
