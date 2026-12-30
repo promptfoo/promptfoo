@@ -1,5 +1,8 @@
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { Command } from 'commander';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { EmailValidationError } from '../../../src/globalConfig/accounts';
 import logger from '../../../src/logger';
@@ -7,6 +10,7 @@ import { redteamRunCommand } from '../../../src/redteam/commands/run';
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { ProbeLimitExceededError } from '../../../src/redteam/types';
 import { getConfigFromCloud } from '../../../src/util/cloud';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
 vi.mock('../../../src/redteam/shared', () => ({ doRedteamRun: vi.fn() }));
 vi.mock('../../../src/util/cloud', { spy: true });
@@ -135,4 +139,16 @@ it('reports unexpected failures and releases the run-specific generation setting
   expect(process.exitCode).toBe(1);
   expect(cliState.remote).toBe(false);
   expect(cliState.maxConcurrency).toBeUndefined();
+});
+
+it('keeps a caller env file parsed by the parent command through generation and evaluation', async () => {
+  const program = new Command().exitOverride();
+  redteamRunCommand(program);
+  const temp = createTempDir();
+  onTestFinished(() => removeTempDir(temp));
+  const envPath = path.join(temp, 'caller.env');
+  writeFileSync(envPath, '');
+  program.option('--env-file, --env-path <path>');
+  await program.parseAsync(['node', 'test', 'run', '--env-file', envPath]);
+  expect(doRedteamRun).toHaveBeenCalledWith(expect.objectContaining({ envPath: envPath }));
 });

@@ -53,3 +53,18 @@ it('prefers a usable generic tool name, then a vendor name, excluding unknown ke
     { name: 'fallback', type: 'tool' },
   ]);
 });
+
+it('uses a direct command before command arguments without reclassifying unrelated tools', () => {
+  const args = { cmd: 'from args' };
+  const attributes = { command: 'ls -a', args };
+  const trace = createTrace([
+    { name: 'call', attributes: { ...attributes, tool: 'lookup' } },
+    { name: 'call', attributes: { ...attributes, tool: 'shell' } },
+    { name: 'exec ignored', attributes },
+  ]);
+  expect(extractTrajectorySteps(trace)).toMatchObject([
+    { type: 'tool', aliases: ['call', 'lookup'], args },
+    { type: 'command', aliases: ['call', 'ls -a', 'shell', 'ls'], args },
+    { type: 'command', aliases: ['exec ignored', 'ls -a', 'ls'] },
+  ]);
+});

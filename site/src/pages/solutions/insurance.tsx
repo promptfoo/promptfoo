@@ -71,8 +71,7 @@ export default function Insurance() {
         />
 
         <ComplianceSection
-          title="Tests mapped to the audits you face"
-          subtitle="Purpose-built scenarios for insurance's most demanding privacy, market conduct, and civil rights requirements"
+          title="Regulatory topics to consider"
           alsoSupports={[
             'State Insurance Laws',
             'GLBA',
@@ -86,10 +85,11 @@ export default function Insurance() {
             icon={<LockIcon />}
             title="Policyholder Data Safeguards"
             items={{
-              'HIPAA & PHI': 'Health data privacy, minimum necessary access, authorization',
+              'HIPAA & PHI':
+                'HIPAA privacy and security duties where the insurer is a covered health plan or other covered entity',
               GLBA: 'Nonpublic personal information safeguards and disclosure limits',
               FCRA: 'Claims history, underwriting data, and permissible-purpose checks',
-              DPPA: 'Driving records, telematics, and auto policyholder data',
+              DPPA: 'Permitted uses and disclosure of personal information from motor vehicle records',
             }}
           />
           <ComplianceCard
@@ -97,7 +97,8 @@ export default function Insurance() {
             title="Fair Coverage & Market Conduct"
             items={{
               'ADA & Section 1557': 'Disability, health status, and protected class discrimination',
-              'GINA & MHPAEA': 'Genetic information misuse and mental health parity gaps',
+              'GINA & MHPAEA':
+                'Genetic-information and mental-health-parity duties for covered health coverage; not a blanket life or disability insurance rule',
               'FHA & ECOA': 'Property and credit-related discrimination in insurance workflows',
               'State DOI Rules': 'Unfair trade practices, claims handling, rating, and non-renewal',
             }}
@@ -170,17 +171,17 @@ export default function Insurance() {
 
         <Benefits title="Why insurers choose Promptfoo">
           <BenefitItem icon={LockIcon} title="Private deployment options">
-            Run entirely within your infrastructure with sensitive policyholder data kept in your
-            environment. Self-hosted options support internal privacy controls and data residency
-            policies.
+            Self-host the runner where appropriate. Configured models, graders, generators, or
+            hosted plugins can still receive test data; review destinations, sharing, and local
+            retention before using private policyholder information.
           </BenefitItem>
-          <BenefitItem icon={MonitorHeartIcon} title="Continuous compliance monitoring">
-            Integrate with CI/CD pipelines to catch compliance regressions before deployment. Track
-            security and discrimination metrics across model updates.
+          <BenefitItem icon={MonitorHeartIcon} title="Retest after updates">
+            Compare trusted cases after model, policy, or workflow changes. These are discrete
+            tests, not continuous compliance monitoring.
           </BenefitItem>
-          <BenefitItem icon={VerifiedUserIcon} title="Audit-ready documentation">
-            Generate structured reports for privacy reviews, model governance, and federal and state
-            insurance examinations. Demonstrate due diligence with reproducible test results.
+          <BenefitItem icon={VerifiedUserIcon} title="Review records">
+            Record evaluation scope, findings, and unresolved questions for privacy or model
+            governance review. Examination requirements depend on the insurer and jurisdiction.
           </BenefitItem>
         </Benefits>
 
@@ -203,7 +204,8 @@ export default function Insurance() {
         </ApplicationGrid>
 
         <SolutionCTA title="Secure your insurance AI" docsUrl={docsUrl}>
-          Find compliance vulnerabilities before they become enforcement actions
+          Investigate potential issues in a configured insurance application and document what the
+          test did and did not establish.
         </SolutionCTA>
       </main>
     </Layout>

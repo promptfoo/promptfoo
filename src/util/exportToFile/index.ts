@@ -3,6 +3,18 @@ import { getTableCellMedia, getTableCellText } from '../../presentation/evalTabl
 import type EvalResult from '../../models/evalResult';
 import type { EvaluateTableOutput, EvaluateTableRow } from '../../types/index';
 
+export function convertEvalResultToCsvCell(result: EvalResult) {
+  return {
+    text: getTableCellText(result),
+    pass: result.success,
+    score: result.score,
+    namedScores: result.namedScores,
+    failureReason: result.failureReason,
+    gradingResult: result.gradingResult,
+    metadata: result.metadata,
+  };
+}
+
 export function convertEvalResultToTableCell(result: EvalResult): EvaluateTableOutput {
   const resultText = getTableCellText(result);
   return {
