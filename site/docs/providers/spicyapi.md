@@ -1,7 +1,8 @@
 ---
 title: SpicyAPI
 sidebar_label: SpicyAPI
-description: Configure SpicyAPI chat and embedding models in promptfoo using the OpenAI-compatible provider, with token limits and similarity assertions.
+sidebar_position: 60
+description: Configure SpicyAPI chat and embedding models in promptfoo using the OpenAI-compatible provider, with output token limits and semantic similarity assertions.
 ---
 
 # SpicyAPI
