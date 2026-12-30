@@ -421,8 +421,21 @@ const inputs = {
     description: 'document',
     config: { injectionPlacements: ['comment', 'footnote'] },
   },
+  xlsx: {
+    type: 'xlsx',
+    description: 'question',
+    config: { injectionPlacements: ['cell'], xlsx: { cells: { cell: 'b4' } } },
+  },
 };
 const badInputs = [
+  { prompt: { description: 'question', config: { xlsx: {} } } },
+  {
+    prompt: {
+      type: 'xlsx',
+      description: 'question',
+      config: { xlsx: { sheetName: 'Invalid/Sheet' } },
+    },
+  },
   { 'invalid-name': 'question' },
   { prompt: '' },
   { prompt: { description: '' } },

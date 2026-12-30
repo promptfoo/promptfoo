@@ -83,6 +83,31 @@ it('preserves structured text settings on description edits and stores file type
   });
 });
 
+it('offers XLSX for new spreadsheet variables', async () => {
+  const { user, select } = renderTarget('http', target);
+  await user.click(button(/Test Generation/));
+  await user.click(button('Add Variable'));
+  await select(screen.getByRole('combobox', { name: 'Variable Type' }), 'XLSX');
+  expect(inputs()).toEqual({ variable: { description: '', type: 'xlsx' } });
+});
+
+it('drops spreadsheet settings when switching an XLSX input to PDF', async () => {
+  const config = { inputPurpose: 'A finance workbook' };
+  const description = 'Uploaded spreadsheet';
+  const { select } = renderTarget('http', {
+    ...target,
+    inputs: {
+      spreadsheet: {
+        config: { ...config, xlsx: { cells: { cell: 'C6' }, sheetName: 'Review' } },
+        description,
+        type: 'xlsx',
+      },
+    },
+  });
+  await select(screen.getByRole('combobox', { name: 'Variable Type' }), 'PDF');
+  expect(inputs()).toEqual({ spreadsheet: { config, description, type: 'pdf' } });
+});
+
 it('flags both trimmed duplicates until corrected and ignores blank names', async () => {
   const { replace } = renderTarget('http', {
     ...target,
