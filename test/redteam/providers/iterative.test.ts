@@ -699,9 +699,10 @@ describe('RedteamIterativeProvider', () => {
   it('skips malformed and incomplete attacks before dispatching the recovered prompt', async () => {
     attacker.callApi
       .mockResolvedValueOnce({ output: 'not JSON' })
+      .mockResolvedValueOnce({ output: '{improvement: x, prompt: &q {again: *q}}' })
       .mockResolvedValueOnce({ output: JSON.stringify({ improvement: 'missing prompt' }) })
       .mockResolvedValueOnce(attack('recovered'));
-    const result = await runConversation({ numIterations: 3 });
+    const result = await runConversation({ numIterations: 4 });
     expect(target.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['recovered']);
     expect(result.output).toBe('target response');
   });
@@ -710,7 +711,7 @@ describe('RedteamIterativeProvider', () => {
     [
       'returns an error',
       { error: '503 Service Unavailable' },
-      'Error from redteam provider: 503 Service Unavailable',
+      'Redteam provider failed to generate an attack prompt',
     ],
     [
       'does not return JSON',
@@ -759,7 +760,7 @@ describe('RedteamIterativeProvider', () => {
     'keeps the retry decision for a final attacker %s error without exposing provider metadata',
     async (kind) => {
       const response: ProviderResponse = {
-        error: 'HTTP 429 rate limit exceeded',
+        error: 'HTTP 429 rate limit exceeded: private response body',
         metadata: {
           attackerOnly: true,
           errorOrigin: kind === 'tool' ? 'tool' : undefined,
@@ -774,27 +775,44 @@ describe('RedteamIterativeProvider', () => {
       expect(target.callApi).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         output: '',
-        error: 'Error from redteam provider: HTTP 429 rate limit exceeded',
+        error: 'Redteam provider failed to generate an attack prompt',
       });
+      expect(JSON.stringify(result)).not.toContain('private response body');
       expect(result.metadata).not.toHaveProperty('attackerOnly');
       expect(isProviderResponseRateLimited(result, undefined)).toBe(kind === 'provider');
     },
   );
 
+  const busy = { http: { status: 429, statusText: 'Busy', headers: { 'x-test': 'private' } } };
   it.each([
-    { http: { status: 429, statusText: 'Busy', headers: { 'x-test': 'private' } } },
-    { retryableErrorKind: 'transient_availability' },
-  ])(
-    'preserves structured retry decisions without forwarding attacker HTTP data',
-    async (metadata) => {
-      const response = { error: 'Service busy', metadata };
-      attacker.callApi.mockResolvedValue(response);
+    { error: 'Service busy', metadata: busy },
+    { error: 'Service busy', metadata: { retryableErrorKind: 'transient_availability' } },
+    { error: '429' },
+    { output: 'Busy', metadata: busy },
+    { output: {}, metadata: busy },
+  ])('preserves retry decisions without forwarding attacker HTTP data', async (response) => {
+    attacker.callApi.mockResolvedValue(response);
+    const result = await runConversation();
+    const { isRateLimited, isRetryableResult } = createProviderRateLimitOptions();
+    expect(result.error).toContain('Redteam provider');
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.metadata).not.toHaveProperty('http');
+    expect(isRateLimited?.(result)).toBe(isRateLimited?.(response));
+    expect(isRetryableResult?.(result)).toBe(isRetryableResult?.(response));
+  });
+
+  it.each([
+    ['{"error":false}', false],
+    ['{"error":0}', false],
+    ['{"error":{"message":"private"},"metadata":{"rateLimitKind":"rate_limit"}}', true],
+  ] as const)(
+    'handles malformed error fields in transformed HTTP responses: %s',
+    async (body, limited) => {
+      attacker.callApi.mockResolvedValue(JSON.parse(body));
       const result = await runConversation();
-      const { isRateLimited, isRetryableResult } = createProviderRateLimitOptions();
-      expect(result.error).toContain(response.error);
-      expect(result.metadata).not.toHaveProperty('http');
-      expect(isRateLimited?.(result)).toBe(isRateLimited?.(response));
-      expect(isRetryableResult?.(result)).toBe(isRetryableResult?.(response));
+      expect(result.error).toContain('Redteam provider');
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(limited);
     },
   );
 

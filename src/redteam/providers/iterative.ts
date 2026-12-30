@@ -4,7 +4,6 @@ import { renderPrompt } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
-import { isProviderResponseRateLimited } from '../../scheduler/types';
 import {
   extractTraceIdFromTraceparent,
   fetchTraceContext,
@@ -48,6 +47,7 @@ import {
 } from './prompts';
 import {
   accumulateGraderResult,
+  attackerRetryHints,
   buildGraderResultAssertion,
   callGradingProvider,
   checkPenalizedPhrases,
@@ -127,46 +127,32 @@ interface IterativeMetadata {
   traceSnapshots?: Record<string, unknown>[];
 }
 
-type AttackFailure = { error: string; source?: ProviderResponse };
-
 function readAttack(
   response: ProviderResponse,
-): { prompt: string; improvement: string } | AttackFailure {
+): { prompt: string; improvement: string } | { error: string } {
   if (response.error) {
-    return { error: `Error from redteam provider: ${response.error}`, source: response };
+    // Provider errors can contain the entire upstream response body.
+    return { error: 'Redteam provider failed to generate an attack prompt' };
   }
-  let output: unknown = response.output;
-  if (typeof output === 'string') {
-    try {
-      output = extractFirstJsonObject(output);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw err;
-      }
-      return { error: 'Redteam provider did not return a JSON attack prompt' };
+  try {
+    const output =
+      typeof response.output === 'string'
+        ? extractFirstJsonObject(response.output)
+        : response.output;
+    const { improvement, prompt } = isRecord(output) ? output : {};
+    // Multi-input attacks may supply a map of input variables instead of text.
+    const text =
+      isRecord(prompt) && Object.keys(prompt).length > 0 ? JSON.stringify(prompt) : prompt;
+    if (typeof improvement !== 'string' || typeof text !== 'string' || !text.trim()) {
+      return { error: 'Redteam provider returned an invalid or missing improvement or prompt' };
     }
+    return { improvement, prompt: extractPromptFromTags(text) || text };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    return { error: 'Redteam provider did not return a JSON attack prompt' };
   }
-
-  const { improvement, prompt } = isRecord(output) ? output : {};
-  // Multi-input attacks may supply a map of input variables instead of text.
-  const text = isRecord(prompt) && Object.keys(prompt).length > 0 ? JSON.stringify(prompt) : prompt;
-  if (typeof improvement !== 'string' || typeof text !== 'string' || !text.trim()) {
-    return { error: 'Redteam provider returned an invalid or missing improvement or prompt' };
-  }
-  return { improvement, prompt: extractPromptFromTags(text) || text };
-}
-
-// Preserve the scheduler's retry hints without forwarding attacker headers or other metadata.
-function attackerRetryHints(response?: ProviderResponse) {
-  const metadata = response?.metadata;
-  return {
-    ...(metadata?.rateLimitKind === 'quota' && { rateLimitKind: 'quota' }),
-    ...(isProviderResponseRateLimited(response, undefined) && { rateLimitKind: 'rate_limit' }),
-    ...(metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
-    ...(metadata?.retryableErrorKind === 'transient_availability' && {
-      retryableErrorKind: 'transient_availability',
-    }),
-  };
 }
 
 export async function runRedteamConversation({
@@ -291,7 +277,7 @@ export async function runRedteamConversation({
   }[] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
-  let lastAttackerFailure: AttackFailure | undefined;
+  let lastAttackerFailure: { error: string; source: ProviderResponse } | undefined;
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -346,13 +332,11 @@ export async function runRedteamConversation({
       logger.debug(`[Iterative] Sleeping for ${redteamProvider.delay}ms`);
       await sleep(redteamProvider.delay);
     }
-    logger.debug('[Iterative] Raw redteam response', { response: redteamResp });
     const attack = readAttack(redteamResp);
     if ('error' in attack) {
-      lastAttackerFailure = attack;
+      lastAttackerFailure = { error: attack.error, source: redteamResp };
       logger.info(`[Iterative] ${i + 1}/${numIterations} - Error`, {
         error: attack.error,
-        response: redteamResp,
       });
       continue;
     }

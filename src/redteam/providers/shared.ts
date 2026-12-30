@@ -483,6 +483,23 @@ export type TargetResponse = {
   };
 } & Omit<ProviderResponse, 'output'> & { output: string };
 
+// Preserve the scheduler's retry hints without forwarding attacker headers or other metadata.
+export function attackerRetryHints(response?: ProviderResponse) {
+  const metadata = response?.metadata;
+  // HTTP transforms can leave a non-string error. Only pass text to the retry classifier.
+  const retrySource =
+    response?.error != null && typeof response.error !== 'string' ? { metadata } : response;
+  const { isRateLimited } = createProviderRateLimitOptions();
+  return {
+    ...(metadata?.rateLimitKind === 'quota' && { rateLimitKind: 'quota' }),
+    ...(isRateLimited?.(retrySource) && { rateLimitKind: 'rate_limit' }),
+    ...(metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
+    ...(metadata?.retryableErrorKind === 'transient_availability' && {
+      retryableErrorKind: 'transient_availability',
+    }),
+  };
+}
+
 /** Retain only the selected error's origin when a strategy rebuilds its response. */
 export function preserveSelectedError<T extends ProviderResponse>(
   response: T,

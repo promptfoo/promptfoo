@@ -79,7 +79,7 @@ The process continues until either:
 - The maximum iterations are reached
 - A successful prompt is found
 
-With the `promptfoo:redteam:iterative` provider, if the attacker model fails on every iteration, for example because it is unavailable or does not return an attack prompt, no request reaches the target. The eval records an error for that test case instead of a pass.
+The legacy `promptfoo:redteam:iterative` provider reports an error if the attacker fails to produce a prompt on every iteration and no request reaches the target. The `jailbreak` strategy above uses `promptfoo:redteam:iterative:meta`, which handles attacker failures separately.
 
 ## Importance in Gen AI Red Teaming
 
