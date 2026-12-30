@@ -49,7 +49,7 @@ providers:
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
   - echo
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 prompts:
   - 'Summarize this: {{text}}'

@@ -31,6 +31,8 @@ npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273
 The provider checks for version `0.3.273` or later within `0.3.x` when called. It resolves the SDK from your config directory or its parents, including when Promptfoo is installed globally. Anthropic distributes the SDK under a [proprietary license](https://github.com/anthropics/claude-agent-sdk-typescript/blob/9f51899c3e04f15951949ceac81849265d545579/LICENSE.md).
 :::
 
+If Claude replies in multiple text blocks, older CLIs can return only the last one. A `not-contains` assertion can then pass even if the text appears in an earlier block. Use SDK `0.3.352` or later with its bundled CLI. If you supply your own executable, use Claude Code `2.1.352` or later.
+
 ## Setup
 
 The easiest way to get started is with an Anthropic API key. You can set it with the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
@@ -1230,7 +1232,7 @@ assert:
 
 When [tracing](/docs/tracing/) is enabled, every provider call emits an `invoke_agent` span using the GenAI semantic conventions (`gen_ai.provider.name`, `gen_ai.agent.name`, and `gen_ai.usage.*`) plus a child span per completed tool call (`tool {name}` with `tool.input`, `tool.output`, and `tool.is_error`). The `gen_ai.request.model` attribute is included only when a specific model is configured. These spans join the eval trace, where they can inform assertions, grading, and the trace timeline.
 
-The provider also emits a `gen_ai.turn N` marker span per LLM round-trip (one per `assistant` message from the SDK stream). Each tool span is tagged with the `gen_ai.turn.index` of the assistant message that emitted it. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
+The provider emits a `gen_ai.turn N` marker span per LLM round-trip. The SDK [sends one `assistant` message per content block](https://code.claude.com/docs/en/agent-sdk/streaming-output), so messages that share a `message.id` share one marker, and their tool spans carry its `gen_ai.turn.index`. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
 
 ```yaml
 assert:
