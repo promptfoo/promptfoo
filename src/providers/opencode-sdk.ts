@@ -2224,6 +2224,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       if (captureTools) {
         return { response: { info: {}, parts: [] }, history: [] };
       }
+      throw new Error(
+        'OpenCode SDK v2 session history did not include an assistant response for the admitted prompt',
+      );
+    }
+
+    const userId = typeof admitted.id === 'string' && admitted.id ? admitted.id : 'user';
+    const history: OpenCodeSessionMessage[] = [{ info: { id: userId, role: 'user' }, parts: [] }];
+    for (const assistant of assistants) {
+      const assistantParts = (assistant.content ?? [])
         .map((part) => this.convertV2AssistantPart(part))
         .filter((part): part is OpenCodePromptPart => part !== undefined);
       history.push({
@@ -2487,9 +2496,12 @@ export class OpenCodeSDKProvider implements ApiProvider {
         if (!captureTools) {
           throw error;
         }
-        logger.debug('[OpenCode SDK] Could not fetch v2 session history for coding-agent assertions', {
-          error,
-        });
+        logger.debug(
+          '[OpenCode SDK] Could not fetch v2 session history for coding-agent assertions',
+          {
+            error,
+          },
+        );
         return this.buildProviderResponse(
           config,
           { info: {}, parts: [] },

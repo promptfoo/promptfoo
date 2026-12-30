@@ -15,9 +15,12 @@ type LegacyPart = {
   type: string;
   text?: string;
   tool?: string;
+  callID?: string;
   state?: {
     status?: string;
     input?: Record<string, unknown>;
+    output?: string;
+    error?: string;
     metadata?: Record<string, unknown>;
   };
 };
@@ -41,10 +44,13 @@ function toV2Part(part: LegacyPart) {
   if (part.type === 'tool') {
     return {
       type: 'tool',
+      ...(part.callID ? { id: part.callID } : {}),
       name: part.tool,
       state: {
         ...(part.state?.status ? { status: part.state.status } : {}),
         ...(part.state?.input ? { input: part.state.input } : {}),
+        ...(part.state?.output ? { output: part.state.output } : {}),
+        ...(part.state?.error ? { error: part.state.error } : {}),
         ...(part.state?.metadata ? { metadata: part.state.metadata } : {}),
       },
     };

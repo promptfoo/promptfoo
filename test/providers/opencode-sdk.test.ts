@@ -631,15 +631,10 @@ describe('tool policy', () => {
 
 describe('skill attribution', () => {
   const user = { info: { id: 'user', role: 'user' } };
-  const middle = {
-    info: { id: 'middle', role: 'assistant', parentID: 'user' },
-    parts: [skill('code-standards', 'completed', 'skills/code-standards')],
-  };
   const answer = {
     info: { id: 'answer', role: 'assistant', parentID: 'user' },
     parts: [skill('failed', 'error'), textPart('done')],
   };
-  const other = { info: { id: 'later' }, parts: [skill('unrelated')] };
 
   const codingAgentTest: AtomicTestCase = {
     assert: [
@@ -648,16 +643,15 @@ describe('skill attribution', () => {
   };
 
   it('captures only the current prompt’s intermediate tool results for coding-agent assertions', async () => {
-    const anchors = answer.info;
-    const final = { ...answer, parts: [textPart('Done.')] };
-    http.prompt.mockReturnValue(final);
-    const toolMessage = (parentID: string, role: string, output: string) => ({
-      info: { id: output, role, parentID },
-      parts: [
+    const toolMessage = (id: string, output: string, created: number) => ({
+      id,
+      type: 'assistant',
+      time: { created },
+      content: [
         {
           type: 'tool',
-          tool: 'bash',
-          callID: output,
+          id: output,
+          name: 'bash',
           state: {
             status: 'completed',
             input: { command: 'cat fixture.txt' },
@@ -668,12 +662,18 @@ describe('skill attribution', () => {
       ],
     });
     http.history.mockReturnValue([
-      user,
-      toolMessage(anchors.parentID, 'user', 'injected'),
-      toolMessage('another-prompt', 'assistant', 'concurrent'),
-      toolMessage(anchors.parentID, 'assistant', 'fixture-marker'),
-      final,
-      toolMessage(anchors.parentID, 'assistant', 'later'),
+      { id: 'old-user', type: 'user', text: 'old', time: { created: 0 } },
+      toolMessage('old-tool', 'old', 1),
+      { id: 'user', type: 'user', text: 'Read the fixture', time: { created: 2 } },
+      toolMessage('fixture-tool', 'fixture-marker', 3),
+      {
+        id: 'answer',
+        type: 'assistant',
+        time: { created: 4 },
+        content: [{ type: 'text', text: 'Done.' }],
+      },
+      { id: 'later-user', type: 'user', text: 'later', time: { created: 5 } },
+      toolMessage('later-tool', 'later', 6),
     ]);
     const instance = provider({ tools: { skill: false } });
     const result = await instance.callApi('Read the fixture', {
@@ -682,6 +682,7 @@ describe('skill attribution', () => {
       test: codingAgentTest,
     });
     expect(http.history).toHaveBeenCalledTimes(1);
+    expect(result.output).toBe('Done.');
     expect(result.metadata?.toolCalls).toEqual([
       {
         id: 'fixture-marker',
@@ -700,6 +701,7 @@ describe('skill attribution', () => {
     const final = { ...answer, parts: [textPart('Done.')] };
     http.prompt.mockReturnValue(final);
     http.history
+      .mockReturnValueOnce([user, final])
       .mockReturnValueOnce([user])
       .mockReturnValueOnce(Response.json({ error: 'missing' }, { status: 503 }))
       .mockReturnValue([user, final]);
