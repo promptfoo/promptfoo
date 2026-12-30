@@ -58,7 +58,7 @@ export const handleSimilar = async ({
 
   const tokensUsed = normalizeMatcherTokenUsage(undefined);
   let closest: Omit<GradingResult, 'assertion'> | undefined;
-  let unavailable: typeof closest;
+  let unavailable: Pick<GradingResult, 'reason' | 'metadata'> | undefined;
   for (const value of renderedValue) {
     const result = await compare(value);
     accumulateTokenUsage(tokensUsed, result.tokensUsed);
@@ -67,7 +67,8 @@ export const handleSimilar = async ({
       return { assertion, ...result, tokensUsed };
     }
     if (result.metadata?.graderError) {
-      unavailable = result; // This value might have matched.
+      // This value might have matched.
+      unavailable = { reason: result.reason, metadata: result.metadata };
     }
     if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
       closest = result;
@@ -79,6 +80,6 @@ export const handleSimilar = async ({
     ...closest,
     tokensUsed,
     reason: inverse ? closest.reason : 'None of the provided values met the similarity threshold',
-    ...(unavailable && { reason: unavailable.reason, metadata: unavailable.metadata }),
+    ...unavailable,
   };
 };

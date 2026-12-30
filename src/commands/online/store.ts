@@ -39,25 +39,22 @@ export function turnKey({ agent, sessionId, turnId }: TurnIds): string {
   return createHash('sha256').update(ids).digest('hex');
 }
 
-async function prepareDirectory(directory: string): Promise<void> {
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const stat = await fs.lstat(directory);
-  if (!stat.isDirectory()) {
-    throw new OnlineError('Online data directory must be a real directory');
-  }
-  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
-    throw new OnlineError('Online data directory must have mode 0700');
-  }
-  if (process.getuid && stat.uid !== process.getuid()) {
-    throw new OnlineError('Online data directory must belong to the current user');
-  }
-}
-
-/** A folder of the queue, created if it is missing. */
+/** A folder of the queue, created if it is missing and refused if others could use it. */
 export async function queueFolder(directory: string, name: string): Promise<string> {
   const folder = path.join(directory, name);
-  await prepareDirectory(directory);
-  await prepareDirectory(folder);
+  for (const target of [directory, folder]) {
+    await fs.mkdir(target, { recursive: true, mode: 0o700 });
+    const stat = await fs.lstat(target);
+    if (!stat.isDirectory()) {
+      throw new OnlineError('Online data directory must be a real directory');
+    }
+    if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+      throw new OnlineError('Online data directory must have mode 0700');
+    }
+    if (process.getuid && stat.uid !== process.getuid()) {
+      throw new OnlineError('Online data directory must belong to the current user');
+    }
+  }
   return folder;
 }
 

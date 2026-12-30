@@ -33,11 +33,11 @@ const HookSchema = z.object({
 });
 
 /** What was sent during a turn: its prompt, and every message that arrived while it ran. */
-async function readMessages(file: string): Promise<string[]> {
+async function readMessages(file: string): Promise<string> {
   try {
     const lines = (await readText(file)).trimEnd().split('\n');
     // A hook that is installed twice stores every message twice.
-    return [...new Set(lines)].map((line) => parseJson(line, 'Stored prompt') as string);
+    return [...new Set(lines)].map((line) => parseJson(line, 'Stored prompt')).join('\n\n');
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
     throw missing ? new OnlineError('No prompt was captured for this reply') : error;
@@ -77,7 +77,7 @@ export async function captureEvent(
   if (output == null) {
     return; // No text reply: Codex sends null and Claude Code omits the field.
   }
-  const input = (await readMessages(promptFile)).join('\n\n');
+  const input = await readMessages(promptFile);
   await enqueue(directory, { ...turn, input, output, version: 1, capturedAt });
 }
 
