@@ -99,6 +99,37 @@ it.each(fixtures)('reports a reason for binary rubric verdicts through $id', asy
   }
 });
 
+function gradeGeminiChat(content: unknown[]) {
+  return matchesLlmRubric(
+    rubric,
+    'We will refund your purchase.',
+    {
+      provider: { id: 'google:decisions:gemini-decision-1', config: { apiKey: 'test-key' } },
+      rubricPrompt: JSON.stringify([{ role: 'user', content }]),
+    },
+    undefined,
+    { type: 'llm-rubric', value: rubric, gradingMode: 'binary' },
+  );
+}
+
+it('grades a typed text chat rubric in binary mode through Gemini Decisions', async () => {
+  respond({ answers: { grade: noul } });
+  const result = await gradeGeminiChat([{ type: 'text', text: 'Check {{output}}' }]);
+
+  expect(result, result.reason).toMatchObject({ pass: true, score: 1 });
+  expect(lastRequest()).toMatchObject({
+    input: 'We will refund your purchase.',
+    questions: { grade },
+  });
+});
+
+it('still rejects media in a binary chat rubric through Gemini Decisions', async () => {
+  const result = await gradeGeminiChat([{ inlineData: { mimeType: 'image/png', data: 'AQ==' } }]);
+
+  expect(result.reason).toContain('supports text output only');
+  expect(fetchWithCache).not.toHaveBeenCalled();
+});
+
 it.each(fixtures)('grades and classifies with the same config through $id', async (fixture) => {
   const grading = {
     provider: {

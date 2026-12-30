@@ -338,6 +338,7 @@ describe('llm-rubric assertions', () => {
     });
 
     it.each([
+      { id: 'google:gemini-pro', content: [{ text: 'Check the answer' }] },
       { id: 'vertex:gemini-pro', content: { inlineData: { mimeType: 'image/png', data: 'AQ==' } } },
       { id: 'bedrock:amazon.nova-pro-v1:0', content: [{ text: 'Check the answer' }] },
       { id: 'bedrock:us.amazon.nova-2-lite-v1:0', content: [{ text: 'Check the answer' }] },

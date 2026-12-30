@@ -893,6 +893,16 @@ function parseBinaryRubricVerdict(output: unknown): { pass: boolean; reason: str
   }
 }
 
+function appendGoogleBinaryInstructions(content: object) {
+  // Gemini accepts a single native Part as well as an array of parts.
+  const parts = Array.isArray(content) ? content : [content];
+  // Decisions treats untyped parts in a typed chat message as attachments.
+  const instruction = parts.every((part) => part?.type)
+    ? buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, 'google')
+    : { text: BINARY_RUBRIC_INSTRUCTIONS };
+  return [...parts, instruction];
+}
+
 function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): string {
   const append = (text: string) => `${text}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
   const parsed = parseStructuredPrompt(prompt);
@@ -913,9 +923,7 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
     } else if (typeof user.content === 'string') {
       user.content = append(user.content);
     } else if (format === 'google' && user.content && typeof user.content === 'object') {
-      // Gemini accepts a single native Part as well as an array of parts.
-      const parts = Array.isArray(user.content) ? user.content : [user.content];
-      user.content = [...parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
+      user.content = appendGoogleBinaryInstructions(user.content);
     } else if (Array.isArray(user.content)) {
       // Nova passes native content blocks through without stripping OpenAI's type field.
       const instruction = /^bedrock:(?:[^:]+\.)?amazon\.nova-/i.test(provider.id())
