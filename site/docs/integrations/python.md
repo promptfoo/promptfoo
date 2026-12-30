@@ -260,7 +260,7 @@ npx promptfoo@latest init --example integration-langgraph
 prompts:
   - "Explain {{topic}}"
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 tests:
   - vars:
       topic: machine learning

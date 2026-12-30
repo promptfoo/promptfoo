@@ -13,7 +13,7 @@ import {
   claudeThinkingConsumesTokens,
 } from '../../../src/providers/anthropic/util';
 import {
-  type BedrockAnthropicMessagesProvider,
+  BedrockAnthropicMessagesProvider,
   createBedrockAnthropicMessagesProvider as createProvider,
 } from '../../../src/providers/bedrock/anthropicMessages';
 import {
@@ -121,6 +121,19 @@ describe('Bedrock Messages routes and request bodies', () => {
     [opus48, 'us-east-1', mantle],
     [opus55, 'us-east-1', mantle],
     [opus55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
+    [opus55, 'ap-northeast-2', 'https://bedrock-runtime.ap-northeast-2.amazonaws.com/anthropic'],
+    [haiku55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
+    [sonnet55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
+    [
+      'eu.anthropic.claude-fable-5-2',
+      'eu-west-1',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic',
+    ],
+    [
+      'eu.anthropic.claude-mythos-5-2',
+      'eu-west-1',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic',
+    ],
     [`global.${fable51}`, 'us-west-2', runtime],
     [`global.${mythos51}`, 'us-west-2', runtime],
   ])('dispatches %s to its Messages host in %s', async (model, region, base) => {
@@ -153,12 +166,19 @@ describe('Bedrock Messages routes and request bodies', () => {
   });
 
   it.each([
-    [mythos, 'only available in us-east-1'],
-    [preview, 'only available in us-east-1 and ap-southeast-4'],
+    // Mythos 5 has no Runtime profile to suggest.
+    [
+      mythos,
+      'only in us-east-1. Set config.region or AWS_BEDROCK_REGION, or set config.apiBaseUrl',
+    ],
+    [preview, 'only in us-east-1 and ap-southeast-4'],
     [fable, 'only in us-east-1 and eu-north-1'],
     [fable51, 'uses Mantle only in us-gov-west-1'],
   ])('rejects %s in us-west-2', (model, error) => {
-    expect(() => createProvider(model, { config: { region: 'us-west-2', apiKey } })).toThrow(error);
+    expect(
+      () =>
+        new BedrockAnthropicMessagesProvider(model, { config: { region: 'us-west-2', apiKey } }),
+    ).toThrow(error);
   });
 
   it('validates the region before interpolating a Runtime hostname', () => {
@@ -271,6 +291,7 @@ describe('Opus 4.8 Messages billing', () => {
     ['us-gov-west-1', mantle, undefined, 0.065725],
     ['us-gov-west-1', proxy, undefined, 0.0717],
     ['us-gov-west-1', proxy, `global.${opus48}`, 0.05975],
+    ['us-gov-west-1', proxy, `us.${opus48}`, 0.065725],
     ['us-gov-west-1', proxy, 'claude-opus-4-8', 0.05975],
   ] as const)(
     'prices both cache TTLs for the selected region, host and model (%s, %s, %s)',
@@ -280,6 +301,9 @@ describe('Opus 4.8 Messages billing', () => {
         config: { apiKey, apiBaseUrl, ...(model && { extra_body: { model } }) },
       });
       const result = await provider.callApi('hello');
+      if (apiBaseUrl === gov || apiBaseUrl === mantle) {
+        expect(provider.config.region).toBe(new URL(apiBaseUrl).hostname.split('.')[1]);
+      }
       expect(sent().body.model).toBe(model ?? opus48);
       expect(result.cost).toBeCloseTo(cost, 12);
     },
@@ -312,9 +336,9 @@ describe('Opus 4.8 Messages billing', () => {
 
 describe('Claude 5.5 profiles and billing', () => {
   it.each([
-    [haiku55, ['us', 'ca', 'eu', 'au', 'jp', 'global']],
+    [haiku55, ['us', 'ca', 'eu', 'au', 'jp', 'in', 'global']],
     [opus55, ['us', 'eu', 'au', 'jp', 'global']],
-    [sonnet55, ['us', 'eu', 'au', 'global']],
+    [sonnet55, ['us', 'ca', 'eu', 'au', 'jp', 'global']],
   ] as const)('recognizes commercial Runtime profiles for %s', async (model, profiles) => {
     for (const profile of profiles) {
       const provider = await load(`bedrock:messages:${profile}.${model}`, { region: 'us-west-2' });
@@ -322,14 +346,36 @@ describe('Claude 5.5 profiles and billing', () => {
     }
   });
 
-  it.each([haiku55, sonnet55])('requires a commercial profile for %s', async (model) => {
+  it.each([haiku55, sonnet55])('requires a profile in us-east-1 for %s', async (model) => {
     await expect(load(`bedrock:messages:${model}`, { region: 'us-east-1' })).rejects.toThrow(
-      `bedrock:messages:us.${model}`,
+      `available in us-east-1 such as "bedrock:messages:global.${model}"`,
+    );
+  });
+
+  it.each(['us-gov-east-1', 'cn-north-1'])('names no global profile in %s', async (region) => {
+    await expect(load(`bedrock:messages:${fable51}`, { region })).rejects.toThrow(
+      `use a Runtime inference profile available in ${region} (see the model card)`,
     );
   });
 
   const east = 'us-gov-east-1';
   const west = 'us-gov-west-1';
+
+  it.each([
+    [fable51, 12],
+    ['us.anthropic.claude-fable-5-2', 9.6],
+    ['us.anthropic.claude-mythos-5-2', 9.6],
+  ] as const)('bills %s on a native GovCloud host at the published rates', async (model, input) => {
+    const provider = createProvider(model, { config: { apiKey, region: west } });
+    send.mockResolvedValueOnce(
+      reply(model, { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20 }),
+    );
+    expect((await provider.callApi('hello')).cost).toBeCloseTo(
+      ((100 + 10 * 5 + 20 * 0.025) * input) / 1e6,
+      12,
+    );
+  });
+
   it.each([
     [haiku55, 0.000018],
     [sonnet55, 0.00036],
@@ -428,6 +474,7 @@ describe('Claude 5.5 profiles and billing', () => {
   it.each([
     [opus48, 36],
     [opus, 36],
+    ['anthropic.claude-sonnet-4-5-20250929-v1:0', 21.6],
     ['anthropic.claude-sonnet-5', 14.4],
   ] as const)('keeps the GovCloud rate for %s', (model, bill) => {
     expect(calculateBedrockCost(model, 1e6, 1e6, 0, 0, 'us-gov-west-1')).toBeCloseTo(bill, 12);
