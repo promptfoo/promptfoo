@@ -142,6 +142,9 @@ export class ResponsesProcessor {
       if (options.preserveChatDefaults && data.status === 'completed') {
         finishReason = toolCalls?.length ? 'tool_calls' : 'stop';
       }
+      if (processedOutput.incompleteAnswer) {
+        finishReason = 'incomplete';
+      }
       const cost = this.config.costCalculator(
         this.config.modelName,
         data.usage,
@@ -242,6 +245,7 @@ export class ResponsesProcessor {
 
     const chunks: string[] = [];
     const pendingToolOutputs: string[] = [];
+    let incompleteAnswer = false;
     const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
     let isRefusal = false;
@@ -287,6 +291,10 @@ export class ResponsesProcessor {
         continue;
       }
 
+      // A completed envelope can still contain an unfinished verdict.
+      if (context.binaryRubric && item.status != null && item.status !== 'completed') {
+        incompleteAnswer = true;
+      }
       if (processed.isRefusal) {
         refusal = processed.content || '';
         isRefusal = true;
@@ -301,6 +309,7 @@ export class ResponsesProcessor {
     }
 
     return {
+      incompleteAnswer,
       result: (chunks.length ? chunks : pendingToolOutputs).join('\n'),
       toolCalls,
       refusal,

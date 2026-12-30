@@ -196,6 +196,33 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
+  it.each([false, true])(
+    'rejects an unfinished verdict without tool calls (multiAgent %s)',
+    async (multiAgent) => {
+      const { runAssertion } = await import('../../../../src/assertions/index');
+      const judge = responses(
+        multiAgent ? { passthrough: { multi_agent: { enabled: true } } } : {},
+        multiAgent ? 'gpt-6.2-sol' : 'gpt-4.1',
+      );
+      const verdict = '{"pass":false,"reason":"No match"}';
+      const message = {
+        ...createResponseMessage(verdict),
+        status: multiAgent ? 'in_progress' : 'incomplete',
+        ...(multiAgent && { agent: root, phase: 'final_answer' }),
+      };
+      const data = { status: 'completed', output: [message], usage };
+      reply(data);
+      const result = await runAssertion({
+        assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'cat' },
+      });
+      expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+      reply(data);
+      expect((await judge.callApi('question')).output).toBe(verdict);
+    },
+  );
+
   it.each([
     ['custom_tool_call', false],
     ['function_call', true],

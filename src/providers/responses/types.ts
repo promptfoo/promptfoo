@@ -35,6 +35,7 @@ export interface ResponseOutputItem {
 }
 
 export interface ProcessedOutput {
+  incompleteAnswer?: boolean;
   result: string;
   toolCalls?: ChatCompletionMessageToolCall[];
   refusal: string;
