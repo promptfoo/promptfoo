@@ -223,7 +223,14 @@ async function checkModerationReplay(output: string) {
 
 it('bills a fresh moderation call, then replays the private completion and its usage', async () => {
   const output = 'safe\nPRIVATE_OUTPUT';
-  expect(await checkModerationReplay(output)).toEqual([]);
+  await storeMetered({ output });
+  respond(success(output));
+  const error = 'LlamaGuard returned an unparseable verdict';
+  expect(await withCacheEnabled(false, moderate)).toMatchObject({
+    error,
+    tokenUsage: { total: 0, numRequests: 1 },
+  });
+  expect(await moderate()).toEqual({ error, tokenUsage: replayUsage });
   expectPost(path, { input: { prompt: moderationPrompt } });
   const debug = vi.spyOn(logger, 'debug');
   const replay = await text.callApi(moderationPrompt);
@@ -280,6 +287,14 @@ it('maps LlamaGuard 3 and 4 category codes to ordered descriptions', async () =>
 it.each([
   [{ output: '' }, 'Invalid moderation response: ""'],
   [{ error: 'upstream' }, 'upstream'],
+  [{ output: 'safe \nS1' }, 'LlamaGuard returned an unparseable verdict'],
+  [{ output: 'unsafe' }, 'LlamaGuard returned an unparseable verdict'],
+  [{ output: 'unsafe\nS99' }, 'LlamaGuard returned an unsupported hazard category'],
+  [{ output: 'unsafe\nS1,S99' }, 'LlamaGuard returned an unsupported hazard category'],
+  [
+    { output: 'safe', guardrails: { flagged: true } },
+    'LlamaGuard verdict was refused or blocked by the grader provider',
+  ],
 ])('preserves recorded usage with a moderation failure %j', async (completion, error) => {
   await storeMetered(completion);
   expect(await moderate()).toEqual({ error, tokenUsage: replayUsage });
@@ -312,4 +327,8 @@ it.each([
     expect((await provider.callApi('q')).output).toBe('answer');
     expectPost(path, { input: { prompt: 'q' } }, token);
   }
+});
+
+it('accepts the single safe label on fresh and cached calls', async () => {
+  expect(await checkModerationReplay('safe')).toEqual([]);
 });

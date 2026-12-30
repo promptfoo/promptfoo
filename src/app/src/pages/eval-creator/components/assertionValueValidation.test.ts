@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getAssertionValueError,
   getFirstRunnableAssertionValueError,
@@ -246,4 +246,26 @@ it('returns the first failing check in authored order, descending into sets', ()
     getFirstRunnableAssertionValueError([{ type: 'assert-set', assert: [valid] }]),
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
+});
+
+describe('llama-guard', () => {
+  it.each(['llama-guard', 'not-llama-guard'] as const)(
+    'accepts an omitted or empty list for %s',
+    (type) => {
+      expect(error(type)).toBeUndefined();
+      expect(error(type, [])).toBeUndefined();
+    },
+  );
+  it.each(['llama-guard', 'not-llama-guard'] as const)(
+    'accepts lists of category codes for %s',
+    (type) => {
+      expect(error(type, ['S1', 'S10'])).toBeUndefined();
+    },
+  );
+  it.each(['llama-guard', 'not-llama-guard'] as const)(
+    'rejects non-string category codes for %s',
+    (type) => {
+      expect(error(type, [1, 2])).toMatch(/comma-separated list/);
+    },
+  );
 });
