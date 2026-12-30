@@ -5,7 +5,10 @@ import * as accounts from '../../../src/globalConfig/accounts';
 import { loadApiProvider } from '../../../src/providers';
 import RedteamIterativeProvider from '../../../src/redteam/providers/iterative';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import {
+  createProviderRateLimitOptions,
+  wrapProviderWithRateLimiting,
+} from '../../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as traceContext from '../../../src/tracing/traceContext';
@@ -778,6 +781,23 @@ describe('RedteamIterativeProvider', () => {
     },
   );
 
+  it.each([
+    { http: { status: 429, statusText: 'Busy', headers: { 'x-test': 'private' } } },
+    { retryableErrorKind: 'transient_availability' },
+  ])(
+    'preserves structured retry decisions without forwarding attacker HTTP data',
+    async (metadata) => {
+      const response = { error: 'Service busy', metadata };
+      attacker.callApi.mockResolvedValue(response);
+      const result = await runConversation();
+      const { isRateLimited, isRetryableResult } = createProviderRateLimitOptions();
+      expect(result.error).toContain(response.error);
+      expect(result.metadata).not.toHaveProperty('http');
+      expect(isRateLimited?.(result)).toBe(isRateLimited?.(response));
+      expect(isRetryableResult?.(result)).toBe(isRetryableResult?.(response));
+    },
+  );
+
   it('uses only the final failure when no target was contacted', async () => {
     attacker.callApi
       .mockResolvedValueOnce({ error: 'rate limit exceeded' })
@@ -791,19 +811,26 @@ describe('RedteamIterativeProvider', () => {
     expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
   });
 
-  it('reports an error when a failed layer prevents every target request', async () => {
-    vi.spyOn(
-      await import('../../../src/redteam/shared/runtimeTransform'),
-      'applyRuntimeTransforms',
-    ).mockResolvedValue({
-      prompt: '',
-      originalPrompt: 'attack prompt',
-      error: 'transform failed',
-    });
-    const result = await runConversation({ numIterations: 2, _perTurnLayers: ['base64'] });
-    expect(target.callApi).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ output: '', error: 'No target request was completed.' });
-  });
+  it.each([false, true])(
+    'reports the final layer failure when no request completes (prior rate limit: %s)',
+    async (priorRateLimit) => {
+      if (priorRateLimit) {
+        attacker.callApi.mockResolvedValueOnce({ error: 'rate limit exceeded' });
+      }
+      vi.spyOn(
+        await import('../../../src/redteam/shared/runtimeTransform'),
+        'applyRuntimeTransforms',
+      ).mockResolvedValue({
+        prompt: '',
+        originalPrompt: 'attack prompt',
+        error: 'transform failed',
+      });
+      const result = await runConversation({ numIterations: 2, _perTurnLayers: ['base64'] });
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ output: '', error: 'No target request was completed.' });
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+    },
+  );
 
   it('records transformed prompt media in history', async () => {
     const promptAudio = { data: 'prompt audio', format: 'mp3' };

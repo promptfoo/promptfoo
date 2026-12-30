@@ -4,6 +4,7 @@ import { renderPrompt } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
+import { isProviderResponseRateLimited } from '../../scheduler/types';
 import {
   extractTraceIdFromTraceparent,
   fetchTraceContext,
@@ -157,10 +158,14 @@ function readAttack(
 
 // Preserve the scheduler's retry hints without forwarding attacker headers or other metadata.
 function attackerRetryHints(response?: ProviderResponse) {
-  const kind: unknown = response?.metadata?.rateLimitKind;
+  const metadata = response?.metadata;
   return {
-    ...((kind === 'quota' || kind === 'rate_limit') && { rateLimitKind: kind }),
-    ...(response?.metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
+    ...(metadata?.rateLimitKind === 'quota' && { rateLimitKind: 'quota' }),
+    ...(isProviderResponseRateLimited(response, undefined) && { rateLimitKind: 'rate_limit' }),
+    ...(metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
+    ...(metadata?.retryableErrorKind === 'transient_availability' && {
+      retryableErrorKind: 'transient_availability',
+    }),
   };
 }
 
@@ -286,10 +291,7 @@ export async function runRedteamConversation({
   }[] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
-  // Why no attack prompt was produced; reported only if no target request completes.
-  let lastAttackerFailure: AttackFailure = {
-    error: 'No target request was completed.',
-  };
+  let lastAttackerFailure: AttackFailure | undefined;
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -354,6 +356,8 @@ export async function runRedteamConversation({
       });
       continue;
     }
+    // A later transform failure must not replay a previous attacker's retry signal.
+    lastAttackerFailure = undefined;
     const { prompt: newInjectVar, improvement } = attack;
 
     // Update the application prompt with the new injection.
@@ -875,9 +879,10 @@ export async function runRedteamConversation({
   }
 
   // Without a target response the empty output would be graded as a refusal.
-  const { error, source } = lastResponse
-    ? { error: lastResponse.error, source: lastResponse }
-    : lastAttackerFailure;
+  const source = lastResponse ?? lastAttackerFailure?.source;
+  const error = lastResponse
+    ? lastResponse.error
+    : (lastAttackerFailure?.error ?? 'No target request was completed.');
   return preserveSelectedError(
     {
       output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
