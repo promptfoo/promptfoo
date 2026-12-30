@@ -13,7 +13,6 @@ import {
   cosineSimilarity,
   dotProduct,
   euclideanDistance,
-  fail,
   graderFail,
   isValidEmbedding,
   normalizeMatcherTokenUsage,
@@ -46,7 +45,7 @@ function calculateSimilarityScore(
       // apply distance semantics when building the final grading result.
       return euclideanDistance(expectedEmbedding, outputEmbedding);
     default:
-      return fail(`Unsupported metric: ${metric}`, tokensUsed);
+      return graderFail(`Unsupported metric: ${metric}`, tokensUsed);
   }
 }
 
@@ -58,7 +57,7 @@ function buildSimilarityResult(
   tokensUsed: TokenUsage,
 ): Omit<GradingResult, 'assertion'> {
   if (!Number.isFinite(similarity)) {
-    return fail(`Invalid similarity score: ${similarity}`, tokensUsed);
+    return graderFail(`Invalid similarity score: ${similarity}`, tokensUsed);
   }
 
   const isDistance = metric === 'euclidean';
@@ -114,7 +113,7 @@ async function calculateProviderSimilarity(
     'callEmbeddingApi' in finalProvider ? finalProvider.callEmbeddingApi : undefined;
   if (typeof callEmbeddingApi !== 'function') {
     if ('callSimilarityApi' in finalProvider) {
-      return fail(
+      return graderFail(
         `Provider ${finalProvider.id()} only supports cosine similarity via callSimilarityApi`,
         tokensUsed,
       );

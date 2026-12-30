@@ -165,6 +165,7 @@ it.each([
         pass: false,
         score: 0,
         reason: 'Invalid similarity score: ' + invalid,
+        metadata: { graderError: true },
         tokensUsed: { total: 10, prompt: 4, completion: 6 },
       });
     }
@@ -205,7 +206,11 @@ it('selects native cosine and embedding dot products on a hybrid grader', async 
   const native = { ...createMockProvider(), callSimilarityApi };
   expect(
     await matchesSimilarity('small', 'large', 0.1, false, { provider: native }, 'dot_product'),
-  ).toMatchObject({ pass: false, reason: expect.stringContaining('only supports cosine') });
+  ).toMatchObject({
+    pass: false,
+    reason: expect.stringContaining('only supports cosine'),
+    metadata: { graderError: true },
+  });
   expect(callSimilarityApi).toHaveBeenCalledOnce();
 });
 
