@@ -1,7 +1,10 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Online agent reply checks
 # `promptfoo online watch` reads only `defaultTest` and grades each captured reply with it.
-# Configuration validation requires a provider, so one is listed here; it is never called.
+# Configuration validation requires a prompt and a provider, so both are listed here.
+# The worker does not use them and never calls the provider.
+prompts:
+  - '{{input}}'
 providers:
   - echo
 defaultTest:

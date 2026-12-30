@@ -114,7 +114,7 @@ the same `--dir /absolute/private/path` to both.
 The worker reads only `defaultTest` from the config: `assert`, `options`, `threshold` and `vars`.
 The captured reply is the output being graded, and the prompt is available as `{{input}}`.
 `prompts`, `providers` and `tests` are not used and the agent is never called again; the example
-lists a provider only because configuration validation requires one.
+lists a prompt and a provider only because configuration validation requires them.
 
 ```yaml
 defaultTest:
