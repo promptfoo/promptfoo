@@ -10,15 +10,21 @@ import type { Command } from 'commander';
 // A generated eval ID takes 31 characters plus one space of padding on each side.
 const EVAL_ID_COLUMN_WIDTH = 33;
 
-/**
- * Returns the `limit` most recently used prompts or datasets. The loaders limit how many evals
- * they read, not how many records they return, so read every eval before applying the limit.
- */
 async function getRecentRecords<T>(
   load: (evalLimit?: number) => Promise<T[]>,
-  limit: number,
+  { n, idsOnly }: { n?: string; idsOnly?: boolean },
 ): Promise<T[]> {
-  return limit > 0 ? (await load(Number.MAX_SAFE_INTEGER)).slice(0, limit) : load();
+  const limit = Number(n);
+  if (!Number.isSafeInteger(limit) || limit <= 0) {
+    // Preserve the same default and invalid-limit handling as list evals.
+    return load(limit || undefined);
+  }
+
+  // Only tables need usage counts from older runs. For IDs, the newest N evals
+  // may already supply N distinct records, even when one eval has many prompts.
+  const recent = idsOnly ? await load(limit) : [];
+  const records = recent.length >= limit ? recent : await load(Number.MAX_SAFE_INTEGER);
+  return records.slice(0, limit);
 }
 
 export function listCommand(program: Command) {
@@ -79,7 +85,7 @@ export function listCommand(program: Command) {
     .action(async (cmdObj: { envPath?: string; n?: string; idsOnly?: boolean }) => {
       setupEnv(cmdObj.envPath);
 
-      const prompts = (await getRecentRecords(getPrompts, Number(cmdObj.n))).sort((a, b) =>
+      const prompts = (await getRecentRecords(getPrompts, cmdObj)).sort((a, b) =>
         a.recentEvalId.localeCompare(b.recentEvalId),
       );
 
@@ -117,7 +123,7 @@ export function listCommand(program: Command) {
     .action(async (cmdObj: { envPath?: string; n?: string; idsOnly?: boolean }) => {
       setupEnv(cmdObj.envPath);
 
-      const datasets = (await getRecentRecords(getTestCases, Number(cmdObj.n))).sort((a, b) =>
+      const datasets = (await getRecentRecords(getTestCases, cmdObj)).sort((a, b) =>
         b.recentEvalId.localeCompare(a.recentEvalId),
       );
 

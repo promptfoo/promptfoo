@@ -135,12 +135,27 @@ it.each([
     }
     expect((await ok('list', kind, '--ids-only', '-n', '2')).lines).toEqual(latestTwo);
     expect((await ok('list', kind, '--ids-only', '-n', '1')).lines).toEqual(latestOne);
+    const table = (await ok('list', kind, '-n', '1')).stdout;
+    expect(table).toMatch(new RegExp(short(latestOne[0]) + '.*3.*eval-d'));
   },
 );
 
 it('shows no more prompts than the limit when one eval has several', async () => {
   await seed();
   expect((await ok('list', 'prompts', '--ids-only', '-n', '1')).lines).toEqual([first]);
+});
+
+it('lists recent IDs without reading unrelated older metadata', async () => {
+  await seed();
+  const db = await getDb();
+  await db.run("UPDATE evals SET prompts = 'malformed' WHERE id = 'eval-a'");
+  expect((await ok('list', 'prompts', '--ids-only', '-n', '1')).lines).toEqual([first]);
+  expect((await ok('list', 'datasets', '--ids-only', '-n', '1')).lines).toEqual([oslo]);
+});
+
+it('does not silently round fractional display limits', async () => {
+  await seed();
+  await expect(run('list', 'datasets', '--ids-only', '-n', '1.5')).rejects.toThrow();
 });
 
 it('prints a full generated eval ID in all three tables', async () => {
