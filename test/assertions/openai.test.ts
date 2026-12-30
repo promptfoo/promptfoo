@@ -169,18 +169,21 @@ describe('OpenAI tools calls', () => {
     expect(await grade(inverseTools, [toolCall, invalidToolCall], provider)).toMatchObject(passed);
   });
 
-  it('rejects a malformed named schema on later rows even under negation', async () => {
-    const parameters = {
-      ...lookup.parameters,
-      $id: 'https://example.test/invalid-lookup',
-      required: ['city', 'city'],
-    };
-    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+  it('rejects malformed nested and top-level schemas without reserving their ID', async () => {
+    const valid = { ...lookup.parameters, $id: 'https://example.test/invalid-lookup' };
+    const malformed = { ...valid, required: ['city', 'city'] };
+    const providerFor = (parameters: object) =>
+      openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
     const invalidSchema = failureContaining('schema is invalid');
 
-    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
-    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
-    expect(await grade(inverseTools, [invalidToolCall], provider)).toMatchObject(invalidSchema);
+    expect(await grade(tools, [toolCall], providerFor({ allOf: [malformed] }))).toMatchObject(
+      invalidSchema,
+    );
+    expect(await grade(tools, [toolCall], providerFor(malformed))).toMatchObject(invalidSchema);
+    expect(await grade(inverseTools, [invalidToolCall], providerFor(malformed))).toMatchObject(
+      invalidSchema,
+    );
+    expect(await grade(tools, [toolCall], providerFor(valid))).toMatchObject(passed);
   });
 
   it('rejects a conflicting rendered $id even under negation', async () => {

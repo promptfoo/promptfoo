@@ -36,6 +36,9 @@ export function compileJsonSchema(
   equals: (left: unknown, right: unknown) => boolean,
 ): ValidateFunction {
   const ajv = getAjv();
+  // Ajv registers nested IDs before validating the root. A rejected schema
+  // could otherwise supply a validator for a later row, even if the root has no ID.
+  ajv.validateSchema(schema, true);
   // Rendering the same schema for another row or tool call produces a new object.
   // Ajv caches by object identity and rejects a second registration of its $id.
   const id = schema && typeof schema === 'object' && '$id' in schema ? schema.$id : undefined;
@@ -52,8 +55,7 @@ export function compileJsonSchema(
   try {
     return ajv.compile(schema);
   } catch (error) {
-    // Ajv registers the ID before checking the schema. A later lookup can
-    // otherwise compile a rejected definition without checking it again.
+    // Compilation can still fail, for example on an unresolved $ref.
     ajv.removeSchema(schema);
     throw error;
   }
