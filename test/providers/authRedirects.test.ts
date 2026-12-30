@@ -14,6 +14,8 @@ it.each([
   'azure:responses:gpt-4o',
   'azure:image:mai-image-2-5',
   'azure:moderation',
+  'hyperbolic:audio:Melo-TTS',
+  'hyperbolic:image:SDXL1.0-base',
   'openai:agents-api',
   'openai:image:gpt-image-1',
   'openai:tts:tts-1',
@@ -53,7 +55,9 @@ it.each([
   expect(gateway.requests[1]).toMatchObject({
     method: 'POST',
     url: '/next',
-    headers: { 'x-proxy-key': 'local-secret' },
+    headers: id.startsWith('hyperbolic:')
+      ? { authorization: 'Bearer local-key' }
+      : { 'x-proxy-key': 'local-secret' },
   });
   expect(gateway.requests[1].body.toString()).toContain(prompt);
   expect(destination.requests).toHaveLength(0);

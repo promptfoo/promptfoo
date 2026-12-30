@@ -17,7 +17,7 @@ function getSkillCalls(params: AssertionParams): SkillCallEntry[] {
     return [...skillCalls, ...normalizeSkillCalls(metadata?.attemptedSkillCalls)];
   }
 
-  // skill-used counts only confirmed successful invocations.
+  // An entry without an error flag can still be inferred by the provider.
   return skillCalls.filter((entry) => entry.is_error !== true);
 }
 
