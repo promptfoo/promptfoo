@@ -433,3 +433,17 @@ export function getSessionId(
 ): string | undefined {
   return toSessionIdString(response?.sessionId) ?? toSessionIdString(context?.vars?.sessionId);
 }
+
+// Only a strategy can defer its coverage error. Target error text and serialized
+// metadata must never make a failed target response eligible for grading.
+const INCOMPLETE_RUN_ERROR = Symbol('incompleteRunError');
+
+export function createIncompleteRunError(error: string) {
+  return { error, [INCOMPLETE_RUN_ERROR]: error };
+}
+
+export function getIncompleteRunError(
+  response?: ProviderResponse & { [INCOMPLETE_RUN_ERROR]?: string },
+) {
+  return response?.[INCOMPLETE_RUN_ERROR];
+}
