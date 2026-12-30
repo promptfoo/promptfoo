@@ -180,7 +180,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.154.0',
         '0.156.0',
         '0.166.0-beta.1',
-        '0.179.0',
+        '0.180.0',
         '1.0.0',
         'invalid',
         null,
@@ -189,9 +189,9 @@ describe('OpenAICodexSDKProvider', () => {
         expect(available()).toBe(false);
         const { error } = await call();
         expect(error).toContain(
-          'requires @openai/codex-sdk@>=0.156.1 <0.179.0 (found ' + (version ?? 'unknown') + ')',
+          'requires @openai/codex-sdk@>=0.156.1 <0.180.0 (found ' + (version ?? 'unknown') + ')',
         );
-        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"');
+        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.180.0"');
       }
       expect(fs.existsSync(imported)).toBe(false);
       cliState.basePath = install('malformed', '0.156.1');
@@ -211,6 +211,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.176.0',
         '0.177.4',
         '0.178.0',
+        '0.179.0',
       ]) {
         const name = 'supported-' + version;
         cliState.basePath = install(name, version);
@@ -629,7 +630,7 @@ describe('OpenAICodexSDKProvider', () => {
         sandbox_mode: 'read-only',
         approval_policy: 'on-request',
       });
-      expect(flags(args, 'resume')).toEqual(['thread']);
+      expect(args.slice(-3)).toEqual(['resume', '--', 'thread']);
       expect(flags(args, '--sandbox')).toEqual(['read-only']);
       expect(effectiveConfig(args)).toContain('approval_policy="on-request"');
       await turn('thread:a');
