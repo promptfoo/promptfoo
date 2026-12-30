@@ -429,6 +429,35 @@ describe('trajectory:tool-args-match', () => {
 describe('trajectory:step-count', () => {
   const type = 'trajectory:step-count';
 
+  it.each(['process.command', 'process.command_line', 'process.command_args'])(
+    'does not count %s as a command on a chat span',
+    async (key) => {
+      const chat = createTrace([{ name: 'chat', attributes: { [key]: 'node worker.js' } }]);
+      const value = { type: 'command', max: 0 };
+      expect(await runTraceAssertion({ type, value }, chat)).toMatchObject(
+        verdict(true, 'Matched 0 trajectory step'),
+      );
+    },
+  );
+
+  it('uses the shell payload even when process metadata precedes the tool attributes', async () => {
+    const calls = createTrace([
+      {
+        name: 'execute_tool',
+        attributes: {
+          'process.command': 'node',
+          'process.command_args': ['node', 'worker.js'],
+          'gen_ai.tool.name': 'exec_command',
+          'agent.input': '{"cmd":"git status"}',
+        },
+      },
+    ]);
+    const value = { type: 'command', pattern: 'git status', min: 1 };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
+      verdict(true, 'command:git status'),
+    );
+  });
+
   it.each([
     [
       'exec_command',
