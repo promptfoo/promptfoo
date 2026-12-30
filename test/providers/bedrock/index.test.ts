@@ -798,13 +798,32 @@ describe('Bedrock InvokeModel', () => {
       const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
       it.each([
         ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        ['system: Be brief\nUse French\nuser: Hello', [{ text: 'Be brief\nUse French' }]],
         [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+        [
+          JSON.stringify([
+            ...system.map(({ text }) => ({ role: 'system', content: text })),
+            ...messages,
+          ]),
+          system,
+        ],
       ] as const)('sends flat blocks for %s', async (prompt, expected) => {
         const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
         expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
         expect(send).toHaveBeenCalledOnce();
         expect(body()).toMatchObject({ system: expected, messages });
       });
+    });
+
+    it('keeps a thinking line as ordinary Nova message text', async () => {
+      const prompt = 'Hello\nthinking: {"type":"disabled"}\nworld';
+      await invoke(
+        nova,
+        { output: { message: { content: [{ text: 'ok' }] } } },
+        {},
+        'user: ' + prompt,
+      );
+      expect(body().messages).toEqual([{ role: 'user', content: [{ text: prompt }] }]);
     });
 
     it('separates Nova system text from image blocks and subsequent turns', async () => {
