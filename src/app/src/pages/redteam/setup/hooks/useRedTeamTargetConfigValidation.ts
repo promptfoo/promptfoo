@@ -1,6 +1,7 @@
 import { omitProviderCredentials } from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
 import { create } from 'zustand';
+import { wizardDraft } from '../utils/wizardDraft';
 import { targetConfigSha256 } from './targetConfigSha256';
 
 import type { Config } from '../types';
@@ -270,11 +271,21 @@ const persistTargetConfigClear = (
   expectedSerializedTarget?: string,
 ): boolean => {
   const snapshot = getPersistedTargetSnapshot();
-  if (
-    expectedSerializedTarget !== undefined &&
-    (!snapshot || snapshot.serialized !== expectedSerializedTarget)
-  ) {
-    return false;
+  if (expectedSerializedTarget !== undefined && snapshot?.serialized !== expectedSerializedTarget) {
+    // Editors submit the live target. Compare its saved representation with the
+    // durable snapshot, preserving the guard against concurrent target changes.
+    if (!snapshot) {
+      return false;
+    }
+    try {
+      const target = JSON.parse(expectedSerializedTarget);
+      const projected = wizardDraft({ ...snapshot.config, target });
+      if (JSON.stringify(projected?.target) !== snapshot.serialized) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
   const invalidMarker = existingMarker ?? currentTargetConfigInvalidMarker;
   const invalidToken = getTargetConfigMarkerToken(invalidMarker);

@@ -1,5 +1,5 @@
-import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -97,7 +97,7 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
     let latencyMs: number | undefined;
     try {
       const apiKey = this.getApiKey();
-      const response = await fetchWithCache(
+      const response = await fetchProviderApi(
         appendOpenAiApiPath(this.getApiUrl(), 'embeddings'),
         {
           method: 'POST',

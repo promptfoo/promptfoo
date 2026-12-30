@@ -140,6 +140,7 @@ export function getModerationCacheKey(
     blocklistNames: config.blocklistNames || [],
     haltOnBlocklistHit: config.haltOnBlocklistHit ?? false,
     passthrough: config.passthrough || {},
+    restrictAuthRedirects: 'provider',
   };
 
   return `azure-moderation:${modelName}:${hashCacheValue(cacheConfig)}:${hashCacheValue(content)}`;
@@ -266,17 +267,13 @@ export class AzureModerationProvider extends AzureGenericProvider implements Api
         ...(this.configWithHeaders.passthrough || {}),
       };
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), getRequestTimeoutMs());
-
       const response = await fetchWithProxy(url, {
         method: 'POST',
+        restrictAuthRedirects: 'provider',
         headers,
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: AbortSignal.timeout(getRequestTimeoutMs()),
       });
-
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         const errorText = await response.text();

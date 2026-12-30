@@ -1,6 +1,6 @@
-import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { sanitizeUrl } from '../../util/sanitizer';
+import { fetchProviderApi } from '../fetch';
 import { formatImageOutput } from '../mediaOutput';
 import { getRequestTimeoutMs } from '../shared';
 import { OpenAiGenericProvider } from '.';
@@ -15,6 +15,7 @@ import {
   isSensitiveCacheHeader,
 } from './util';
 
+import type { FetchWithCacheResult } from '../../cache';
 import type { EnvOverrides } from '../../types/env';
 import type {
   CallApiContextParams,
@@ -890,9 +891,7 @@ export async function callOpenAiImageApi(
     (!sendsToOpenAiApi && hasSensitiveHeader);
   const request = { method: 'POST', headers, body: serializedBody };
 
-  return bustCache
-    ? await fetchWithCache(url, request, timeout, 'json', true)
-    : await fetchWithCache(url, request, timeout);
+  return fetchProviderApi(url, request, timeout, 'json', bustCache);
 }
 
 export async function processApiResponse(
