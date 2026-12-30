@@ -459,7 +459,9 @@ Deletes a specific resource.
 
 Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
 
-For sampled evaluations, a replacement config must preserve the saved tests and scenarios in order. If the sample cannot be restored, the command stops and keeps the original errors.
+For sampled evals, a replacement config must preserve the tests, scenarios, defaults, and expanded variable order. If the original run used `--var`, retry without `-c` to reuse the saved values.
+
+If promptfoo cannot match a saved error to the planned input or to a replacement left by an interrupted retry, it stops and keeps the original error.
 
 If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
