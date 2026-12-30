@@ -28,15 +28,23 @@ export function getTargetResponseHandler(provider: TargetProvider) {
 }
 
 /** A request count alone does not make an empty retry completed work. */
-export function hasCompletedAccounting({ cost, tokenUsage: usage }: ProviderResponse): boolean {
-  return [
-    cost,
-    usage?.total,
-    usage?.prompt,
-    usage?.completion,
-    usage?.cached,
-    ...Object.values(usage?.completionDetails ?? {}),
-  ].some((value) => (value ?? 0) > 0);
+export function hasCompletedAccounting({
+  cost,
+  incurredCost,
+  tokenUsage,
+}: ProviderResponse): boolean {
+  if ((cost ?? 0) > 0 || (incurredCost ?? 0) > 0) {
+    return true;
+  }
+  return [tokenUsage, tokenUsage?.incurredTokenUsage].some((usage) =>
+    [
+      usage?.total,
+      usage?.prompt,
+      usage?.completion,
+      usage?.cached,
+      ...Object.values(usage?.completionDetails ?? {}),
+    ].some((value) => (value ?? 0) > 0),
+  );
 }
 
 /**
