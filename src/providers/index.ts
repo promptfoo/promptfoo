@@ -14,6 +14,7 @@ import { providerDeclarations } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
+  getMultipartProviderDirectory,
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
   normalizeProviderRef,
@@ -606,7 +607,7 @@ async function loadApiProvidersWithEnv(
             return [
               await loadApiProvider(descriptor.loadProviderPath, {
                 options: descriptor.loadOptions,
-                basePath,
+                basePath: getMultipartProviderDirectory(provider) ?? basePath,
                 env,
               }),
             ];

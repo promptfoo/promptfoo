@@ -114,7 +114,11 @@ tests. Supported formats are `pdf`, `png`, `jpeg`, and `jpg` (alias for `jpeg`).
 ### Uploading local files
 
 Use a `path` source to upload a file from the machine running promptfoo. Relative
-paths resolve from the promptfoo config directory.
+paths resolve from the promptfoo config directory, or the current working directory
+when no config directory is set. Before reading a file, promptfoo resolves symlinks
+and checks that the target is a regular file inside that directory. Use a trusted
+local filesystem where other processes cannot replace files or directories during
+an upload.
 
 ```yaml
 providers:

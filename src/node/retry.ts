@@ -20,6 +20,7 @@ import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/ev
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getJsonlOutputPaths } from '../util/outputFormats';
+import { restoreMultipartProviderDirectories } from '../util/providerRef';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
@@ -73,6 +74,12 @@ async function resolveRetryConfigs(
 
   const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
   const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
+  if (!cmdObj.config) {
+    restoreMultipartProviderDirectories(
+      originalEval.config.providers,
+      originalEval.runtimeOptions?.multipartProviderDirectories,
+    );
+  }
   const configs = cmdObj.config
     ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);

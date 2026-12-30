@@ -1,11 +1,14 @@
+import { symlinkSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import cliState from '../../src/cliState';
-import { HttpProvider } from '../../src/providers/http';
+import { diagnosePrivateKeyMaterial, HttpProvider } from '../../src/providers/http';
 import { normalizeFilePath, resolvePath } from '../../src/providers/httpMultipart';
+import { resolveConfigs } from '../../src/util/config/load';
 import { createDebugContextFixture } from '../factories/literalFixtures';
 import { configDirectory, receiveHttp } from './http/receiver';
 
@@ -235,4 +238,78 @@ describe('normalizeFilePath and resolvePath', () => {
     // returns it without prepending basePath or rewriting separators.
     expect(resolvePath('file:///tmp/report.txt')).toBe('/tmp/report.txt');
   });
+});
+
+it.each(['inline', 'file'])(
+  'resolves %s multipart uploads against the declaring config in either order',
+  async (kind) => {
+    const { origin, requests } = await receiveHttp((_, res) => res.end('ok'));
+    const multipart = {
+      parts: [{ kind: 'file', name: 'file', source: { type: 'path', path: '{{file}}' } }],
+    };
+    const provider = { id: 'http', config: { url: origin, multipart, basePath: '..' } };
+    const dir = configDirectory({
+      'b/providers.json': JSON.stringify([
+        { ...provider, config: { ...provider.config, multipart: 'file://{{env.UPLOAD_CONFIG}}' } },
+      ]),
+      'b/upload.json': JSON.stringify(multipart),
+      'a/config.json': JSON.stringify({
+        prompts: ['hello'],
+        env: { UPLOAD_CONFIG: 'upload.json' },
+      }),
+      'b/config.json': JSON.stringify({
+        providers: kind === 'inline' ? [provider] : 'file://providers.json',
+      }),
+      'a/good.txt': 'wrong-source',
+      'b/good.txt': 'expected-source',
+      'b/nested/good.txt': 'expected-source',
+    });
+    symlinkSync(path.join(dir, 'a'), path.join(dir, 'b/escape'), 'junction');
+    symlinkSync(path.join(dir, 'b/nested'), path.join(dir, 'b/inside'), 'junction');
+    const a = path.join(dir, 'a/config.json'),
+      b = path.join(dir, 'b/config.json');
+    for (const config of [
+      [a, b],
+      [b, a],
+    ]) {
+      const { testSuite, providerWatchPaths } = await cliState.withBasePath(undefined, () =>
+        cliState.withConfig({}, () => resolveConfigs({ config }, {})),
+      );
+      expect(providerWatchPaths).toEqual(
+        kind === 'file' ? [path.join(dir, 'b/providers.json')] : [],
+      );
+      const upload = (file: string) =>
+        testSuite.providers[0].callApi(prompt, { prompt: debug.prompt, vars: { file } });
+      for (const file of ['good.txt', path.join(dir, 'b/good.txt'), 'inside/good.txt']) {
+        await upload(file);
+        expect(requests.pop()?.body.toString()).toContain('expected-source');
+      }
+      await expect(upload(path.join(dir, 'a/good.txt'))).rejects.toThrow('escapes allowed base');
+      await expect(upload('escape/good.txt')).rejects.toThrow('escapes allowed base');
+      await expect(upload('.')).rejects.toThrow('regular file');
+      const other = await fs.open(path.join(dir, 'a/good.txt'));
+      const open = vi.spyOn(fs, 'open').mockResolvedValueOnce(other);
+      try {
+        await expect(upload('good.txt')).rejects.toThrow('Multipart source changed');
+        expect(other.fd).toBe(-1);
+      } finally {
+        open.mockRestore();
+        await other.close();
+      }
+      expect(requests).toHaveLength(0);
+    }
+  },
+);
+
+it('requires matching PEM boundaries on separate lines and omits key material', () => {
+  const begin = '-----BEGIN PRIVATE KEY-----',
+    end = '-----END PRIVATE KEY-----';
+  expect(diagnosePrivateKeyMaterial(`\uFEFF${begin} \r\nbody\r\n${end} \r\n`)).toBeUndefined();
+  for (const material of [
+    `prefix${begin}\n${end}`,
+    `${begin}\n-----END RSA PRIVATE KEY-----`,
+    `${end}\n${begin}`,
+  ]) {
+    expect(diagnosePrivateKeyMaterial(material)).toMatch(/not PEM-encoded|truncated/);
+  }
 });

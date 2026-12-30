@@ -9,7 +9,9 @@ import {
   HttpPathFileSourceSchema as PathFileSourceSchema,
   HttpMultipartConfigSchema as PortableHttpMultipartConfigSchema,
 } from '../contracts/providerConfig/httpMultipart';
+import { isCanonicalPathWithinDir } from '../util/isPathWithinDir';
 import { getNunjucksEngine } from '../util/templates';
+import { waitForPromiseWithAbort } from './shared';
 import { decodeUrlComponent } from './urlEncoding';
 
 export const HttpMultipartConfigSchema = PortableHttpMultipartConfigSchema;
@@ -176,12 +178,15 @@ export function normalizeFilePath(filePath: string): string {
   return url.slice('file://'.length);
 }
 
-export function resolvePath(filePath: string): string {
+export function resolvePath(
+  filePath: string,
+  basePath = cliState.basePath || process.cwd(),
+): string {
   const withoutFileScheme = normalizeFilePath(filePath);
   if (path.isAbsolute(withoutFileScheme)) {
     return withoutFileScheme;
   }
-  return path.resolve(cliState.basePath || process.cwd(), withoutFileScheme);
+  return path.resolve(basePath, withoutFileScheme);
 }
 
 function getContentTypeFromFilename(filename: string): string {
@@ -214,21 +219,49 @@ function getContentTypeFromFilename(filename: string): string {
 async function loadFilePart(
   source: z.infer<typeof PathFileSourceSchema>,
   vars: Record<string, unknown>,
+  basePath: string,
   abortSignal?: AbortSignal,
 ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
-  const resolvedPath = resolvePath(renderTemplate(source.path, vars));
-  const buffer = await fs.readFile(resolvedPath, { signal: abortSignal });
-  return {
-    buffer,
-    filename: path.basename(resolvedPath),
-    contentType: getContentTypeFromFilename(resolvedPath),
-  };
+  const renderedPath = renderTemplate(source.path, vars);
+  const resolvedPath = resolvePath(renderedPath, basePath);
+  const [canonicalPath, canonicalBase] = await waitForPromiseWithAbort(
+    Promise.all([fs.realpath(resolvedPath), fs.realpath(basePath)]),
+    abortSignal,
+  );
+  if (!isCanonicalPathWithinDir(canonicalPath, canonicalBase)) {
+    throw new Error(`File path escapes allowed base directory: ${renderedPath}`);
+  }
+  // Opening a FIFO can block even if readFile receives an abort signal.
+  const stat = await waitForPromiseWithAbort(
+    fs.lstat(canonicalPath, { bigint: true }),
+    abortSignal,
+  );
+  if (!stat.isFile()) {
+    throw new Error(`Multipart source must be a regular file: ${renderedPath}`);
+  }
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  abortSignal?.throwIfAborted();
+  const file = await fs.open(canonicalPath, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0));
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      throw new Error('Multipart source changed while opening it');
+    }
+    return {
+      buffer: await file.readFile({ signal: abortSignal }),
+      filename: path.basename(resolvedPath),
+      contentType: getContentTypeFromFilename(resolvedPath),
+    };
+  } finally {
+    await file.close();
+  }
 }
 
 export async function renderHttpMultipartBody(
   config: HttpMultipartConfig,
   vars: Record<string, unknown>,
   abortSignal?: AbortSignal,
+  basePath = cliState.basePath || process.cwd(),
 ): Promise<RenderedHttpMultipartBody> {
   const formData = new FormData();
   const fields: MultipartFieldDescriptor[] = [];
@@ -249,7 +282,7 @@ export async function renderHttpMultipartBody(
     let defaultFilename: string;
 
     if (part.source.type === 'path') {
-      const file = await loadFilePart(part.source, vars, abortSignal);
+      const file = await loadFilePart(part.source, vars, basePath, abortSignal);
       loaded = file;
       defaultFilename = file.filename;
     } else {

@@ -15,6 +15,7 @@ import * as accounts from '../../src/globalConfig/accounts';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { retryCommand } from '../../src/node/retry';
 import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { EchoProvider } from '../../src/providers/echo';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
@@ -28,6 +29,7 @@ import { __clearFeatureCache } from '../../src/util/server';
 import { createEvaluateResult, createEvaluateSummaryV2 } from '../factories/eval';
 import { createChatCompletion } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
+import { receiveHttp } from '../providers/http/receiver';
 import { mockHttp } from '../providers/mockHttp';
 import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
@@ -1256,6 +1258,33 @@ describe('resume and retry', () => {
         ['callable', '1: Live Ada'],
       ]);
     });
+  });
+
+  it.each(['retry', 'retry-errors'])('retains multipart upload directories on %s', async (mode) => {
+    const { origin, requests } = await receiveHttp();
+    const multipart = {
+      parts: [{ kind: 'file', name: 'file', source: { type: 'path', path: 'upload.txt' } }],
+    };
+    file('a/upload.txt', 'wrong-source');
+    const config = [
+      file('a/config.json', {
+        ...base,
+        evaluateOptions: { multipartProviderDirectories: { 1: path.join(directory, 'a') } },
+      }),
+      file('b/config.json', { providers: [{ id: 'http', config: { url: origin, multipart } }] }),
+    ];
+    const original = await run({ config, write: true, filterProviders: 'http', cache: false });
+    expect(requests).toHaveLength(0);
+    file('b/upload.txt', 'expected-source');
+    if (mode === 'retry') {
+      await retryCommand(original.id, {});
+    } else {
+      await run({ retryErrors: true });
+    }
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      expect(request.body.toString()).toContain('expected-source');
+    }
   });
 
   it('returns a completed evaluation without invoking the target when there are no errors', async () => {
