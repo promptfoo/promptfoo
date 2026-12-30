@@ -6,15 +6,8 @@ import { OpenAiResponsesProvider } from './openai/responses';
 import { serializeProvider } from './serialization';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
-import type { EnvOverrides } from '../types/env';
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderOptions,
-  ProviderResponse,
-} from '../types/index';
 import type { AnthropicMessageOptions } from './anthropic/types';
+import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 export const KIE_OPENAI_RESPONSES_BASE_URL = 'https://api.kie.ai/openai/v1';
@@ -38,6 +31,7 @@ const UNSUPPORTED_KIE_SUBTYPES = new Set([
   'video',
 ]);
 
+type ProviderOptions = NonNullable<ProviderCreatorOptions['providerOptions']>;
 type KieKeyConfig = {
   apiKey?: string;
   apiKeyEnvar?: string;
@@ -80,7 +74,7 @@ export function normalizeKieAnthropicBaseUrl(rawUrl?: string): string {
  */
 export function resolveKieApiKey(
   config: KieKeyConfig,
-  env: EnvOverrides | undefined,
+  env: ProviderOptions['env'],
 ): string | undefined {
   if (config.apiKey !== undefined) {
     return config.apiKey || undefined;
@@ -120,7 +114,6 @@ function inferKieSubTypeFromModel(modelName: string): 'responses' | 'messages' |
  */
 export class KieResponsesProvider extends OpenAiResponsesProvider {
   config: KieOpenAiConfig;
-  private readonly defaultBaseUrl: string;
   private readonly providerPrefix: 'kie:responses' | 'kie:xai';
 
   constructor(
@@ -135,30 +128,19 @@ export class KieResponsesProvider extends OpenAiResponsesProvider {
       ...rawConfig,
       apiKeyEnvar: rawConfig.apiKeyEnvar || KIE_API_KEY_ENVAR,
       apiBaseUrl: trimTrailingSlashes(rawConfig.apiBaseUrl || defaultBaseUrl),
-      // Kie AI's /responses endpoints default to SSE streaming when `stream` is
-      // omitted from the request body, so default `stream: true` and send an
-      // explicit boolean when `stream: false` is configured.
-      stream: rawConfig.stream ?? true,
+      // Kie streams when omitted. Explicit JSON mode keeps ordinary calls cacheable.
+      stream: rawConfig.stream ?? false,
     };
     super(modelName, {
       ...providerOptions,
       config: resolvedConfig,
     });
     this.config = resolvedConfig;
-    this.defaultBaseUrl = defaultBaseUrl;
     this.providerPrefix = surface === 'xai' ? 'kie:xai' : 'kie:responses';
   }
 
   override getApiKey(): string | undefined {
     return resolveKieApiKey(this.config, this.env);
-  }
-
-  override getApiUrl(): string {
-    return trimTrailingSlashes(this.config.apiBaseUrl || this.defaultBaseUrl);
-  }
-
-  override getOrganization(): string | undefined {
-    return undefined;
   }
 
   protected override getMissingApiKeyErrorMessage(): string {
@@ -271,7 +253,16 @@ export class KieMessagesProvider extends AnthropicMessagesProvider {
   }
 
   override getApiBaseUrl(): string {
-    return normalizeKieAnthropicBaseUrl((this.config as KieMessagesConfig).apiBaseUrl);
+    return this.config.apiBaseUrl ?? KIE_ANTHROPIC_MESSAGES_BASE_URL;
+  }
+
+  protected override sanitizeRequestHeaders(
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    // The SDK's default version header can be suppressed by ambient Anthropic headers.
+    return Object.keys(headers).some((name) => name.toLowerCase() === 'anthropic-version')
+      ? headers
+      : { ...headers, 'anthropic-version': '2023-06-01' };
   }
 
   protected override hasCustomHeaders(): boolean {
@@ -294,15 +285,10 @@ export class KieMessagesProvider extends AnthropicMessagesProvider {
     return serializeProvider({ modelName: this.modelName, config: this.config }, 'kie:messages');
   }
 
-  override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+  protected override validateAuthentication(): void {
     if (!this.apiKey) {
       throw new Error(missingKieApiKeyMessage(this.config as KieMessagesConfig));
     }
-    return super.callApi(prompt, context, options);
   }
 }
 
@@ -330,14 +316,6 @@ export class KieChatProvider extends OpenAiChatCompletionProvider {
     return resolveKieApiKey(this.config, this.env);
   }
 
-  override getApiUrl(): string {
-    return trimTrailingSlashes(this.config.apiBaseUrl || KIE_CHAT_COMPLETIONS_BASE_URL);
-  }
-
-  override getOrganization(): string | undefined {
-    return undefined;
-  }
-
   protected override getMissingApiKeyErrorMessage(): string {
     return missingKieApiKeyMessage(this.config);
   }
@@ -359,15 +337,7 @@ export class KieChatProvider extends OpenAiChatCompletionProvider {
   }
 }
 
-export function createKieProvider(
-  providerPath: string,
-  options: {
-    config?: ProviderOptions['config'];
-    id?: string;
-    label?: string;
-    env?: EnvOverrides;
-  } = {},
-): ApiProvider {
+export function createKieProvider(providerPath: string, options: ProviderOptions = {}) {
   const rest = providerPath.split(':').slice(1);
 
   if (rest.length === 0 || (rest.length === 1 && !rest[0].trim())) {

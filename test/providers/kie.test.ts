@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, disableCache } from '../../src/cache';
+import { clearCache, disableCache, withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
 import {
   createKieProvider,
@@ -21,6 +21,7 @@ describe('Kie AI provider', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -72,6 +73,21 @@ describe('Kie AI provider', () => {
       },
     );
 
+    it.each(['kie:chat:model', 'kie:gpt-5.4', 'kie:grok-4-3'])(
+      'honors an explicit apiHost on %s',
+      (route) => {
+        const provider = createKieProvider(route, { config: { apiHost: 'proxy.example' } });
+        expect('getApiUrl' in provider && provider.getApiUrl()).toBe('https://proxy.example/v1');
+      },
+    );
+
+    it('strips only the SDK suffix from a versioned Messages proxy', () => {
+      const provider = new KieMessagesProvider('claude-sonnet-4-6', {
+        config: { apiBaseUrl: 'https://proxy.example/v1/v1' },
+      });
+      expect(provider.getApiBaseUrl()).toBe('https://proxy.example/v1');
+    });
+
     it('normalizes trailing /v1 on Anthropic Messages base URLs so /v1/messages is not doubled', () => {
       expect(normalizeKieAnthropicBaseUrl()).toBe('https://api.kie.ai/anthropic');
       expect(normalizeKieAnthropicBaseUrl('https://api.kie.ai/anthropic/v1')).toBe(
@@ -110,7 +126,31 @@ describe('Kie AI provider', () => {
   });
 
   describe('OpenAI & xAI Responses transport', () => {
-    it('defaults to SSE streaming on /openai/v1/responses and isolates OPENAI_* env vars', async () => {
+    it.each(['kie:gpt-5.4', 'kie:grok-4-3'])(
+      'caches the default JSON response for %s',
+      async (route) => {
+        const provider = await loadApiProvider(route, { env: { KIE_API_KEY: 'kie-test' } });
+        http.mockResolvedValueOnce(
+          Response.json({
+            id: 'resp_kie_cache',
+            status: 'completed',
+            output: [createResponseMessage('Cached reply')],
+            usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+          }),
+        );
+        await withCacheEnabled(true, async () => {
+          expect(await provider.callApi('Hello')).toMatchObject({ output: 'Cached reply' });
+          expect(await provider.callApi('Hello')).toMatchObject({
+            cached: true,
+            output: 'Cached reply',
+          });
+        });
+        expect(http).toHaveBeenCalledTimes(1);
+        expect(await http.mock.lastCall![0].json()).toMatchObject({ stream: false });
+      },
+    );
+
+    it('supports explicit SSE streaming and isolates OPENAI_* env vars', async () => {
       const restoreEnv = mockProcessEnv({
         KIE_API_KEY: 'kie-live-key',
         OPENAI_API_KEY: 'ambient-openai-key',
@@ -136,7 +176,9 @@ describe('Kie AI provider', () => {
           }),
         );
 
-        const provider = await loadApiProvider('kie:gpt-5.4');
+        const provider = await loadApiProvider('kie:gpt-5.4', {
+          options: { config: { stream: true } },
+        });
         const result = await provider.callApi('Capital of France?');
 
         expect(result.output).toBe('Paris');
@@ -216,10 +258,10 @@ describe('Kie AI provider', () => {
     });
 
     it('normalizes HTTP 429 rate-limit, 5xx server, and transport timeout failures on Responses transport', async () => {
+      vi.useFakeTimers();
       const restoreEnv = mockProcessEnv({
         KIE_API_KEY: 'kie-live-key',
         PROMPTFOO_RETRY_5XX: 'false',
-        PROMPTFOO_REQUEST_BACKOFF_MS: '1',
       });
       try {
         const provider = await loadApiProvider('kie:gpt-5.4', {
@@ -236,7 +278,9 @@ describe('Kie AI provider', () => {
             },
           ),
         );
-        const rateLimited = await provider.callApi('Hello');
+        const rateLimitedRequest = provider.callApi('Hello');
+        await vi.runAllTimersAsync();
+        const rateLimited = await rateLimitedRequest;
         expect(rateLimited.error).toContain('429');
         expect(rateLimited.error).toContain('rate_limit_error');
         http.mockImplementation(async () =>
@@ -249,14 +293,18 @@ describe('Kie AI provider', () => {
             { status: 503, statusText: 'Service Unavailable' },
           ),
         );
-        const serverErr = await provider.callApi('Hello');
+        const serverErrRequest = provider.callApi('Hello');
+        await vi.runAllTimersAsync();
+        const serverErr = await serverErrRequest;
         expect(serverErr.error).toContain('503');
         expect(serverErr.error).toContain('Upstream gateway unavailable');
 
         http.mockImplementation(async () => {
           throw new Error('Request timed out (ETIMEDOUT)');
         });
-        const timedOut = await provider.callApi('Hello');
+        const timedOutRequest = provider.callApi('Hello');
+        await vi.runAllTimersAsync();
+        const timedOut = await timedOutRequest;
         expect(timedOut.error).toMatch(/timed out|ETIMEDOUT/i);
       } finally {
         restoreEnv();
@@ -270,7 +318,8 @@ describe('Kie AI provider', () => {
         KIE_API_KEY: 'kie-anthropic-token',
         ANTHROPIC_API_KEY: 'ambient-anthropic-key',
         ANTHROPIC_BASE_URL: 'https://ambient.anthropic.invalid',
-        ANTHROPIC_CUSTOM_HEADERS: 'x-proxy-secret: leaked-secret\nx-api-key: leaked-key',
+        ANTHROPIC_CUSTOM_HEADERS:
+          'x-proxy-secret: leaked-secret\nx-api-key: leaked-key\nanthropic-version: unwanted',
       });
       try {
         // Simulate Kie AI's headerless 200 body (`content-type: null` on Uint8Array body)
@@ -310,6 +359,7 @@ describe('Kie AI provider', () => {
         expect(req.headers.get('authorization')).toBe('Bearer kie-anthropic-token');
         expect(req.headers.get('x-api-key')).toBeNull();
         expect(req.headers.get('x-proxy-secret')).toBeNull();
+        expect(req.headers.get('anthropic-version')).toBe('2023-06-01');
       } finally {
         restoreEnv();
       }
@@ -321,6 +371,7 @@ describe('Kie AI provider', () => {
     });
 
     it('normalizes HTTP 429, headerless 5xx, and transport timeout failures on Messages transport', async () => {
+      vi.useFakeTimers();
       const provider = await loadApiProvider('kie:claude-sonnet-4-6', {
         options: {
           config: {
@@ -343,7 +394,9 @@ describe('Kie AI provider', () => {
           },
         ),
       );
-      const rateLimited = await provider.callApi('Hello');
+      const rateLimitedRequest = provider.callApi('Hello');
+      await vi.runAllTimersAsync();
+      const rateLimited = await rateLimitedRequest;
       expect(rateLimited.error).toContain('429');
       expect(rateLimited.error).toContain('Kie Anthropic quota exceeded');
 
@@ -360,14 +413,18 @@ describe('Kie AI provider', () => {
             { status: 502, statusText: 'Bad Gateway' },
           ),
       );
-      const serverErr = await provider.callApi('Hello');
+      const serverErrRequest = provider.callApi('Hello');
+      await vi.runAllTimersAsync();
+      const serverErr = await serverErrRequest;
       expect(serverErr.error).toContain('502');
       expect(serverErr.error).toContain('Kie upstream 502 failure');
 
       http.mockImplementation(async () => {
         throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
       });
-      const timedOut = await provider.callApi('Hello');
+      const timedOutRequest = provider.callApi('Hello');
+      await vi.runAllTimersAsync();
+      const timedOut = await timedOutRequest;
       expect(timedOut.error).toMatch(/timed out|Connection error/i);
     });
 
