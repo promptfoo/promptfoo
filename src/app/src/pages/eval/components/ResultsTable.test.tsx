@@ -651,6 +651,25 @@ describe('local and persisted grades', () => {
     expect(writes()).toHaveLength(2);
   });
 
+  it('keeps the comment draft and retries against the refreshed verdict after a conflict', async () => {
+    renderGrade(high);
+    await userEvent.click(button('Edit comment'));
+    await userEvent.type(screen.getByRole('textbox'), 'my draft');
+    const current = { pass: false, score: 0, gradingResult: low };
+    request.mockResolvedValueOnce(Response.json({ current }, { status: 409 }));
+    await userEvent.click(button('Save'));
+    expect(await screen.findByText(/Changes were not saved/)).toBeVisible();
+    expect(screen.getByRole('textbox')).toHaveValue('my draft');
+    expect(store.getState().table?.body[0].outputs[0]).toMatchObject(current);
+    await userEvent.click(button('Save'));
+    expect(writes().pop()?.body).toEqual({
+      commentOnly: true,
+      pass: false,
+      score: 0,
+      comment: 'my draft',
+    });
+  });
+
   it('keeps the highlight on a rating chosen before its save completes', async () => {
     const user = userEvent.setup();
     const comment = 'Check coast';
@@ -731,6 +750,7 @@ describe('local and persisted grades', () => {
 
   it.each([
     { grade: undefined, expected: { pass: false, score: 0.2, reason: 'Manual result' } },
+    { grade: high, expected: high },
     {
       grade: { reason: 'Legacy' } as GradingResult,
       expected: { pass: false, score: 0.2, reason: 'Legacy' },
@@ -747,15 +767,20 @@ describe('local and persisted grades', () => {
       renderGrade(grade, initial);
       await userEvent.hover(button(good));
       await userEvent.click(button(highlight));
-      expect(writes()[0].body).toEqual({ ...expected, comment: '!highlight' });
+      const payload = { ...initial, commentOnly: true };
+      expect(writes()[0].body).toEqual({ ...payload, comment: '!highlight' });
       expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
         ...initial,
-        gradingResult: writes()[0].body,
+        gradingResult: { ...expected, comment: '!highlight' },
       });
       expect(store.getState().highlightedResultsCount).toBe(1);
       await userEvent.hover(button(good));
       await userEvent.click(button(highlight));
-      expect(writes()[1].body).toEqual({ ...expected, comment: '' });
+      expect(writes()[1].body).toEqual({ ...payload, comment: '' });
+      expect(store.getState().table?.body[0].outputs[0]).toMatchObject({
+        ...initial,
+        gradingResult: { ...expected, comment: '' },
+      });
       expect(store.getState().highlightedResultsCount).toBe(0);
     },
   );

@@ -190,4 +190,12 @@ describe('local server OpenAPI contract', () => {
       expect(validate({}), operation?.operationId).toBe(false);
     }
   });
+
+  it('documents a conflict when a result changes during a comment-only rating update', () => {
+    const paths = createServerOpenApiDocument().paths ?? {};
+    const rating = paths['/api/eval/{evalId}/results/{id}/rating']?.post;
+    expect(rating?.responses?.['409']).toEqual(
+      expect.objectContaining({ description: 'Result changed while saving comment' }),
+    );
+  });
 });

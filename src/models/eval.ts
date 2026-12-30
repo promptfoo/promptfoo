@@ -71,10 +71,9 @@ import EvalResult, {
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
-  persistRepeatMetadata,
-  persistTraceMetadata,
   projectPrompt,
   projectTracesForOutput,
+  resultMetadata,
   stripTraceLinkageFromMetadata,
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
@@ -583,11 +582,7 @@ export default class Eval {
           .values(
             opts.results?.map((r) => ({
               ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-                r.traceId,
-                r.evaluationId,
-              ),
+              metadata: resultMetadata(r),
               evalId: id,
               id: crypto.randomUUID(),
             })),
@@ -1449,11 +1444,7 @@ export default class Eval {
         .values(
           results.map((r) => ({
             ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-              r.traceId,
-              r.evaluationId,
-            ),
+            metadata: resultMetadata(r),
             evalId: this.id,
           })),
         )
@@ -1562,9 +1553,7 @@ export default class Eval {
     const calculator = new RepeatStabilityCalculator();
     const results = this.results.map((result) => {
       const exported = result.toEvaluateResult(stripFlags, { forExport: true });
-      // Output stripping must not turn cached grading into independent samples.
-      // Keep projected labels in the summary while using the original cache evidence.
-      calculator.addResult({ ...exported, gradingResult: result.gradingResult });
+      calculator.addResult(exported);
       return exported;
     });
     const repeatStability = calculator.getSummary();
