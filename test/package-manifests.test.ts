@@ -285,6 +285,7 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2.
   ['minimatch', '>=11.0.0 <11.0.14'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
+  ['mongoose', '>=9.0.0 <9.13.5'], // GHSA-5cx5-32j5-vrmm
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.6 || >=7.0.0 <7.1.8'], // GHSA-rj75-hqrm-r3gf, GHSA-67xj-gfww-g738
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
