@@ -424,6 +424,9 @@ export function updateDerivedMetrics(
       evalContext[name] = value;
     } catch (error) {
       metrics.namedScores[name] ??= 'previous' in source ? (source.previous[name] ?? 0) : 0;
+      if ('previous' in source) {
+        evalContext[name] = metrics.namedScores[name];
+      }
       logger.debug(`Could not evaluate derived metric '${name}': ${(error as Error).message}`);
     }
   }

@@ -289,6 +289,23 @@ describe('retry CLI derived metrics', () => {
     expect(await scores()).toEqual([b, b]);
   });
 
+  it('evaluates dependent formulas with the fallback score on an untouched column', async () => {
+    const { cli, run, failNext } = setup([
+      { name: 'LastValid', value: '1' },
+      { name: 'Dependent', value: 'LastValid * 2' },
+    ]);
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [
+      { name: 'LastValid', value: 'missing' },
+      { name: 'Dependent', value: 'LastValid * 3' },
+    ]);
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    const scores = (await Eval.findById(saved.id))!.prompts[1].metrics?.namedScores;
+    expect(scores).toEqual({ Hits: 2, LastValid: 1, Dependent: 3 });
+  });
+
   it('keeps a function score introduced by a retry override', async () => {
     const { cli, run, failNext } = setup();
     failNext();
