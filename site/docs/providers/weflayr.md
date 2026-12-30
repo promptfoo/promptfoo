@@ -15,6 +15,8 @@ providers:
     config:
       apiBaseUrl: https://gateway.weflayr.com/v1
       apiKeyEnvar: WEFLAYR_API_KEY
+      headers:
+        OpenAI-Organization: ''
 ```
 
 Create an API key with the **Gateway** scope in the [Weflayr app](https://app.weflayr.com) and export it as `WEFLAYR_API_KEY`. The key is sent as `Authorization: Bearer <key>`. See the [Weflayr quickstart](https://docs.weflayr.com/quickstart) for the account setup.
@@ -35,11 +37,15 @@ providers:
     config:
       apiBaseUrl: https://gateway.weflayr.com/v1
       apiKeyEnvar: WEFLAYR_API_KEY
+      headers:
+        OpenAI-Organization: ''
   - id: openai:chat:strategy/production-default
     label: routing-strategy
     config:
       apiBaseUrl: https://gateway.weflayr.com/v1
       apiKeyEnvar: WEFLAYR_API_KEY
+      headers:
+        OpenAI-Organization: ''
 
 prompts:
   - 'What is the capital of {{country}}?'
@@ -62,6 +68,8 @@ providers:
     config:
       apiBaseUrl: https://gateway.weflayr.com/v1
       apiKeyEnvar: WEFLAYR_API_KEY
+      headers:
+        OpenAI-Organization: ''
       passthrough:
         weflayr:
           call_name: answer_question
