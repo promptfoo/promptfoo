@@ -227,12 +227,14 @@ providers:
       showThinking: true # Include thinking content in output
 ```
 
+AWS lists [end-of-life dates](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for Claude Opus 4.1 on January 8, 2027 in the listed US Regions, Sonnet 4.5 on April 8 (April 27 in GovCloud), and Opus 4.5 on May 23. Standard estimates may understate extended-access prices.
+
 Claude 4.5 models use manual thinking budgets. Opus 4.6 and Sonnet 4.6 also accept
 them, but [adaptive thinking is recommended](https://platform.claude.com/docs/en/build-with-claude/extended-thinking#migrating-to-adaptive-thinking):
 
 ```yaml
 providers:
-  - id: bedrock:converse:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:converse:us.anthropic.claude-sonnet-4-6
     config:
       region: us-west-2
       maxTokens: 20000
@@ -571,7 +573,7 @@ providers:
     config:
       region: 'us-east-1'
       max_tokens: 256
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
     config:
       region: 'us-east-1'
       temperature: 0.7
@@ -930,7 +932,9 @@ The provider polls for completion automatically.
 
 ### AI21 Models
 
-For AI21 models (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
+Both Jamba 1.5 models reached [end of life in us-east-1](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) on November 26, 2026.
+
+For historical AI21 configurations (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
 
 ```yaml
 config:
@@ -1010,12 +1014,9 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps routing within its geography and adds the 10% regional premium;
-`global.` permits worldwide routing at the base rate. The Messages route uses
+The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
-Fable and Mythos 5.2 cost $8 / $40 per million input / output tokens before the premium, 5.1
-costs $10 / $50, and cache reads cost 2.5% of the input rate.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
@@ -1059,9 +1060,7 @@ aws bedrock put-account-data-retention --mode provider_data_share --region us-ea
 
 Both models use always-on adaptive thinking, so promptfoo omits sampling controls,
 converts manual thinking budgets (`thinking: { type: 'enabled', budget_tokens: N }`)
-to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Regional and geo
-endpoints cost 10% more than the global endpoint; Promptfoo applies that premium when
-calculating costs.
+to adaptive thinking, and omits `thinking: { type: 'disabled' }`. Promptfoo accounts for the selected endpoint when estimating costs.
 
 ```yaml
 config:
@@ -1163,13 +1162,13 @@ config:
   top_k: 50
 ```
 
-Mistral chat-completion models such as `mistral.devstral-2-123b`, `mistral.mistral-large-3-675b-instruct`, and
+Mistral chat-completion models such as `mistral.mistral-large-3-675b-instruct` and
 `mistral.pixtral-large-2502-v1:0` use `messages` requests and support the same
 options except `top_k`.
 
 ### DeepSeek Models
 
-For DeepSeek models, you can use the following configuration options:
+Use `bedrock:deepseek.v3.2` for new evals. AWS lists March 30, 2027 as the end of life for R1 and V3.1 in the affected Regions. For R1, use the following configuration options.
 
 ```yaml
 config:
@@ -1198,15 +1197,17 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 
 | API                     | Example provider ID                      |
 | ----------------------- | ---------------------------------------- |
-| Mantle Responses        | `bedrock:openai.gpt-6.1-sol`             |
-| Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.1-sol`      |
+| Mantle Responses        | `bedrock:openai.gpt-6.3-astra`           |
+| Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs such as `openai.gpt-6.1-sol`. Promptfoo preserves that ID on the request and sends it to the regional `/openai/v1` endpoint. Set `config.region` to choose a supported Region. When you omit the Region, promptfoo selects a default for the model and API. The GPT-6.1 Sol and Terra defaults are `us-east-1`.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol, and GPT-6.3 Astra default to `us-east-1`. GPT-6.2 Astra Ultrafast also requires this Region on Mantle. For Runtime, use the inference profile ID from the model card.
 
-For GPT-6.2 Astra and Sol, use `bedrock:openai.gpt-6.2-astra` or `bedrock:openai.gpt-6.2-sol` for Responses. For Chat Completions, use `bedrock:mantle:openai.gpt-6.2-astra` or `bedrock:mantle:openai.gpt-6.2-sol`. Set `config.region` to the Region enabled for your model and endpoint in Bedrock. Astra supports the optional `service_tier: ultrafast` on eligible deployments. See the [AWS launch announcement](https://aws.amazon.com/about-aws/whats-new/2026/11/openai-gpt-6-2-astra-sol-amazon-bedrock/).
+Promptfoo estimates [GPT-6.3 Astra Standard costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing) for Mantle and US or global Runtime profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request.
 
-For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
+To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
+
+Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GPT-6 Cyber and GPT-6.2 Cyber](#daybreak-red-on-commercial-aws) or [GovCloud access](#daybreak-red-on-aws-govcloud).
 
 Authentication accepts either a pre-generated **Amazon Bedrock API key** or AWS credentials:
 
@@ -1246,12 +1247,22 @@ providers:
 Use the `bedrock:` prefix for Bedrock authentication and model-specific request parameters. An explicit `config.apiBaseUrl` can point at a customer proxy or a local fixture.
 
 The Responses API stores conversation state by default. Set `store: false` on every request
-when inputs or outputs must not be retained; Bedrock otherwise keeps stored responses for 30
+to disable storage of conversation state. Bedrock otherwise keeps stored responses for 30
 days in the source Region and allows follow-up requests with `previous_response_id`.
 
 Where the model supports explicit caching, set a stable `prompt_cache_key` and place
 `prompt_cache_breakpoint: { mode: explicit }` on a stable `input_text`, `input_image`, or
 `input_file` block. Returned usage can include both cache reads and cache writes. See the model card for the prices in your Region and service tier.
+
+#### Daybreak Red on commercial AWS
+
+Use `bedrock:openai.gpt-6-cyber` or `bedrock:openai.gpt-6.2-cyber` for Mantle Responses in `us-east-1`. Both default to this Region. For Mantle Chat Completions, use the `bedrock:mantle:` prefix. For Runtime, choose a `us.` or `global.` inference profile, such as `bedrock:runtime:responses:us.openai.gpt-6.2-cyber`.
+
+Supported `reasoning_effort` values are `low`, `medium`, `high`, `xhigh`, and `max`. GPT-6 Cyber also accepts `none`.
+
+Both models require Daybreak Red access on Bedrock. GPT-6.2 Cyber also requires U.S. government approval. Setting `store: false` does not disable retention for abuse detection. See the AWS model cards for [GPT-6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-cyber.html) and [GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html) for retention settings and access requirements.
+
+Promptfoo estimates Standard costs for both models, including cache reads and 30-minute cache writes. Mantle and US profiles cost 10% more than global profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request. See [AWS pricing for GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing).
 
 #### Daybreak Red on AWS GovCloud
 
@@ -1266,6 +1277,12 @@ providers:
 ```
 
 This selector calls the regional Mantle Responses API. For Chat Completions, use `bedrock:mantle:openai.gpt-5.6-cyber` with the same region. Both use in-region inference and default to Ohio (`us-east-2`) if you omit the region from your configuration and environment. See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html) for availability and pricing.
+
+#### Daybreak Blue on GPT-6
+
+With Daybreak Blue or Red approval, use `bedrock:openai.gpt-daybreak-blue-6-sol` or `bedrock:openai.gpt-daybreak-blue-6-luna` for Mantle Responses in `us-east-1`. Use `bedrock:mantle:` for Chat Completions. The model ID selects Blue on Bedrock.
+
+On Runtime, select a US or global profile, such as `bedrock:runtime:responses:us.openai.gpt-daybreak-blue-6-sol`. Promptfoo estimates Standard token costs for either profile and for Mantle. See the AWS model cards for [Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-sol.html) and [Luna](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-luna.html) for regional availability and data retention requirements.
 
 #### Open-weight models (GPT OSS)
 
@@ -1358,12 +1375,7 @@ using the AWS credential chain.
 
 :::note
 
-For Grok 4.6 Runtime inference profiles, promptfoo estimates standard costs using the
-[AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html):
-`us.` profiles cost $2.20 input / $6.60 output / $0.55 cached input per million tokens;
-`global.` profiles cost $2 / $6 / $0.50. Other service tiers and cache writes have no estimate.
-These rates do not establish whether an API route or region is available. Mantle paths do not
-currently estimate Grok 4.6 costs.
+Promptfoo estimates standard token costs for [Grok 4.6 Runtime inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html). Estimates exclude cache writes, other service tiers, and Mantle requests.
 
 :::
 
@@ -1392,10 +1404,7 @@ providers:
   `reasoning: { effort }`) and surfaces reasoning token counts in `tokenUsage`.
 - Grok accepts an explicit `temperature`. When you omit it, promptfoo does not inject the OpenAI
   provider default, so Bedrock uses Grok's model default instead.
-- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates cost using AWS's
-  published Bedrock rates: $1.25 per 1M input tokens, $0.20 per 1M cached input tokens, and $2.50
-  per 1M output tokens. Cost remains unset for non-Standard service tiers because AWS does not
-  publish those rates.
+- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates costs only for the Standard tier.
 
 :::
 
@@ -1450,8 +1459,7 @@ requires a supported US, India, or global inference profile on both Runtime APIs
 model IDs and foundation-model ARNs are rejected before transport. Kimi supports Priority
 and Flex on the US, India, and global profiles, including Converse and InvokeModel.
 For US/global Kimi K3 and [Grok 4.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html)
-inference profiles, Runtime Chat and Responses cost estimates use Priority at 1.75× Standard
-and Flex at 0.5× Standard. Unpublished Grok cache-write rates remain unknown.
+inference profiles, Runtime Chat and Responses estimates account for Priority and Flex. Grok cache-write costs remain unknown.
 
 Runtime cost estimates for GPT-6.1 Sol US/global inference profiles include its published
 Ultrafast rates. To request Ultrafast through Responses, set `service_tier: ultrafast`; see
@@ -1526,6 +1534,14 @@ providers:
   reached via `bedrock:<id>` or `bedrock:converse:<id>`.
 
 :::
+
+### Google Gemma 4
+
+`bedrock:google.gemma-4-31b`, `bedrock:google.gemma-4-26b-a4b` and `bedrock:google.gemma-4-e2b` select Mantle Responses. Use `bedrock:responses:<id>` to select it explicitly or `bedrock:mantle:<id>` for Chat Completions. Both accept `reasoning_effort`. [AWS returns reasoning content only with Responses](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-31b.html).
+
+Gemma 4 requires the Mantle `/openai/v1` endpoint. Runtime endpoints and inference profile IDs are unsupported.
+
+Promptfoo estimates Standard, Priority and Flex costs in `us-east-1`, `us-east-2`, `us-west-2`, `us-gov-west-1` and `eu-central-1` using the [AWS Price List](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/index.csv).
 
 ### Qwen Models
 
@@ -1651,6 +1667,16 @@ providers:
 ```
 
 Kimi K3 is available on Bedrock Runtime, not Mantle.
+
+[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
+requires an eligible account. Use `bedrock:us.zai.glm-5.4` from a US Region or
+`bedrock:global.zai.glm-5.4` from any supported Region for InvokeModel.
+Both profiles also work with `bedrock:converse:`, `bedrock:runtime:chat:` and `bedrock:runtime:responses:`.
+
+Reasoning is always on. Choose `low`, `high` or `max` (default) with `reasoning_effort` for InvokeModel
+and Chat, `additionalModelRequestFields.reasoning_effort` for Converse or `reasoning.effort` for Responses.
+Responses accepts `auto`, `concise` or `detailed` (default) for `reasoning.summary`. Chat returns no summary.
+Cost estimates for Standard, Priority and Flex include cache reads and 30-minute writes at [AWS rates](https://aws.amazon.com/bedrock/pricing/).
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -2039,19 +2065,14 @@ This usually means you need to use the region-specific model ID. Update your pro
 
 ```yaml
 providers:
-  # Instead of this:
-  - id: bedrock:anthropic.claude-sonnet-4-5-20250929-v1:0
-  # Use this:
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0 # US region
-  # or
-  - id: bedrock:eu.anthropic.claude-sonnet-4-5-20250929-v1:0 # EU region
-  # or
-  - id: bedrock:apac.anthropic.claude-sonnet-4-5-20250929-v1:0 # APAC region
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
+    config:
+      region: us-east-1
 ```
 
 Make sure to:
 
-1. Choose the correct regional prefix (`us.`, `eu.`, or `apac.`) based on your AWS region
+1. Use a profile supported in your source Region, as listed on the model card
 2. Configure the corresponding region in your provider config
 3. Ensure you have model access enabled in your AWS Bedrock console for that region
 

@@ -32,6 +32,7 @@ import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
 import {
   GEMINI_4_MODELS,
+  GEMINI_4_XHIGH_MODELS,
   GEMINI_FLASH_MODELS,
   GOOGLE_MODELS,
   type GoogleModel,
@@ -271,6 +272,24 @@ export function resolveGoogleToolConfig(config: CompletionOptions): {
   };
 }
 
+export function splitGenerateContentPassthrough(config: CompletionOptions) {
+  const {
+    service_tier,
+    serviceTier,
+    tools: passthroughTools,
+    // Already resolved by resolveGoogleToolConfig. Spreading either option again could
+    // restore mode ANY after disabling functions and stripping the declarations.
+    toolConfig: _toolConfig,
+    tool_config: _toolConfigSnakeCase,
+    ...passthrough
+  } = config.passthrough || {};
+  return {
+    passthrough,
+    passthroughTools,
+    serviceTier: normalizeGoogleServiceTier(service_tier ?? serviceTier ?? config.service_tier),
+  };
+}
+
 /** Merge configured tools with single-object or array passthrough tools. */
 export function mergeGoogleRequestTools(
   configuredTools: Tool[],
@@ -334,6 +353,11 @@ function resolveGoogleApiBaseUrl(
   return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
 }
 
+function nonFunctionToolConfig(config: CompletionOptions) {
+  const { functionCallingConfig: _, ...settings } = normalizeGoogleToolConfig(config) ?? {};
+  return Object.keys(settings).length ? settings : undefined;
+}
+
 export function mergeGoogleCompletionOptions(
   baseConfig: CompletionOptions,
   promptConfig?: Partial<CompletionOptions>,
@@ -367,13 +391,9 @@ export function mergeGoogleCompletionOptions(
     }
 
     if (promptHasToolChoice && !promptHasToolConfig && !promptHasSnakeToolConfig) {
-      const baseToolConfig = normalizeGoogleToolConfig(baseConfig);
+      const baseToolConfig = nonFunctionToolConfig(baseConfig);
       if (baseToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          baseToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          mergedConfig.toolConfig = nonFunctionToolConfig;
-        }
+        mergedConfig.toolConfig = baseToolConfig;
       }
     }
 
@@ -381,15 +401,11 @@ export function mergeGoogleCompletionOptions(
     // Preserve unrelated passthrough fields and non-function tool settings.
     if (promptConfig?.passthrough === undefined && baseConfig.passthrough) {
       const passthrough = { ...baseConfig.passthrough };
-      const inheritedToolConfig = normalizeGoogleToolConfig(passthrough);
+      const inheritedToolConfig = nonFunctionToolConfig(passthrough);
       delete passthrough.toolConfig;
       delete passthrough.tool_config;
       if (inheritedToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          inheritedToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          passthrough.toolConfig = nonFunctionToolConfig;
-        }
+        passthrough.toolConfig = inheritedToolConfig;
       }
       mergedConfig.passthrough = passthrough;
     }
@@ -411,6 +427,55 @@ export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
       ? []
       : [tool as Tool];
   });
+}
+
+export function getGoogleTtsGenerationConfig(
+  provider: { modelName: string },
+  config: CompletionOptions,
+) {
+  if (!provider.modelName.includes('-tts')) {
+    return undefined;
+  }
+  return {
+    response_modalities: undefined,
+    responseModalities: config.generationConfig?.responseModalities ??
+      config.generationConfig?.response_modalities?.map((modality) => modality.toUpperCase()) ?? [
+        'AUDIO',
+      ],
+    speechConfig: config.generationConfig?.speechConfig ?? {
+      voiceConfig: provider.modelName.startsWith('gemini-3.8-')
+        ? { voice: 'Kore' }
+        : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+    },
+  };
+}
+
+// Check the effective model after resolving redirects or Interactions model overrides.
+export function getGeminiThinkingError(
+  modelName: string,
+  thinkingLevel: unknown,
+  hasBudget = false,
+  requestedModelName = modelName,
+): string | undefined {
+  const isGemini4 = GEMINI_4_MODELS.some(({ id }) => modelName.startsWith(id));
+  if (
+    !isGemini4 &&
+    !modelName.startsWith('gemini-3.8-flash') &&
+    !modelName.startsWith('gemini-3.7-flash') &&
+    modelName !== 'gemini-flash-latest'
+  ) {
+    return undefined;
+  }
+  const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
+  const levels = supportsXhigh ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+  if (hasBudget) {
+    return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
+  }
+  const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
+  if (level === 'MINIMAL' || (level === 'XHIGH' && !supportsXhigh)) {
+    return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
+  }
+  return undefined;
 }
 
 /**
@@ -457,38 +522,19 @@ export function removeDeprecatedGeminiGenerationParams<T>(
     delete sanitized[field];
   }
 
-  if (
-    isGemini4 ||
-    modelName.startsWith('gemini-3.8-flash') ||
-    modelName.startsWith('gemini-3.7-flash') ||
-    modelName === 'gemini-flash-latest'
-  ) {
-    const supportedThinkingLevels = modelName.startsWith('gemini-4-hydrogen')
-      ? 'LOW, MEDIUM, HIGH, or XHIGH'
-      : 'LOW, MEDIUM, or HIGH';
-    for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
-      const thinkingConfig = config as
-        | {
-            thinkingBudget?: unknown;
-            thinking_budget?: unknown;
-            thinkingLevel?: unknown;
-            thinking_level?: unknown;
-          }
-        | undefined;
-      if (
-        thinkingConfig?.thinkingBudget !== undefined ||
-        thinkingConfig?.thinking_budget !== undefined
-      ) {
-        throw new Error(
-          `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${supportedThinkingLevels}).`,
-        );
-      }
-      const thinkingLevel = thinkingConfig?.thinkingLevel ?? thinkingConfig?.thinking_level;
-      if (typeof thinkingLevel === 'string' && thinkingLevel.toUpperCase() === 'MINIMAL') {
-        throw new Error(
-          `${requestedModelName} does not support MINIMAL thinking. Use ${supportedThinkingLevels}.`,
-        );
-      }
+  for (const config of [sanitized.thinkingConfig, sanitized.thinking_config]) {
+    if (!config || typeof config !== 'object') {
+      continue;
+    }
+    const thinking = config as Record<string, unknown>;
+    const error = getGeminiThinkingError(
+      modelName,
+      thinking.thinkingLevel ?? thinking.thinking_level,
+      thinking.thinkingBudget !== undefined || thinking.thinking_budget !== undefined,
+      requestedModelName,
+    );
+    if (error) {
+      throw new Error(error);
     }
   }
 
@@ -652,10 +698,12 @@ function applyGoogleRegionalPremium(
 // Google keeps these Gemini API IDs callable while changing the model that serves them.
 // Vertex has a separate lifecycle. https://ai.google.dev/gemini-api/docs/changelog
 const GEMINI_API_REDIRECTS = [
+  { id: 'gemini-4-argon', target: 'gemini-4-carbon', from: Date.UTC(2026, 11, 15) },
   { id: 'gemini-3.5-flash', target: 'gemini-3.6-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-3.7-flash', target: 'gemini-3.8-flash', from: Date.UTC(2026, 9, 8) },
   { id: 'gemini-2.5-pro', target: 'gemini-3.8-flash', from: Date.UTC(2026, 11, 1) },
   { id: 'gemini-2.5-flash', target: 'gemini-3.5-flash-lite', from: Date.UTC(2026, 11, 1) },
+  { id: 'gemini-omni-1.1-flash', target: 'gemini-omni-1.2-flash', from: Date.UTC(2026, 11, 10) },
 ];
 
 export function getEffectiveGeminiApiModel(modelName: string, timestamp = Date.now()): string {
@@ -868,7 +916,7 @@ export function calculateGoogleCost(
   );
 }
 
-const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
   if (!Array.isArray(details)) {
     return 0;
   }
@@ -1014,12 +1062,6 @@ export interface GeminiResponseData {
 
 interface GeminiPromptFeedback {
   blockReason?: 'PROHIBITED_CONTENT';
-}
-
-interface GeminiUsageMetadata {
-  promptTokenCount: number;
-  totalTokenCount: number;
-  thoughtsTokenCount?: number;
 }
 
 interface GeminiBlockedResponse {

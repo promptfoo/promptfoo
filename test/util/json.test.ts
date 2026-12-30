@@ -282,6 +282,12 @@ describe('json utilities', () => {
       expect(extractJsonObjects(input)).toEqual(expectedOutput);
     });
 
+    it('keeps only the spans that parse as JSON in strict mode', () => {
+      const input = 'Dear {name}, {"name": "Ana"} or { name: Ana }';
+      expect(extractJsonObjects(input)).toEqual([{ name: null }, { name: 'Ana' }, { name: 'Ana' }]);
+      expect(extractJsonObjects(input, { strict: true })).toEqual([{ name: 'Ana' }]);
+    });
+
     it('parses a multiline grading reason with markdown and an inline comment', () => {
       const input = dedent`{
         "reason": "Missing items:

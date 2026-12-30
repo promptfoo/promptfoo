@@ -41,6 +41,7 @@ on:
       - '.nvmrc'
       - 'package.json'
       - 'package-lock.json'
+      - 'vendor/rimraf-compat/**'
       - 'scripts/testDockerImage.js'
       - 'src/envars.ts'
       - 'src/server/routes/version*.ts'
@@ -166,7 +167,7 @@ jobs:
       # Give the scanner the saved image only, without access to the Docker socket.
       - name: Inventory the official runtime image
         env:
-          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
         run: |
           archive="$RUNNER_TEMP/image.tar"
           trap 'rm -f "$archive"' EXIT
