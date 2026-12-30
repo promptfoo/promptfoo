@@ -5,6 +5,13 @@ import {
   type NormalizedTokenUsage,
   type TokenUsage,
 } from '../types/shared';
+import { isSafeTokenCount } from './numeric';
+
+/** Parse provider usage counters without treating blank or invalid values as zero. */
+export function parseTokenCount(value: unknown): number | undefined {
+  const count = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return isSafeTokenCount(count) ? count : undefined;
+}
 
 /**
  * Safely extract token usage carried by a thrown value.

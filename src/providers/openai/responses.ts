@@ -875,6 +875,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6-luna',
     'gpt-6.1-sol',
     'gpt-6.1-terra',
+    'gpt-6.3-astra',
+    'gpt-6.3-astra-healthcare',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     // GPT-5.6 models
@@ -883,6 +885,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.6-sol',
     'gpt-5.6-terra',
     'gpt-5.6-luna',
+    'chat-latest',
     // GPT-5.5 models
     'gpt-5.5',
     'gpt-5.5-2026-04-23',
@@ -1021,14 +1024,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const bedrockEndpoint = this.getBedrockEndpoint();
     const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
     const runtimeProfile =
-      bedrockEndpoint === 'runtime' ? getBedrockGptInferenceProfile(unprefixedModelName) : null;
+      bedrockEndpoint?.service === 'runtime'
+        ? getBedrockGptInferenceProfile(unprefixedModelName, bedrockEndpoint.region)
+        : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && bedrockEndpoint !== 'runtime'
+      (isBedrock && bedrockEndpoint?.service !== 'runtime'
         ? unprefixedModelName.replace(/^openai\./, '')
         : unprefixedModelName);
     const regionalProcessing =
-      bedrockEndpoint === 'runtime'
+      bedrockEndpoint?.service === 'runtime'
         ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
         : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
@@ -1072,8 +1077,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
-  private getBedrockEndpoint(): 'mantle' | 'runtime' | undefined {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname)?.service;
+  private getBedrockEndpoint() {
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname) ?? undefined;
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
