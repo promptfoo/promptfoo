@@ -358,6 +358,8 @@ providers:
     config:
       apiBaseUrl: https://gateway.example.com/v1
       apiKeyEnvar: GATEWAY_API_KEY
+      headers:
+        OpenAI-Organization: ''
       omitDefaults: true
 ```
 
