@@ -23,7 +23,13 @@
   flex-shrink: 0;
 }
 
-@container (max-width: 38rem) {
+@container (max-width: 51rem) {
+  .groups {
+    gap: 1rem;
+  }
+}
+
+@container (width < 31rem) {
   .groups {
     grid-template-columns: 1fr 1fr;
     gap: 1rem 0.875rem;

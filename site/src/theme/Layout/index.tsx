@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { useColorMode } from '@docusaurus/theme-common';
+import { ThemeClassNames, useColorMode } from '@docusaurus/theme-common';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import EventsBanner from '@site/src/components/EventsBanner';
 import ForceLightTheme from '@site/src/components/ForceLightTheme';
@@ -75,6 +75,28 @@ function LayoutInner({ children, shouldForceLight }: LayoutInnerProps) {
 
 export default function Layout(props: Props): React.ReactElement {
   const shouldForceLight = !useSupportsThemeChoice();
+
+  // Keep heading jumps, sticky sidebars and keyboard focus clear of a wrapped navbar.
+  React.useEffect(() => {
+    const { navbar, main, footer } = ThemeClassNames.layout;
+    const header = document.querySelector<HTMLElement>(`.${navbar.container}`);
+    if (!header || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    const content = document.querySelectorAll<HTMLElement>(
+      `.${main.container}, .${footer.container}`,
+    );
+    const observer = new ResizeObserver(() => {
+      const height = `${header.offsetHeight}px`;
+      content.forEach((element) => element.style.setProperty('--ifm-navbar-height', height));
+    });
+    observer.observe(header, { box: 'border-box' });
+    return () => {
+      observer.disconnect();
+      content.forEach((element) => element.style.removeProperty('--ifm-navbar-height'));
+    };
+  }, []);
 
   return (
     <CartProvider>

@@ -147,8 +147,20 @@
   pointer-events: all;
 }
 
-/* Responsive */
-@media (max-width: 1100px) {
+/* Anchor wide dropdowns to the header when they would extend off screen. */
+@container navbar (width < 68rem) {
+  .navMenuCard {
+    position: static;
+  }
+
+  .navMenuCardDropdown {
+    top: auto;
+    left: min(8rem, 100% - 700px);
+  }
+}
+
+/* Follow the Docusaurus sidebar breakpoint. */
+@media (max-width: 996px) {
   /* Hide dropdown menus in the top navbar but keep them for the hamburger menu */
   :global(.navbar__inner) .navMenuCard {
     display: none;

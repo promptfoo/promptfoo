@@ -1504,6 +1504,14 @@ html {
   margin-bottom: 2rem;
 }
 
+.finalCTAButtons a {
+  --ifm-button-padding-horizontal: min(1.5rem, 7.5vw);
+
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .finalCTATrust {
   font-size: 1rem;
   color: var(--pf-dark-base);
@@ -1527,5 +1535,22 @@ html {
   .finalCTAButtons {
     flex-direction: column;
     align-items: center;
+  }
+}
+
+/* Keep the last call to action close to the footer on short screens. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .finalCTA {
+    padding-bottom: 0;
+    margin-bottom: 0.75rem;
+  }
+
+  .finalCTAButtons {
+    flex-direction: row;
+    margin-bottom: 0.75rem;
+  }
+
+  .finalCTATrust p {
+    margin-bottom: 0;
   }
 }
