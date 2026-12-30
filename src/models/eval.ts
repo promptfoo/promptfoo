@@ -15,6 +15,7 @@ import {
   promptsTable,
   tagsTable,
 } from '../database/tables';
+import { sanitizeForDbWithSecrets } from '../evaluator/resultProcessing';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
 import { PLUGIN_CATEGORIES } from '../redteam/constants';
@@ -71,8 +72,6 @@ import EvalResult, {
   getResultIndexKey,
   getStripFlags,
   PROMPTFOO_METADATA_KEY,
-  persistRepeatMetadata,
-  persistTraceMetadata,
   projectPrompt,
   projectTracesForOutput,
   stripTraceLinkageFromMetadata,
@@ -143,6 +142,38 @@ export async function insertEvalPrompts(tx: EvalInsertDb, evalId: string, prompt
       .run();
     await tx.insert(evalsToPromptsTable).values({ evalId, promptId }).onConflictDoNothing().run();
     logger.debug(`Inserting prompt ${promptId}`);
+  }
+}
+
+async function insertEvalResults(
+  tx: EvalInsertDb,
+  evalId: string,
+  results: EvalResult[],
+  usedIds?: Set<string>,
+) {
+  // Stay below SQLite's bound parameter limit, in the caller's transaction.
+  const batchSize = 1000;
+  for (let offset = 0; offset < results.length; offset += batchSize) {
+    const rows = results.slice(offset, offset + batchSize).map((row) => {
+      const id = usedIds && row.id != null && !usedIds.has(row.id) ? row.id : crypto.randomUUID();
+      usedIds?.add(id);
+      const fields = EvalResult.storageFields(row);
+      // Older uploads store the conversation column as a test variable. Redact
+      // its value like other user data, without treating the column as a cookie.
+      if (fields.testCase.vars && row.testCase.vars?.sessionId !== undefined) {
+        fields.testCase.vars.sessionId = sanitizeForDbWithSecrets(row.testCase.vars.sessionId);
+      }
+      // Older initial uploads omit success and score. Storage and summary readers require both.
+      return {
+        ...row,
+        ...fields,
+        success: row.success ?? false,
+        score: row.score ?? 0,
+        evalId,
+        id,
+      };
+    });
+    await tx.insert(evalResultsTable).values(rows).run();
   }
 }
 
@@ -537,6 +568,7 @@ export default class Eval {
       vars?: string[];
       runtimeOptions?: EvalRuntimeOptions;
       completedPrompts?: CompletedPrompt[];
+      notify?: boolean;
       durationMs?: number;
       generationDurationMs?: number;
       evaluationDurationMs?: number;
@@ -577,36 +609,21 @@ export default class Eval {
 
       await insertEvalPrompts(tx, id, renderedPrompts);
 
-      if (opts?.results && opts.results.length > 0) {
-        const res = await tx
-          .insert(evalResultsTable)
-          .values(
-            opts.results?.map((r) => ({
-              ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-                r.traceId,
-                r.evaluationId,
-              ),
-              evalId: id,
-              id: crypto.randomUUID(),
-            })),
-          )
-          .run();
-        logger.debug(`Inserted ${res.rowsAffected} eval results`);
-      }
-
+      await insertEvalResults(tx, id, opts?.results ?? []);
       await insertEvalDatasetAndTags(tx, id, { id: datasetId, tests: config.tests }, config);
       return id;
     });
 
-    invalidateEvaluationCache(evalId);
+    const onCommit = opts?.notify ? notifyEvaluationChanged : invalidateEvaluationCache;
+    onCommit(evalId);
 
     return new Eval(config, {
       id: evalId,
       author,
       createdAt,
       persisted: true,
+      prompts: opts?.completedPrompts,
+      vars: opts?.vars,
       runtimeOptions: sanitizeRuntimeOptions(opts?.runtimeOptions),
       durationMs: opts?.durationMs,
       generationDurationMs: opts?.generationDurationMs,
@@ -1442,31 +1459,32 @@ export default class Eval {
   }
 
   async setResults(results: EvalResult[]) {
-    if (this.persisted && results.length > 0) {
-      const db = await getDb();
-      await db
-        .insert(evalResultsTable)
-        .values(
-          results.map((r) => ({
-            ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-              r.traceId,
-              r.evaluationId,
-            ),
-            evalId: this.id,
-          })),
-        )
-        .run();
-      notifyEvaluationChanged(this.id);
-    }
-    if (this.persisted) {
-      // Upload chunks append in storage; reload the complete set on the next read.
-      this.clearResults();
-    } else {
+    if (!this.persisted) {
       this.results = results;
       this._resultsLoaded = true;
+      return;
     }
+    if (results.length) {
+      const db = await getDb();
+      await db.transaction(async (tx) => {
+        // Migrated databases may lack a unique index on result IDs. Re-sharing
+        // a chunk must not make ratings or lookups target another evaluation.
+        const ids = [...new Set(results.map(({ id }) => id).filter((id) => id != null))];
+        if (!ids.length) {
+          return insertEvalResults(tx, this.id, results);
+        }
+        const existing = await tx
+          .select({ id: evalResultsTable.id })
+          .from(evalResultsTable)
+          .where(
+            sql`${evalResultsTable.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+          );
+        return insertEvalResults(tx, this.id, results, new Set(existing.map((row) => row.id)));
+      });
+      notifyEvaluationChanged(this.id);
+    }
+    // Upload chunks append in storage. Reload the complete set on the next read.
+    this.clearResults();
   }
 
   async loadResults() {

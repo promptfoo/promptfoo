@@ -217,20 +217,45 @@ export type UpdateEvalResponse = z.infer<typeof UpdateEvalResponseSchema>;
 
 export const AddResultsParamsSchema = EvalIdParamSchema;
 
-/** Schema for eval results with minimal required fields.
- * EvaluateResult has many optional fields, but these core fields are required
- * for the result to be usable. Using passthrough to preserve all extra fields.
- */
-export const AddResultsRequestSchema = z.array(
-  z
-    .object({
-      promptIdx: z.number().int().nonnegative(),
-      testIdx: z.number().int().nonnegative(),
-      success: z.boolean(),
-      score: z.number(),
-    })
-    .passthrough(),
-);
+// Zod normally accumulates errors for every row. Keep the first invalid
+// row in place for its indexed error path, without parsing the rest.
+function uploadArray<T extends z.ZodType>(row: T) {
+  return z.preprocess((value) => {
+    if (Array.isArray(value)) {
+      const invalid = value.findIndex((item) => !row.validate(item));
+      if (invalid >= 0) {
+        return value.slice(0, invalid + 1);
+      }
+    }
+    return value;
+  }, z.array(row));
+}
+
+// The reader hashes label, then id, then raw (including structured prompts).
+const uploadPrompt = z
+  .looseObject({
+    label: z.string().nullish(),
+    id: z.string().nullish(),
+    raw: z.unknown().optional(),
+  })
+  .refine(
+    (p) =>
+      Boolean(p.label || p.id) ||
+      typeof p.raw === 'string' ||
+      (p.raw != null && typeof p.raw === 'object'),
+    'Expected a label, ID or raw prompt',
+  );
+const uploadResult = z.looseObject({
+  id: z.string().min(1).nullish(),
+  promptIdx: z.number().int().nonnegative(),
+  testIdx: z.number().int().nonnegative(),
+  prompt: uploadPrompt,
+  testCase: z.looseObject({}),
+  provider: z.looseObject({}),
+  success: z.boolean(),
+  score: z.number(),
+});
+export const AddResultsRequestSchema = uploadArray(uploadResult);
 
 export type AddResultsParams = z.infer<typeof AddResultsParamsSchema>;
 export type AddResultsRequest = z.infer<typeof AddResultsRequestSchema>;
@@ -291,25 +316,44 @@ export type SubmitRatingResponse = z.infer<typeof SubmitRatingResponseSchema>;
 
 // POST /api/eval (save eval to database)
 
+// Prompt relations need a text label and a hashable identity (see insertEvalPrompts).
+const prompts = uploadArray(
+  uploadPrompt.refine(
+    (prompt) => typeof (prompt.label || prompt.display || prompt.raw) === 'string',
+    'Expected prompt text',
+  ),
+);
+const LegacySaveResultsSchema = z.looseObject({
+  table: z.looseObject({ head: z.looseObject({ prompts }) }),
+});
+
 export const SaveEvalRequestSchema = z
   .object({
     data: z
       .object({
-        results: z.record(z.string(), z.unknown()),
+        results: LegacySaveResultsSchema,
         config: z.record(z.string(), z.unknown()),
       })
       .passthrough()
       .optional(),
     // Alternative v4 format fields
     config: z.record(z.string(), z.unknown()).optional(),
-    prompts: z.array(z.record(z.string(), z.unknown())).optional(),
-    results: z.array(z.record(z.string(), z.unknown())).optional(),
+    prompts: prompts.optional(),
+    // Older initial saves may omit grading fields.
+    results: uploadArray(uploadResult.partial({ success: true, score: true })).optional(),
     author: z.string().nullable().optional(),
     // createdAt can be string (ISO date) or number (Unix timestamp)
-    createdAt: z.union([z.string(), z.number()]).optional(),
-    vars: z.array(z.string()).optional(),
+    createdAt: z
+      .union([z.string(), z.number()])
+      .refine((value) => Number.isFinite(new Date(value).getTime()), 'Invalid creation date')
+      .optional(),
+    vars: uploadArray(z.string()).optional(),
   })
-  .passthrough();
+  .passthrough()
+  .refine(
+    (body) => body.data || (body.results && body.config),
+    'Missing required fields: results and config are required for v4 format',
+  );
 
 export const SaveEvalResponseSchema = z.object({
   id: z.string(),

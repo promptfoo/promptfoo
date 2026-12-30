@@ -51,6 +51,50 @@ afterEach(async () => {
   await clearEvalTables(clearStandaloneEvalCache);
 });
 
+it.each([
+  ['config', { results: [] }],
+  ['results', { config: {} }],
+  ['table', { data: { config: {}, results: {} } }],
+  ['head', { data: { config: {}, results: { table: {} } } }],
+  ['prompts', { data: { config: {}, results: { table: { head: {} } } } }],
+  [
+    'prompts[0]',
+    { data: { config: {}, results: { table: { head: { prompts: Array(500).fill(null) } } } } },
+  ],
+  ['createdAt', { config: {}, results: [], createdAt: 'not a date' }],
+  ['prompts[0]', { config: {}, results: [], prompts: [{}] }],
+  ['results[0].promptIdx', { config: {}, results: Array(500).fill({}) }],
+  ...[
+    { testIdx: -1 },
+    { promptIdx: 0.5 },
+    { testIdx: '0' },
+    { promptIdx: null },
+    { success: 'false' },
+    { score: 'bad' },
+    { testCase: null },
+    { prompt: null },
+    { provider: null },
+  ].map(
+    (indices) =>
+      [
+        `results[1].${Object.keys(indices)[0]}`,
+        {
+          config: {},
+          results: [createEvaluateResult(), { ...createEvaluateResult(), ...indices }],
+        },
+      ] as const,
+  ),
+] as const)('rejects invalid %s before persistence with a bounded error', async (path, payload) => {
+  isolateSignalFile();
+  const db = await getDb();
+  const before = await db.all('SELECT id FROM evals');
+  const { body } = await api.post('/api/eval').send(payload).expect(400);
+  expect(body.error).toContain(path);
+  expect(body.error.length).toBeLessThan(500);
+  expect(await db.all('SELECT id FROM evals')).toEqual(before);
+  expect(existsSync(getDbSignalPath())).toBe(false);
+});
+
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
   const response = await api.post('/api/eval').send({ data: { results, config } }).expect(200);
@@ -130,7 +174,77 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
 });
 
+it('does not expose database lookup errors when appending results', async () => {
+  const secret = 'private SQL parameter';
+  const log = vi.spyOn(logger, 'error');
+  vi.spyOn(Eval, 'findById').mockRejectedValueOnce(
+    Object.assign(new Error(secret), { name: secret }),
+  );
+  await api
+    .post('/api/eval/example/results')
+    .send([])
+    .expect(500, { error: 'Failed to add results to eval' });
+  expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+});
+
+it('preserves unused chunk IDs without aliasing results across uploads', async () => {
+  const row = {
+    ...createEvaluateResult(),
+    provider: { id: 'echo', config: { apiKey: 'private-key' } },
+    id: 'source-id',
+  };
+  const source = await Eval.create({}, []);
+  await api
+    .post('/api/eval/' + source.id + '/results')
+    .send([row])
+    .expect(204);
+  const {
+    body: { id },
+  } = await api
+    .post('/api/eval')
+    .send({ config: {}, results: [row] })
+    .expect(200);
+  await api
+    .post('/api/eval/' + id + '/results')
+    .send([row, { ...row, id: 'next' }, { ...row, id: 'next' }])
+    .expect(204);
+  const rows = await (await getDb()).all<{ id: string; provider: string }>(
+    'SELECT id, provider FROM eval_results',
+  );
+  expect(new Set(rows.map((r) => r.id)).size).toBe(5);
+  expect((await EvalResult.findById('source-id'))?.evalId).toBe(source.id);
+  expect((await EvalResult.findById('next'))?.evalId).toBe(id);
+  expect(JSON.stringify(rows)).not.toContain('private-key');
+});
+
+it('saves large uploads atomically and assigns IDs to appended rows without one', async () => {
+  const results = Array.from({ length: 4500 }, (_, testIdx) => ({
+    testIdx,
+    promptIdx: 0,
+    score: 1,
+    success: true,
+    prompt: { raw: 'hi' },
+    provider: { id: 'echo' },
+    testCase: {},
+  }));
+  const {
+    body: { id },
+  } = await api.post('/api/eval').send({ config: {}, results }).expect(200);
+  const append = () => api.post('/api/eval/' + id + '/results').send(results);
+  await append().expect(204);
+  isolateSignalFile();
+  await rejectWrites('eval_results', 'NEW.test_idx = 4499');
+  await append().expect(500);
+  expect(existsSync(getDbSignalPath())).toBe(false);
+  expect(
+    await (await getDb()).all(
+      'SELECT count(*) as rows, count(DISTINCT id) as ids FROM eval_results',
+    ),
+  ).toEqual([{ rows: 9000, ids: 9000 }]);
+});
+
 it('keeps v4 trace links and answers across the initial save and two appended chunks', async () => {
+  isolateSignalFile();
   const initial = {
     testIdx: 0,
     traceId: 'trace-0',
@@ -153,10 +267,11 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
       createdAt: 0,
       config: {},
       prompts: [{ raw: 'template', label: 'chat' }],
-      results: [createEvaluateResult(initial)],
+      results: [{ ...createEvaluateResult(initial), success: undefined, score: undefined }],
     })
     .expect(200);
   const { id } = response.body;
+  expect(readSignalEvalId()).toBe(id);
   for (const row of [appended, final]) {
     await api
       .post('/api/eval/' + id + '/results')
@@ -169,13 +284,14 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
   expect(JSON.stringify(summary)).not.toContain('__promptfoo');
   expect(summary.timestamp).toBe('1970-01-01T00:00:00.000Z');
   expect(summary.results.sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
-    initial,
+    { ...initial, success: false, score: 0 },
     appended,
     final,
   ]);
 });
 
 it('returns a JSON error and redacts provider credentials when the initial prompt write fails', async () => {
+  const before = await (await getDb()).all('SELECT id FROM evals');
   const secret = 'sk-test-12345678901234567890';
   const error = vi.spyOn(logger, 'error');
   const config = (apiKey: string) => ({ providers: [{ id: 'openai:gpt-4o', config: { apiKey } }] });
@@ -188,10 +304,11 @@ it('returns a JSON error and redacts provider credentials when the initial promp
       results: [],
     })
     .expect(500);
+  expect(await (await getDb()).all('SELECT id FROM evals')).toEqual(before);
   expect(response.body).toEqual({ error: 'Failed to write eval to database' });
   expect(error.mock.calls).toContainEqual([
     'Failed to write eval to database',
-    expect.objectContaining({ body: expect.objectContaining({ config: config('[REDACTED]') }) }),
+    { error: expect.any(String) },
   ]);
   expect(JSON.stringify(error.mock.calls)).not.toContain(secret);
 });

@@ -1949,12 +1949,32 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "id": { "type": ["string", "null"], "minLength": 1 },
                     "promptIdx": { "type": "integer", "minimum": 0 },
                     "testIdx": { "type": "integer", "minimum": 0 },
+                    "prompt": {
+                      "type": "object",
+                      "properties": {
+                        "label": { "type": ["string", "null"] },
+                        "id": { "type": ["string", "null"] },
+                        "raw": {}
+                      },
+                      "additionalProperties": {}
+                    },
+                    "testCase": { "type": "object", "properties": {}, "additionalProperties": {} },
+                    "provider": { "type": "object", "properties": {}, "additionalProperties": {} },
                     "success": { "type": "boolean" },
                     "score": { "type": "number" }
                   },
-                  "required": ["promptIdx", "testIdx", "success", "score"],
+                  "required": [
+                    "promptIdx",
+                    "testIdx",
+                    "prompt",
+                    "testCase",
+                    "provider",
+                    "success",
+                    "score"
+                  ],
                   "additionalProperties": {}
                 }
               }
@@ -2230,6 +2250,7 @@
         "operationId": "saveEval",
         "tags": ["Eval"],
         "summary": "Save an evaluation result",
+        "description": "Legacy v3 saves require data.results.table.head.prompts. Prompts need text and a label, ID or raw prompt for indexing. For v4 saves, provide config and results. Each row requires a prompt, testCase, provider and nonnegative integer promptIdx and testIdx values. An empty array is allowed for chunked uploads.",
         "requestBody": {
           "description": "JSON request body",
           "required": true,
@@ -2241,7 +2262,39 @@
                   "data": {
                     "type": "object",
                     "properties": {
-                      "results": { "type": "object", "additionalProperties": {} },
+                      "results": {
+                        "type": "object",
+                        "properties": {
+                          "table": {
+                            "type": "object",
+                            "properties": {
+                              "head": {
+                                "type": "object",
+                                "properties": {
+                                  "prompts": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "label": { "type": ["string", "null"] },
+                                        "id": { "type": ["string", "null"] },
+                                        "raw": {}
+                                      },
+                                      "additionalProperties": {}
+                                    }
+                                  }
+                                },
+                                "required": ["prompts"],
+                                "additionalProperties": {}
+                              }
+                            },
+                            "required": ["head"],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": ["table"],
+                        "additionalProperties": {}
+                      },
                       "config": { "type": "object", "additionalProperties": {} }
                     },
                     "required": ["results", "config"],
@@ -2250,11 +2303,49 @@
                   "config": { "type": "object", "additionalProperties": {} },
                   "prompts": {
                     "type": "array",
-                    "items": { "type": "object", "additionalProperties": {} }
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": { "type": ["string", "null"] },
+                        "id": { "type": ["string", "null"] },
+                        "raw": {}
+                      },
+                      "additionalProperties": {}
+                    }
                   },
                   "results": {
                     "type": "array",
-                    "items": { "type": "object", "additionalProperties": {} }
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": { "type": ["string", "null"], "minLength": 1 },
+                        "promptIdx": { "type": "integer", "minimum": 0 },
+                        "testIdx": { "type": "integer", "minimum": 0 },
+                        "prompt": {
+                          "type": "object",
+                          "properties": {
+                            "label": { "type": ["string", "null"] },
+                            "id": { "type": ["string", "null"] },
+                            "raw": {}
+                          },
+                          "additionalProperties": {}
+                        },
+                        "testCase": {
+                          "type": "object",
+                          "properties": {},
+                          "additionalProperties": {}
+                        },
+                        "provider": {
+                          "type": "object",
+                          "properties": {},
+                          "additionalProperties": {}
+                        },
+                        "success": { "type": "boolean" },
+                        "score": { "type": "number" }
+                      },
+                      "required": ["promptIdx", "testIdx", "prompt", "testCase", "provider"],
+                      "additionalProperties": {}
+                    }
                   },
                   "author": { "type": ["string", "null"] },
                   "createdAt": { "oneOf": [{ "type": "string" }, { "type": "number" }] },

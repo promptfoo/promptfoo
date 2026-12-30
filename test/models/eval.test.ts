@@ -1130,7 +1130,7 @@ describe('evaluator', () => {
         });
       });
       await saved.setResults(results);
-      return (await Eval.findById(saved.id))!;
+      return saved;
     }
 
     it('aligns uploaded cells and grades under their prompts on a page and in the full report', async () => {

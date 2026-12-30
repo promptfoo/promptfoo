@@ -49,83 +49,58 @@ export default class EvalResult {
     result: EvaluateResult,
     opts?: { persist: boolean },
   ) {
-    const persist = opts?.persist == null ? true : opts.persist;
-    const {
-      prompt,
-      error,
-      score,
-      latencyMs,
-      success,
-      provider,
-      gradingResult,
-      namedScores,
-      cost,
-      metadata,
-      failureReason,
-      testCase,
-      traceId,
-      evaluationId,
-      repeatIndex,
-      repeatGroupId,
-    } = serializeResultProviderRefs(result);
-
-    // Persist trace and repeat linkage inside a private metadata namespace so they
-    // survive EvalResult round-trips without a Drizzle schema migration.
-    const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
-      traceId,
-      evaluationId,
-    );
-
-    const processedResponse = await extractAndStoreBinaryData(result.response, {
+    const persist = opts?.persist ?? true;
+    const row = serializeResultProviderRefs(result);
+    const response = await extractAndStoreBinaryData(result.response, {
       evalId,
       testIdx: result.testIdx,
       promptIdx: result.promptIdx,
     });
-
-    // Sanitize all JSON fields to remove circular references and non-serializable values.
-    // `testCase` and `prompt` can contain a resolved runtime provider under
-    // `options.provider` or `config.provider` (used for llm-rubric judging); that
-    // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeForDbWithSecrets`. Other fields go
-    // through the lighter `sanitizeForDb` which only strips circular refs /
-    // non-serializable values.
     const args = {
+      ...EvalResult.storageFields({ ...row, response: response ?? undefined }, persist),
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeForDbWithSecrets(testCase),
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizeForDbWithSecrets(prompt),
-      promptId: hashPrompt(prompt),
-      error: error?.toString(),
-      success,
-      score: score == null ? 0 : score,
-      response: sanitizeForDb(processedResponse || null),
-      gradingResult: sanitizeForDb(gradingResult || null),
-      namedScores: sanitizeForDb(namedScores),
-      provider: sanitizeProvider(provider),
-      latencyMs,
-      cost,
-      metadata: sanitizeForDb(persistedMetadata),
-      failureReason,
+      promptId: hashPrompt(row.prompt),
+      error: row.error?.toString(),
+      success: row.success,
+      score: row.score ?? 0,
+      latencyMs: row.latencyMs,
+      cost: row.cost,
+      failureReason: row.failureReason,
     };
     if (persist) {
       const db = await getDb();
-
-      const redacted = redactSensitiveResultFieldsForDb({
-        response: args.response,
-        gradingResult: args.gradingResult,
-        metadata: args.metadata,
-      });
-      args.response = redacted.response;
-      args.gradingResult = redacted.gradingResult;
-      args.metadata = redacted.metadata;
       const dbResult = await db.insert(evalResultsTable).values(args).returning();
       clearCountCache(evalId);
       return new EvalResult({ ...dbResult[0], persisted: true });
     }
     return new EvalResult(args);
+  }
+
+  // Trace/repeat linkage travels in metadata. Only in-memory results may
+  // retain sensitive response headers for hooks and assertions.
+  static storageFields(result: EvaluateResult | EvalResult, persist = true) {
+    const fields = {
+      response: sanitizeForDb(result.response ?? null),
+      gradingResult: sanitizeForDb(result.gradingResult ?? null),
+      metadata: sanitizeForDb(
+        persistTraceMetadata(
+          persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+          result.traceId,
+          result.evaluationId,
+        ),
+      ),
+    };
+    return {
+      // Test cases and prompts can embed live providers with credentials.
+      testCase: sanitizeForDbWithSecrets(result.testCase),
+      prompt: sanitizeForDbWithSecrets(result.prompt),
+      namedScores: sanitizeForDb(result.namedScores),
+      provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
+      ...(persist ? redactSensitiveResultFieldsForDb(fields) : fields),
+    };
   }
 
   static async createManyFromEvaluateResult(results: EvaluateResult[], evalId: string) {
@@ -148,38 +123,14 @@ export default class EvalResult {
 
     await db.transaction(async (tx) => {
       for (const result of processedResults) {
-        // See `createFromEvaluateResult` for why `testCase` and `prompt` go
-        // through the credential-redacting sanitizer while the other fields
-        // stay on the lighter `sanitizeForDb`. Trace and repeat linkage travel inside
-        // metadata; strip the top-level fields so the DB write only carries known-schema columns.
-        const {
-          traceId: _traceId,
-          evaluationId: _evaluationId,
-          repeatIndex: _repeatIndex,
-          repeatGroupId: _repeatGroupId,
-          ...rest
-        } = result;
-        const sanitizedResult = {
-          ...rest,
-          testCase: sanitizeForDbWithSecrets(result.testCase),
-          prompt: sanitizeForDbWithSecrets(result.prompt),
-          ...redactSensitiveResultFieldsForDb({
-            response: sanitizeForDb(result.response),
-            gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(
-              persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
-                result.traceId,
-                result.evaluationId,
-              ),
-            ),
-          }),
-          namedScores: sanitizeForDb(result.namedScores),
-          provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
-        };
         const dbResult = await tx
           .insert(evalResultsTable)
-          .values({ ...sanitizedResult, evalId, id: crypto.randomUUID() })
+          .values({
+            ...result,
+            ...EvalResult.storageFields(result),
+            evalId,
+            id: crypto.randomUUID(),
+          })
           .returning()
           .get();
         returnResults.push(new EvalResult({ ...dbResult, persisted: true }));
