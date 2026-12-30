@@ -13,13 +13,15 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { CloudflareGatewayAnthropicProvider } from '../../../src/providers/cloudflare-gateway';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
 import type { EnvOverrides } from '../../../src/types/env';
@@ -447,8 +449,195 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].traceparent).toBe(traceparentOf(chatSpan!.spanContext()));
   });
 
+  it('reports an invalid API key without exposing any of its value', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected request'));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'private-fragment\nprivate-suffix', apiBaseUrl: 'http://127.0.0.1:12345' },
+    });
+    const { error } = await provider.callApi('ping');
+
+    expect(error).toMatch(/(?:authorization|x-api-key).*line break/i);
+    expect(error).not.toMatch(/private-fragment|private-suffix/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { maxRetries: 0, attempts: 1 },
+    { maxRetries: ' 0 ', attempts: 1 },
+    { maxRetries: 1, attempts: 2 },
+    { maxRetries: undefined, attempts: 3 },
+  ])(
+    'limits resends after HTTP 200 with a dropped body (maxRetries=$maxRetries)',
+    async ({ maxRetries, attempts }) => {
+      function interruptedResponse() {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"id":"msg_local",'));
+          },
+          pull(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(interruptedResponse())
+        .mockResolvedValueOnce(interruptedResponse())
+        .mockResolvedValue(Response.json(messagePayload('end_turn')));
+      const provider = await loadApiProvider('anthropic:messages:claude-sonnet-4-6', {
+        options: {
+          config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345', maxRetries },
+        },
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = provider.callApi('ping');
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        expect(fetchSpy).toHaveBeenCalledTimes(attempts);
+        if (maxRetries === undefined) {
+          expect(result.output).toBe('pong');
+        } else {
+          expect(result.error).toContain('Connection error');
+          expect(result.output).toBeUndefined();
+        }
+      } finally {
+        // Finish span exports so the next test can flush the shared tracer.
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'honors the response retry policy when a non-streaming body times out (retry=%s)',
+    async (retry) => {
+      const reading = createDeferred<void>();
+      const body = new ReadableStream<Uint8Array>(
+        { pull: () => reading.resolve() },
+        { highWaterMark: 0 },
+      );
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (!retry) {
+        headers.set('x-should-retry', 'false');
+      }
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(body, { headers }))
+        .mockResolvedValue(Response.json(messagePayload('end_turn')));
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345' },
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const pending = provider.callApi('ping');
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(Promise.race([reading.promise, pending])).resolves.toBeUndefined();
+        const [, options] = fetchSpy.mock.calls[0];
+        // The non-streaming request has a ten-minute deadline, even after HTTP 200.
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(options?.signal?.aborted).toBe(true);
+        await vi.runOnlyPendingTimersAsync();
+        if (retry) {
+          expect((await pending).output).toBe('pong');
+          expect(fetchSpy).toHaveBeenCalledTimes(2);
+        } else {
+          expect((await pending).error).toContain('Timed out reading the response body');
+          expect(fetchSpy).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('ends a silent stream after the configured idle timeout without retrying', async () => {
+    const waiting = createDeferred<void>();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: ping\ndata: {"type":"ping"}\n\n'));
+        },
+        pull() {
+          waiting.resolve();
+        },
+      },
+      // Without prefetching, pull signals the SDK's read after consuming the ping.
+      { highWaterMark: 0 },
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: {
+        apiKey: 'local-qa-key',
+        apiBaseUrl: 'http://127.0.0.1:12345',
+        stream: true,
+        streamIdleTimeout: 100,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = provider.callApi('ping');
+      await vi.advanceTimersByTimeAsync(0);
+      // A completed response here would mean we did not exercise an idle read.
+      await expect(Promise.race([waiting.promise, pending])).resolves.toBeUndefined();
+      const [, options] = fetchSpy.mock.calls[0];
+      await vi.advanceTimersByTimeAsync(99);
+      expect(options?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(options?.signal?.aborted).toBe(true);
+      expect((await pending).error).toContain('streamIdleTimeout');
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(JSON.parse(options?.body as string)).not.toHaveProperty('streamIdleTimeout');
+    } finally {
+      // Drain asynchronous span-export callbacks before restoring the native clock.
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disables the SDK idle timer when explicitly set to null', async () => {
+    const { provider, requests, result } = await callProvider({
+      stream: true,
+      streamIdleTimeout: null,
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBeNull();
+    expect(result.output).toBe('pong');
+    expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'rejects an invalid stream idle timeout (%s) for direct provider callers',
+    (streamIdleTimeout) => {
+      expect(
+        () =>
+          new AnthropicMessagesProvider('claude-sonnet-4-6', {
+            config: { apiKey: 'local-qa-key', streamIdleTimeout },
+          }),
+      ).toThrow('streamIdleTimeout');
+    },
+  );
+
+  it.each([1, 2_147_483_647])('accepts the timer boundary %s ms', (streamIdleTimeout) => {
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', streamIdleTimeout },
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBe(streamIdleTimeout);
+  });
+
   it('sends trace context and records the request ID for streamed responses', async () => {
-    const { chatSpan, requests, result, spans } = await callProvider({ stream: true });
+    const { chatSpan, provider, requests, result, spans } = await callProvider({ stream: true });
+    expect(provider.anthropic.streamIdleTimeout).toBe(300_000);
 
     expect(requests).toMatchObject([{ body: { stream: true } }]);
     expect(result).toMatchObject({ output: 'pong', tokenUsage: { prompt: 3, completion: 1 } });
@@ -621,6 +810,20 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
+  it('keeps the SDK dispatcher when enforcing the redirect policy', async ({ onTestFinished }) => {
+    const { baseUrl } = await createMessagesServer({});
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-key', apiBaseUrl: baseUrl },
+    });
+    const dispatcher = new Agent();
+    onTestFinished(() => dispatcher.close());
+    const dispatch = vi.spyOn(dispatcher, 'dispatch');
+    provider.anthropic.fetchOptions = { dispatcher };
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({
       stopReasons: ['tool_use', 'end_turn'],
@@ -673,7 +876,9 @@ describe('Anthropic Messages SDK transport', () => {
     const gatewayUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
-      return loopbackFetch(`${baseUrl}/v1/messages`, init);
+      // Forward only the wire request. The SDK dispatcher is bound to the real gateway.
+      const { method, headers, body, signal } = init ?? {};
+      return loopbackFetch(`${baseUrl}/v1/messages`, { method, headers, body, signal });
     });
     // Anthropic-scoped custom headers never reach a third-party host.
     const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {

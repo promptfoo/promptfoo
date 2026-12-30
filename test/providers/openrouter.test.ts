@@ -33,6 +33,21 @@ beforeEach(() =>
 );
 
 describe('OpenRouter requests', () => {
+  it.each(['prime-intellect/intellect-4:free', '~google/gemini-helium-latest'])(
+    'forwards explicit effort for %s without requiring model-specific rules',
+    async (model) => {
+      const instance = await loadApiProvider('openrouter:' + model, {
+        options: { config: { reasoning_effort: 'high', omitDefaults: true } },
+      });
+      reply(completion);
+      await instance.callApi('Hello');
+      const body = await request().json();
+      expect(body).toMatchObject({ model, reasoning_effort: 'high' });
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('max_tokens');
+    },
+  );
+
   it('uses the gateway host and key when the overrides are empty', async () => {
     reply(completion);
     await provider({ apiKeyEnvar: '', apiBaseUrl: '' }).callApi('Hello');
@@ -67,6 +82,49 @@ describe('OpenRouter requests', () => {
     expect(await request().json()).toMatchObject({ model, ...routing });
     expect(instance.id()).toBe('openrouter:' + model);
     expect(instance.config.apiBaseUrl).toBe(apiBaseUrl);
+  });
+
+  it('keeps the variant, reasoning, budget and tools when all routes reject forced choice', async () => {
+    const model = 'anthropic/claude-opus-5.6:nitro';
+    const models = ['anthropic/claude-sonnet-5.6'];
+    const tools = [{ type: 'function', function: { name: 'lookup' } }];
+    const reasoning = { effort: 'low' };
+    reply(completion);
+    await provider(
+      {
+        models,
+        max_tokens: 4096,
+        passthrough: {
+          temperature: 0.2,
+          top_p: 0.7,
+          top_k: 10,
+          tool_choice: 'required',
+          tools,
+          reasoning,
+        },
+      },
+      model,
+    ).callApi('hi');
+    const body = await request().json();
+    expect(body).toMatchObject({ model, models, tools, max_tokens: 4096, reasoning });
+    for (const field of ['temperature', 'top_p', 'top_k', 'tool_choice']) {
+      expect(body).not.toHaveProperty(field);
+    }
+  });
+
+  it('resolves prompt fallbacks before filtering sampling, keeping mixed-route tool constraints', async () => {
+    const secondary = 'anthropic/claude-sonnet-5.6';
+    reply(completion);
+    await provider({ models: ['ignored'], temperature: 0.7, tool_choice: 'required' }).callApi(
+      'hi',
+      {
+        vars: { secondary },
+        prompt: { raw: 'hi', label: 'hi', config: { models: ['{{ secondary }}'] } },
+      },
+    );
+    const body = await request().json();
+    expect(body).toMatchObject({ model, models: [secondary], tool_choice: 'required' });
+    expect(body).not.toHaveProperty('temperature');
   });
 
   const env = {
