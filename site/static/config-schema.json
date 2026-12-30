@@ -177,6 +177,12 @@
         "ABLIT_KEY": {
           "type": "string"
         },
+        "ABLITERATEDAI_API_BASE_URL": {
+          "type": "string"
+        },
+        "ABLITERATEDAI_API_KEY": {
+          "type": "string"
+        },
         "AI21_API_BASE_URL": {
           "type": "string"
         },

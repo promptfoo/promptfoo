@@ -8,6 +8,7 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { A2AProvider } from './a2a';
+import { createAbliteratedAIProvider } from './abliteratedai';
 import { createAbliterationProvider } from './abliteration';
 import { AI21ChatCompletionProvider } from './ai21';
 import { AlibabaChatCompletionProvider, AlibabaEmbeddingProvider } from './alibaba';
@@ -482,6 +483,15 @@ export const providerMap: ProviderFactory[] = [
     test: (providerPath) => providerPath.startsWith('abliteration:'),
     create: async (providerPath, providerOptions, context) => {
       return createAbliterationProvider(providerPath, {
+        providerOptions,
+        env: context.env,
+      });
+    },
+  },
+  {
+    test: (providerPath) => providerPath.startsWith('abliteratedai:'),
+    create: async (providerPath, providerOptions, context) => {
+      return createAbliteratedAIProvider(providerPath, {
         providerOptions,
         env: context.env,
       });

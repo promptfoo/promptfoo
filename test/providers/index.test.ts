@@ -143,6 +143,12 @@ describe('loadApiProvider', () => {
     );
   });
 
+  it.each(['abliteratedai:chat', 'abliteratedai:'])('rejects malformed route %s', async (id) => {
+    await expect(loadApiProvider(id)).rejects.toThrow(
+      /requires a model name.*abliteratedai:<model_name> or abliteratedai:chat:<model_name>/,
+    );
+  });
+
   it.each([
     ['embedding', 'gemini-embedding-001'],
     ['embedding', 'vertex-embedding-model'],
@@ -374,19 +380,31 @@ describe('provider configuration', () => {
     ['abliteration:chat:custom-model', { ABLIT_API_BASE_URL: scopedUrl }, scopedUrl],
     ['abliteration:custom-model', undefined, cliUrl],
     ['abliteration:custom-model', {}, 'https://api.abliteration.ai/v1'],
+    ['abliteratedai:chat:custom-model', { ABLITERATEDAI_API_BASE_URL: scopedUrl }, scopedUrl],
+    ['abliteratedai:custom-model', undefined, cliUrl],
+    ['abliteratedai:custom-model', {}, 'https://api.abliteratedai.io/v1'],
   ] as const)(
     'sends %s with the local credential to the endpoint selected by suite env %j',
     async (id, env, url) => {
-      mockProcessEnv({ ABLIT_KEY: 'host-key', ABLIT_API_BASE_URL: undefined });
+      const credential = id.startsWith('abliteratedai:') ? 'ABLITERATEDAI_API_KEY' : 'ABLIT_KEY';
+      const baseUrl = id.startsWith('abliteratedai:')
+        ? 'ABLITERATEDAI_API_BASE_URL'
+        : 'ABLIT_API_BASE_URL';
+      mockProcessEnv({ [credential]: 'host-key', [baseUrl]: undefined });
       const previous = cliState.config;
-      cliState.config = { env: { ABLIT_API_BASE_URL: cliUrl } };
+      cliState.config = { env: { [baseUrl]: cliUrl } };
       try {
-        const options = { env: { ABLIT_KEY: 'provider-key' } };
+        const options = { env: { [credential]: 'provider-key' } };
         const provider =
-          id === 'abliteration:custom-model' && env !== undefined
+          (id === 'abliteration:custom-model' || id === 'abliteratedai:custom-model') &&
+          env !== undefined
             ? (await loadApiProviders([{ id, ...options }], { env }))[0]
             : await loadApiProvider(id, { options, env });
-        expect(provider.id()).toBe('abliteration:custom-model');
+        expect(provider.id()).toBe(
+          id.startsWith('abliteratedai:')
+            ? 'abliteratedai:custom-model'
+            : 'abliteration:custom-model',
+        );
         const { result, request } = await send(provider, {
           choices: [{ message: { content: 'Answer', reasoning_content: 'Hidden' } }],
         });
