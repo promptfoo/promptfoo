@@ -7,6 +7,7 @@ import {
   getPackageName,
   getSourceFiles,
   readLayerConfig,
+  resolveInternalModule,
 } from './architectureUtils';
 
 interface DependencyUsage {
@@ -47,13 +48,33 @@ for (const dependency of Object.keys(packageJson.peerDependencies ?? {})) {
 const usages = new Map<string, DependencyUsage>();
 const undeclaredUsages = new Map<string, DependencyUsage>();
 
-for (const sourceFile of getSourceFiles(repoRoot, false, config.ignoredRoots)) {
+function isRootPackageSource(sourceFile: string): boolean {
+  for (
+    let directory = path.dirname(sourceFile);
+    directory !== '.';
+    directory = path.dirname(directory)
+  ) {
+    if (fs.existsSync(path.join(repoRoot, directory, 'package.json'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const sourceRoots = config.layers.flatMap((layer) => layer.roots);
+for (const sourceFile of getSourceFiles(repoRoot, false, config.ignoredRoots, sourceRoots)) {
+  if (!isRootPackageSource(sourceFile)) {
+    continue;
+  }
   const sourceText = fs.readFileSync(path.join(repoRoot, sourceFile), 'utf8');
   const layer = getLayerForFile(sourceFile, config);
 
   for (const specifier of extractModuleSpecifiers(sourceText, sourceFile)) {
     const packageName = getPackageName(specifier);
-    if (!packageName) {
+    if (
+      !packageName ||
+      resolveInternalModule(repoRoot, sourceFile, specifier, config.aliases, sourceRoots)
+    ) {
       continue;
     }
 

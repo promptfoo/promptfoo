@@ -145,6 +145,41 @@ reuse the provider predicates without loading credentials, reading server
 environment state, or making requests. The target editor helpers own the import
 for both the Foundation and Vertex editors.
 
+## Package Source Coverage
+
+Architecture checks scan `src/`, `packages/`, and every configured layer root.
+Assign new package source to a layer in `architecture/layers.json`. The same
+import, dependency, and edge-count rules apply to all classified files.
+Nested `node_modules`, declaration files, and `packages/**/dist` output are
+excluded. Add other generated files or directories to `ignoredRoots`. Layer roots
+and ignored roots must be literal, nonempty paths within the repository.
+The scan includes hidden TypeScript files and skips symbolic links. Imports that traverse a symbolic link are rejected.
+
+When moving a layer into a private workspace, include its implementation root
+and compatibility shims in that layer. An exact source alias such as
+`"@promptfoo/contracts": "packages/contracts/src"` takes precedence over the
+broader `@promptfoo` alias. Architecture aliases do not configure the compiler,
+bundler, or package exports.
+
+Tracked TypeScript files under `packages/` or other configured product roots
+must belong to the root compiler project unless an explicitly referenced
+product project owns them. Reference projects from the root `tsconfig.json`;
+the check also follows solution references. The nearest referenced project
+owns files below its directory, even if a parent project also includes them.
+Projects in the same directory combine their file lists. A reference to a
+config at the repository root can supplement the root project for product files
+without a nearer owner. Files under `src/`, `test/`, and `scripts/` keep the
+root-project requirement, apart from the existing app and action exemptions.
+
+The coverage check validates compiler configuration and tracked-file membership.
+It does not typecheck package source. When extracting a package, add its actual
+typecheck and artifact consumer checks to CI.
+
+```bash
+npm run check:typescript-coverage
+npm run tsc
+```
+
 ## Shared presentation helpers
 
 `src/presentation` contains table conversion, report metrics, and configuration
@@ -159,8 +194,9 @@ implementations.
 
 ## Dependency Ownership Report
 
-The dependency report groups direct runtime imports by the private layer that
-currently uses them:
+The dependency report groups root runtime dependencies by the private layer that
+currently uses them. Source files beneath a separate `package.json` belong to
+that package and are excluded from the root report:
 
 ```bash
 npm run deps:ownership

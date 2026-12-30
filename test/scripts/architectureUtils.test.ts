@@ -12,9 +12,11 @@ import {
   findBackEdges,
   findViolations,
   getLayerForFile,
+  getSourceFiles,
   type LayerConfig,
   readEdgeBaseline,
   readLayerConfig,
+  resolveInternalModule,
   scanArchitectureSources,
 } from '../../scripts/architectureUtils';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -540,4 +542,38 @@ it.each([
   ['broken.tsx', "import 'before';\nx = <T extends U>(x)</T>;"],
 ])('fails on invalid syntax in %s instead of reporting a partial graph', (file, source) => {
   expect(() => extractModuleReferences(source, file)).toThrow(`Could not parse ${file}:`);
+});
+
+it('scans hidden product sources and literal roots while ignoring generated files', () => {
+  for (const file of [
+    'packages/a/.hidden.ts',
+    'packages/a/dist/output.ts',
+    'packages/a/node_modules/other.ts',
+    'packages/a/generated.d.ts',
+    'chalk/index.ts',
+    'chalk/skip[1].ts',
+  ]) {
+    write(file);
+  }
+  const files = getSourceFiles(root, true, ['chalk/skip[1].ts'], ['chalk']);
+  expect(files.sort()).toEqual(['chalk/index.ts', 'packages/a/.hidden.ts', index]);
+  for (const id of ['node:fs', 'chalk']) {
+    expect(resolveInternalModule(root, index, id, {}, ['chalk'])).toBeUndefined();
+  }
+  expect(
+    resolveInternalModule(root, index, '@pkg/chalk', { '@pkg': 'src', '@pkg/chalk': 'chalk' }, [
+      'chalk',
+    ]),
+  ).toBe('chalk/index.ts');
+});
+
+it('rejects imports and roots traversing symlinks without scanning them', () => {
+  write('src/core/private.ts');
+  fs.symlinkSync(path.join(root, 'src/core'), path.join(root, 'src/link'), 'junction');
+  expect(getSourceFiles(root)).not.toContain('src/link/private.ts');
+  expect(() => resolveInternalModule(root, index, './link/private')).toThrow('symbolic link');
+  for (const invalid of ['', '../outside', 'src/link', 'src/link/private.ts']) {
+    write(layersFile, JSON.stringify({ ...base, layers: [facade, { ...core, roots: [invalid] }] }));
+    expect(() => readLayerConfig(root)).toThrow();
+  }
 });
