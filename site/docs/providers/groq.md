@@ -9,7 +9,7 @@ description: Configure Groq's ultra-fast LLM inference API for high-performance 
 [OpenAI provider](/docs/providers/openai/) for shared configuration options and
 [Groq's compatibility guide](https://console.groq.com/docs/openai) for unsupported fields.
 
-Groq serves chat, reasoning, and multimodal models. See the [Groq Models documentation](https://console.groq.com/docs/models) for current availability.
+Groq serves chat, reasoning, and multimodal models; the available catalog depends on your account tier. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
 
 :::warning Model availability changes frequently
 
@@ -86,7 +86,7 @@ Key configuration options:
 
 ## Supported Models
 
-Groq provides access to models across several categories: reasoning models, multimodal (vision) models, speech models, and safety/guard models.
+Groq's catalog includes text, reasoning, multimodal, speech, and safety models; not every route supports every category.
 
 :::info Model availability is authoritative on Groq's site
 
@@ -96,7 +96,7 @@ Groq updates its lineup frequently. The [Groq Models page](https://console.groq.
 
 ### Models available through the `groq:` provider
 
-The `groq:` and `groq:responses:` prefixes route to Groq's Chat Completions and Responses APIs, so they cover Groq's text, reasoning, and vision models:
+The `groq:` and `groq:responses:` prefixes route to Groq's Chat Completions and Responses APIs, so they cover supported text, reasoning, and vision models:
 
 | Model ID                       | Type                                         | Tier       |
 | ------------------------------ | -------------------------------------------- | ---------- |
@@ -106,9 +106,10 @@ The `groq:` and `groq:responses:` prefixes route to Groq's Chat Completions and 
 | `meta-models/muse-spark-open`  | Multimodal (reasoning + vision), tool use    | Preview¹   |
 | `qwen/qwen3.8-27b`             | Multimodal (reasoning + vision), tools, JSON | Preview    |
 | `openai/gpt-oss-safeguard-20b` | Safety / content moderation (chat-based)     | Preview    |
-| `allam-2-7b`                   | Bilingual Arabic-English chat, 4K context    | Unlisted²  |
 
-Preview models are intended for evaluation and may be discontinued at short notice; prefer Production models for anything you depend on. ¹ MiniMax M2.7 and Muse Spark Open are available to Enterprise customers through Groq sales. ² Groq's Models API returns `allam-2-7b` and Groq documents it on a [model card](https://console.groq.com/docs/model/allam-2-7b), but the Models page doesn't list it.
+Preview models are intended for evaluation and may be discontinued at short notice; prefer Production models for anything you depend on. ¹ MiniMax M2.7 and Muse Spark Open are available to Enterprise customers through Groq sales.
+
+Groq publishes an [ALLaM 2 7B model card](https://console.groq.com/docs/model/allam-2-7b) but does not list `allam-2-7b` in the catalog. Check availability on your account before using it.
 
 ### Other Groq models
 
@@ -120,7 +121,7 @@ Groq hosts additional models that use audio or classification endpoints, so they
 
 See the [Groq Models page](https://console.groq.com/docs/models) for these models' specifications.
 
-**Lifecycle qualification:** The deprecation notices for `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `qwen/qwen3.6-27b` (replaced by `qwen/qwen3.8-27b`), and `meta-llama/llama-4-scout-17b-16e-instruct` apply to Free and Developer tier usage; Enterprise customers with committed-spend contracts are exempt. Groq no longer serves `groq/compound` or `groq/compound-mini` on any tier. Confirm your account's access with Groq and check the [deprecations page](https://console.groq.com/docs/deprecations) for model-specific dates.
+**Lifecycle qualification:** The deprecation notices for `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `qwen/qwen3.6-27b` (replaced by `qwen/qwen3.8-27b`), and `meta-llama/llama-4-scout-17b-16e-instruct` apply to Free and Developer tier usage; Enterprise customers with committed-spend contracts are exempt. Confirm your account's access with Groq and check the [deprecations page](https://console.groq.com/docs/deprecations) for model-specific dates.
 
 ### Using Groq Models
 
@@ -178,7 +179,7 @@ Groq provides vision models that can process both text and image inputs. These m
 
 :::note
 
-Groq's multimodal lineup changes frequently. `qwen/qwen3.8-27b` is the vision-capable model used in the example below, but Groq serves it as a **preview** model (intended for evaluation, not production). Check the [Groq Vision documentation](https://console.groq.com/docs/vision) for the latest production-ready vision options before deploying.
+The example below uses `qwen/qwen3.8-27b`, a preview model. Check [Groq's vision documentation](https://console.groq.com/docs/vision) and your account's access before deploying.
 
 :::
 
@@ -417,9 +418,11 @@ For more details on the Responses API, see [Groq's Responses API documentation](
 
 ## Built-in Tools
 
-GPT-OSS models on Groq support server-side built-in tools. Add a built-in tool to `tools`, and Groq runs the tool calls and returns the final answer. See [Groq Built-In Tools](https://console.groq.com/docs/tool-use/built-in-tools) for the models that support each tool.
+GPT-OSS models can use server-side tools on Groq. Add a tool to `tools` to make it available. Check [Groq Built-In Tools](https://console.groq.com/docs/tool-use/built-in-tools) for support on your model and route.
 
-<a id="compound-models-automatic-tools"></a>
+### Compound Models (Automatic Tools)
+
+Groq shut down `groq/compound` and `groq/compound-mini` globally on September 21, 2026, with no replacement. The former `compound_custom` configurations no longer provide a runnable route. See [Groq's deprecations](https://console.groq.com/docs/deprecations).
 
 ### Code Execution
 

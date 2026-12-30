@@ -74,9 +74,9 @@ export interface TTSResponse {
  */
 export interface PronunciationRule {
   word: string;
-  phoneme?: string;
+  phoneme?: string; // IPA or CMU phoneme representation
   alphabet?: 'ipa' | 'cmu';
-  pronunciation?: string;
+  pronunciation?: string; // Alternative spelling-based pronunciation
 }
 
 /**

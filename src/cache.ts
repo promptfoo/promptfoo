@@ -16,14 +16,16 @@ import {
   getCloudAuthHeaderName,
   getCloudBearerToken,
   getCloudTaskTeamId,
-  getRequestUrlString,
+  getRequestUrlForLog,
   PROMPTFOO_TEAM_ID_HEADER,
   preserveCloudAuthRedirects,
+  withSensitiveQueryKey,
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
+import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import { isSecretField, looksLikeSecret } from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
 
@@ -326,6 +328,7 @@ export type FetchWithCacheResult<T> = {
 type SerializedFetchResponse = string;
 
 type PreparedFetchResponse = {
+  receivedAt: number;
   response: SerializedFetchResponse;
   cacheable: boolean;
 };
@@ -425,34 +428,24 @@ function getBodyStringForFetchCacheKey(value: string): unknown {
   }
 }
 
-function hasSensitiveSearchParam(searchParams: URLSearchParams) {
-  return Array.from(searchParams.entries()).some(([name, value]) =>
-    isSensitiveFetchCacheString(value, name),
-  );
-}
-
-function getSearchParamsForFetchCacheKey(searchParams: URLSearchParams): unknown {
-  if (!hasSensitiveSearchParam(searchParams)) {
-    return searchParams.toString();
+function getSensitiveSearchParamsForCacheKey(searchParams: URLSearchParams) {
+  const entries = Array.from(searchParams.entries());
+  if (!entries.some(([name, value]) => isSensitiveFetchCacheString(value, name))) {
+    return undefined;
   }
-  return Array.from(searchParams.entries()).map(([name, value]) => [
-    name,
-    getStringForFetchCacheKey(value, name),
-  ]);
+  return entries.map(([name, value]) => [name, getStringForFetchCacheKey(value, name)]);
 }
 
 function getUrlForFetchCacheKey(url: RequestInfo) {
   const urlString = url instanceof Request ? url.url : String(url);
   try {
     const parsedUrl = new URL(urlString);
-    if (!hasSensitiveSearchParam(parsedUrl.searchParams)) {
+    const searchParams = getSensitiveSearchParamsForCacheKey(parsedUrl.searchParams);
+    if (!searchParams) {
       return urlString;
     }
     parsedUrl.search = '';
-    return {
-      href: parsedUrl.toString(),
-      searchParams: getSearchParamsForFetchCacheKey(new URL(urlString).searchParams),
-    };
+    return { href: parsedUrl.toString(), searchParams };
   } catch {
     return getStringForFetchCacheKey(urlString);
   }
@@ -520,42 +513,49 @@ function hashBytesForCacheKey(bytes: ArrayBuffer | ArrayBufferView) {
   };
 }
 
+// An absent body is cacheable (undefined). An unsupported body bypasses caching (null).
 function getBodyForFetchCacheKey(body: RequestInit['body'] | ReadableStream | null | undefined) {
   if (body == null) {
-    return { cacheable: true, identity: undefined };
+    return undefined;
   }
 
   if (typeof body === 'string') {
-    return {
-      cacheable: true,
-      identity: { type: 'string', value: getBodyStringForFetchCacheKey(body) },
-    };
+    return { type: 'string', value: getBodyStringForFetchCacheKey(body) };
   }
 
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
     return {
-      cacheable: true,
-      identity: { type: 'url-search-params', value: getSearchParamsForFetchCacheKey(body) },
+      type: 'url-search-params',
+      value: getSensitiveSearchParamsForCacheKey(body) ?? body.toString(),
     };
   }
 
   if (body instanceof ArrayBuffer) {
-    return { cacheable: true, identity: { type: 'array-buffer', ...hashBytesForCacheKey(body) } };
+    return { type: 'array-buffer', ...hashBytesForCacheKey(body) };
   }
 
   if (ArrayBuffer.isView(body)) {
-    return {
-      cacheable: true,
-      identity: { type: body.constructor.name, ...hashBytesForCacheKey(body) },
-    };
+    return { type: body.constructor.name, ...hashBytesForCacheKey(body) };
   }
 
-  return { cacheable: false, identity: undefined };
+  return null;
 }
 
-function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown) {
-  const identity: Record<string, unknown> = {};
+function getFetchCacheKey(
+  url: RequestInfo,
+  options: RequestInit,
+  method: string,
+  format: 'json' | 'text',
+  repeatSuffix: string,
+) {
+  const bodyIdentity = getBodyForFetchCacheKey(
+    options.body ?? (url instanceof Request ? url.body : undefined),
+  );
+  if (bodyIdentity === null) {
+    return null;
+  }
 
+  const identity: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(options).sort(([keyA], [keyB]) =>
     keyA.localeCompare(keyB),
   )) {
@@ -573,42 +573,19 @@ function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown)
       continue;
     }
 
-    return { cacheable: false, identity: undefined };
+    return null;
   }
 
-  if (!Object.prototype.hasOwnProperty.call(options, 'body') && bodyIdentity !== undefined) {
+  if (bodyIdentity !== undefined && identity.body === undefined) {
     identity.body = bodyIdentity;
   }
 
-  return { cacheable: true, identity };
-}
-
-function getFetchCacheKey(
-  url: RequestInfo,
-  options: RequestInit,
-  method: string,
-  format: 'json' | 'text',
-  repeatIndex?: number,
-) {
-  const bodyForCacheKey = getBodyForFetchCacheKey(
-    options.body ?? (url instanceof Request ? url.body : undefined),
-  );
-  if (!bodyForCacheKey.cacheable) {
-    return null;
-  }
-
-  const optionsForCacheKey = getOptionsForFetchCacheKey(options, bodyForCacheKey.identity);
-  if (!optionsForCacheKey.cacheable) {
-    return null;
-  }
-
-  const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   return getScopedCacheKey(
     `fetch:v3:${hashFetchCacheKey({
       format,
       headers: getHeadersForCacheKey(url, options),
       method,
-      options: optionsForCacheKey.identity,
+      options: identity,
       url: getUrlForFetchCacheKey(url),
     })}${repeatSuffix}`,
   );
@@ -742,6 +719,20 @@ function deserializeFetchResponse<T>(
   };
 }
 
+// Callers can handle a failed response by status even when its body was unreadable.
+export class FetchResponseError extends Error {
+  readonly status: number;
+  readonly cfRay: string | null;
+  readonly cause?: unknown;
+
+  constructor(response: Response, message: string, cause?: unknown) {
+    super(message);
+    this.cause = cause;
+    this.status = response.status;
+    this.cfRay = response.headers.get('cf-ray');
+  }
+}
+
 async function fetchAndReadBody(
   url: RequestInfo,
   options: FetchOptions,
@@ -750,8 +741,8 @@ async function fetchAndReadBody(
   isIdempotent: boolean,
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
-): Promise<{ respText: string; resp: Response; fetchLatencyMs: number }> {
-  const retryBudget = Math.max(0, maxRetries ?? getFetchRetryContextMaxRetries() ?? 2);
+): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
+  const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
   const maxBodyRetries = isIdempotent && !singleUseBody ? Math.min(2, retryBudget) : 0;
@@ -759,11 +750,11 @@ async function fetchAndReadBody(
     const fetchStart = Date.now();
     // fetchWithRetries errors propagate directly — not caught by body retry
     const resp = await fetchWithRetries(url, options, timeout, maxRetries, onRateLimitBackoff);
-    const fetchLatencyMs = Date.now() - fetchStart;
+    const receivedAt = Date.now();
 
     try {
       const respText = await readWithResponseDeadline(resp, () => resp.text());
-      return { respText, resp, fetchLatencyMs };
+      return { respText, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
     } catch (err) {
       if (
         !options.signal?.aborted &&
@@ -794,13 +785,13 @@ async function fetchAndReadBody(
       // (e.g. "TypeError: terminated" from a Cloudflare-originated 403) include
       // actionable diagnostics instead of a bare platform error. Sanitize the URL so
       // credential-bearing userinfo / query params are not leaked into logs.
-      const wrappedError = new Error(
-        `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
+      throw new FetchResponseError(
+        resp,
+        `Error reading response body from ${getRequestUrlForLog(url)}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
-      ) as Error & { cause?: unknown };
-      wrappedError.cause = err;
-      throw wrappedError;
+        err,
+      );
     }
   }
   // Unreachable: loop always returns or throws, but TypeScript needs this
@@ -817,13 +808,14 @@ function parseFetchResponse(
   try {
     return format === 'json' ? JSON.parse(responseText) : responseText;
   } catch (err) {
-    const message = `Error parsing response from ${sanitizeUrlForLogging(getRequestUrlString(url))}:`;
+    const message = `Error parsing response from ${getRequestUrlForLog(url)}:`;
     if (sanitizeResponse) {
       // Malformed JSON cannot pass through the sanitizer. Body text, parser excerpts,
       // and statusText can all contain escaped credentials, so omit them entirely.
       throw new Error(`${message} Invalid JSON. HTTP ${response.status}.`);
     }
-    throw new Error(
+    throw new FetchResponseError(
+      response,
       `${message} ${(err as Error).message}. HTTP ${response.status} ${response.statusText}. Received text: ${responseText}`,
     );
   }
@@ -851,7 +843,7 @@ async function prepareFetchResponse(
   );
   const response = result.resp;
   const responseText = result.respText;
-  const fetchLatencyMs = result.fetchLatencyMs;
+  const { fetchLatencyMs, receivedAt } = result;
   const parsedData = parseFetchResponse(url, response, responseText, format, sanitizeResponse);
   // Capture cacheability before a sanitizer can remove or change an upstream error.
   const responseError =
@@ -874,24 +866,24 @@ async function prepareFetchResponse(
   );
 
   if (!response.ok || (canCacheResponse && !canCacheResponse(parsedData))) {
-    return { response: serializedResponse, cacheable: false };
+    return { receivedAt, response: serializedResponse, cacheable: false };
   }
 
   if (responseError) {
     if (logEnabled) {
       logger.debug(
-        `Not caching ${sanitizeUrlForLogging(getRequestUrlString(url))} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
+        `Not caching ${getRequestUrlForLog(url)} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
       );
     }
-    return { response: serializedResponse, cacheable: false };
+    return { receivedAt, response: serializedResponse, cacheable: false };
   }
 
   if (logEnabled) {
     logger.debug(
-      `Storing ${sanitizeUrlForLogging(getRequestUrlString(url))} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
+      `Storing ${getRequestUrlForLog(url)} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
     );
   }
-  return { response: serializedResponse, cacheable: true };
+  return { receivedAt, response: serializedResponse, cacheable: true };
 }
 
 /**
@@ -931,7 +923,21 @@ async function prepareFetchResponse(
  * @see withCacheNamespace for cache isolation
  * @see enableCache / disableCache for cache control
  */
-export async function fetchWithCache<T = unknown>(
+export function fetchWithCache<T = unknown>(
+  ...args: Parameters<typeof fetchWithCacheInternal<T>>
+): Promise<FetchWithCacheResult<T>> {
+  const options = args[4];
+  // Scope the credential name around cache reads, retries and response handling.
+  // Keep it out of the wire options and preserve the original URL in the cache key.
+  if (typeof options === 'object' && options?.sensitiveQueryKey !== undefined) {
+    return withSensitiveQueryKey(options.sensitiveQueryKey, () =>
+      fetchWithCacheInternal<T>(...args),
+    );
+  }
+  return fetchWithCacheInternal<T>(...args);
+}
+
+async function fetchWithCacheInternal<T>(
   url: RequestInfo,
   options: FetchOptions = {},
   timeout: number | `${number}` = getRequestTimeoutMs(),
@@ -976,15 +982,15 @@ export async function fetchWithCache<T = unknown>(
     );
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
-  // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
+  // Caller-provided keys must not reuse responses accepted without the same redirect protection.
+  const providedKeyPrefix = fetchOptions.restrictAuthRedirects
+    ? `fetch:${fetchOptions.restrictAuthRedirects}-auth:v3`
     : 'fetch:v3';
   const cacheKey =
     cacheEnabled && !bust
       ? providedCacheKey
         ? getScopedCacheKey(`${providedKeyPrefix}:${providedCacheKey}${repeatSuffix}`)
-        : getFetchCacheKey(url, fetchOptions, method, format, repeatIndex)
+        : getFetchCacheKey(url, fetchOptions, method, format, repeatSuffix)
       : null;
 
   let notifyRateLimitBackoff: typeof onRateLimitBackoff;
@@ -1017,7 +1023,7 @@ export async function fetchWithCache<T = unknown>(
       logEnabled,
       notifyRateLimitBackoff,
     );
-    const { respText, resp, fetchLatencyMs } = await (observerFailure
+    const { respText, resp, fetchLatencyMs, receivedAt } = await (observerFailure
       ? Promise.race([response, observerFailure])
       : response);
     const parsedData = parseFetchResponse(url, resp, respText, format, sanitizeResponse);
@@ -1036,6 +1042,7 @@ export async function fetchWithCache<T = unknown>(
       latencyMs: fetchLatencyMs,
       deleteFromCache: async () => {},
     };
+    recordHeaderReceipt(result.headers, receivedAt);
     onResponsePrepared?.(result);
     return result;
   }
@@ -1065,9 +1072,7 @@ export async function fetchWithCache<T = unknown>(
             result.latencyMs,
           )
         : cachedResponse;
-      logger.debug(
-        `Returning cached response for ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${loggedResponse}`,
-      );
+      logger.debug(`Returning cached response for ${getRequestUrlForLog(url)}: ${loggedResponse}`);
     }
     return result;
   }
@@ -1122,7 +1127,7 @@ export async function fetchWithCache<T = unknown>(
   try {
     // Transport and body reading already own the signal. Race only this caller's
     // observer failure; an abort race here would discard completed diagnostics.
-    const { response, cacheable } = await (observerFailure
+    const { response, cacheable, receivedAt } = await (observerFailure
       ? Promise.race([inflightResponse.response, observerFailure])
       : inflightResponse.response);
     const result: FetchWithCacheResult<T> = deserializeFetchResponse<T>(
@@ -1137,6 +1142,7 @@ export async function fetchWithCache<T = unknown>(
     }
     // Each consumer owns its observation, including callers sharing the transport.
     // Stored cache hits never represent a fresh completion or a new quota window.
+    recordHeaderReceipt(result.headers, receivedAt);
     onResponsePrepared?.(result);
     if (cacheable) {
       // Keep publication alive for other callers while this caller can stop waiting.
