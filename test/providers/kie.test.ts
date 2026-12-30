@@ -106,6 +106,8 @@ describe('Kie AI provider', () => {
         });
         const serialized = JSON.stringify(provider);
         expect(serialized).not.toContain('kie-super-secret');
+        expect(String(provider)).not.toContain('kie-super-secret');
+        expect(String(provider)).toContain(route.split(':').at(-1));
       },
     );
 
@@ -449,6 +451,15 @@ describe('Kie AI provider', () => {
   });
 
   describe('Chat Completions transport', () => {
+    it('refuses a masked key on the chat route without sending a request', async () => {
+      const provider = await loadApiProvider('kie:chat:custom-model', {
+        options: { config: { apiKey: '' } },
+        env: { KIE_API_KEY: 'ambient-key' },
+      });
+      await expect(provider.callApi('Hi')).rejects.toThrow('KIE_API_KEY');
+      expect(http).not.toHaveBeenCalled();
+    });
+
     it('dispatches kie:chat:<model> to /v1/chat/completions and surfaces gateway HTTP errors', async () => {
       http.mockResolvedValueOnce(Response.json(createChatCompletion('Chat reply', 20, 12, 8)));
 
