@@ -22,6 +22,19 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('hides browser connection URLs without changing the live endpoint or unrelated fields', () => {
+    const endpoint = 'wss://browser.example/private-session?ticket=short';
+    const config = (wsEndpoint: string) => ({
+      providers: [{ id: 'browser', config: { connectOptions: { mode: 'websocket', wsEndpoint } } }],
+      tests: [{ vars: { wsEndpoint: 'public label' } }],
+    });
+    const live = config(endpoint);
+    expect(sanitizeConfigForOutput(live)).toEqual(config('[REDACTED]'));
+    expect(live).toEqual(config(endpoint));
+    const template = config('{{ env.BROWSER_WS }}');
+    expect(sanitizeConfigForOutput(template)).toEqual(template);
+  });
+
   it('redacts inline Java keystores in saved HTTP providers', () => {
     const provider = (jksContent: string) => ({
       providers: [{ id: 'http', config: { tls: { jksContent, keyAlias: 'client' } } }],

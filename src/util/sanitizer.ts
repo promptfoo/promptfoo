@@ -1484,6 +1484,14 @@ function sanitizePlainObject(
         sanitizeUrls,
         key === 'env',
       );
+      // Browser session credentials can be in the path or an arbitrary query parameter.
+      if (
+        key === 'connectOptions' &&
+        typeof sanitizedValue?.wsEndpoint === 'string' &&
+        !isSafeTracingCredentialTemplate(sanitizedValue.wsEndpoint)
+      ) {
+        sanitizedValue.wsEndpoint = REDACTED;
+      }
       sanitized[key] =
         typeof sanitizedValue === 'string' &&
         (key.toLowerCase() === 'url' ||
