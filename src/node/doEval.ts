@@ -32,7 +32,13 @@ import { flushOtel, shutdownOtel } from '../tracing/otelSdk';
 import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
 import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
-import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
+import {
+  checkCloudPermissions,
+  getEvalConfigFromCloud,
+  getOrgContext,
+  resolveCloudTeam,
+  teamDiscovery,
+} from '../util/cloud';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
@@ -385,6 +391,10 @@ async function doEvalWithEnv(
     initialization?: boolean,
   ) => {
     const startTime = Date.now();
+    // Another process can log in during this run. It cannot opt this run into sharing.
+    const expectedSessionId = getEnvBool('PROMPTFOO_DISABLE_SHARING')
+      ? undefined
+      : cloudConfig.getAutoShareSessionId();
     let config: Partial<UnifiedConfig>;
     let testSuite: TestSuite;
     let _basePath: string | undefined;
@@ -801,7 +811,7 @@ async function doEvalWithEnv(
       });
     }
 
-    await checkCloudPermissions(config as UnifiedConfig);
+    const cloudTeam = await checkCloudPermissions(config as UnifiedConfig);
 
     const providerFilter = resumeEval ? persistedProviderFilter : cliProviderFilter;
 
@@ -1046,13 +1056,23 @@ async function doEvalWithEnv(
       evalRecord.clearResults();
     }
 
-    // Determine sharing using shared utility (DRY - same logic as retry command)
-    const wantsToShare = shouldShareResults({
+    // First team discovery during preflight or sharing can establish the consent destination.
+    const consentFor = (team: Awaited<ReturnType<typeof resolveCloudTeam>>) => {
+      const discovery = team?.autoShareDiscovery ?? teamDiscovery.getStore()?.autoShareDiscovery;
+      return discovery && discovery.initial === expectedSessionId
+        ? discovery.selected
+        : expectedSessionId;
+    };
+    const shareOptions = {
       cliShare: cmdObj.share,
       cliNoShare: cmdObj.noShare,
       configShare: commandLineOptions?.share,
       configSharing: config.sharing,
-    });
+      allowAutoShare: Boolean(
+        expectedSessionId && consentFor(cloudTeam) === cloudConfig.getAutoShareSessionId(),
+      ),
+    };
+    const wantsToShare = shouldShareResults(shareOptions);
     const hasExplicitDisable =
       cmdObj.share === false || cmdObj.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
 
@@ -1064,9 +1084,23 @@ async function doEvalWithEnv(
     // Start sharing in background (don't await yet) - this allows us to show results immediately
     const willShare = wantsToShare && canShareEval;
     let sharePromise: Promise<string | null> | null = null;
+    let shareTeamPromise: ReturnType<typeof resolveCloudTeam> | undefined;
     if (willShare) {
       // Start the share operation in background with silent mode (no progress bar)
-      sharePromise = createShareableUrl(evalRecord, { silent: true });
+      shareTeamPromise = cloudTeam
+        ? Promise.resolve(cloudTeam)
+        : resolveCloudTeam(evalRecord.config);
+      sharePromise = shareTeamPromise.then((team) =>
+        createShareableUrl(evalRecord, {
+          silent: true,
+          ...(team && { cloudTeam: team }),
+          ...(!shouldShareResults({ ...shareOptions, allowAutoShare: false }) && {
+            expectedSessionId: consentFor(team),
+          }),
+        }),
+      );
+      // Handle early failures while rendering results; the original promise is reported below.
+      void sharePromise.catch(() => {});
     }
 
     const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
@@ -1150,14 +1184,13 @@ async function doEvalWithEnv(
     // Now wait for share to complete and show spinner (as the last output)
     let shareableUrl: string | null = null;
     if (sharePromise != null) {
-      // Determine org context for spinner text
-      const orgContext = await getOrgContext();
-      const orgSuffix = orgContext
-        ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
-        : '';
-
       // Only show spinner in TTY (not CI)
       if (process.stdout.isTTY && !isCI()) {
+        const team = await shareTeamPromise?.catch(() => undefined);
+        const orgContext = team ? await getOrgContext(team) : null;
+        const orgSuffix = orgContext
+          ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
+          : '';
         const spinner = ora({
           text: `Sharing${orgSuffix}...`,
           prefixText: chalk.dim('»'),
@@ -1345,13 +1378,15 @@ async function doEvalWithEnv(
               cliState.withEnvFileOverrides(runEnvFileOverrides, () =>
                 cliState.withEnv(runEnv, () =>
                   providerRegistry.withEvaluation(() =>
-                    runEvaluationWithEnv(
-                      runEnv,
-                      runEnvFileOverrides,
-                      runCommand,
-                      runDefaults,
-                      runOptions,
-                      initialization,
+                    teamDiscovery.run({}, () =>
+                      runEvaluationWithEnv(
+                        runEnv,
+                        runEnvFileOverrides,
+                        runCommand,
+                        runDefaults,
+                        runOptions,
+                        initialization,
+                      ),
                     ),
                   ),
                 ),

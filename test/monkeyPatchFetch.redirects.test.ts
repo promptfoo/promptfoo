@@ -227,13 +227,16 @@ describe('Cloud authentication across redirects', () => {
     expect(agent.getCallHistory()!.lastCall()?.body).toBe('hello');
   });
 
-  it('protects credentials injected after a login during compression', async () => {
+  it('does not inject credentials from a login during compression', async () => {
     cloudConfig.delete();
     redirect(start, foreign, 307);
     const response = request(start, { method: 'POST', body: 'private input', compress: true });
     saveSession();
-    await expectBlocked(response, start);
-    expect(receivedHeaders().get(headerName)).toBe(credential);
+    await response;
+    expect(visited()).toEqual([start, foreign]);
+    for (const call of agent.getCallHistory()!.calls()) {
+      expect(new Headers(call.headers as HeadersInit).has(headerName)).toBe(false);
+    }
   });
 
   it('honors cancellation before dispatch', async () => {

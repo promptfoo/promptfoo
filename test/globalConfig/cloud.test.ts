@@ -12,8 +12,8 @@ const privateApp = 'https://reports.example';
 const cutoff = '2026-03-09T00:00:00.000Z';
 const beforeCutoff = '2026-03-08T23:59:59.999Z';
 const identity = {
-  user: { id: 'user-1', createdAt: cutoff },
-  organization: { id: 'org-1' },
+  user: { id: 'user-1', name: 'Fixture', email: 'fixture@example.org', createdAt: cutoff },
+  organization: { id: 'org-1', name: 'Fixture' },
   app: { url: privateApp },
 };
 
@@ -33,7 +33,7 @@ describe('CloudConfig', () => {
     const eager = new CloudConfig();
     const deferred = new CloudConfig(false);
     writeGlobalConfig({ cloud: { apiKey: 'selected' } });
-    expect(eager.getApiKey()).toBe('early');
+    expect(eager.getApiKey()).toBe('selected');
     expect(deferred.getApiKey()).toBe('selected');
   });
 
@@ -135,7 +135,6 @@ describe('CloudConfig', () => {
     [privateApi, privateApp, undefined, cutoff, true],
     ['https://api.promptfoo.app.internal.example', privateApp, false, cutoff, true],
     ['https://reports.example/prefix/promptfoo.app', privateApp, false, cutoff, true],
-    ['https://www.promptfoo.app@reports.example', privateApp, false, cutoff, true],
   ] as const)(
     'sets sharing for API %s, app %s, license %s, created %s',
     async (apiHost, url, hasActiveLicense, createdAt, expected) => {
@@ -148,18 +147,23 @@ describe('CloudConfig', () => {
           hasActiveLicense,
         }),
       );
-      const result = await cloudConfig.validateAndSetApiToken('candidate', apiHost);
-      expect(result.hasActiveLicense).toBe(hasActiveLicense ?? false);
+      const result = await cloudConfig.validateApiToken('candidate', apiHost);
+      cloudConfig.saveValidatedApiToken({ ...result, token: 'candidate', apiHost });
+      expect(result.hasActiveLicense).toBe(hasActiveLicense);
       expect(new CloudConfig().getSharing()).toBe(expected);
     },
   );
 
-  it.each([true, false])(
-    'preserves public sharing preference %s when the license field is omitted',
-    async (previous) => {
-      cloudConfig.setSharing(previous);
-      await cloudConfig.validateAndSetApiToken('candidate', publicApi);
-      expect(new CloudConfig().getSharing()).toBe(previous);
-    },
-  );
+  it('rejects a host with embedded credentials before making requests', async () => {
+    await expect(
+      cloudConfig.validateApiToken('candidate', 'https://www.promptfoo.app@reports.example'),
+    ).rejects.toThrow('host URL');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not transfer public sharing preferences when the license is omitted', async () => {
+    cloudConfig.setSharing(true);
+    cloudConfig.saveValidatedApiToken({ ...identity, token: 'candidate', apiHost: publicApi });
+    expect(new CloudConfig().getSharing()).toBe(false);
+  });
 });

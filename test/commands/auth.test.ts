@@ -203,12 +203,12 @@ describe('auth login', () => {
     process.exitCode = 0;
     await login();
     expect(process.exitCode).toBe(0);
-    expect(messages('warn')).toContain('Internal Server Error');
+    expect(messages('warn')).toContain('Could not refresh team context');
     expect(new CloudConfig().getApiKey()).toBe('candidate');
     expect(new CloudConfig().getCurrentOrganizationId()).toBe(identity.organization.id);
   });
 
-  it.each(['identity unavailable', 'Failed to validate API token: Unauthorized'])(
+  it.each(['identity unavailable', 'Failed to validate API token: HTTP 401'])(
     'reports %s and preserves the previous login',
     async (reason) => {
       cloudConfig.setApiKey('previous');
@@ -282,7 +282,7 @@ describe('login team selection', () => {
       await login(...flags);
       const saved = new CloudConfig();
       expect(saved.getCurrentOrganizationId()).toBe('org-1');
-      expect(saved.getCurrentTeamId('org-1')).toBe(recent.id);
+      expect(saved.getCurrentTeamId('org-1')).toBeUndefined();
       expect(saved.getCurrentTeamId('org-2')).toBe(other.id);
       expect(search).not.toHaveBeenCalled();
       expect(messages()).toContain('Organization: Token Org');
@@ -367,7 +367,7 @@ describe('login team selection', () => {
     vi.mocked(search).mockRejectedValue(new Error('cancelled'));
     await login();
     expectSelected(oldest);
-    expect(messages()).toContain('Security (default)');
+    expect(messages()).toContain('Team: Security');
   });
 });
 
@@ -396,10 +396,10 @@ describe('auth teams', () => {
     expect(readGlobalConfig()).toEqual(saved);
   });
 
-  it('skips lookup without a selected team', async () => {
+  it('selects the oldest accessible team when none was selected', async () => {
     await auth('teams', 'current');
-    expect(messages()).toContain('No team currently selected');
-    expect(fetch).not.toHaveBeenCalled();
+    expect(messages()).toContain('Using team: Security');
+    expectSelected(oldest);
   });
 
   it('switches organizations when needed and keeps each selected team', async () => {
@@ -423,7 +423,8 @@ it('auth logout clears the credentials and email, then reports an absent session
   const saved = readGlobalConfig();
   await auth('logout');
   expect(messages()).toContain('already logged out');
-  expect(readGlobalConfig()).toEqual(saved);
+  expect(readGlobalConfig()).toEqual({ ...saved, cloudLogoutId: expect.any(String) });
+  expect(readGlobalConfig().cloudLogoutId).not.toEqual(saved.cloudLogoutId);
 });
 
 describe('auth whoami', () => {
@@ -471,7 +472,7 @@ describe('auth whoami', () => {
       expect(messages() + messages('error') + messages('warn')).not.toMatch(
         /canary|privateTenantCredential123|01234567/,
       );
-      if (email && key) {
+      if (key) {
         expect(process.exitCode).toBe(1);
         expect(messages('error')).toContain('Unauthorized');
       } else {

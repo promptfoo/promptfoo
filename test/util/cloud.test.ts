@@ -551,6 +551,7 @@ describe('team selection', () => {
   });
 
   it('checks creation rights for the oldest team, preserving API order on ties', async () => {
+    cloudConfig.setCurrentOrganization('other');
     reply([teams[1], teams[0], { ...teams[0], id: 'tied' }]);
     reply([{ action: 'create', subject: 'Provider' }]);
     expect(await canCreateTargets(undefined)).toBe(true);
@@ -558,7 +559,7 @@ describe('team selection', () => {
     expect(sent().headers.get('authorization')).toBe('Bearer token');
     expect(sent(1).url).toBe(base + 'users/me/abilities?teamId=foreign');
     reply([]);
-    await expect(canCreateTargets(undefined)).rejects.toThrow('No teams found');
+    await expect(canCreateTargets(undefined)).rejects.toThrow('No accessible teams');
   });
 
   it.each([
@@ -591,20 +592,28 @@ describe('team selection', () => {
     const reloaded = new CloudConfig();
     expect(reloaded.getCurrentOrganizationId()).toBe('own');
     expect(reloaded.getCurrentTeamId('own')).toBe(expected);
-    expect(reloaded.getCurrentTeamId()).toBe(legacy);
+    expect(reloaded.getCurrentTeamId()).toBeUndefined();
   });
 
   it.each([
     ['lookup failed', unavailable, true, 'Service Unavailable'],
     ['only foreign teams', () => reply([teams[0]]), true, 'promptfoo auth login --api-key'],
     ['fallback disabled', () => reply(teams), false, 'No team specified'],
-  ] as const)('keeps saved choices on %s', async (_reason, prepare, fallback, error) => {
-    select('removed');
-    const prior = readGlobalConfig();
-    prepare();
-    await expect(resolveTeamId(undefined, fallback)).rejects.toThrow(error);
-    expect(readGlobalConfig()).toEqual(prior);
-  });
+  ] as const)(
+    'only clears revoked teams after a successful lookup (%s)',
+    async (_reason, prepare, fallback, error) => {
+      select('removed');
+      const prior = readGlobalConfig();
+      prepare();
+      await expect(resolveTeamId(undefined, fallback)).rejects.toThrow(error);
+      if (_reason === 'only foreign teams') {
+        expect(cloudConfig.getCurrentTeamId('own')).toBeUndefined();
+        expect(cloudConfig.getCurrentTeamId('other')).toBe('foreign');
+      } else {
+        expect(readGlobalConfig()).toEqual(prior);
+      }
+    },
+  );
 
   it.each([
     ['unknown organization', unavailable, 'Could not determine the current organization'],
@@ -613,14 +622,21 @@ describe('team selection', () => {
       () => reply({ organization: { id: 'own' } }),
       "No accessible teams in organization 'own'",
     ],
-  ] as const)('keeps the legacy choice on %s', async (_reason, account, error) => {
-    cloudConfig.setCurrentTeamId('foreign');
-    account();
-    reply([teams[0]]);
-    const prior = readGlobalConfig();
-    await expect(resolveTeamId()).rejects.toThrow(error);
-    expect(readGlobalConfig()).toEqual(prior);
-  });
+  ] as const)(
+    'only clears a revoked legacy choice after a successful lookup (%s)',
+    async (_reason, account, error) => {
+      cloudConfig.setCurrentTeamId('foreign');
+      account();
+      reply([teams[0]]);
+      const prior = readGlobalConfig();
+      await expect(resolveTeamId()).rejects.toThrow(error);
+      if (_reason === 'no accessible team') {
+        expect(cloudConfig.getCurrentTeamId()).toBeUndefined();
+      } else {
+        expect(readGlobalConfig()).toEqual(prior);
+      }
+    },
+  );
 
   it.each([
     ['default', 'oldest'],
@@ -653,8 +669,20 @@ describe('organization label for reports', () => {
       cloudConfig.setCurrentTeamId('chosen', selected ?? org.id);
       reply({ organization: org });
       reply([
-        { id: 'unselected', name: 'First Team', organizationId: teamOrg },
-        { id: 'chosen', name: teamName, organizationId: teamOrg },
+        {
+          id: 'unselected',
+          slug: 'unselected',
+          name: 'First Team',
+          organizationId: teamOrg,
+          createdAt: '2025-01-01',
+        },
+        {
+          id: 'chosen',
+          slug: 'chosen',
+          name: teamName,
+          organizationId: teamOrg,
+          createdAt: '2025-01-01',
+        },
       ]);
       expect(await getOrgContext()).toEqual({ organizationName, teamName: expected });
     },
@@ -676,7 +704,7 @@ describe('organization label for reports', () => {
 });
 
 describe('config permissions', () => {
-  const input = { providers: ['echo'] };
+  const input = { providers: ['echo'], metadata: { configId: 'cfg', teamId: 'tenant' } };
   const denied = { type: 'permission', id: 'access_denied', message: 'Access denied' };
   it('requires a login and providers before checking the server feature', async () => {
     await checkCloudPermissions({});
@@ -721,13 +749,20 @@ describe('config permissions', () => {
     const request = sent(1);
     expect(request.url).toBe(base + 'permissions/check');
     expect(request.method).toBe('POST');
-    expect(await request.json()).toEqual({ config: { ...visible, redteam: {} } });
+    expect(await request.json()).toEqual({ config: { ...visible, redteam: {} }, teamId: 'tenant' });
     expect(config.redteam.purpose).toBe('private');
+  });
+  it('cannot bypass an available permission check by failing team discovery', async () => {
+    cloudConfig.setCurrentOrganization('own');
+    permission([], 403);
+    await expect(
+      checkCloudPermissions({ providers: ['echo'], metadata: { configId: 'cfg' } }),
+    ).rejects.toThrow('Failed to get user teams');
   });
   it('checks an explicitly empty provider list', async () => {
     permission({ success: true });
-    await checkCloudPermissions({ providers: [] });
-    expect(await sent(1).json()).toEqual({ config: { providers: [] } });
+    await checkCloudPermissions({ providers: [] }, { id: 'tenant' });
+    expect(await sent(1).json()).toEqual({ config: { providers: [] }, teamId: 'tenant' });
   });
   it.each([
     [
@@ -795,6 +830,6 @@ describe('linked target validation', () => {
     const result = validateLinkedTargetId(providerUrl);
     await expect(result).rejects.toThrow('linkedTargetId not found');
     await expect(result).rejects.toThrow(providerUrl);
-    await expect(result).rejects.toThrow('promptfoo auth status');
+    await expect(result).rejects.toThrow('promptfoo auth whoami');
   });
 });

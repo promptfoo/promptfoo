@@ -61,9 +61,16 @@ it.each([
     cloudConfig.setApiHost('https://cloud.example');
     cloudConfig.setApiKey('token');
     cloudConfig.setSharing(account);
+    cloudConfig.setCurrentOrganization('org');
     const send = vi
       .spyOn(transport, 'fetchWithProxy')
-      .mockImplementation(async () => Response.json({ id: 'remote' }));
+      .mockImplementation(async (url) =>
+        Response.json(
+          String(url).endsWith('/users/me/teams')
+            ? [{ id: 'team', name: 'Team', slug: 'team', organizationId: 'org', createdAt: '2026' }]
+            : { id: 'remote' },
+        ),
+      );
     const result = await waitForJob(await start({ sharing }));
     expect(result).toMatchObject({
       status: 'complete',

@@ -183,15 +183,22 @@ async function expectDiscarded(view: ReturnType<typeof mount>) {
   await view.expectState(ready(disabled));
 }
 
-it.each([
-  ['successful', () => Promise.resolve(Response.json({}))],
-  ['failed', () => Promise.reject(new Error('Offline'))],
-] as const)('discards the signed-in response after %s logout', async (_, reply) => {
+it('discards the signed-in response after successful logout', async () => {
   signIn();
   const view = mount();
-  vi.mocked(fetch).mockImplementationOnce(reply);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({}));
   await act(() => useUserStore.getState().logout());
   await expectDiscarded(view);
+});
+
+it('keeps the signed-in response when logout fails', async () => {
+  signIn();
+  const view = mount();
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('Offline'));
+  await expect(useUserStore.getState().logout()).rejects.toThrow('Offline');
+  expect(requests).toHaveLength(1);
+  await respond(0, enabled);
+  await view.expectState(ready(enabled));
 });
 
 it('discards the StrictMode probe response after the live response', async () => {

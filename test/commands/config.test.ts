@@ -19,7 +19,6 @@ function run(verb: string, ...args: string[]) {
 beforeEach(() => {
   process.exitCode = undefined;
   writeGlobalConfig({ account: { email } });
-  cloudConfig.delete();
   vi.mocked(confirm).mockReset();
   vi.spyOn(telemetry, 'record').mockImplementation(() => {});
   vi.spyOn(logger, 'error');
