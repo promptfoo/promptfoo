@@ -110,6 +110,24 @@ describe('AI Studio chat requests', () => {
     expect(result.cost).toBeCloseTo(0.0000125, 10);
   });
 
+  it('routes Lyria 4 to GenerateContent and prices the audio per song', async () => {
+    const parts = [
+      { text: 'Instrumental' },
+      { inlineData: { mimeType: 'audio/mpeg', data: 'YWJj' } },
+    ];
+    reply({ candidates: [{ content: { parts } }] });
+    const result = await chat({}, 'lyria-4').callApi('Solo piano');
+    expect(request().url).toBe(`${host}/v1beta/models/lyria-4:generateContent`);
+    expect(result).toMatchObject({ audio: { data: 'YWJj', format: 'mpeg' }, cost: 0.1 });
+
+    // A per-token rate in the config does not replace the per-song price.
+    reply({
+      candidates: [{ content: { parts } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 30 },
+    });
+    expect((await chat({ cost: 1e-6 }, 'lyria-4').callApi('Solo piano')).cost).toBe(0.1);
+  });
+
   it('enforces the request timeout while waiting for the service', async () => {
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '12' });
     http.mockImplementationOnce(() => new Promise(() => {}));
@@ -199,6 +217,7 @@ describe('AI Studio chat requests', () => {
     'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
@@ -285,6 +304,18 @@ describe('AI Studio chat requests', () => {
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
+  it('accepts MINIMAL and XHIGH on Helium but rejects numeric budgets', async () => {
+    const target = chat({}, 'gemini-helium');
+    for (const generationConfig of [minimal, { thinking_config: { thinking_level: 'xhigh' } }]) {
+      await target.callApi('hi', context({ passthrough: { generationConfig } }));
+      expect((await body()).generationConfig).toEqual(generationConfig);
+    }
+    await expect(target.callApi('hi', context({ generationConfig: budget }))).rejects.toThrow(
+      'gemini-helium does not support thinkingBudget',
+    );
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['gemini-4-carbon', minimal, budget],
     ['gemini-4-neon', snakeMinimal, snakeBudget],
