@@ -31,9 +31,11 @@ function fixture() {
     name: 'fixture',
     lockfileVersion: 3,
     packages: {
-      '': { name: 'fixture', workspaces: ['src/app', 'site'] },
+      '': { name: 'fixture', workspaces: manifest.workspaces },
       'src/app': { version: '0.0.0' },
       site: { version: '0.0.1' },
+      'packages/contracts': { version: '0.0.0' },
+      'node_modules/@promptfoo-internal/contracts': { resolved: 'packages/contracts', link: true },
       'node_modules/app': { resolved: 'src/app', link: true },
       'node_modules/promptfoo-docs': { resolved: 'site', link: true },
       'node_modules/rimraf': actual.packages['node_modules/rimraf'],

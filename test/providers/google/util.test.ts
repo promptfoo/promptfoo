@@ -11,6 +11,7 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  resolveGoogleToolConfig,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -633,3 +634,16 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
 });
+
+it.each([['weather_admin'], [null], [23], [['ok', 23]]])(
+  'rejects a malformed passthrough function allowlist %j',
+  (names) => {
+    expect(() =>
+      resolveGoogleToolConfig({
+        passthrough: {
+          tool_config: { function_calling_config: { allowed_function_names: names } },
+        },
+      }),
+    ).toThrow('array of strings');
+  },
+);
