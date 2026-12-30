@@ -1349,16 +1349,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const instances = parseChatPrompt(prompt, [
-      {
-        messages: [
-          {
-            author: 'user',
-            content: prompt,
-          },
-        ],
-      },
-    ]);
+    const instances = parseChatPrompt(
+      prompt,
+      [{ messages: [{ author: 'user', content: prompt }] }],
+      (value) =>
+        Array.isArray(value) && value.every((instance) => Array.isArray(instance?.messages)),
+    );
 
     const body = {
       instances,

@@ -352,9 +352,7 @@ function joinText(parts: unknown[]): string {
  * conversation fails unless it is converted back.
  */
 function normalizeOllamaRequestMessages(messages: unknown): unknown {
-  // parseChatPrompt returns whatever the prompt parsed to, not necessarily an array. A
-  // non-array is passed through untouched so Ollama's own validation reports it, rather
-  // than this helper throwing an opaque TypeError first.
+  // Leave non-arrays to Ollama's server-side validation.
   if (!Array.isArray(messages)) {
     return messages;
   }
@@ -545,7 +543,7 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     const input = chat
       ? {
           messages: normalizeOllamaRequestMessages(
-            parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]),
+            parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }], 'passthrough'),
           ),
         }
       : { prompt, stream: false };

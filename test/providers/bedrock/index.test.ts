@@ -1303,6 +1303,15 @@ describe('Bedrock InvokeModel', () => {
       }
     });
 
+    it('preserves Command R chat history when a message omits its role', async () => {
+      const turns = [{ role: 'user', content: 'First' }, { content: 'Next' }];
+      await invoke('cohere.command-r-v1:0', { text: 'Hi' }, {}, JSON.stringify(turns));
+      expect(body()).toMatchObject({
+        message: 'Next',
+        chat_history: [{ role: 'USER', message: 'First' }],
+      });
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));

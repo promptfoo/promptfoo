@@ -1462,6 +1462,21 @@ describe('Vertex Gemini', () => {
   });
 });
 
+describe('Vertex PaLM', () => {
+  it.each([
+    ['false', [{ messages: [{ author: 'user', content: 'false' }] }]],
+    [
+      '[{"messages":[{"author":"bot","content":"hi"}]}]',
+      [{ messages: [{ author: 'bot', content: 'hi' }] }],
+    ],
+  ])('sends %s in the PaLM instances format', async (prompt, instances) => {
+    reply({ predictions: [{ candidates: [{ content: 'legacy' }] }] });
+    const provider = new VertexChatProvider('chat-bison', { config: { region: 'us-central1' } });
+    await provider.callApi(prompt);
+    expect((await sentBody()).instances).toEqual(instances);
+  });
+});
+
 describe('Vertex Llama', () => {
   it.each(['stop', 'length'])(
     'returns an empty Llama completion (finish_reason %s) as valid output',
