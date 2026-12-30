@@ -324,7 +324,7 @@
     "json5": "^2.2.3",
     "keyv": "^6.2.0",
     "keyv-file": "^5.3.3",
-    "lru-cache": "^11.6.0",
+    "lru-cache": "^11.6.3",
     "minimatch": "^11.0.13",
     "nunjucks": "^3.2.4",
     "openai": "^7.74.1",
