@@ -651,8 +651,8 @@ const FoundationModelConfiguration = ({
       },
       mistral: {
         name: 'Mistral AI',
-        defaultModel: 'mistral:mistral-medium-3-5',
-        placeholder: 'mistral:mistral-medium-3-5, mistral:mistral-large-latest',
+        defaultModel: 'mistral:mistral-large-latest',
+        placeholder: 'mistral:mistral-large-latest, mistral:mistral-small-latest',
         docUrl: 'https://www.promptfoo.dev/docs/providers/mistral',
         envVar: 'MISTRAL_API_KEY',
       },

@@ -7,7 +7,6 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
-import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
@@ -20,6 +19,7 @@ import {
   calculateXAIUsageCost,
   getXAIRequestOption,
   getXAIRequestSettings,
+  isGrok47,
   omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
@@ -27,6 +27,7 @@ import {
   XAIRequestConfigError,
   type XAIServiceTier,
 } from './chat';
+import { getXAIBaseUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -207,8 +208,9 @@ export function resolveXAIReasoning(
   if (value == null) {
     return undefined;
   }
-  const reasoning =
-    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  const reasoning = isGrok47(model)
+    ? resolveGrok47Reasoning(value, vars)
+    : renderVarsInObject(value, vars);
   validateXAIReasoningEffort(
     model,
     (reasoning as { effort?: unknown })?.effort,
@@ -292,17 +294,7 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   protected getApiUrl(): string {
-    if (this.config.apiBaseUrl) {
-      return this.config.apiBaseUrl;
-    }
-    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
-    if (envApiBaseUrl) {
-      return envApiBaseUrl;
-    }
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return 'https://api.x.ai/v1';
+    return getXAIBaseUrl(this.config, this.env);
   }
 
   async getRequestBody(
@@ -316,7 +308,7 @@ export class XAIResponsesProvider implements ApiProvider {
       context?.prompt?.config,
     );
     const input = parseResponsesPrompt(prompt, false);
-    const usesGrok47 = model === 'grok-4.7';
+    const usesGrok47 = isGrok47(model);
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;

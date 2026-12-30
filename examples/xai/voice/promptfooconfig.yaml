@@ -5,7 +5,7 @@ prompts:
   - file://input.json
 
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       voice: 'ara' # Built-in lowercase voice ID or custom voice ID
       reasoning:

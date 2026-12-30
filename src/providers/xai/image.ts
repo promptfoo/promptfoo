@@ -7,9 +7,9 @@ import {
   formatOutput,
   OpenAiImageProvider,
 } from '../openai/image';
-import { resolveOpenAiApiUrl } from '../openai/index';
 import { getRequestTimeoutMs } from '../shared';
 import { getXAICostInUsd } from './chat';
+import { getXAICompatibleUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -61,20 +61,8 @@ export class XAIImageProvider extends OpenAiImageProvider {
     return resolveProviderApiKey(this.config, this.env, ['XAI_API_KEY']);
   }
 
-  // Always pass a base URL: with none, the OpenAI base falls back to OPENAI_BASE_URL or
-  // OPENAI_API_HOST and would send the xAI key to that OpenAI endpoint.
   override getApiUrl(): string {
-    return resolveOpenAiApiUrl({
-      ...this.config,
-      apiBaseUrl: this.config.apiBaseUrl || this.getApiUrlDefault(),
-    });
-  }
-
-  getApiUrlDefault(): string {
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return 'https://api.x.ai/v1';
+    return getXAICompatibleUrl(this.config);
   }
 
   id(): string {

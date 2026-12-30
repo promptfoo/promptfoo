@@ -29,7 +29,7 @@ vi.mock('../../src/util/fetch/index', async (importOriginal) => ({
 const fetch = vi.mocked(fetchWithRetries);
 const command = 'command-a-03-2025';
 const commandPlus = 'command-a-plus-05-2026';
-const north = 'north-mini-code-1-0';
+const north = 'north-mini-code-1.0';
 const embed = 'embed-english-v3.0';
 const v1 = {
   text: 'Private response',
@@ -186,25 +186,28 @@ describe('Cohere chat', () => {
     }
   });
 
-  it.each([commandPlus, north])('routes %s to v2 and reports server token usage', async (model) => {
-    const warn = vi.spyOn(logger, 'warn');
-    const provider = await loadApiProvider('cohere:' + model, {
-      options: { config: { apiKey: 'key' } },
-    });
-    const result = await provider.callApi('Say hello');
-    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('unknown Cohere chat model'));
-    const { url, body } = request();
-    expect(url).toBe('https://api.cohere.ai/v2/chat');
-    expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'Say hello' }] });
-    for (const key of ['message', 'connectors', 'prompt_truncation', 'search_queries_only']) {
-      expect(body).not.toHaveProperty(key);
-    }
-    expect(result).toMatchObject({
-      cached: false,
-      output: 'Hello world',
-      tokenUsage: { cached: 3, prompt: 5, completion: 2, total: 7, numRequests: 1 },
-    });
-  });
+  it.each([commandPlus, north, 'north-small-translate-1.0', 'north-mini-code-1-0'])(
+    'routes %s to v2 and reports server token usage',
+    async (model) => {
+      const warn = vi.spyOn(logger, 'warn');
+      const provider = await loadApiProvider('cohere:' + model, {
+        options: { config: { apiKey: 'key' } },
+      });
+      const result = await provider.callApi('Say hello');
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('unknown Cohere chat model'));
+      const { url, body } = request();
+      expect(url).toBe('https://api.cohere.ai/v2/chat');
+      expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'Say hello' }] });
+      for (const key of ['message', 'connectors', 'prompt_truncation', 'search_queries_only']) {
+        expect(body).not.toHaveProperty(key);
+      }
+      expect(result).toMatchObject({
+        cached: false,
+        output: 'Hello world',
+        tokenUsage: { cached: 3, prompt: 5, completion: 2, total: 7, numRequests: 1 },
+      });
+    },
+  );
 
   it.each([
     {
@@ -393,7 +396,7 @@ describe('Cohere chat', () => {
   const strictError =
     'Cohere v2 Chat API safety_mode "STRICT" cannot be used with tools or documents because Cohere silently downgrades it to "CONTEXTUAL".';
   const offError =
-    'Cohere v2 Chat API safety_mode "OFF" is not supported for command-a-plus-05-2026 or north-mini-code-1-0. Use "CONTEXTUAL" or "STRICT".';
+    'Cohere v2 Chat API safety_mode "OFF" is not supported for this model. Use "CONTEXTUAL" or "STRICT".';
 
   it.each([
     { model: commandPlus, config: { safety_mode: 'OFF' as const }, error: offError },

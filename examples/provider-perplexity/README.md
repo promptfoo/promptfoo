@@ -1,6 +1,6 @@
 # provider-perplexity (Perplexity API Examples)
 
-Compare Perplexity search models, validate structured JSON responses, and configure search filters.
+These examples use Perplexity's legacy Sonar Chat Completions endpoint. Since September 27, 2026, Perplexity has been converting synchronous requests to Agent API requests. See the [migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview) before comparing results with earlier runs.
 
 You can run this example with:
 
