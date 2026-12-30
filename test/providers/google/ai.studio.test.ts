@@ -252,11 +252,11 @@ describe('AI Studio chat requests', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  const zeroBudget = { thinkingConfig: { thinking_budget: 0 } };
   const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
-  const zeroBudget = { thinkingConfig: { thinking_budget: 0 } };
   it.each([
     ['gemini-4-carbon', minimal, budget],
     ['gemini-4-neon', snakeMinimal, snakeBudget],

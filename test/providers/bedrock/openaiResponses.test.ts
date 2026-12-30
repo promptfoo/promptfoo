@@ -459,7 +459,7 @@ describe('Bedrock Responses billing', () => {
       output: [{ type: 'web_search_call', action: { type: 'search' } }, ...output],
       usage: { ...usage, input_tokens: 1000, output_tokens: 500 },
     });
-    const provider = mantle(sol, { tools: [{ type: 'web_search_preview' }] });
+    const provider = createProvider(sol, { config: { tools: [{ type: 'web_search_preview' }] } });
     expect((await provider.callApi('hello')).cost).toBeCloseTo(0.0254, 10);
   });
 
