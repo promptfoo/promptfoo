@@ -547,6 +547,36 @@ describe('test file patterns', () => {
   );
 });
 
+it('resolves document references inside file-backed assertion sets', async () => {
+  const item = write(
+    'item.json',
+    JSON.stringify({ type: 'equals', value: { $ref: '#/0/vars/q' } }),
+  );
+  const value = write('value.json', JSON.stringify({ answer: { $ref: '#/0/vars/q' } }));
+  const list = write(
+    'list.json',
+    JSON.stringify([`file://${item}`, { type: 'equals', value: `file://${value}` }]),
+  );
+  const file = write(
+    'tests.json',
+    JSON.stringify([
+      { vars: { q: 'expected' }, assert: [{ type: 'assert-set', assert: `file://${list}` }] },
+    ]),
+  );
+  expect(await readTests([file])).toMatchObject([
+    {
+      assert: [
+        {
+          assert: [
+            { type: 'equals', value: 'expected' },
+            { type: 'equals', value: { answer: 'expected' } },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
 describe('test generators', () => {
   it('loads a JS array and resolves generator config against the supplied directory', async () => {
     write('source/rows.cjs', 'module.exports = [{ vars: { n: 1 } }, { vars: { n: 2 } }];');

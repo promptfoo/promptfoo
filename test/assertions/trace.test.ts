@@ -173,6 +173,46 @@ describe('loading assertion traces', () => {
     expect(result).toMatchObject({ pass: true });
   });
 
+  it.each([null, trace])('does not fetch an unreached trace fallback', async (available) => {
+    mockLookup().mockResolvedValue(available);
+    const result = await runAssertions({
+      test: {
+        assert: [
+          { type: 'contains', value: 'Test', fallback: 'next' },
+          { type: 'trace-span-count', value: { pattern: '*', min: 1 } },
+        ],
+      },
+      providerResponse,
+      traceId: trace.traceId,
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.componentResults).toHaveLength(1);
+    expect(store.getTrace).not.toHaveBeenCalled();
+  });
+
+  it('shares one trace fetch between reached fallbacks', async () => {
+    mockLookup();
+    const result = await runAssertions({
+      test: {
+        assert: [
+          { type: 'equals', value: 'other', fallback: 'next' },
+          { type: 'trace-span-count', value: { pattern: '*', min: 2 } },
+          { type: 'contains', value: 'missing', fallback: 'next' },
+          { type: 'trace-span-duration', value: { max: 1000 } },
+        ],
+      },
+      providerResponse,
+      traceId: trace.traceId,
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+    expect(result.componentResults).toHaveLength(2);
+    expect(store.getTrace).toHaveBeenCalledTimes(1);
+    expect(store.getTrace).toHaveBeenCalledWith(trace.traceId, {
+      sanitizeAttributes: false,
+      excludeGraders: true,
+    });
+  });
+
   it('retries an empty trace even when one stable observation suffices', async () => {
     mockLookup().mockResolvedValueOnce(createTrace([]));
     expect((await grade(hasSpans)).pass).toBe(true);

@@ -128,7 +128,7 @@ function formatSingleResult(
   if (result.gradingResult) {
     const componentResults = result.gradingResult.componentResults || [];
     assertions = {
-      totalAssertions: result.testCase.assert?.length || 0,
+      totalAssertions: componentResults.length,
       passedAssertions: componentResults.filter((r) => r.pass).length,
       failedAssertions: componentResults.filter((r) => !r.pass).length,
       componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => {

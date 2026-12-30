@@ -111,6 +111,61 @@ describe('suite environment loading', () => {
     return resolveConfigs({ config }, {});
   }
 
+  it.each(['inline', 'reference', 'entry', 'list'])(
+    'rejects %s fallback file sources before external test rows can expand them',
+    async (form) => {
+      const file = form === 'entry' ? 'value.txt' : 'script.cjs';
+      const source = { type: 'not-equals', value: `file://${file}`, fallback: 'next' };
+      const terminal = { type: 'equals', value: 'expected' };
+      const ref = { $ref: '#/0/metadata/source' };
+      const entry = form === 'inline' ? source : form === 'entry' ? 'file://entry.yaml' : ref;
+      const row = {
+        metadata: { source },
+        assert: form === 'list' ? 'file://list.yaml' : [entry, terminal],
+      };
+      const configPath = writeConfig(
+        'external-fallback',
+        { tests: 'cases.yaml' },
+        {
+          'cases.yaml': JSON.stringify([row]),
+          'list.yaml': JSON.stringify([ref, terminal]),
+          'entry.yaml': JSON.stringify(ref),
+          [file]: 'fixture text',
+        },
+      );
+      await expect(load(configPath)).rejects.toThrow('fallback sources require literal');
+    },
+  );
+
+  it.each([
+    ['yaml', 'list'],
+    ['yaml', 'entry'],
+    ['json', 'entry'],
+    ['jsonl', 'entry'],
+  ])(
+    'resolves local assertion references in a %s test with an external %s',
+    async (extension, form) => {
+      const source = { type: 'equals', value: 'Hello', fallback: 'next' };
+      const terminal = { type: 'contains', value: 'ell' };
+      const ref = { $ref: '#/0/metadata/source' };
+      const testCase = {
+        metadata: { source },
+        assert: form === 'list' ? 'file://assertion.yaml' : ['file://assertion.yaml', terminal],
+      };
+      const file = 'cases.' + extension;
+      const configPath = writeConfig(
+        'assertion-reference',
+        { tests: [file] },
+        {
+          [file]: JSON.stringify(extension === 'jsonl' ? testCase : [testCase]),
+          'assertion.yaml': JSON.stringify(form === 'list' ? [ref, terminal] : ref),
+        },
+      );
+      const { testSuite } = await load(configPath);
+      expect(testSuite.tests?.[0].assert).toEqual([source, terminal]);
+    },
+  );
+
   it('combines prompt lists larger than the JavaScript function argument limit', async () => {
     const prompts = Array.from({ length: 140_000 }, (_, index) => `prompt ${index}`);
     const file = writeConfig('many-prompts', { prompts });

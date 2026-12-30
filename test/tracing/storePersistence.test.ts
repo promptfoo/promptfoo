@@ -179,6 +179,29 @@ describe('TraceStore span persistence', () => {
     expect(await select()).toEqual(all.map((s) => s.name));
   });
 
+  it('applies the same grader filter to active in-memory traces without changing ordinary reads', async () => {
+    const release = store.beginInMemoryEvaluation({ id: 'memory-eval' });
+    try {
+      const id = 'memory-trace';
+      await store.createTrace({ traceId: id, evaluationId: 'memory-eval', testCaseId: 'case' });
+      await store.addSpans(id, [
+        { spanId: 'nested', parentSpanId: 'grader', name: 'helper', startTime: 3 },
+        {
+          spanId: 'grader',
+          name: 'judge',
+          startTime: 2,
+          attributes: { 'promptfoo.span.role': 'grader' },
+        },
+        { spanId: 'target', name: 'answer', startTime: 1 },
+      ]);
+      const target = await store.getTrace(id, { excludeGraders: true });
+      expect(target?.spans.map((span) => span.spanId)).toEqual(['target']);
+      expect((await store.getTrace(id))?.spans).toHaveLength(3);
+    } finally {
+      release();
+    }
+  });
+
   it('excludes grader errors and descendants even when external SDKs omit role attributes', async () => {
     const target = {
       name: 'chat target',
@@ -202,6 +225,9 @@ describe('TraceStore span persistence', () => {
         attributes: { 'promptfoo.span.role': 'grader', 'gen_ai.operation.name': 'chat' },
       },
     ]);
+    const targetTrace = await store.getTrace(traceId, { excludeGraders: true });
+    expect(targetTrace?.spans.map((span) => span.name)).toEqual(['chat target']);
+    expect((await store.getTrace(traceId))?.spans).toHaveLength(5);
     expect(await select(targetOnly)).toEqual(['chat target']);
     expect(await select({ ...targetOnly, spanFilter: ['chat*', '*tool*'] })).toEqual([
       'chat target',

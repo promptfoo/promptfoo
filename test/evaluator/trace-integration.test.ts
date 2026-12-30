@@ -425,6 +425,60 @@ describe('external trace collection', () => {
     });
   });
 
+  it.each(['skipped', 'missing', 'found'])(
+    'prepares an external trace only for a reached fallback (%s)',
+    async (state) => {
+      const skip = state === 'skipped';
+      const fetch = vi.spyOn(traces, 'fetchTraceContext');
+      if (state !== 'found') {
+        fetch.mockResolvedValueOnce(null);
+      }
+      const lookup = vi.spyOn(store, 'getTrace');
+      const flush = vi.spyOn(sdk, 'flushOtel');
+      network();
+      const target = createMockProvider({ response: { output: 'answer' } });
+      const row = await run(target, {
+        testSuite: { ...suite(target), tracing: { ...tracing, queryDelay: 750 } },
+        test: {
+          metadata: { evaluationId: evalId },
+          assert: [
+            { type: 'equals', value: skip ? 'answer' : 'other', fallback: 'next' },
+            assertSpan,
+          ],
+        },
+      });
+      expect(row.success).toBe(true);
+      expect(fetch).toHaveBeenNthCalledWith(
+        1,
+        row.traceId,
+        expect.objectContaining({ maxRetries: 0, queryDelay: 750 }),
+      );
+      if (skip) {
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(flush).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
+      } else {
+        if (state === 'missing') {
+          expect(fetch).toHaveBeenNthCalledWith(
+            2,
+            row.traceId,
+            expect.objectContaining({ maxRetries: 5, queryDelay: 0 }),
+          );
+        }
+        expect(fetch).toHaveBeenCalledTimes(state === 'missing' ? 2 : 1);
+        expect(flush).toHaveBeenCalledOnce();
+        expect(flush.mock.invocationCallOrder[0]).toBeLessThan(lookup.mock.invocationCallOrder[0]);
+        expect(lookup).toHaveBeenCalledWith(
+          row.traceId,
+          expect.objectContaining({ excludeGraders: true, sanitizeAttributes: false }),
+        );
+        expect(fetch.mock.invocationCallOrder.at(-1)).toBeLessThan(
+          lookup.mock.invocationCallOrder[0],
+        );
+      }
+    },
+  );
+
   it('retries missing traces for trace-aware grading and flushes target spans before requesting them', async () => {
     const http = network();
     let local: string[] = [];
