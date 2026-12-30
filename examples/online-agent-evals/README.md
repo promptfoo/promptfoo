@@ -1,7 +1,7 @@
 # online-agent-evals (Online Agent Quality Evals)
 
-Grade the replies of a coding agent you are already using, without re-running the agent. A hook
-queues each finished turn in a private local folder. A separate worker grades the queued turns
+Grade the replies of a coding agent you are already using, without re-running the agent. Hooks
+queue each finished turn in a private local folder. A separate worker grades the queued turns
 with Promptfoo assertions and saves them as ordinary evals.
 
 Get this example:
@@ -24,8 +24,9 @@ use your agent.
 
 ## Capture Claude Code and Codex turns
 
-Merge this into `~/.claude/settings.json` for Claude Code. For Codex, put it in
-`~/.codex/hooks.json`, replace `claude-code` with `codex`, and trust the hooks through `/hooks`.
+For Claude Code 2.1.196 or later, merge this into `~/.claude/settings.json`. For Codex, put it
+in `~/.codex/hooks.json`, replace `claude-code` with `codex`, and trust the hooks through
+`/hooks`.
 
 ```json
 {
@@ -56,16 +57,13 @@ Merge this into `~/.claude/settings.json` for Claude Code. For Codex, put it in
 }
 ```
 
-The first hook stores the prompt under its turn id (`prompt_id` in Claude Code, `turn_id` in
-Codex). The second looks up the prompt of the reply's turn, pairs it with the reply
-(`last_assistant_message`) and queues the turn. Both hooks only write local files, so keep them
-synchronous. Nothing waits for grading.
+The prompt hook stores what you send under the id of the running turn (`prompt_id` in Claude
+Code, `turn_id` in Codex), including messages you send while the agent works. The `Stop` hook
+pairs that text with the turn's reply (`last_assistant_message`) and queues the turn. Both only
+write local files, so keep them synchronous. Nothing waits for grading.
 
-Codex can use its `notify` setting instead. Choose hooks or `notify`, not both:
-
-```toml
-notify = ["/absolute/path/to/promptfoo", "online", "capture", "--agent", "codex"]
-```
+Codex's `notify` setting cannot replace the hooks. Its event lists the messages of the whole
+conversation without saying which of them belong to the turn.
 
 For any other agent, send a JSON object like `event.json` to
 `promptfoo online capture --agent generic`, with stable `sessionId` and `turnId` values.
@@ -73,10 +71,9 @@ Promptfoo does not install or change agent settings for you.
 
 ### When nothing is captured
 
-A failed capture cannot block or continue the agent: the command still prints `{}` and exits 0.
-Neither agent shows a hook's stderr, so read `capture-errors.log` in the queue folder instead:
-each failed capture adds one line with the time, the agent and the reason, never conversation
-text.
+A failed capture cannot block or continue the agent: the command prints `{}` and exits 0. Neither
+agent shows a hook's stderr, so read `capture-errors.log` in the queue folder instead: each
+failed capture adds one line with the time, the agent and the reason, never conversation text.
 
 If that file is missing as well, the command probably did not start. Agents run hooks with their
 own `PATH`; when `node` is absent or too old there, put an absolute `node` in front of the
@@ -85,30 +82,32 @@ command (`/absolute/path/to/node /absolute/path/to/promptfoo online capture ...`
 that option itself and stops when the file is missing. To see the reason, run the hook command
 in a terminal with an event on stdin.
 
-Some events are skipped on purpose: events from inside a subagent or a Claude Code in-process
-teammate, a `Stop` without a text reply, and a Codex `notify` without messages. An interrupted
-turn has no `Stop` and is not graded.
+Some turns are not graded on purpose: those of a subagent or a Claude Code in-process teammate,
+those without a text reply, and those that you interrupt or that end with an API error, because
+no `Stop` follows. A prompt that is only an image has no text to grade a reply against.
 
 ## Where the text goes
 
 Prompts and replies can contain private data. They are queued, graded and sent to the judge as
-captured. As in every eval, a prompt that looks like a credential is shown as `[REDACTED]` in the
-stored eval; that filter guesses, so do not rely on it to keep anything private.
+captured. Eval results show a prompt that looks like a credential as `[REDACTED]`, but that
+filter guesses, and the test cases stored with the eval keep the prompt readable.
 
 - **Queue:** `~/.promptfoo/online`, or `$PROMPTFOO_CONFIG_DIR/online`. Its folders must belong to
-  you with mode `0700`; records are written with mode `0600`. A turn waits in `events/` until it
-  is graded, or in `failed/` when it could not be. `prompts/` keeps each prompt for a later reply
-  of the same turn; the worker deletes week-old prompts when it starts. While no worker runs,
-  the queue only grows.
-- **Evals:** like any eval, each graded batch is stored in the Promptfoo database
-  (`~/.promptfoo/promptfoo.db`). Depending on the judge's provider, the debug logs in
-  `~/.promptfoo/logs` can also record the requests sent to it, text included. Nothing is deleted
-  automatically. `promptfoo delete eval <id>` removes an eval's results, replies included; its
-  test rows, which hold the prompts, stay in the database.
+  you with mode `0700`; records are written with mode `0600`. A turn waits in `events/`, is in
+  `processing/` while it is graded, and moves to `failed/` when it could not be. `prompts/` keeps
+  each prompt for a later reply of the same turn; the worker deletes week-old prompts when it
+  starts. While no worker runs, the queue only grows.
+- **Evals:** each graded batch is stored in the Promptfoo database, `~/.promptfoo/promptfoo.db`.
+  Only its folder keeps other users of the machine out, so check that `~/.promptfoo` has mode
+  `0700`. Evals stay until you delete them. `promptfoo delete eval <id>` removes the results,
+  replies included; the test cases, which hold the prompts, stay in the database.
+- **Logs:** as in any eval, the worker's terminal output and `~/.promptfoo/logs` can contain
+  captured text, for example in the error of an assertion script or in a request to a judge.
 - **Judges:** model-graded assertions send the text to the grading provider you configure. A
   judge may itself be Claude Code or Codex with these hooks: the worker sets
   `PROMPTFOO_ONLINE_GRADING` for the processes it starts, and capture ignores every event while
-  that variable is set. Keep the hooks away from a judge agent that runs outside the worker.
+  that variable is set. Set it yourself for any other agent that loads your hooks but should not
+  be graded, such as one that `promptfoo eval` starts.
 
 Each graded batch becomes the most recent eval. Commands that default to the most recent eval,
 such as `promptfoo show`, `promptfoo view` and `promptfoo export eval latest`, pick it up while
@@ -129,8 +128,8 @@ that folder; one that already exists must have mode `0700`.
 From the config the worker uses `defaultTest` (`assert`, `options`, `threshold` and an inline
 `vars` object), the top-level `env` and the `description`. The captured reply is the output
 being graded, and the prompt is available as `{{input}}`.
-`prompts`, `providers` and `tests` are not used and the agent is never called again; the example
-lists a prompt and a provider only because configuration validation requires them.
+`prompts`, `providers` and `tests` are not used, and the agent is never called again. The example
+lists a prompt and a provider only because every Promptfoo config has them.
 
 ```yaml
 defaultTest:
@@ -153,12 +152,12 @@ worker its judge credentials through the environment or `--env-file`.
 
 ## What to expect
 
-- **Scope:** one prompt and the final text reply of its turn, graded on its own. Tool calls,
-  traces, file changes and earlier turns are not included; see
+- **Scope:** what you sent during one turn and its final text reply, graded on their own. Tool
+  calls, traces, file changes and earlier turns are not included; see
   [evaluating coding agents](https://www.promptfoo.dev/docs/guides/evaluate-coding-agents/).
-  Claude Code also fires the prompt hook for scheduled tasks, `/loop` iterations, background
-  subagent reports and messages from other sessions; those turns are graded like typed prompts.
-  What a subagent or an in-process teammate is asked and answers is not graded.
+  Claude Code also fires the prompt hook for scheduled tasks, `/loop` iterations, messages from
+  other sessions, and background agents and commands that finish. That text is graded like a
+  typed prompt: as part of the running turn, or as a turn of its own.
 - **Several replies in one turn:** an agent can stop more than once for one prompt, for example
   when a Stop hook tells it to continue. A newer reply replaces an older one that has not been
   graded yet; a reply that arrives after grading is graded too. The worker polls every second,
@@ -170,12 +169,11 @@ worker its judge credentials through the environment or `--env-file`.
   moves to `failed/`, and `watch --once` exits non-zero, as it does when it is interrupted
   during a batch. Fix the cause and start the worker with `--retry-errors`; a record that is not
   a captured turn stays in `failed/` until you delete it. A reply that fails its assertions is a
-  result, not a retry, and so is an inline script that throws.
+  result, not a retry, and so is an assertion script that throws.
 - **One worker per queue:** a second worker on the same queue takes over the first one's
   unfinished batch and grades it twice.
-- **Limits:** 250,000 characters per prompt or reply, and 1 MiB per hook event and per stored
-  turn, prompt and reply together. Larger events are rejected and logged, not truncated.
+- **Limits:** 250,000 characters for what you send during a turn and for its reply, and 1 MiB per
+  hook event and per stored turn. Anything larger is rejected and logged, not truncated.
 
-References: [Claude Code hooks](https://code.claude.com/docs/en/hooks),
-[Codex hooks](https://learn.chatgpt.com/docs/hooks),
-[Codex notify](https://learn.chatgpt.com/docs/config-file/config-advanced#notifications).
+References: [Claude Code hooks](https://code.claude.com/docs/en/hooks) and
+[Codex hooks](https://learn.chatgpt.com/docs/hooks).
