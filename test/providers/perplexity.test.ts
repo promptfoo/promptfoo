@@ -21,27 +21,28 @@ function load(model = 'sonar-pro', config: Record<string, unknown> = {}) {
 }
 
 describe('Perplexity search requests', () => {
-  it.each(['sonar-reasoning-pro', 'sonar-reasoning'])(
-    'grades only the final %s binary verdict',
-    async (model) => {
-      const { runAssertion } = await import('../../src/assertions/index');
-      const provider = await load(model);
-      const reason = 'Quotes <think>literal</think>.';
-      const content = '  <think>Checking</think>\n' + JSON.stringify({ pass: false, reason });
-      send.mockImplementation(async () =>
-        Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] }),
-      );
-      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
-        const result = await runAssertion({
-          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
-          test: { options: { provider } },
-          providerResponse: { output: 'cat' },
-        });
-        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason });
-      }
-      expect((await provider.callApi('Ordinary')).output).toBe(content);
-    },
-  );
+  it.each([
+    ['sonar-reasoning-pro', {}],
+    ['sonar-reasoning', {}],
+    ['sonar', { passthrough: { model: 'sonar-reasoning-pro' } }],
+  ] as const)('grades only the final %s binary verdict', async (model, config) => {
+    const { runAssertion } = await import('../../src/assertions/index');
+    const provider = await load(model, config);
+    const reason = 'Quotes <think>literal</think>.';
+    const content = '  <think>Checking</think>\n' + JSON.stringify({ pass: false, reason });
+    send.mockImplementation(async () =>
+      Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] }),
+    );
+    for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider } },
+        providerResponse: { output: 'cat' },
+      });
+      expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason });
+    }
+    expect((await provider.callApi('Ordinary')).output).toBe(content);
+  });
 
   const inherited = {
     search_domain_filter: ['private.example'],

@@ -1551,6 +1551,27 @@ describe('AnthropicMessagesProvider', () => {
       200,
     );
 
+    it('excludes a hosted tool preamble from live and cached binary verdicts', async () => {
+      enableCache();
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
+      const verdict = '{"pass":false,"reason":"No sources"}';
+      reply(
+        message(
+          [...pausedTurn.content, finishedTurn.content[0], { type: 'text', text: verdict }],
+          'end_turn',
+        ),
+      );
+      const prompt = 'Grade';
+      const context = { prompt: { raw: prompt, label: 'rubric' }, vars: {}, binaryRubric: true };
+      expect((await provider.callApi(prompt, context)).output).toBe(verdict);
+      await expect(provider.callApi(prompt, context)).resolves.toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+      expect((await provider.callApi(prompt)).output).toContain('Searching for sources.');
+      expect(http).toHaveBeenCalledOnce();
+    });
+
     it('uses only the resumed answer for live and cached binary grading', async () => {
       enableCache();
       const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });

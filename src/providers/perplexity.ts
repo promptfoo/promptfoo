@@ -164,9 +164,12 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const result = await super.callApi(prompt, context, options);
+    // Chat replaces the entire provider passthrough when the prompt supplies one.
+    const { passthrough } = { ...this.config, ...context?.prompt?.config };
+    const model = passthrough?.model ?? this.modelName;
     if (
       !context?.binaryRubric ||
-      (this.modelName !== 'sonar-reasoning-pro' && this.modelName !== 'sonar-reasoning') ||
+      (model !== 'sonar-reasoning-pro' && model !== 'sonar-reasoning') ||
       typeof result.output !== 'string'
     ) {
       return result;

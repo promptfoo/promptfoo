@@ -871,10 +871,19 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
     const hasToolUse = message.content.some((block) => block.type === 'tool_use');
-    let output =
-      binaryRubric && message.finalText !== undefined && !hasToolUse
-        ? message.finalText
-        : outputFromMessage(message, config.showThinking ?? true);
+    let output = outputFromMessage(message, config.showThinking ?? true);
+    if (binaryRubric && !hasToolUse) {
+      // Hosted tools may finish in the same response as their text preamble.
+      let afterTool: string | undefined;
+      for (const block of message.content) {
+        if (block.type.endsWith('_tool_result')) {
+          afterTool = '';
+        } else if (afterTool !== undefined && block.type === 'text') {
+          afterTool += block.text;
+        }
+      }
+      output = afterTool ?? message.finalText ?? output;
+    }
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 

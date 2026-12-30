@@ -683,6 +683,34 @@ describe('Bedrock InvokeModel', () => {
     );
   });
 
+  it.each(['nova', 'nova2'] as const)(
+    'sends a native Nova instruction to a %s profile with a custom ID',
+    async (inferenceModelType) => {
+      const judge = provider({ inferenceModelType }, opaqueArn);
+      vi.spyOn(judge, 'id').mockReturnValue('custom-judge');
+      const text = '{"pass":true,"reason":"Bird"}';
+      send.mockResolvedValueOnce(
+        reply({
+          output: { message: { role: 'assistant', content: [{ text }] } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        }),
+      );
+      const content = [{ text: 'Check the answer' }];
+      const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+      const result = await runAssertion({
+        assertion: { type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge, rubricPrompt } },
+        providerResponse: { output: 'robin' },
+      });
+      expect(result.pass).toBe(true);
+      expect(body().messages[0].content).toEqual([
+        ...content,
+        { text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    },
+  );
+
   describe.each(['Claude', 'Nova 2'])('%s binary grading', (family) => {
     it.each([
       ['end_turn', ''],

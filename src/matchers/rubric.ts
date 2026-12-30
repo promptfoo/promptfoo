@@ -973,9 +973,17 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
       user.content = appendGoogleBinaryInstructions(user.content);
     } else if (Array.isArray(user.content)) {
       // Nova passes native content blocks through without stripping OpenAI's type field.
-      const instruction = /^bedrock:(?:[^:]+\.)?amazon\.nova-/i.test(provider.id())
-        ? { text: BINARY_RUBRIC_INSTRUCTIONS }
-        : buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
+      const family = provider.config?.inferenceModelType;
+      const model =
+        'modelName' in provider && typeof provider.modelName === 'string'
+          ? provider.modelName
+          : provider.id();
+      const instruction =
+        family === 'nova' ||
+        family === 'nova2' ||
+        /^(?:bedrock:)?(?:[^:]+\.)?amazon\.nova-/i.test(model)
+          ? { text: BINARY_RUBRIC_INSTRUCTIONS }
+          : buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
       user.content = [...user.content, instruction];
     } else {
       user.content = appendMediaToContent(
