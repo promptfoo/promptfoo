@@ -9,9 +9,7 @@ const SCALAR_SCRIPT_SRC =
 const SCALAR_SCRIPT_INTEGRITY =
   'sha384-mCh2A/B6vkfhiHyzwBZm7lbFmEK5fE/96Kbtk+RH1zei1P/XEt0I2MCiG6WfZdor';
 
-type ScalarReference = {
-  destroy?: () => void;
-};
+type ScalarReference = { destroy?: () => void };
 
 type ScalarWindow = Window & {
   Scalar?: {
@@ -30,13 +28,9 @@ type ScalarApiReferenceProps = {
   specUrl: string;
 };
 
-export default function ScalarApiReference({
-  children,
-  description,
-  heading,
-  hideTestRequestButton = false,
-  specUrl,
-}: ScalarApiReferenceProps) {
+export default function ScalarApiReference(props: ScalarApiReferenceProps) {
+  const { children, description, heading, hideTestRequestButton = false, specUrl } = props;
+
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
 
   useEffect(() => {

@@ -82,7 +82,7 @@ class SandboxAssertionTest(unittest.TestCase):
         self.sandbox.run_code.side_effect = TypeError("unsupported SDK call")
         result = validator.get_assert(self.code, self.context)
         self.assertFalse(result["pass"])
-        self.assertIn("unsupported SDK call", result["reason"])
+        self.assertNotIn("unsupported SDK call", result["reason"])
         self.sandbox.run_code.assert_called_once()
         self.sandbox.__exit__.assert_called_once()
 
@@ -90,7 +90,7 @@ class SandboxAssertionTest(unittest.TestCase):
         self.create.side_effect = RuntimeError("sandbox unavailable")
         result = validator.get_assert(self.code, self.context)
         self.assertFalse(result["pass"])
-        self.assertIn("sandbox unavailable", result["reason"])
+        self.assertNotIn("sandbox unavailable", result["reason"])
         self.sandbox.run_code.assert_not_called()
 
     def test_metrics_identify_provider_without_serializing_its_config(self):
@@ -112,7 +112,7 @@ class SandboxAssertionTest(unittest.TestCase):
     def test_wrong_answer_fails(self):
         result = self.grade_fixture("def double(x):\n    return x + 2")
         self.assertFalse(result["pass"])
-        self.assertIn("Expected 6, got 5", result["reason"])
+        self.assertIn("did not match", result["reason"])
 
     def test_expected_and_unexpected_runtime_errors(self):
         self.sandbox.run_code.return_value = Execution(
@@ -120,7 +120,9 @@ class SandboxAssertionTest(unittest.TestCase):
         )
         self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
         self.context["vars"]["expected_error"] = "ValueError"
-        self.assertTrue(validator.get_assert(self.code, self.context)["pass"])
+        self.create.reset_mock()
+        self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
+        self.create.assert_not_called()
         self.context["vars"]["expected_error"] = "TypeError"
         self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
 

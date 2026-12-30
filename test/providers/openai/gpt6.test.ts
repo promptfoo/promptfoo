@@ -11,6 +11,7 @@ const sol61 = 'gpt-6.1-sol';
 const terra61 = 'gpt-6.1-terra';
 const astra62 = 'gpt-6.2-astra';
 const astra63 = 'gpt-6.3-astra';
+const healthcare = 'gpt-6.3-astra-healthcare';
 const sol62 = 'gpt-6.2-sol';
 const older = 'gpt-4.1';
 const chat = 'openai:chat:' + sol;
@@ -121,6 +122,44 @@ function history(...items: unknown[]) {
   return { input: JSON.stringify([...items, user]) };
 }
 
+describe('GPT-6 Daybreak requests', () => {
+  it.each([
+    ['gpt-6.2-cyber', 'daybreak_red'],
+    ['gpt-6-cyber', 'daybreak_red'],
+    [astra63, 'daybreak_blue'],
+    [sol61, 'daybreak_blue'],
+  ])('selects %s with %s on Responses', async (model, cyber) => {
+    const { body, url } = await send(
+      load('openai:' + model, {
+        access_programs: { cyber },
+        reasoning_effort: 'high',
+        passthrough: sampling,
+      }),
+    );
+    expect(url).toBe('https://api.openai.com/v1/responses');
+    expect(body).toMatchObject({
+      model,
+      access_programs: { cyber },
+      reasoning: { effort: 'high' },
+    });
+    noSampling(body);
+  });
+
+  it.each(['gpt-6-cyber', 'gpt-6.2-cyber'])(
+    'leaves program selection to OpenAI for %s',
+    async (model) => {
+      const route = 'openai:responses:' + model;
+      await expect(request('openai:chat:' + model)).rejects.toThrow(route);
+      await expect(request('openai:chat:openai/' + model)).rejects.toThrow(route);
+      await request('openai:chat:' + model, { apiBaseUrl: proxy });
+      const body = await request(route);
+      omitted(body, 'access_programs', ...limits);
+      noSampling(body);
+      await expect(request(route, { reasoning_effort: 'minimal' })).rejects.toThrow(unsupported);
+    },
+  );
+});
+
 describe('GPT-6.1 Terra requests', () => {
   it.each([undefined, 'high', 'none'])(
     'preserves sampling only with reasoning disabled (effort %s)',
@@ -160,6 +199,7 @@ describe.each([
   [sol61, 'GPT-6.1 Sol'],
   [astra62, 'GPT-6.2 Astra'],
   [astra63, 'GPT-6.3 Astra'],
+  [healthcare, 'GPT-6.3 Astra Healthcare'],
   [sol62, 'GPT-6.2 Sol'],
 ])('%s reasoning', (model, label) => {
   const chat = 'openai:chat:' + model;
@@ -470,6 +510,7 @@ describe('GPT-6 model selection', () => {
     [sol61, 0.553175, 1.101354],
     [astra62, 2.2127, 4.405416],
     [astra63, 2.2127, 4.405416],
+    [healthcare, 2.2127, 4.405416],
     [sol62, 0.553175, 1.101354],
   ] as const)(
     'applies the %s limits and prices to a prompt override',

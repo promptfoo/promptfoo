@@ -49,6 +49,7 @@ describe('Google Lyria music generation', () => {
   });
 
   it.each([
+    'google:lyria-4',
     'google:lyria-3.5',
     'google:lyria-3-pro-preview',
     'google:lyria-3-clip-preview',
@@ -109,6 +110,7 @@ describe('Google Lyria music generation', () => {
   });
 
   it.each([
+    { model: 'lyria-4', cost: 0.1 },
     { model: 'lyria-3.5', cost: 0.08 },
     { model: 'lyria-3-pro-preview', cost: 0.08 },
     { model: 'lyria-3-clip-preview', cost: 0.04 },
