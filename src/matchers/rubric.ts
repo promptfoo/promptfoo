@@ -892,10 +892,11 @@ function hasOutstandingRubricCall(item: RubricOutputItem, completedRoot: boolean
     item.agent.agent_name.startsWith('/root/') &&
     (item.status == null || item.status === 'completed');
   const blocksCall = (part: RubricOutputItem) =>
-    (part?.type === 'function_call' ||
+    part?.type === 'mcp_approval_request' ||
+    ((part?.type === 'function_call' ||
       part?.type === 'custom_tool_call' ||
       part?.type === 'tool_use') &&
-    (!child || (part.status != null && part.status !== 'completed'));
+      (!child || (part.status != null && part.status !== 'completed')));
   return (
     blocksCall(item) ||
     (item?.type === 'message' && Array.isArray(item.content) && item.content.some(blocksCall))

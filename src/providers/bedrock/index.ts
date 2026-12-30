@@ -2598,18 +2598,27 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         return { error };
       }
       // InvokeModel returns each model's native envelope, including on cache hits.
-      const reason =
+      let reason =
         output.stop_reason ??
         output.stopReason ??
         output.outputs?.[0]?.stop_reason ??
         output.choices?.[0]?.finish_reason ??
         output.finish_reason;
+      // Read the finish reason from the same generation as the selected text.
+      if (model === BEDROCK_MODEL.TITAN_TEXT) {
+        reason = output.results?.[0]?.completionReason ?? reason;
+        if (reason === 'FINISHED' || reason === 'STOP_CRITERIA_MET') {
+          reason = 'stop';
+        } else if (reason === 'CONTENT_FILTERED') {
+          reason = 'content_filter';
+        }
+      } else if (model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE') {
+        reason = 'stop';
+      }
       return {
         ...(ergo
           ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
-          : getFinishFields(
-              model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE' ? 'stop' : reason,
-            )),
+          : getFinishFields(reason)),
         output: model.output(
           context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
           output,

@@ -22,6 +22,7 @@ import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
   type BedrockAmazonNova2GenerationOptions,
+  type BedrockModelFamily,
 } from '../../../src/providers/bedrock/index';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
@@ -70,8 +71,10 @@ const credentials = {
   secretAccessKey: 'secret',
   sessionToken: 'session',
 };
-const provider = (config: BedrockOptions = {}, model = claude) =>
-  new AwsBedrockCompletionProvider(model, { config });
+const provider = (
+  config: BedrockOptions & { inferenceModelType?: BedrockModelFamily } = {},
+  model = claude,
+) => new AwsBedrockCompletionProvider(model, { config });
 
 function reply(payload: unknown) {
   return {
@@ -536,18 +539,36 @@ describe('Bedrock InvokeModel', () => {
     });
   });
 
-  it.each(['max_tokens', 'end_turn', 'stop_sequence'])(
-    'preserves Claude %s for live and cached binary grading',
-    async (stop_reason) => {
+  it.each([
+    ['Titan', 'LENGTH', 'length'],
+    ['Titan', 'FINISHED', 'stop'],
+    ['Titan', 'STOP_CRITERIA_MET', 'stop'],
+    ['Titan', 'CONTENT_FILTERED', 'content_filter'],
+    ['Claude', 'max_tokens', 'length'],
+    ['Claude', 'end_turn', 'stop'],
+    ['Claude', 'stop_sequence', 'stop'],
+  ] as const)(
+    'preserves %s %s for live and cached binary grading',
+    async (family, reason, finishReason) => {
       useCache();
-      send.mockResolvedValueOnce(
-        reply({
-          content: [{ type: 'text', text: '{"pass":false,"reason":"partial"}' }],
-          stop_reason,
-          usage: { input_tokens: 10, output_tokens: 5 },
-        }),
-      );
-      const judge = provider({}, 'us.anthropic.claude-sonnet-4-6');
+      const text = '{"pass":false,"reason":"partial"}';
+      const models = {
+        Titan: {
+          id: opaqueArn,
+          body: { results: [{ outputText: text, completionReason: reason }] },
+        },
+        Claude: {
+          id: 'us.anthropic.claude-sonnet-4-6',
+          body: {
+            content: [{ type: 'text', text }],
+            stop_reason: reason,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        },
+      };
+      const model = models[family];
+      send.mockResolvedValueOnce(reply(model.body));
+      const judge = provider(family === 'Titan' ? { inferenceModelType: 'titan' } : {}, model.id);
       const call = vi.spyOn(judge, 'callApi');
       for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
         const result = await runAssertion({
@@ -555,16 +576,16 @@ describe('Bedrock InvokeModel', () => {
           test: { options: { provider: judge } },
           providerResponse: { output: 'robin' },
         });
-        if (stop_reason === 'max_tokens') {
-          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
-        } else {
+        if (finishReason === 'stop') {
           const pass = type === 'not-llm-rubric';
           expect(result).toMatchObject({ pass, score: Number(pass), reason: 'partial' });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
         }
       }
       await expect(call.mock.results[1].value).resolves.toMatchObject({
         cached: true,
-        finishReason: stop_reason === 'max_tokens' ? 'length' : 'stop',
+        finishReason,
       });
       expect(send).toHaveBeenCalledOnce();
     },
