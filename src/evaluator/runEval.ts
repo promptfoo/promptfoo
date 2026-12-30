@@ -4,7 +4,7 @@ import { extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
-import { getEnvBool, getEnvInt } from '../envars';
+import { getEnvBool, getEnvInt, getEvalTimeoutMs } from '../envars';
 import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
@@ -48,6 +48,8 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
+import { createProviderProgressReporter } from './providerProgress';
+import { checkProviderSetup } from './providerSetup';
 import type winston from 'winston';
 
 import type {
@@ -459,6 +461,66 @@ function isCliPauseCancellation(
   );
 }
 
+export async function prepareProviderSetup(
+  runEvalOptions: RunEvalOptions[],
+  checkAbort: () => void,
+) {
+  let workloadGeneration = 0;
+  for (const step of runEvalOptions) {
+    checkAbort();
+    // Hooks can create or replace files without changing provider configuration.
+    // Check their resulting state for each row, inside its timeout boundary.
+    const hasExtensions = Boolean(step.testSuite?.extensions?.length);
+    let timedOutSetup: ProviderResponse | undefined;
+    const checkedGeneration = workloadGeneration;
+    step.providerSetup = async (provider, context, options) => {
+      // Preserve a consumed deadline until another row is allowed to run. Earlier
+      // workloads can prepare files or other state required by this row's setup.
+      if (timedOutSetup && workloadGeneration === checkedGeneration) {
+        return structuredClone(timedOutSetup);
+      }
+      const failure = await checkProviderSetup(provider, context, options);
+      if (!failure) {
+        workloadGeneration++;
+      }
+      return failure;
+    };
+    const activeProvider = isApiProvider(step.test.provider) ? step.test.provider : step.provider;
+    if (hasExtensions || step.test.providerOutput || !activeProvider.checkSetupOnEval) {
+      continue;
+    }
+    const runtimeVars = getEvalRuntimeVars({
+      evalId: step.evalId,
+      promptIndex: step.promptIdx,
+      repeatIndex: step.repeatIndex,
+      testIndex: step.testIdx,
+    });
+    const setupFailure = await checkProviderSetup(
+      activeProvider,
+      {
+        vars: { ...step.test.vars, ...step.registers, ...runtimeVars },
+        prompt: {
+          ...step.prompt,
+          config: mergeProviderPromptConfig(step.prompt.config, step.test.options),
+        },
+        test: step.test,
+        originalProvider: step.provider,
+        evaluationId: step.evalId,
+        testIdx: step.testIdx,
+        promptIdx: step.promptIdx,
+        repeatIndex: step.repeatIndex,
+      },
+      {
+        abortSignal: step.abortSignal,
+        timeoutMs: step.evaluateOptions?.timeoutMs || getEvalTimeoutMs(),
+      },
+    );
+    if (setupFailure?.metadata?.providerSetup?.timedOut) {
+      timedOutSetup = setupFailure;
+    }
+  }
+}
+
 // Keep completed responses by reference so recording each target call does
 // not copy cumulative media.
 export interface CompletedRunWork {
@@ -558,6 +620,9 @@ async function callProviderForRunEval({
   pauseSignal,
   completedWork,
   evalId,
+  evaluateOptions,
+  providerSetup,
+  promptIdx,
   evaluationPersisted,
   filters,
   promptForRender,
@@ -574,6 +639,9 @@ async function callProviderForRunEval({
   RunEvalOptions,
   | 'abortSignal'
   | 'evalId'
+  | 'evaluateOptions'
+  | 'providerSetup'
+  | 'promptIdx'
   | 'nunjucksFilters'
   | 'provider'
   | 'rateLimitRegistry'
@@ -610,6 +678,9 @@ async function callProviderForRunEval({
         pauseSignal,
         completedWork,
         evalId,
+        evaluateOptions,
+        providerSetup,
+        promptIdx,
         evaluationPersisted,
         filters,
         onProviderInvoked: () => {
@@ -739,6 +810,9 @@ async function callActiveProvider({
   pauseSignal,
   completedWork,
   evalId,
+  evaluateOptions,
+  providerSetup,
+  promptIdx,
   evaluationPersisted,
   filters,
   onProviderInvoked,
@@ -754,7 +828,16 @@ async function callActiveProvider({
   vars,
 }: Pick<
   RunEvalOptions,
-  'abortSignal' | 'evalId' | 'provider' | 'rateLimitRegistry' | 'repeatIndex' | 'test' | 'testSuite'
+  | 'abortSignal'
+  | 'evalId'
+  | 'evaluateOptions'
+  | 'providerSetup'
+  | 'promptIdx'
+  | 'provider'
+  | 'rateLimitRegistry'
+  | 'repeatIndex'
+  | 'test'
+  | 'testSuite'
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
@@ -791,6 +874,26 @@ async function callActiveProvider({
   }
   const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
+  abortSignal?.throwIfAborted();
+  const setupFailure = await providerSetup?.(activeProvider, callApiContext, {
+    abortSignal,
+    timeoutMs: evaluateOptions?.timeoutMs || getEvalTimeoutMs(),
+  });
+  abortSignal?.throwIfAborted();
+  if (setupFailure) {
+    return setupFailure;
+  }
+  const progress =
+    activeProvider.supportsProgress || evaluateOptions?.providerProgressCallback
+      ? createProviderProgressReporter({
+          provider: sanitizeProviderIdForLog(activeProvider.label || activeProvider.id()),
+          testIdx: testIndex,
+          promptIdx,
+          repeatIndex,
+          callback: evaluateOptions?.providerProgressCallback,
+          silent: evaluateOptions?.silent,
+        })
+      : undefined;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     if (completedWork) {
       // Preserve earlier attempts for hard deadlines. CLI pause still uses
@@ -800,7 +903,13 @@ async function callActiveProvider({
     }
     work.response = undefined;
     const callApiOptions =
-      abortSignal || onResponseHeaders ? { abortSignal, onResponseHeaders } : undefined;
+      abortSignal || onResponseHeaders || progress
+        ? {
+            abortSignal,
+            onResponseHeaders,
+            ...(progress ? { onProgress: progress.update } : {}),
+          }
+        : undefined;
     const invoke = () =>
       providerRegistry.withProvider(
         cleanupOwner,
@@ -829,60 +938,63 @@ async function callActiveProvider({
       ? cliState.withRequestTracingConfig(testSuite.tracing, invoke)
       : invoke();
   };
-  let response: ProviderResponse;
   try {
-    // Establish the evaluator scope before acquisition so the registry can attach
-    // retry ownership that nested provider calls retain throughout this attempt.
-    response = await withProviderCallExecutionContext(
-      {
-        abortSignal,
-        rateLimitRegistry,
-        rateLimitProvider: activeProvider,
-        onTargetResponse: (prompt, response) => {
-          if (!work.deadlineReached) {
-            completedTargets.push({ prompt, response });
-          }
+    let response: ProviderResponse;
+    try {
+      // Establish the evaluator scope before acquisition so the registry can attach
+      // retry ownership that nested provider calls retain throughout this attempt.
+      response = await withProviderCallExecutionContext(
+        {
+          abortSignal,
+          rateLimitRegistry,
+          rateLimitProvider: activeProvider,
+          onTargetResponse: (prompt, response) => {
+            if (!work.deadlineReached) {
+              completedTargets.push({ prompt, response });
+            }
+          },
         },
-      },
-      () =>
-        rateLimitRegistry
-          ? rateLimitRegistry.execute(
-              activeProvider,
-              callApi,
-              createProviderRateLimitOptions(abortSignal),
-            )
-          : callApi(),
-    );
-  } catch (error) {
-    if (!isCliPauseCancellation(error, abortSignal, pauseSignal)) {
-      throw error;
+        () =>
+          rateLimitRegistry
+            ? rateLimitRegistry.execute(
+                activeProvider,
+                callApi,
+                createProviderRateLimitOptions(abortSignal, activeProvider, callApiContext),
+              )
+            : callApi(),
+      );
+    } catch (error) {
+      if (!isCliPauseCancellation(error, abortSignal, pauseSignal)) {
+        throw error;
+      }
+      if (work.response) {
+        response = work.response;
+      } else if (completedTargets.length > 0) {
+        // A strategy may still be tracing/grading after a billable or stateful
+        // target call completes. Persist its partial work as an error, so resume
+        // cannot silently replay it. Explicit retry-errors remains available.
+        const partial = summarizeResponses(completedTargets.map(({ response }) => response));
+        response = {
+          ...partial,
+          error:
+            partial.error ??
+            'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
+          metadata: {
+            ...partial.metadata,
+            interruptedStrategy: true,
+            completedTargetResponses: completedTargets,
+          },
+        };
+      } else {
+        throw error;
+      }
     }
-    if (work.response) {
-      response = work.response;
-    } else if (completedTargets.length > 0) {
-      // A strategy may still be tracing/grading after a billable or stateful
-      // target call completes. Persist its partial work as an error, so resume
-      // cannot silently replay it. Explicit retry-errors remains available.
-      const partial = summarizeResponses(completedTargets.map(({ response }) => response));
-      response = {
-        ...partial,
-        error:
-          partial.error ??
-          'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
-        metadata: {
-          ...partial.metadata,
-          interruptedStrategy: true,
-          completedTargetResponses: completedTargets,
-        },
-      };
-    } else {
-      throw error;
-    }
+    logger.debug(`Provider response properties: ${Object.keys(response).join(', ')}`);
+    logger.debug(`Provider response cached property explicitly: ${response.cached}`);
+    return response;
+  } finally {
+    progress?.close();
   }
-
-  logger.debug(`Provider response properties: ${Object.keys(response).join(', ')}`);
-  logger.debug(`Provider response cached property explicitly: ${response.cached}`);
-  return response;
 }
 
 function buildCallApiContext({
@@ -984,7 +1096,7 @@ async function applyProviderDelayIfNeeded(
   response: ProviderResponse,
   abortSignal?: AbortSignal,
 ) {
-  if (abortSignal?.aborted) {
+  if (abortSignal?.aborted || response.metadata?.providerSetup?.workloadStarted === false) {
     return;
   }
   if (!response.cached && !provider.handlesOwnDelay && provider.delay && provider.delay > 0) {
@@ -1438,6 +1550,7 @@ export async function runEvalInternal(
     evalId,
     providerCallQueue,
     rateLimitRegistry,
+    providerSetup,
   }: RunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
     evaluationPersisted?: boolean;
@@ -1480,6 +1593,7 @@ export async function runEvalInternal(
   let traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined;
   // The step's copy_working_dir workspace, removed once its assertions have run.
   let workspace: AgentWorkspace | undefined;
+  let historicalReplay = false;
 
   try {
     const rendered = await renderRunEvalPrompt({
@@ -1494,11 +1608,30 @@ export async function runEvalInternal(
     setup = rendered.setup;
     if (!test.providerOutput) {
       const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
-      workspace = await createAgentWorkspaceForConfig(
-        { ...activeProvider.config, ...rendered.setup.prompt.config },
-        state.vars,
-        abortSignal,
-      );
+      historicalReplay =
+        activeProvider.isHistoricalReplay?.(
+          buildCallApiContext({
+            evalId,
+            filters,
+            originalProvider: provider,
+            promptForRender: {
+              ...state.promptForRender,
+              config: rendered.setup.prompt.config,
+            },
+            repeatIndex,
+            test,
+            testIndex,
+            traceContext: null,
+            vars: state.vars,
+          }),
+        ) ?? false;
+      if (!historicalReplay) {
+        workspace = await createAgentWorkspaceForConfig(
+          { ...activeProvider.config, ...rendered.setup.prompt.config },
+          state.vars,
+          abortSignal,
+        );
+      }
     }
     const stepWorkspace = workspace;
 
@@ -1527,6 +1660,9 @@ export async function runEvalInternal(
             evaluationPersisted: orchestrationOptions.evaluationPersisted,
             completedWork: orchestrationOptions.completedWork,
             evalId,
+            evaluateOptions,
+            providerSetup,
+            promptIdx: promptIndex,
             filters,
             promptForRender: {
               ...state.promptForRender,
@@ -1566,7 +1702,9 @@ export async function runEvalInternal(
             `Evaluator checking cached flag: response.cached = ${Boolean(response.cached)}, provider.delay = ${provider.delay}`,
           );
 
-          await applyProviderDelayIfNeeded(provider, response, abortSignal);
+          if (!historicalReplay) {
+            await applyProviderDelayIfNeeded(provider, response, abortSignal);
+          }
 
           // The __eval* runtime vars were exposed to prompt/provider rendering above.
           // Build a copy without them for the persisted result, assertions, and

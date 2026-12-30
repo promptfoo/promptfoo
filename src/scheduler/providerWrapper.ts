@@ -94,9 +94,12 @@ export function isRateLimitWrapped(provider: ApiProvider): boolean {
  */
 export function createProviderRateLimitOptions(
   abortSignal?: AbortSignal,
+  provider?: ApiProvider,
+  context?: CallApiContextParams,
 ): RateLimitExecuteOptions<ProviderResponse> {
   return {
     ...(abortSignal && { abortSignal }),
+    skipRateLimit: provider?.isHistoricalReplay?.(context) ?? false,
     // Provider errors are values carrying output, usage and HTTP metadata.
     // Keep that evidence when the scheduler has no retries left.
     onRateLimitExhausted: (result, error) =>
@@ -104,14 +107,17 @@ export function createProviderRateLimitOptions(
     // Cached headers describe a past window. Billing failures are terminal,
     // not a reason to put other calls in the pool on hold.
     getHeaders: (result: ProviderResponse | undefined) =>
+      result?.retryable === false ||
       result?.cached ||
       result?.metadata?.rateLimitRetryable === false ||
       result?.metadata?.rateLimitKind === 'quota'
         ? undefined
         : getProviderResponseHeaders(result),
     isRateLimited: isProviderResponseRateLimited,
+    // Historical/local responses do not prove the upstream rate limit recovered.
+    shouldRecoverConcurrency: (result) => result.retryable !== false,
     getRetryAfter: (result: ProviderResponse | undefined, error: Error | undefined) => {
-      if (result?.metadata?.rateLimitRetryable === false) {
+      if (result?.retryable === false || result?.metadata?.rateLimitRetryable === false) {
         return undefined;
       }
       const rawHeaders = getProviderResponseHeaders(result);
@@ -193,6 +199,10 @@ export function wrapProviderWithRateLimiting(
     ...provider,
     // Explicitly delegate id() since prototype methods aren't copied by spread
     id: () => provider.id(),
+    ...(provider.checkSetup ? { checkSetup: provider.checkSetup.bind(provider) } : {}),
+    ...(provider.isHistoricalReplay
+      ? { isHistoricalReplay: provider.isHistoricalReplay.bind(provider) }
+      : {}),
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,
@@ -214,7 +224,7 @@ export function wrapProviderWithRateLimiting(
                 }
               : options,
           ),
-        createProviderRateLimitOptions(options?.abortSignal),
+        createProviderRateLimitOptions(options?.abortSignal, provider, context),
       );
     },
   };

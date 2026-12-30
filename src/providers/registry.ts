@@ -134,6 +134,23 @@ import type { LoadApiProviderContext } from '../types/index';
 import type { ApiProvider, ProviderOptions } from '../types/providers';
 import type { ProviderFactory, ProviderFamily } from './registryTypes';
 
+const DEFAULT_OPENAI_TEXT_MODEL = 'gpt-6-sol';
+
+/** String selectors have no ID override. Both endpoints display the model in saved columns. */
+export function getNamedOpenAiTextId(path: string) {
+  const match = /^openai:(?:chat|responses)(?::(.*))?$/.exec(path);
+  return match ? `openai:${match[1] || DEFAULT_OPENAI_TEXT_MODEL}` : undefined;
+}
+
+// Explicit socket URLs outrank module suffixes. Bare modules keep their factory priority.
+function isProviderModule(path: string) {
+  return !/^wss?:\/\//.test(path) && isJavascriptFile(path);
+}
+
+export function isWebSocketProviderPath(path: string) {
+  return (path === 'websocket' || /^wss?(?::|$)/.test(path)) && !isProviderModule(path);
+}
+
 const CODEX_CLI_PROVIDER_PATH = /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)(?::|$)/;
 
 /** Aliases read together by these providers must keep their original scope priority. */
@@ -248,7 +265,7 @@ function getProviderEnvAliasGroups(
   return [];
 }
 
-function getProviderEndpointAliases(providerPath: string): readonly string[] {
+export function getProviderEndpointAliases(providerPath: string): readonly string[] {
   if (providerPath.startsWith('openai:') && !CODEX_CLI_PROVIDER_PATH.test(providerPath)) {
     return ['OPENAI_API_HOST', 'OPENAI_API_BASE_URL', 'OPENAI_BASE_URL'];
   }
@@ -1305,7 +1322,7 @@ export const providerMap: ProviderFactory[] = [
       }
       if (modelType === 'chat') {
         return new OpenAiChatCompletionProvider(
-          modelName || configuredModel || 'gpt-6-sol',
+          modelName || configuredModel || DEFAULT_OPENAI_TEXT_MODEL,
           providerOptions,
         );
       }
@@ -1335,7 +1352,7 @@ export const providerMap: ProviderFactory[] = [
       }
       if (modelType === 'responses') {
         return new OpenAiResponsesProvider(
-          modelName || configuredModel || 'gpt-6-sol',
+          modelName || configuredModel || DEFAULT_OPENAI_TEXT_MODEL,
           providerOptions,
         );
       }
@@ -1748,12 +1765,7 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    // An explicit socket URL can end in a module extension, even in its query.
-    // Let the WebSocket factory handle it without changing bare module paths.
-    test: (providerPath: string) =>
-      !providerPath.startsWith('ws://') &&
-      !providerPath.startsWith('wss://') &&
-      isJavascriptFile(providerPath),
+    test: isProviderModule,
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,
@@ -1872,12 +1884,7 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) =>
-      providerPath.startsWith('ws:') ||
-      providerPath.startsWith('wss:') ||
-      providerPath === 'websocket' ||
-      providerPath === 'ws' ||
-      providerPath === 'wss',
+    test: isWebSocketProviderPath,
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,

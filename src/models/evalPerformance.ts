@@ -1,7 +1,7 @@
 import { inArray, sql } from 'drizzle-orm';
 import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
-import { evalResultsTable } from '../database/tables';
+import { evalResultsTable, savedReportResultPredicate } from '../database/tables';
 import logger from '../logger';
 
 import type { EvalResultsFilterMode } from '../types/index';
@@ -17,8 +17,15 @@ interface TestIndexRow {
 }
 
 interface CountCacheEntry {
+  summary?: ResultsSummary;
   count: number;
   timestamp: number;
+}
+
+interface ResultsSummary {
+  count: number;
+  savedReportPromptIndices: number[];
+  onlySavedReportPromptIndices: number[];
 }
 
 // An invalidation or a newer read replaces the token before the older result can be cached.
@@ -111,6 +118,52 @@ export function getCachedResultsCounts(evalIds: readonly string[]): Promise<Map<
  */
 export async function getCachedResultsCount(evalId: string): Promise<number> {
   return (await getResultCounts([evalId], 'distinct')).get(evalId) ?? 0;
+}
+
+/** Full-eval column provenance uses a partial index, independently of the count-only path. */
+export async function getCachedResultsSummary(evalId: string): Promise<ResultsSummary> {
+  const count = await getCachedResultsCount(evalId);
+  // Attach the report breakdown to this read. Invalidation, expiry or a
+  // newer read discards both together, including late work from this call.
+  const cached = countCache.get(`distinct:${evalId}`);
+  if (typeof cached === 'object' && cached.summary) {
+    return cached.summary;
+  }
+
+  const db = await getDb();
+  // Matching the index predicate lets SQLite read only indexed prompt positions, without
+  // loading or parsing metadata from ordinary results (which can contain large histories).
+  const rows = await db
+    .selectDistinct({ promptIdx: evalResultsTable.promptIdx, count: sql<number>`COUNT(*)` })
+    .from(evalResultsTable)
+    .where(sql`${evalResultsTable.evalId} = ${evalId} AND ${savedReportResultPredicate}`)
+    .groupBy(evalResultsTable.promptIdx)
+    .all();
+  const indices = rows
+    .map((row) => row.promptIdx)
+    .filter((index) => Number.isInteger(index) && index >= 0);
+  // Count rows through the eval/prompt index; ordinary metadata need not be parsed.
+  const totals = rows.length
+    ? await db
+        .select({ promptIdx: evalResultsTable.promptIdx, count: sql<number>`COUNT(*)` })
+        .from(evalResultsTable)
+        .where(sql`${evalResultsTable.evalId} = ${evalId}`)
+        .groupBy(evalResultsTable.promptIdx)
+        .all()
+    : [];
+  const totalsByPrompt = new Map(totals.map((row) => [row.promptIdx, Number(row.count)]));
+  const onlyIndices = rows
+    .filter((row) => totalsByPrompt.get(row.promptIdx) === Number(row.count))
+    .map((row) => row.promptIdx);
+  const summary = {
+    count,
+    savedReportPromptIndices: indices,
+    onlySavedReportPromptIndices: onlyIndices,
+  };
+  if (typeof cached === 'object' && cached.count === count) {
+    cached.summary = summary;
+  }
+  return summary;
 }
 
 /**

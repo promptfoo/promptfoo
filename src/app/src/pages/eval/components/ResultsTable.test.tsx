@@ -1042,3 +1042,15 @@ it.each([
   expect(screen.getByText(description)).toBeInTheDocument();
   expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
 });
+
+it.each([true, false])(
+  'uses full-evaluation saved report provenance for metrics (%s)',
+  (onlySavedReportImports) => {
+    const data = header({});
+    Object.assign(data.head.prompts[0], { hasSavedReportImports: true, onlySavedReportImports });
+    renderTable(data, { showStats: true });
+    for (const label of ['Avg Latency:', 'Tokens/Sec:']) {
+      expect(Boolean(screen.queryByText(label))).toBe(!onlySavedReportImports);
+    }
+  },
+);

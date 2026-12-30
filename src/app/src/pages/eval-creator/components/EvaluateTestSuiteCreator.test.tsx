@@ -123,7 +123,7 @@ describe('setup progress', () => {
       prompts: 'file://prompt.txt',
       tests: 'file://tests.csv',
     });
-    expect(screen.getByText('Ready to run')).toBeVisible();
+    expect(screen.getByText('Configuration ready')).toBeVisible();
     expect(button('Providers: 1 ready')).toBeVisible();
     expect(button('Test Cases: 1 ready')).toBeVisible();
     await user.click(button('Prompts: 1 ready'));
@@ -240,7 +240,7 @@ derivedMetrics:
     expect(config().targets).toBeUndefined();
     await user.click(button('Test Cases: 2 ready'));
     expect(screen.getByText('Required variables:')).toBeVisible();
-    expect(screen.getByText('Ready to run')).toBeVisible();
+    expect(screen.getByText('Configuration ready')).toBeVisible();
 
     await user.click(button('Review run options'));
     expect(screen.queryByRole('button', { name: 'Review run options' })).toBeNull();

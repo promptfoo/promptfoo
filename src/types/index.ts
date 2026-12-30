@@ -19,6 +19,7 @@ import {
   normalizeConfigProviderAlias,
 } from './configAliases';
 
+import type { EvalProviderProgress } from '../contracts/providers';
 import type { ResultFailureReason } from './results';
 
 export { ProvidersSchema };
@@ -222,6 +223,12 @@ export type EvalConversations = Record<
 export type EvalRegisters = Record<string, VarValue>;
 
 export interface RunEvalOptions {
+  /** Local setup validation with per-call cancellation and deadlines. */
+  providerSetup?: (
+    provider: ApiProvider,
+    context: CallApiContextParams,
+    options?: { abortSignal?: AbortSignal; timeoutMs?: number },
+  ) => Promise<ProviderResponse | undefined>;
   provider: ApiProvider;
   prompt: Prompt;
   delay: number;
@@ -296,6 +303,11 @@ export const EvaluateOptionsSchema = z.object({
       ) => void
     >((v) => typeof v === 'function')
     .optional(),
+  providerProgressCallback: z
+    .custom<(progress: EvalProviderProgress, completed: boolean) => void>(
+      (value) => typeof value === 'function',
+    )
+    .optional(),
   repeat: z.number().optional(),
   showProgressBar: z.boolean().optional(),
   /**
@@ -334,6 +346,8 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** Live instances whose serialized display ID cannot recover the original loader and env. */
+  unreplayableProviderIndices?: number[];
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
 };
@@ -368,6 +382,10 @@ export type PromptMetrics = z.infer<typeof PromptMetricsSchema>;
 export const CompletedPromptSchema = PromptSchema.extend({
   provider: z.string(),
   metrics: PromptMetricsSchema.optional(),
+  /** The full evaluation includes recorded saved-report imports in this column. */
+  hasSavedReportImports: z.boolean().optional(),
+  /** Every recorded result in this column is an imported report. */
+  onlySavedReportImports: z.boolean().optional(),
 });
 
 export type CompletedPrompt = z.infer<typeof CompletedPromptSchema>;
@@ -1605,6 +1623,7 @@ export interface OutputFile {
 
 // Live eval job state
 export interface Job {
+  providerProgress?: EvalProviderProgress[];
   evalId: string | null;
   status: 'in-progress' | 'complete' | 'error';
   progress: number;

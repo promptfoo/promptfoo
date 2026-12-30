@@ -12,9 +12,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tab
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
 import { cn } from '@app/lib/utils';
 import { getRedteamHistoryMessages } from '@app/utils/redteamHistory';
+import { CodexSecurityResultSchema } from '@promptfoo/contracts/codexSecurity';
 import { Check, Copy, X } from 'lucide-react';
 import ChatMessages, { type Message } from './ChatMessages';
 import Citations, { type Citation } from './Citations';
+import { CodexSecurityQualityStatus } from './CodexSecurityQualityStatus';
+import { CodexSecurityResultSummary } from './CodexSecurityResultSummary';
 import { DebuggingPanel } from './DebuggingPanel';
 import { EvaluationPanel } from './EvaluationPanel';
 import { type ExpandedMetadataState, MetadataPanel } from './MetadataPanel';
@@ -91,6 +94,7 @@ function CodeDisplay({ content, title, onCopy, copiedText }: CodeDisplayProps) {
 export interface ReplayEvaluationParams {
   evaluationId: string;
   testIndex?: number;
+  promptIndex?: number;
   prompt: string;
   variables?: Vars;
 }
@@ -113,12 +117,29 @@ export interface FilterConfig {
   field?: string;
 }
 
+function getSdkReportText(
+  rawOutput: unknown,
+  output: string | undefined,
+  hasSecurityResult: boolean,
+): string | undefined {
+  if (!hasSecurityResult || rawOutput == null) {
+    return undefined;
+  }
+  const text = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput);
+  return text === output ? undefined : text;
+}
+
+function getPromptEditorState(hasSecurityResult: boolean, readOnly: boolean, editMode: boolean) {
+  return hasSecurityResult ? { editMode: false, readOnly: true } : { editMode, readOnly };
+}
+
 interface EvalOutputPromptDialogProps {
   open: boolean;
   onClose: () => void;
   prompt: string;
   provider?: string;
   output?: string;
+  rawOutput?: unknown;
   gradingResults?: GradingResult[];
   metadata?: Record<string, unknown>;
   /**
@@ -145,6 +166,7 @@ export default function EvalOutputPromptDialog({
   prompt,
   provider,
   output,
+  rawOutput,
   gradingResults,
   metadata,
   providerPrompt,
@@ -160,6 +182,8 @@ export default function EvalOutputPromptDialog({
   cloudConfig,
   readOnly = false,
 }: EvalOutputPromptDialogProps) {
+  const securityResult = CodexSecurityResultSchema.safeParse(metadata?.codexSecurity);
+  const sdkReport = getSdkReportText(rawOutput, output, securityResult.success);
   const [activeTab, setActiveTab] = useState('prompt-output');
   const [copiedFields, setCopiedFields] = useState<Record<string, string | undefined>>({});
   const copyTimers = useRef<Map<string, ReturnType<typeof setTimeout>> | null>(null);
@@ -170,6 +194,7 @@ export default function EvalOutputPromptDialog({
   const [replayOutput, setReplayOutput] = useState<string | null>(null);
   const [replayError, setReplayError] = useState<string | null>(null);
   const [traces, setTraces] = useState<Trace[]>([]);
+  const promptEditorState = getPromptEditorState(securityResult.success, readOnly, editMode);
 
   useEffect(() => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -261,7 +286,7 @@ export default function EvalOutputPromptDialog({
       return;
     }
 
-    if (!onReplay) {
+    if (!onReplay || securityResult.success) {
       setReplayError('Replay functionality is not available');
       return;
     }
@@ -274,6 +299,7 @@ export default function EvalOutputPromptDialog({
       const result = await onReplay({
         evaluationId,
         testIndex,
+        promptIndex,
         prompt: editedPrompt,
         variables,
       });
@@ -338,7 +364,9 @@ export default function EvalOutputPromptDialog({
   const actualPrompt =
     providerPrompt ||
     (typeof metadata?.redteamFinalPrompt === 'string' ? metadata.redteamFinalPrompt : undefined);
-  const hasOutputContent = Boolean(actualPrompt || output || replayOutput || citationsData);
+  const hasOutputContent = Boolean(
+    actualPrompt || output || replayOutput || citationsData || sdkReport,
+  );
 
   const redteamHistoryMessages = getRedteamHistoryMessages(metadata);
 
@@ -408,8 +436,8 @@ export default function EvalOutputPromptDialog({
             {/* Prompt & Output Panel */}
             <TabsContent value="prompt-output" className="mt-0">
               <PromptEditor
+                {...promptEditorState}
                 prompt={prompt}
-                editMode={editMode}
                 editedPrompt={editedPrompt}
                 replayLoading={replayLoading}
                 replayError={replayError}
@@ -418,10 +446,19 @@ export default function EvalOutputPromptDialog({
                 onReplay={handleReplay}
                 onCancel={handleCancel}
                 subtitleTypographyClassName={subtitleTypographyClassName}
-                readOnly={readOnly}
               >
                 {renderOutput(prompt)}
               </PromptEditor>
+              {securityResult.success && (
+                <div className="mb-4">
+                  <p className="mb-3 text-sm text-muted-foreground">
+                    Rerun Codex Security from the evaluation configuration. Single-prompt replay
+                    cannot preserve its scan, validation, or saved-report settings.
+                  </p>
+                  <CodexSecurityQualityStatus gradingResults={gradingResults} />
+                  <CodexSecurityResultSummary result={securityResult.data} />
+                </div>
+              )}
               {actualPrompt &&
                 renderOutput(
                   actualPrompt,
@@ -430,6 +467,7 @@ export default function EvalOutputPromptDialog({
               {replayOutput && renderOutput(replayOutput, 'Replay Output')}
               {output && renderOutput(output, 'Original Output')}
               {citationsData && <Citations citations={citationsData} />}
+              {sdkReport !== undefined && renderOutput(sdkReport, 'SDK report')}
             </TabsContent>
 
             {/* Evaluation Panel */}
