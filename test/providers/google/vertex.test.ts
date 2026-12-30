@@ -657,6 +657,10 @@ describe('Vertex Gemini', () => {
   });
 
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
     'gemini-4-hydrogen',
@@ -1279,6 +1283,46 @@ describe('Vertex Gemini', () => {
     },
   );
 
+  it.each([undefined, 'eu'])(
+    'uses the Transcribe 1 multi-region for %s and retains speaker metadata',
+    async (region) => {
+      const client = await loadVertex('gemini-transcribe-1', {
+        region,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+      const audioTranscription = { text: 'Hello', speakerLabel: 'speaker-1' };
+      reply({
+        candidates: [{ content: { parts: [{ audioTranscription }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 },
+      });
+      const contents = [
+        { role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } }] },
+      ];
+      expect(await client.callApi(JSON.stringify(contents))).toMatchObject({
+        output: 'Hello',
+        metadata: { audioTranscriptions: [audioTranscription] },
+        cost: expect.closeTo((1.25 * 100 + 7.5 * 10) / 1e6, 10),
+      });
+      const location = region ?? 'us';
+      expect(new URL(lastRequest().url).hostname).toBe(`aiplatform.${location}.rep.googleapis.com`);
+      expect(lastRequest().url).toContain(
+        `/locations/${location}/publishers/google/models/gemini-transcribe-1:generateContent`,
+      );
+      expect(await sentBody()).toMatchObject({
+        contents,
+        generationConfig: { audioTranscriptionConfig: { diarization: true } },
+      });
+    },
+  );
+
+  it('rejects the global region on Transcribe 1 before transport', async () => {
+    const client = await loadVertex('gemini-transcribe-1', { region: 'global' });
+    await expect(client.callApi('prompt')).resolves.toEqual({
+      error: 'Vertex gemini-transcribe-1 requires region "us" or "eu".',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('sends timestamp configuration and retains speakers and words in a file transcript', async () => {
     const client = await loadVertex('gemini-3.5-transcribe', {
       region: 'global',
@@ -1676,6 +1720,21 @@ describe('Vertex Claude', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('reports billed schema failures without caching invalid answers', async () => {
+    reply({
+      ...claudeText(),
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    provider = new VertexChatProvider('claude-sonnet-5-6', { config: { region: 'global' } });
+    const response = await provider.callApi('Hello');
+    expect(response.error).toContain('schema_enforcement_failed');
+    expect(response.cost).toBeGreaterThan(0);
+    reply(claudeText());
+    expect((await provider.callApi('Hello')).error).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects a Claude response without a content array', async () => {
     const data = { id: 'test-id', type: 'message', role: 'assistant', stop_reason: 'end_turn' };
     reply(data);
@@ -2060,6 +2119,9 @@ describe('Vertex Claude', () => {
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'high' }, disabled, 32],
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'xhigh' }, undefined, 32],
     ['claude-opus-5', { max_tokens: 32, effort: 'low' }, undefined, 32],
+    ['claude-opus-5-6', { thinking: manual }, adaptive, 2048],
+    ['claude-sonnet-5-6', { thinking: disabled }, undefined, 2048],
+    ['claude-sonnet-5-6', { thinking: between }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled, effort: 'low' }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled }, undefined, 2048],
     ['claude-opus-5-5', { thinking: manual, effort: 'high' }, adaptive, 2048],
@@ -2192,6 +2254,8 @@ describe('Vertex Claude', () => {
   );
 
   it.each([
+    ['claude-opus-5-6', 'global', 0.00004],
+    ['claude-sonnet-5-6', 'us', 0.000022],
     ['claude-fable-5', 'us-central1', 0.00011],
     ['claude-fable-5-1', 'us-central1', 0.00011],
     ['claude-fable-5-2', 'us-central1', 0.000088],

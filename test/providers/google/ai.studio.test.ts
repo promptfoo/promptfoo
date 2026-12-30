@@ -110,6 +110,17 @@ describe('AI Studio chat requests', () => {
     expect(result.cost).toBeCloseTo(0.0000125, 10);
   });
 
+  it('routes Lyria 4 to GenerateContent and prices the audio without token counts', async () => {
+    const parts = [
+      { text: 'Instrumental' },
+      { inlineData: { mimeType: 'audio/mpeg', data: 'YWJj' } },
+    ];
+    reply({ candidates: [{ content: { parts } }] });
+    const result = await chat({}, 'lyria-4').callApi('Solo piano');
+    expect(request().url).toBe(`${host}/v1beta/models/lyria-4:generateContent`);
+    expect(result).toMatchObject({ audio: { data: 'YWJj', format: 'mpeg' }, cost: 0.1 });
+  });
+
   it('enforces the request timeout while waiting for the service', async () => {
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '12' });
     http.mockImplementationOnce(() => new Promise(() => {}));
@@ -193,8 +204,13 @@ describe('AI Studio chat requests', () => {
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
   it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
     'gemini-4-argon',
     'gemini-4-argon-cyber-permissive',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
@@ -260,11 +276,42 @@ describe('AI Studio chat requests', () => {
     expect((await body()).generationConfig).toEqual(generationConfig);
   });
 
+  it.each([
+    'gemini-4-carbon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+  ])('rejects XHIGH before sending a request to %s', async (model) => {
+    for (const generationConfig of [
+      { thinkingConfig: { thinkingLevel: 'XHIGH' } },
+      { thinking_config: { thinking_level: 'xhigh' } },
+    ]) {
+      await expect(
+        chat({ passthrough: { generationConfig } }, model).callApi('hi'),
+      ).rejects.toThrow('does not support XHIGH thinking');
+    }
+    expect(http).not.toHaveBeenCalled();
+  });
+
   const minimal = { thinkingConfig: { thinkingLevel: 'MINIMAL' } };
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
+  it('accepts MINIMAL and XHIGH on Helium but rejects numeric budgets', async () => {
+    const target = chat({}, 'gemini-helium');
+    for (const generationConfig of [minimal, { thinking_config: { thinking_level: 'xhigh' } }]) {
+      await target.callApi('hi', context({ passthrough: { generationConfig } }));
+      expect((await body()).generationConfig).toEqual(generationConfig);
+    }
+    await expect(target.callApi('hi', context({ generationConfig: budget }))).rejects.toThrow(
+      'gemini-helium does not support thinkingBudget',
+    );
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
+    ['gemini-4-carbon', minimal, budget],
+    ['gemini-4-neon', snakeMinimal, snakeBudget],
     ['gemini-4-argon', minimal, budget],
     ['gemini-4-argon-cyber-permissive', snakeMinimal, snakeBudget],
     ['gemini-4-hydrogen', snakeMinimal, { thinkingConfig: { thinkingBudget: 0 } }],
@@ -282,7 +329,9 @@ describe('AI Studio chat requests', () => {
       const send = (generationConfig: object) =>
         provider.callApi('hi', context({ passthrough: { generationConfig } }));
       const levels =
-        model === 'gemini-4-hydrogen' ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+        model === 'gemini-4-hydrogen' || model === 'gemini-4-neon'
+          ? 'LOW, MEDIUM, HIGH, or XHIGH'
+          : 'LOW, MEDIUM, or HIGH';
       await expect(send(levelConfig)).rejects.toThrow(
         `${model} does not support MINIMAL thinking. Use ${levels}.`,
       );

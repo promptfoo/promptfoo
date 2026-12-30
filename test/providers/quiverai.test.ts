@@ -41,11 +41,13 @@ function request(expectedUrl: string, key = 'token') {
 }
 
 it.each([
-  ['quiverai:', 'arrow-1.1', 'generations'],
+  ['quiverai:', 'arrow-2.5', 'generations'],
   ['quiverai:org:custom', 'org:custom', 'generations'],
   ['quiverai:chat:legacy', 'legacy', 'generations'],
   ['quiverai:generate:org:explicit', 'org:explicit', 'generations'],
-  ['quiverai:vectorize', 'arrow-1.1', 'vectorizations'],
+  ['quiverai:vectorize', 'arrow-2.5', 'vectorizations'],
+  ['quiverai:vectorize:arrow-2.5-telos', 'arrow-2.5-telos', 'vectorizations'],
+  ['quiverai:arrow-1.1', 'arrow-1.1', 'generations'],
   ['quiverai:vectorize:org:custom', 'org:custom', 'vectorizations'],
 ])('routes %s to its SVG endpoint with scoped credentials', async (id, model, path) => {
   const provider = await loadApiProvider(id, {
@@ -310,4 +312,98 @@ it('bounds repeated rate limits with exponential delays and reports the last req
   await vi.advanceTimersByTimeAsync(7000);
   expect(attempts).toEqual([0, 1000, 3000, 7000]);
   expect((await pending).error).toBe('throttled [rate_limit_exceeded] (request_id: job-4)');
+});
+
+it.each([generate, batch])('propagates cancellation to the active request', async (provider) => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  fetch.mockImplementationOnce(async (input, init) => {
+    controller.abort(reason);
+    expect(init?.signal ?? (input as Request).signal).toMatchObject({ aborted: true });
+    throw reason;
+  });
+  await expect(
+    provider.callApi('paint', undefined, { abortSignal: controller.signal }),
+  ).rejects.toBe(reason);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+it.each([429, 503])('cancels %i backoff without retrying', async (status) => {
+  vi.useFakeTimers();
+  fetch.mockResolvedValueOnce(
+    new Response('busy', {
+      status,
+      statusText: 'Service Unavailable',
+      headers: { 'retry-after': '1' },
+    }),
+  );
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  const pending = generate.callApi('paint', undefined, { abortSignal: controller.signal });
+  const rejected = expect(pending).rejects.toBe(reason);
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort(reason);
+  await vi.advanceTimersByTimeAsync(1000);
+  await rejected;
+  expect(fetch).toHaveBeenCalledOnce();
+});
+it('rejects a cancellation that arrives while reading a streaming error body', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  fetch.mockImplementationOnce(async (input, init) => {
+    const signal = init?.signal ?? (input as Request).signal;
+    const body = new ReadableStream({
+      start(c) {
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true });
+      },
+    });
+    return new Response(body, { status: 400 });
+  });
+  const pending = generate.callApi('paint', undefined, { abortSignal: controller.signal });
+  const rejected = expect(pending).rejects.toBe(reason);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  controller.abort(reason);
+  await rejected;
+});
+
+it('loads the raster pipeline with current models and checks for retired IDs before spending', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const path = 'file://examples/provider-quiverai/pipeline-provider.cjs';
+  for (const vectorizeModel of ['arrow-1.1', 'arrow-2', 'arrow-2-telos']) {
+    const retired = await loadApiProvider(path, { options: { config: { vectorizeModel } } });
+    expect((await retired.callApi('icon')).error).toContain('retired');
+  }
+  expect(fetch).not.toHaveBeenCalled();
+
+  const pipeline = await loadApiProvider(path);
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'aGk=' }] }));
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ svg: '<svg/>' }], usage }));
+  expect(await pipeline.callApi('icon')).toMatchObject({
+    output: '<svg/>',
+    metadata: { vectorizeUsage: usage },
+  });
+  expect(fetch.mock.calls.map(([, opts]) => opts?.redirect)).toEqual(['error', 'error']);
+  const [raster, vector] = fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)));
+  expect(raster).toMatchObject({ model: 'gpt-image-2.6-flare', size: '1024x1024', n: 1 });
+  expect(vector).toMatchObject({ model: 'arrow-2.5', image: { base64: 'aGk=' } });
+
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'aGk=' }] }));
+  fetch.mockResolvedValueOnce(new Response('Rate limit exceeded', { status: 429 }));
+  expect(await pipeline.callApi('another icon')).toMatchObject({
+    error: expect.stringContaining('429'),
+    metadata: { rateLimitRetryable: false },
+  });
+});
+
+it('does not vectorize a raster after the user cancels', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const pipeline = await loadApiProvider('file://examples/provider-quiverai/pipeline-provider.cjs');
+  const controller = new AbortController();
+  fetch.mockImplementationOnce(async () => {
+    controller.abort();
+    return Response.json({ data: [{ b64_json: 'aGk=' }] });
+  });
+  await expect(
+    pipeline.callApi('icon', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledOnce();
 });

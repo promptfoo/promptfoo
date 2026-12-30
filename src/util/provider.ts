@@ -7,7 +7,7 @@ import {
   normalizeProviderLabel,
   normalizeProviderRef,
 } from './providerRef';
-import { sanitizeUrl } from './sanitizer';
+import { REDACTED, sanitizeUrlForLogging } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
 
@@ -68,15 +68,23 @@ export function getProviderDescription(provider: ApiProvider): string {
 }
 
 export function sanitizeProviderIdForLog(providerId: string): string {
-  const descriptionMatch = providerId.match(/^(\S+)(\s+\(.+\))$/);
-  if (descriptionMatch) {
-    const [, id, description] = descriptionMatch;
-    return `${sanitizeProviderIdForLog(id)}${description}`;
+  if (!providerId.includes('://') && !providerId.startsWith('/')) {
+    return providerId;
   }
-
-  return providerId.includes('://') || providerId.startsWith('/')
-    ? sanitizeUrl(providerId)
-    : providerId;
+  // Sanitize the complete URL first: parentheses may be part of a password or query.
+  const safe = sanitizeUrlForLogging(providerId);
+  // URLSearchParams serializes spaces as "+" when redacting a query parameter.
+  const [prefix, description, extra] = safe.split(/(?:[\s+]|%20)(?:\(|%28)/, 3);
+  if (description === undefined) {
+    return safe;
+  }
+  // An earlier literal "+(" can hide the real boundary. Avoid guessing which part is safe.
+  if (extra !== undefined) {
+    return REDACTED;
+  }
+  // A description can disguise an opaque credential in the path or query.
+  const masked = sanitizeUrlForLogging(prefix);
+  return masked === prefix ? safe : masked;
 }
 
 function createProviderIdentityMatcher(ref: string) {
@@ -275,23 +283,21 @@ export function checkProviderApiKeys(
         ? p.requiresApiKey()
         : p.config?.apiKeyRequired !== false;
 
-    let apiKey: string | undefined;
+    if (!requiresKey) {
+      continue;
+    }
     try {
-      apiKey = p.getApiKey();
+      if (p.getApiKey()) {
+        continue;
+      }
     } catch {
-      apiKey = undefined;
+      // Providers may throw instead of returning an empty key.
     }
 
-    if (requiresKey && !apiKey) {
-      const envVar = p.config?.apiKeyEnvar || getDefaultEnvVar(provider.id());
-      const providerIdentifier = options.useDescriptions
-        ? getProviderDescription(provider)
-        : provider.id();
-      if (!missingApiKeys.has(envVar)) {
-        missingApiKeys.set(envVar, []);
-      }
-      missingApiKeys.get(envVar)!.push(providerIdentifier);
-    }
+    const envVar = p.config?.apiKeyEnvar || getDefaultEnvVar(provider.id());
+    const missing = missingApiKeys.get(envVar) ?? [];
+    missing.push(options.useDescriptions ? getProviderDescription(provider) : provider.id());
+    missingApiKeys.set(envVar, missing);
   }
 
   return missingApiKeys;

@@ -1,7 +1,9 @@
-import { and, eq, gte, inArray, lt, ne } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
+import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
+import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
   getStripFlags,
   persistRepeatMetadata,
@@ -23,6 +25,7 @@ import {
 import { hashPrompt } from '../prompts/utils';
 import {
   type AtomicTestCase,
+  type CompletedPrompt,
   type EvaluateResult,
   type GradingResult,
   isResultFailureReason,
@@ -31,6 +34,7 @@ import {
   type ProviderResponse,
   ResultFailureReason,
 } from '../types/index';
+import { updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { getCurrentTimestamp } from '../util/time';
 import {
   accumulateGradingTokenUsage,
@@ -39,6 +43,28 @@ import {
 } from '../util/tokenUsageUtils';
 import { invalidateEvaluationCache } from './evalMutation';
 import { clearCountCache } from './evalPerformance';
+
+function assignedPluginId(test: AtomicTestCase) {
+  const trial = test.metadata?.agentOutcome;
+  return trial ? AgentOutcomeCaseSchema.safeParse(trial).data?.pluginId : undefined;
+}
+
+// The plugin index must track the assigned trial even when a manual test omits
+// the duplicate pluginId, or a provider overwrites it in merged response metadata.
+export function persistResultMetadata(
+  row: Pick<
+    EvaluateResult,
+    'testCase' | 'metadata' | 'traceId' | 'evaluationId' | 'repeatIndex' | 'repeatGroupId'
+  >,
+) {
+  const pluginId = assignedPluginId(row.testCase);
+  const metadata = pluginId ? { ...row.metadata, pluginId } : row.metadata;
+  return persistTraceMetadata(
+    persistRepeatMetadata(metadata, row.repeatIndex, row.repeatGroupId),
+    row.traceId,
+    row.evaluationId,
+  );
+}
 
 export default class EvalResult {
   static async createFromEvaluateResult(
@@ -57,28 +83,17 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
       failureReason,
       testCase,
-      traceId,
-      evaluationId,
-      repeatIndex,
-      repeatGroupId,
     } = serializeResultProviderRefs(result);
 
-    // Persist trace and repeat linkage inside a private metadata namespace so they
-    // survive EvalResult round-trips without a Drizzle schema migration.
-    const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
-      traceId,
-      evaluationId,
-    );
-
-    const processedResponse = await extractAndStoreBinaryData(result.response, {
-      evalId,
-      testIdx: result.testIdx,
-      promptIdx: result.promptIdx,
-    });
+    const processedResponse = persist
+      ? await extractAndStoreBinaryData(result.response, {
+          evalId,
+          testIdx: result.testIdx,
+          promptIdx: result.promptIdx,
+        })
+      : result.response;
 
     // Sanitize all JSON fields to remove circular references and non-serializable values.
     // `testCase` and `prompt` can contain a resolved runtime provider under
@@ -104,7 +119,7 @@ export default class EvalResult {
       provider: sanitizeProvider(provider),
       latencyMs,
       cost,
-      metadata: sanitizeForDb(persistedMetadata),
+      metadata: sanitizeForDb(persistResultMetadata(result)),
       failureReason,
     };
     if (persist) {
@@ -163,13 +178,7 @@ export default class EvalResult {
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(
-              persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
-                result.traceId,
-                result.evaluationId,
-              ),
-            ),
+            metadata: sanitizeForDb(persistResultMetadata(result)),
           }),
           namedScores: sanitizeForDb(result.namedScores),
           provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
@@ -220,7 +229,11 @@ export default class EvalResult {
           eq(evalResultsTable.evalId, evalId),
           testIndices.length === 1
             ? eq(evalResultsTable.testIdx, testIndices[0])
-            : inArray(evalResultsTable.testIdx, testIndices),
+            : inArray(
+                evalResultsTable.testIdx,
+                // Full exports can exceed SQLite's bound parameter limit.
+                sql`(SELECT value FROM json_each(${JSON.stringify(testIndices)}))`,
+              ),
         ),
       );
 
@@ -249,10 +262,12 @@ export default class EvalResult {
    *
    * @param evalId - The evaluation ID to query
    * @param opts.excludeErrors - If true, excludes results with ERROR failureReason (used in retry mode)
+   * @param opts.restoreOutcomesFor - On resume, replace pass, fail and error counts in the
+   * supplied prompts for columns with saved rows. Rows can commit before prompt metrics flush.
    */
   static async getCompletedIndexPairs(
     evalId: string,
-    opts?: { excludeErrors?: boolean },
+    opts?: { excludeErrors?: boolean; restoreOutcomesFor?: CompletedPrompt[] },
   ): Promise<Set<string>> {
     const db = await getDb();
     const whereClause = opts?.excludeErrors
@@ -264,13 +279,31 @@ export default class EvalResult {
         )
       : eq(evalResultsTable.evalId, evalId);
 
+    const { testIdx, promptIdx, success, failureReason } = evalResultsTable;
     const rows = await db
-      .select({ testIdx: evalResultsTable.testIdx, promptIdx: evalResultsTable.promptIdx })
+      .select({ testIdx, promptIdx, success, failureReason })
       .from(evalResultsTable)
       .where(whereClause);
     const ret = new Set<string>();
-    for (const r of rows) {
-      ret.add(`${r.testIdx}:${r.promptIdx}`);
+    const restored = new Set<number>();
+    for (const row of rows) {
+      ret.add(getResultIndexKey(row));
+      const metrics = opts?.restoreOutcomesFor?.[row.promptIdx]?.metrics;
+      if (!metrics) {
+        continue;
+      }
+      if (!restored.has(row.promptIdx)) {
+        restored.add(row.promptIdx);
+        metrics.testPassCount = 0;
+        metrics.testFailCount = 0;
+        metrics.testErrorCount = 0;
+      }
+      updatePromptResultCounts(metrics, {
+        success: row.success,
+        failureReason: isResultFailureReason(row.failureReason)
+          ? row.failureReason
+          : ResultFailureReason.NONE,
+      });
     }
     return ret;
   }
@@ -395,7 +428,7 @@ export default class EvalResult {
       ? opts.failureReason
       : ResultFailureReason.NONE;
     this.persisted = opts.persisted || false;
-    this.pluginId = opts.testCase.metadata?.pluginId;
+    this.pluginId = assignedPluginId(opts.testCase) ?? opts.testCase.metadata?.pluginId;
   }
 
   async save() {
@@ -415,11 +448,7 @@ export default class EvalResult {
       ...rest,
       error: this.error ?? null,
       gradingResult: sanitizeGradingResultForDb(rest.gradingResult),
-      metadata: persistTraceMetadata(
-        persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
-        this.traceId,
-        this.evaluationId,
-      ),
+      metadata: persistResultMetadata(this),
     };
     //check if this exists in the db
     if (this.persisted) {
@@ -525,7 +554,6 @@ export function asEvaluateResult(
   return 'toEvaluateResult' in result ? result.toEvaluateResult(stripFlags) : result;
 }
 
-export { getResultIndexKey } from '../evaluator/resultIndex';
 // Compatibility exports for existing source consumers. New callers use evaluator/resultProcessing.
 export {
   getStripFlags,
@@ -540,3 +568,5 @@ export {
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,
 } from '../evaluator/resultProcessing';
+
+export { getResultIndexKey };

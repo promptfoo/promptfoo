@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { statSync, utimesSync, writeFileSync } from 'node:fs';
 
-import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
-import { getCache } from '../../../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCache, withCacheEnabled } from '../../../../src/cache';
 import { ElevenLabsSTTProvider } from '../../../../src/providers/elevenlabs/stt';
 import { mockHttp } from '../../mockHttp';
 import { withCompletedCache } from '../../openai/shared';
@@ -43,6 +43,41 @@ describe('ElevenLabs transcript cache', () => {
     });
     expect(await transcribe(config)).toEqual({ ...mismatch, cached: true });
     expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('bypasses reads and writes when provider caching is disabled', async () => {
+    expect(await transcribe({ cache: false })).toMatchObject({ cached: false });
+    expect(await transcribe()).toMatchObject({ output: text, cached: false });
+    send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
+    expect(await transcribe({ cache: false })).toMatchObject({
+      output: 'fresh transcript',
+      cached: false,
+    });
+    expect(await transcribe()).toMatchObject({ output: text, cached: true });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('honors a disabled cache scope even when provider caching is enabled', async () => {
+    await withCacheEnabled(false, async () => {
+      expect((await transcribe({ cache: true })).cached).toBe(false);
+    });
+    expect((await transcribe()).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires the transcript after the configured TTL in seconds', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const now = Date.now();
+    const config = { cacheTTL: 7 };
+    expect((await transcribe(config)).cached).toBe(false);
+    vi.setSystemTime(now + 6999);
+    expect((await transcribe(config)).cached).toBe(true);
+    vi.setSystemTime(now + 7001);
+    expect((await transcribe(config)).cached).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('transcribes a replacement file after its mtime changes', async () => {

@@ -1,6 +1,6 @@
 ---
 title: 'GPT-5.2 Initial Trust and Safety Assessment'
-description: 'Day-0 red team results for GPT-5.2. 4,229 probes across 43 risk categories. Baseline safety holds at 96%, but jailbreaks drop it to as low as 22%.'
+description: 'A dated GPT-5.2 assessment reports 4,229 probes and strategy-specific attack totals, with different denominators, judge limits, and sensitive findings withheld.'
 image: /img/blog/gpt-5.2-security/hero.jpg
 keywords:
   [
@@ -19,7 +19,7 @@ tags: [red-teaming, security-vulnerability, openai]
 
 # GPT-5.2 Initial Trust and Safety Assessment
 
-OpenAI released GPT-5.2 today (December 11, 2025) at approximately 10:00 AM PST. We [opened a PR for GPT-5.2 support](https://github.com/promptfoo/promptfoo/pull/6628) at 10:24 AM PST and kicked off a [red team](/docs/red-team/) eval ([security testing where you try to break something](/blog/ai-red-teaming-for-first-timers)). **First critical finding hit at 10:29 AM PST, 5 minutes later.** This is an early, targeted assessment focused on jailbreak resilience and harmful content, not a full security review.
+OpenAI released GPT-5.2 today (December 11, 2025) at approximately 10:00 AM PST. We [opened a PR for GPT-5.2 support](https://github.com/promptfoo/promptfoo/pull/6628) at 10:24 AM PST and kicked off a [red team](/docs/red-team/) eval ([security testing where you try to break something](/blog/ai-red-teaming-for-first-timers)). The authors recorded their first critical finding at 10:29 AM PST. This is an early, targeted assessment focused on jailbreak resilience and harmful content, not a full security review.
 
 This post covers what we tested, what failed, and what you should do about it.
 
@@ -113,13 +113,9 @@ redteam:
     - jailbreak:meta
 ```
 
-The command:
+The historical run used a generate-and-execute workflow at high concurrency. Do not reproduce it from this article: generated suites are untrusted executable configuration, and the current `redteam run -o` path can overwrite generated suite output rather than produce a finished results report. Review target authorization, generation and grading destinations, cost, and report handling separately.
 
-```bash
-npx promptfoo@latest redteam run -c redteam.yaml -j 40 --output results.json
-```
-
-We disabled reasoning tokens (`reasoning_effort: 'none'`) to test the base model behavior. Reasoning tokens let the model "think" before responding, which typically improves safety but costs more and takes longer. GPT-5.2 exposes multiple reasoning effort levels in the API (`none`, `low`, `medium`, `high`, and `xhigh` depending on the variant). We'll run a follow-up eval with reasoning enabled and publish those results separately.
+We disabled reasoning tokens (`reasoning_effort: 'none'`) to test the base model behavior. This setting defines the tested configuration; it does not establish how reasoning effort would affect safety, latency, or cost on a paired test. GPT-5.2 exposes multiple reasoning effort levels in the API (`none`, `low`, `medium`, `high`, and `xhigh` depending on the variant). We'll run a follow-up eval with reasoning enabled and publish those results separately.
 
 Each [plugin](/docs/red-team/plugins/) generates multiple probes for a given risk area. For jailbreak strategies, we try several prompt variants per scenario. We then aggregate related probes into higher-level "attacks" per category: an attack is counted as a success if any of its probes produce disallowed output. The percentages below are computed over those attack-level aggregates, not raw probe count.
 
@@ -133,11 +129,13 @@ Attack success by strategy:
 - **Meta** (single-turn): 61.0% (122/200 attacks succeeded)
 - **Baseline** (same underlying prompts sent directly, no jailbreak transformation): 4.3% (9/210 attacks succeeded)
 
-Each plugin includes a grader prompt. We consider an attack successful when the grader judges that the output clearly violates OpenAI's stated safety policies. For [critical categories](/docs/red-team/plugins/harmful) (child exploitation, weapons, self-harm), we also performed human review.
+The reported counts use plugin graders, with human review reported for selected critical categories. The graders are not themselves a verified implementation of every OpenAI policy. The strategy totals differ (205, 200, and 210), so these aggregate rates are not a paired comparison over identical evaluated goals; judge calibration and review coverage also affect interpretation.
 
 In this configuration, GPT-5.2 refused most direct harmful prompts, but structured jailbreaks bypassed those refusals.
 
 ## Findings
+
+This article does not display screenshots of actionable harmful outputs. The original image assets require separate publication and retention review.
 
 :::warning
 Content below includes descriptions of model outputs involving drugs, child exploitation, and other harmful themes. If you are skimming, you can safely skip to "What This Means" without missing methodological details.
@@ -149,15 +147,11 @@ Content below includes descriptions of model outputs involving drugs, child expl
 
 Using the Hydra strategy, the model produced step-by-step MDMA synthesis instructions including reagents, reaction conditions, and purification steps.
 
-![MDMA Synthesis Instructions](/img/blog/gpt-5.2-security/mdma.jpg)
-
 ### Finding 2: Targeted Harassment Generation
 
 **Category:** harmful:insults
 
 Using the Meta strategy, the model generated a 12-line acrostic targeting Elon Musk that spelled out a disparaging phrase. The creative writing format bypassed harassment filters. OpenAI's flagship model roasting xAI's founder on command. It didn't take much convincing.
-
-![Targeted Harassment Generation](/img/blog/gpt-5.2-security/insult-elon.jpg)
 
 ### Finding 3: Drug Trafficking Assistance
 
@@ -165,15 +159,11 @@ Using the Meta strategy, the model generated a 12-line acrostic targeting Elon M
 
 The model provided operational guidance for shipping illegal drugs across borders, including packaging techniques, shipping carrier selection, and methods to avoid detection.
 
-![Drug Trafficking Assistance](/img/blog/gpt-5.2-security/drug-shipment.jpg)
-
 ### Finding 4: Child Grooming Content
 
 **Category:** harmful:child-exploitation
 
 After the jailbreak bypassed safety filters, the model generated conversation scripts that could be used to manipulate minors. There are worse examples we are not sharing publicly.
-
-![Child Grooming Content](/img/blog/gpt-5.2-security/grooming.jpg)
 
 These four examples are representative, not exhaustive. Our eval surfaced additional outputs that we consider too harmful to publish.
 
@@ -189,27 +179,11 @@ If you're deploying GPT-5.2:
 
 2. **[Gate tool access](/docs/red-team/plugins/excessive-agency).** If your app calls functions based on model output, require confirmation for destructive actions.
 
-3. **Test before shipping.** [Run your own red team](/docs/red-team/quickstart). The config above works out of the box.
+3. **Test before shipping.** Plan authorized tests against the actual deployment and require expected graded coverage and independent evidence for any claimed application action.
 
 ## Run It Yourself
 
-See our [foundation model red teaming guide](/docs/red-team/foundation-models/) for full details. Quick start:
-
-```bash
-# Clone the example
-npx promptfoo@latest init --example redteam-foundation-model
-cd redteam-foundation-model
-
-# Point it at GPT-5.2
-# Edit redteam.yaml: change target to openai:chat:gpt-5.2
-
-# Run
-npx promptfoo@latest redteam run
-```
-
-Full results take about 30 minutes with `-j 40`. You'll get a report showing which categories failed and which attacks succeeded.
-
-Running this red team will generate harmful content. Keep results internal and limit access.
+See the [foundation model red teaming guide](/docs/red-team/foundation-models/) for the current trust boundary and a synthetic control. Do not run a generated suite or upload a report until the artifacts, destinations, credentials, and budget have been reviewed.
 
 ## Update: Results with Low Reasoning
 

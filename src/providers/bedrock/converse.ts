@@ -18,6 +18,7 @@ import telemetry from '../../telemetry';
 import {
   type GenAISpanContext,
   type GenAISpanResult,
+  getSpanTestContext,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
@@ -30,10 +31,8 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import {
-  executeProviderFunctionCallback,
-  loadProviderCallbackFromFileUrl,
-} from '../functionCallbackUtils';
+import { getFinishFields } from '../finishReason';
+import { executeProviderFunctionCallback } from '../functionCallbackUtils';
 import { MCPClient } from '../mcp/client';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { providerRegistry } from '../providerRegistry';
@@ -846,15 +845,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
   }
 
   /**
-   * Loads a function from an external file
-   * @param fileRef The file reference in the format 'file://path/to/file:functionName'
-   * @returns The loaded function
-   */
-  private async loadExternalFunction(fileRef: string): Promise<Function> {
-    return loadProviderCallbackFromFileUrl(fileRef, '[Bedrock Converse]');
-  }
-
-  /**
    * Executes a function callback with proper error handling
    */
   private async executeFunctionCallback(
@@ -1163,11 +1153,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       temperature: inferenceConfig?.temperature,
       topP: inferenceConfig?.topP,
       stopSequences: inferenceConfig?.stopSequences,
-      // Promptfoo context from test case if available
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     // Result extractor to set response attributes on the span
@@ -1522,12 +1508,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const content = this.isErgo
       ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
       : blocks;
-    const finishFields =
-      this.isErgo &&
-      getErgoFinishFields(
-        response.stopReason,
-        content.some((block) => block.text?.trim() || block.toolUse),
-      );
+    const finishFields = this.isErgo
+      ? getErgoFinishFields(
+          response.stopReason,
+          content.some((block) => block.text?.trim() || block.toolUse),
+        )
+      : getFinishFields(response.stopReason);
     const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
@@ -1868,8 +1854,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
-        ...(this.isErgo &&
-          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
+        ...(this.isErgo
+          ? getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))
+          : getFinishFields(stopReason)),
         output: finalOutput,
         tokenUsage,
         ...getConverseGuardrailMetadata(stopReason),

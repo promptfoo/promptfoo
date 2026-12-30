@@ -48,7 +48,7 @@ prompts:
   - file://prompt.json
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:
@@ -186,7 +186,7 @@ Use `completion.input` as a shortcut to get the last user message. In a chat-for
 
 Here's an example test config. Note how each question assumes context from the previous output:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       question: Who founded Facebook?
@@ -198,7 +198,7 @@ tests:
 
 Here is the corresponding prompt:
 
-```json title="prompt.json"
+```text title="prompt.json"
 [
   // highlight-start
   {% for completion in _conversation %}
@@ -261,7 +261,7 @@ In some cases, you may want to send JSON _within_ the OpenAI `content` field. In
 
 Here's an example that prompts OpenAI with a JSON object of the structure `{query: string, history: {reply: string}[]}`. It first constructs this JSON object as the `input` variable. Then, it includes `input` in the prompt with proper JSON escaping:
 
-```json title="prompt.json"
+```text title="prompt.json"
 {% set input %}
 {
     "query": "{{ query }}",
@@ -285,7 +285,7 @@ Here's the associated config:
 prompts:
   - file://prompt.json
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 tests:
   - vars:
       query: how you doing
@@ -306,7 +306,7 @@ This has the effect of including the conversation history _within_ the prompt co
 
 ## Using `storeOutputAs`
 
-The `storeOutputAs` option makes it possible to reference previous outputs in multi-turn conversations. When set, it records the LLM output as a variable that can be used in subsequent chats.
+Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
 Here's an example:
 
@@ -315,7 +315,7 @@ prompts:
   - 'Respond to the user: {{message}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests:
   - vars:
@@ -336,17 +336,17 @@ This creates `favoriteFruit` and `reason` vars on-the-go, as the chatbot answers
 
 Outputs can be modified before storage using the `transform` property:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       message: "What's your favorite fruit? You must pick one. Output the name of a fruit only"
     options:
       storeOutputAs: favoriteFruit
-      // highlight-start
+      # highlight-start
       transform: output.split(' ')[0]
-      // highlight-end
+      # highlight-end
   - vars:
-      message: "Why do you like {{favoriteFruit}} so much?"
+      message: 'Why do you like {{favoriteFruit}} so much?'
     options:
       storeOutputAs: reason
   - vars:

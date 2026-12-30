@@ -363,6 +363,7 @@ describe('Bedrock Converse', () => {
       output: 'Partial answer',
       tokenUsage: { prompt: 100, completion: 50, total: 150, numRequests: 1 },
       metadata: { latencyMs: 2500, stopReason: 'max_tokens' },
+      finishReason: 'length',
     });
     expect(result.cost).toBeCloseTo(0.00105, 8);
     expect(result.error).toBeUndefined();
@@ -1058,6 +1059,8 @@ describe('Converse tool configuration', () => {
   it.each([
     ['global.anthropic.claude-opus-5-5', 'not supported on Claude Opus 5.5'],
     [sonnet55, 'not supported on Claude Sonnet 5.5'],
+    ['us.anthropic.claude-opus-5-6', 'not supported on Claude Opus 5.6'],
+    ['global.anthropic.claude-sonnet-5-6', 'not supported on Claude Sonnet 5.6'],
   ])('omits forced choice for %s and explains the restriction', async (model, warning) => {
     const warn = vi.spyOn(logger, 'warn');
     const { toolConfig } = await request({ tools: [weather], toolChoice: 'any' }, model);
@@ -1108,6 +1111,7 @@ describe('Converse tool dispatch', () => {
       ).callApi('Forecast');
       expect(JSON.parse(result.output as string)).toEqual(forecastJson);
       expect(other).not.toHaveBeenCalled();
+      expect(result.finishReason).toBe('tool_calls');
     },
   );
 
@@ -1413,6 +1417,7 @@ describe('Converse streaming', () => {
         completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 100 },
       },
       metadata: { stopReason: 'end_turn' },
+      finishReason: 'stop',
     });
     expect(result.cost).toBeCloseTo(0.00555, 8);
     expect(result.error).toBeUndefined();
@@ -1673,7 +1678,14 @@ describe('Ergo Converse', () => {
   });
 
   describe.each(['callApi', 'callApiStreaming'] as const)('%s', (method) => {
-    function serve(text: string, stopReason: 'end_turn' | 'max_tokens' = 'end_turn') {
+    function serve(
+      text: string,
+      stopReason:
+        | 'end_turn'
+        | 'max_tokens'
+        | 'content_filtered'
+        | 'guardrail_intervened' = 'end_turn',
+    ) {
       const usage = {
         inputTokens: 600,
         outputTokens: 300,
@@ -1691,6 +1703,14 @@ describe('Ergo Converse', () => {
             ),
       );
     }
+    it.each(['content_filtered', 'guardrail_intervened'] as const)(
+      'preserves the Ergo content filter reason for %s',
+      async (stopReason) => {
+        serve('Blocked', stopReason);
+        const result = await provider({}, model)[method]('question');
+        expect(result.finishReason).toBe('content_filter');
+      },
+    );
     it('bills cache separately and honors prompt effort without environment sampling', async () => {
       mockProcessEnv({
         AWS_BEDROCK_TEMPERATURE: '0.8',
