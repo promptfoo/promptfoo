@@ -248,7 +248,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
   // 2.4.2 fixes GHSA-74fx-4rhc-wgcp, GHSA-v9mf-5f74-gfqh, GHSA-wvx6-97c6-mr3g,
   // and GHSA-6ffx-f875-85xq. Version 2.4.3 completes the GHSA-xchx-7969-4mm4 fix.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.3 || >=2025.1.14 <=2026.8.31'],
+  // 2.5.0 fixes quadratic head and tail reads (GHSA-rppc-7pwm-qf4p).
+  ['@modelcontextprotocol/server-filesystem', '<2.5.0 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
@@ -279,13 +280,14 @@ const KNOWN_BAD_RELEASES = new Map([
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
-  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
+  ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.4.1'], // #10356, GHSA-2883-xcg3-v3hh, GHSA-r3ph-w7gj-g6xm
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w,
   // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2,
   // GHSA-p9q2-3w37-w9wr.
   ['minimatch', '>=11.0.0 <11.0.25'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
+  ['mongoose', '>=9.0.0 <9.13.5'], // GHSA-5cx5-32j5-vrmm
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.6 || >=7.0.0 <7.1.8'], // GHSA-rj75-hqrm-r3gf, GHSA-67xj-gfww-g738
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
@@ -310,7 +312,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr.
-  ['ws', '<5.2.9 || >=6.0.0 <6.2.8 || >=7.0.0 <7.5.15 || >=8.0.0 <8.23.2'],
+  // GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+  ['ws', '<5.2.10 || >=6.0.0 <6.2.9 || >=7.0.0 <7.5.16 || >=8.0.0 <8.23.4'],
 ]);
 
 describe('package manifests', () => {
