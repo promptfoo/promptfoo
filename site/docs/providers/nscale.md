@@ -1,6 +1,6 @@
 ---
 title: Nscale
-description: Use Nscale Serverless Inference API with promptfoo for cost-effective AI model evaluation and testing
+description: 'Configure Nscale chat, completion, embedding, or image requests in Promptfoo, select a scoped credential, and check model availability and cost estimates.'
 ---
 
 # Nscale
@@ -21,7 +21,7 @@ Alternatively, you can add it to your `.env` file:
 NSCALE_SERVICE_TOKEN=your_service_token_here
 ```
 
-You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. The same credential rules apply when you set a custom `apiBaseUrl`.
+You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. A custom `apiBaseUrl` receives the selected credential and prompt. Use a destination-specific key, verify the origin, and clear the unrelated ambient `OPENAI_ORGANIZATION` value before using a third-party gateway. A missing named selector fails instead of falling back to the default Nscale token.
 
 ### Obtaining Credentials
 
@@ -86,13 +86,7 @@ providers:
 
 ## Popular Models
 
-The authoritative list for your account is `GET https://inference.api.nscale.com/v1/models`,
-which also returns pricing and context length:
-
-```bash
-curl -fsS https://inference.api.nscale.com/v1/models \
-  -H "Authorization: Bearer $NSCALE_SERVICE_TOKEN"
-```
+Use Nscale’s authenticated [`GET /v1/models` endpoint](https://docs.nscale.com/api-reference/models/list-endpoints) to check exact model IDs, context limits, and prices for your organization before running. A model named in an example is not a guarantee of deployment or entitlement.
 
 ### Text Generation Models
 
@@ -102,20 +96,11 @@ Nscale's [serverless catalog](https://docs.nscale.com/docs/ai-services/models) l
 
 ### Embedding Models
 
-Nscale's embedding API reference shows `Qwen3-Embedding-8B`. Confirm it in
-your organization's `/v1/models` response before running an eval.
+Select a catalog model that supports the embedding route; Nscale’s API reference uses `Qwen3-Embedding-8B` as an example.
 
 ### Text-to-Image Models
 
-Nscale's image API reference shows
-`nscale:image:black-forest-labs/FLUX.1-schnell`. Confirm it in your organization's catalog before
-running an eval.
-
-| Model               | Provider Format                                         | Use Case                      |
-| ------------------- | ------------------------------------------------------- | ----------------------------- |
-| Flux.1 Schnell      | `nscale:image:black-forest-labs/FLUX.1-schnell`         | Fast image generation         |
-| Stable Diffusion XL | `nscale:image:stabilityai/stable-diffusion-xl-base-1.0` | High-quality image generation |
-| SDXL Lightning      | `nscale:image:ByteDance/SDXL-Lightning`                 | Ultra-fast image generation   |
+Select a catalog model that supports image generation. The image route has separate settings and billing from chat or embeddings.
 
 ## Configuration Options
 
@@ -142,7 +127,7 @@ providers:
 - `frequency_penalty`: Reduces repetition based on frequency
 - `presence_penalty`: Reduces repetition based on presence
 - `stop`: Stop sequences to halt generation
-- `seed`: Deterministic sampling seed
+- `seed`: Sampling seed; reproducibility depends on the model and service
 
 Any other parameter is forwarded to the Nscale API unchanged.
 
@@ -166,7 +151,6 @@ providers:
 
 prompts:
   - 'Explain {{concept}} in simple terms'
-  - 'What are the key benefits of {{concept}}?'
 
 tests:
   - vars:
@@ -175,6 +159,8 @@ tests:
       - type: contains
         value: 'quantum'
 ```
+
+An uncached run normally makes one Nscale target request and no hosted judge request. The substring check is a connectivity/content check, not a quality or factuality measure. Run with `--no-share` if results should not be shared automatically.
 
 ## Pricing
 

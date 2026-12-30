@@ -15,6 +15,7 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -81,6 +82,8 @@ const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
+// The longest the scheduler waits between its own retries.
+const MAX_SCHEDULER_WAIT_MS = 60_000;
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -1305,9 +1308,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.error) {
-        const errorDetails = err.error as { error: { message: string; type: string } };
-        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      const api = err instanceof APIError ? err : undefined;
+      // A gateway's error body may not nest a message under `error`.
+      if (api?.apiMessage) {
+        error = `API call error: ${api.apiMessage}, status ${api.status}, type ${api.type}`;
       }
       const lastResponse = responses[responses.length - 1];
       const executionContext = getProviderCallExecutionContext();
@@ -1335,9 +1339,26 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         // without recording their output or spending as target work.
         throw getCallerAbortError(signal);
       }
+      const metadata: Record<string, unknown> = toolCalls.length > 0 ? { toolCalls } : {};
+      const throttled = api?.status === 429;
+      if (api?.errorCode?.endsWith('_spend_limit_reached')) {
+        metadata.rateLimitKind = 'quota';
+      } else if (lastResponse || (throttled && api.headers?.get('x-should-retry') === 'false')) {
+        // A scheduler retry would replay every completed turn and its tool calls, or resend
+        // a request the API said not to.
+        metadata.rateLimitRetryable = false;
+      } else if (throttled) {
+        metadata.rateLimitKind = 'rate_limit';
+        const { retryAfterMs } = rateLimitTimingFromHeaders(Object.fromEntries(api.headers ?? []));
+        // The scheduler holds every queued call for the wait it is given, so only pass on a
+        // wait within its own limit. It would retry at once on a wait of zero.
+        if (retryAfterMs && retryAfterMs <= MAX_SCHEDULER_WAIT_MS) {
+          metadata.headers = { 'retry-after-ms': String(retryAfterMs) };
+        }
+      }
       return {
         error,
-        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
+        ...(Object.keys(metadata).length > 0 && { metadata }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
