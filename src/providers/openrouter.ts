@@ -1,5 +1,10 @@
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
@@ -177,10 +182,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     let prepared: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>;

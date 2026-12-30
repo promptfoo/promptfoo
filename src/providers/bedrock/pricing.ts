@@ -10,7 +10,7 @@ import {
   getBedrockBillingEndpoint,
   getBedrockGptInferenceProfile,
 } from '../openai/billing';
-import { isBedrockErgoProfile } from './routing';
+import { getBedrockGlmProfile, isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -341,6 +341,10 @@ const US_GOV_PRICING: Record<string, BedrockPricing> = {
     output: 0.6,
     longContext: { threshold: 100_000, input: 0.6, output: 3 },
   },
+  'anthropic.claude-fable-5-1': { input: 12, output: 60 },
+  'anthropic.claude-fable-5-2': { input: 9.6, output: 48 },
+  'anthropic.claude-mythos-5-2': { input: 9.6, output: 48 },
+  'anthropic.claude-sonnet-4-5-20250929-v1:0': { input: 3.6, output: 18 },
   'nemotron-nano-12b-v2': { input: 0.24, output: 0.72 },
   'nemotron-nano-3-30b': { input: 0.072, output: 0.288 },
   'nemotron-nano': { input: 0.072, output: 0.276 },
@@ -440,9 +444,8 @@ export function getBedrockPricing(
   normalizedModelId: string,
   region?: string,
 ): BedrockPricing | undefined {
-  // GLM 5.3 has profile-specific rates in calculateBedrockCost. Never inherit
-  // GLM 5's substring match for a bare or otherwise unsupported model ID.
-  if (normalizedModelId.includes('zai.glm-5.3')) {
+  // New versions and variants must never inherit the base GLM 5 substring rate.
+  if (normalizedModelId.includes('zai.glm-5') && !normalizedModelId.endsWith('zai.glm-5')) {
     return undefined;
   }
   if (normalizedModelId.includes('openai.gpt-oss-') && region) {
@@ -515,6 +518,21 @@ export function isBedrockGrokRuntimeProfile(modelId: string): boolean {
   return /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.[67]$/.test(modelId.toLowerCase());
 }
 
+// GLM 5.4 Geo CRIS is limited to US source regions. Canada requires Global CRIS.
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html
+function supportsGlm54Source(scope: string, region: string): boolean {
+  if (/^us-(?:east|west)-[12]$/.test(region)) {
+    return true;
+  }
+  return (
+    scope === 'global' &&
+    (/^ca-(?:central|west)-1$/.test(region) ||
+      /^eu-(?:central-[12]|north-1|south-[12]|west-[123])$/.test(region) ||
+      /^ap-(?:east-2|northeast-[123]|south-[12]|southeast-[1-7])$/.test(region) ||
+      ['af-south-1', 'il-central-1', 'mx-central-1', 'sa-east-1'].includes(region))
+  );
+}
+
 /**
  * Calculate cost based on model and token usage
  */
@@ -528,25 +546,30 @@ export function calculateBedrockCost(
   serviceTier?: BedrockServiceTier,
   cacheWrite1hTokens = 0,
 ): number | undefined {
-  if (promptTokens === undefined || completionTokens === undefined) {
+  if (promptTokens === undefined || completionTokens === undefined || promptTokens < 0) {
     return undefined;
   }
   // Reserved throughput is billed as fixed monthly capacity per reserved TPM, not per token.
   // The token-only response shape cannot represent that contract without inventing a rate.
-  if (serviceTier?.type === 'reserved') {
+  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
     return undefined;
   }
 
   const normalizedModelId = modelId.toLowerCase();
+  // Regional profile rate cards require integral counts and have no one-hour write rate.
+  const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
+  const validProfileUsage =
+    cacheWrite1hTokens === 0 &&
+    [
+      inputTokens + completionTokens,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+    ].every((count) => Number.isSafeInteger(count) && count >= 0);
   const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
-  if (gptProfile?.scope === 'us-gov' || gptProfile?.model.startsWith('gpt-6')) {
-    const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
-    if (
-      [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      ) ||
-      cacheWrite1hTokens !== 0
-    ) {
+  if (gptProfile) {
+    if (!validProfileUsage) {
       return undefined;
     }
     // Converse reports uncached input separately. The shared AWS Runtime billing path
@@ -580,24 +603,25 @@ export function calculateBedrockCost(
   const profileCost = (
     rates: { input: number; output: number; read: number; write: number },
     multiplier = geographicMultiplier * serviceTierMultiplier,
-  ) =>
-    ((promptTokens * rates.input +
-      completionTokens * rates.output +
-      cacheReadTokens * rates.read +
-      cacheWriteTokens * rates.write) /
-      1_000_000) *
-    multiplier;
+  ) => {
+    if (!validProfileUsage) {
+      return undefined;
+    }
+    return (
+      ((promptTokens * rates.input +
+        completionTokens * rates.output +
+        cacheReadTokens * rates.read +
+        cacheWriteTokens * rates.write) /
+        1_000_000) *
+      multiplier
+    );
+  };
 
+  const grokRates = { input: 2, output: 6, read: 0.5, write: 0 };
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
-    if (
-      (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
-      cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
-    ) {
+    if (serviceTier?.type === 'priority') {
       return undefined;
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
@@ -615,10 +639,7 @@ export function calculateBedrockCost(
     if (govCloud && isGlobalEndpoint) {
       return undefined;
     }
-    return profileCost(
-      { input: 2, output: 6, read: 0.5, write: 0 },
-      (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
-    );
+    return profileCost(grokRates, (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier);
   }
   const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
     normalizedModelId,
@@ -630,7 +651,18 @@ export function calculateBedrockCost(
     }
     return profileCost({ input: 3, output: 15, read: 0.3, write: 3.75 });
   }
-  if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
+  const glm = getBedrockGlmProfile(normalizedModelId);
+  if (glm?.version === '5.4') {
+    const source = region ?? glm.region;
+    if (
+      (glm.region && glm.region !== source) ||
+      (source && !supportsGlm54Source(glm.scope, source))
+    ) {
+      return undefined;
+    }
+    return profileCost({ input: 1.4, output: 4.4, read: 0.26, write: 1.75 });
+  }
+  if (glm?.version === '5.3') {
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
@@ -639,10 +671,7 @@ export function calculateBedrockCost(
     if ((serviceTier?.type && serviceTier.type !== 'default') || cacheWriteTokens > 0) {
       return undefined;
     }
-    const [input, output, cachedInput] = isGlobalEndpoint ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
-    return (
-      (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
-    );
+    return profileCost(grokRates);
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
@@ -697,9 +726,6 @@ export function calculateBedrockInvokeModelCost(
   serviceTier?: BedrockServiceTier,
 ): number | undefined {
   const normalizedModelId = modelId.toLowerCase();
-  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
-    return undefined;
-  }
   // These new models expose OpenAI cache counters on InvokeModel. Until those
   // counters are normalized here, do not reuse the Converse cost calculation.
   if (

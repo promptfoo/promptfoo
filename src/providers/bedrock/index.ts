@@ -37,6 +37,7 @@ import {
 } from './pricing';
 import {
   assertBedrockModelRoute,
+  getBedrockGlmProfile,
   isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
@@ -674,6 +675,40 @@ export function addConfigParam(
   }
 }
 
+function addSamplingParams(
+  params: Record<string, unknown>,
+  config: { max_tokens?: number; temperature?: number; top_p?: number },
+  defaultTemperature: number,
+) {
+  addConfigParam(params, 'max_tokens', config?.max_tokens, getEnvInt('AWS_BEDROCK_MAX_TOKENS'));
+  addConfigParam(
+    params,
+    'temperature',
+    config?.temperature,
+    getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
+    defaultTemperature,
+  );
+  addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1);
+}
+
+function addPenaltyParams(
+  params: Record<string, unknown>,
+  config: { frequency_penalty?: number; presence_penalty?: number },
+) {
+  addConfigParam(
+    params,
+    'frequency_penalty',
+    config?.frequency_penalty,
+    getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
+  );
+  addConfigParam(
+    params,
+    'presence_penalty',
+    config?.presence_penalty,
+    getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
+  );
+}
+
 function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
   const usage = responseJson?.usage;
   const reasoning = coerceStrToNum(usage?.completion_tokens_details?.reasoning_tokens);
@@ -779,21 +814,7 @@ const BEDROCK_DEEPSEEK_CHAT_MODEL = {
       messages: parseChatPrompt(prompt, [{ role: 'user', content: prompt }]),
     };
 
-    addConfigParam(
-      params,
-      'max_tokens',
-      config?.max_tokens,
-      getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-      undefined,
-    );
-    addConfigParam(
-      params,
-      'temperature',
-      config?.temperature,
-      getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-      0,
-    );
-    addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+    addSamplingParams(params, config, 0);
     if (stop && stop.length > 0) {
       addConfigParam(params, 'stop', stop);
     }
@@ -1241,34 +1262,9 @@ export const BEDROCK_MODEL = {
       const params: any = {
         messages,
       };
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0);
       addConfigParam(params, 'stop', config?.stop, getEnvString('AWS_BEDROCK_STOP'));
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => {
@@ -1719,21 +1715,7 @@ ${prompt}
         prompt: wrappedPrompt,
       };
 
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0);
 
       return params;
     },
@@ -1873,18 +1855,7 @@ ${prompt}
       if ((stop && stop.length > 0) || config?.stop) {
         addConfigParam(params, 'stop', stop || config?.stop, getEnvString('AWS_BEDROCK_STOP'));
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
 
       return params;
     },
@@ -1933,36 +1904,11 @@ ${prompt}
         messages,
       };
 
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0.7,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0.7);
       if ((stop && stop.length > 0) || config?.stop) {
         addConfigParam(params, 'stop', stop || config?.stop, getEnvString('AWS_BEDROCK_STOP'));
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       addConfigParam(
         params,
         'tools',
@@ -2070,18 +2016,7 @@ ${prompt}
       if (effectiveStop) {
         addConfigParam(params, 'stop', effectiveStop);
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       addConfigParam(params, 'reasoning_effort', config?.reasoning_effort);
       addConfigParam(params, 'tools', await maybeLoadToolsFromExternalFile(config?.tools, vars));
       addConfigParam(params, 'tool_choice', config?.tool_choice);
@@ -2325,13 +2260,15 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
 
   // OpenAI Chat Completions-compatible families served via Bedrock InvokeModel. These all
   // use `{ messages, max_tokens, ... }` -> `{ choices: [{ message: { content } }] }`, so they
-  // share BEDROCK_MODEL.OPENAI_COMPAT. Verified available via `aws bedrock list-foundation-models`.
+  // share BEDROCK_MODEL.OPENAI_COMPAT.
 
-  // Grok 4.7, GLM 5.3, and Kimi K3 require Runtime cross-region inference profiles.
+  // Grok 4.7
   'us.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
 
   // Z.AI GLM
+  'us.zai.glm-5.4': BEDROCK_MODEL.OPENAI_COMPAT,
+  'global.zai.glm-5.4': BEDROCK_MODEL.OPENAI_COMPAT,
   'us.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
   'zai.glm-5': BEDROCK_MODEL.OPENAI_COMPAT,
@@ -2498,11 +2435,13 @@ export function getHandlerForModel(
     );
   }
 
-  const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
-    const inferenceModelType = config?.inferenceModelType || defaultType;
+    const inferenceModelType = config?.inferenceModelType;
     switch (inferenceModelType) {
       case undefined:
+        if (isBedrockErgoProfile(modelName) || getBedrockGlmProfile(modelName)) {
+          return BEDROCK_MODEL.OPENAI_COMPAT;
+        }
         throw new Error(
           'Inference profile requires inferenceModelType to be specified in config. ' +
             'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
@@ -2676,7 +2615,7 @@ function getBillableInvokeTokens(
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
     prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
   } else if (openAiCache && prompt !== undefined) {
-    prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
+    prompt -= (cacheReadInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
   }
   return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
 }
@@ -2709,7 +2648,8 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (ergo) {
       omitErgoUnsupportedFields(params);
     }
-    const ergoTier = ergo ? mergedConfig.service_tier : undefined;
+    const supportsTierHeader = ergo || getBedrockGlmProfile(this.modelName)?.version === '5.4';
+    const requestTier = supportsTierHeader ? mergedConfig.service_tier : undefined;
     const grok = isBedrockGrokRuntimeProfile(this.modelName);
     const grok47 = grok && this.modelName.endsWith('grok-4.7');
     const grokTier = grok47 ? mergedConfig.service_tier : undefined;
@@ -2737,7 +2677,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     }
     const { client, cache } = prepared;
     const cacheKey = `bedrock:${this.modelName}:${region}:${createBedrockCacheKeyHash({
-      params: ergoTier ? { params, serviceTier: ergoTier } : params,
+      params: requestTier ? { params, serviceTier: requestTier } : params,
       region,
       guardrailHeaders,
     })}`;
@@ -2779,7 +2719,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...guardrailHeaders,
         accept: 'application/json',
         contentType: 'application/json',
-        ...(ergoTier ? { serviceTier: ergoTier } : {}),
+        ...(requestTier ? { serviceTier: requestTier } : {}),
         body: JSON.stringify(params),
       });
     } catch (err) {
@@ -2847,9 +2787,14 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         tokenUsage.numRequests = 1;
       }
 
-      const billable = getBillableInvokeTokens(model, tokenUsage, output.usage, ergo || grok);
-      const serviceTier = ergo
-        ? (response.serviceTier ?? output.service_tier ?? ergoTier)
+      const billable = getBillableInvokeTokens(
+        model,
+        tokenUsage,
+        output.usage,
+        supportsTierHeader || grok,
+      );
+      const serviceTier = supportsTierHeader
+        ? (response.serviceTier ?? output.service_tier ?? requestTier)
         : grok47
           ? (output.service_tier ?? grokTier)
           : undefined;

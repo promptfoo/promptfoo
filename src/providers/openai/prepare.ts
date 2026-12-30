@@ -203,6 +203,10 @@ export async function prepareOpenAiTools(
   return loaded == null ? undefined : Tools.parse(loaded);
 }
 
+export function prepareOpenAiReasoningEffort(value: unknown, vars: Record<string, VarValue> = {}) {
+  return renderVarsInObject(value, vars);
+}
+
 export function prepareOpenAiReasoning(value: unknown, vars: Record<string, VarValue> = {}) {
   const rendered: unknown = renderVarsInObject(value, vars);
   return rendered == null ? undefined : z.record(z.string(), z.unknown()).parse(rendered);

@@ -15,7 +15,7 @@ providers:
         Content-Type: application/json
         Authorization: Bearer {{ env.API_KEY }}
       body:
-        model: gpt-4o-mini
+        model: your-served-model-name
         messages:
           - role: system
             content: You are a helpful assistant that explains complex topics simply
