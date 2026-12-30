@@ -900,10 +900,23 @@ export class GraderCalibrationCalculator {
         );
         let childNestedEntries = nestedEntries;
         if (localNestedEntries) {
-          childNestedEntries = new Map(nestedEntries);
+          // Clone the inherited map only when a rebased path
+          // actually needs adding: an outer record that already
+          // carries every sibling path would otherwise be copied
+          // whole for every child, and those copies stay on the
+          // pending frames, making work and peak memory
+          // quadratic in the sibling count during summary export.
+          let additions: [string, Set<number>][] | undefined;
           for (const [localPath, indexes] of localNestedEntries) {
             const rebasedPath = `${childPath}.${localPath}`;
-            if (!childNestedEntries.has(rebasedPath)) {
+            if (!nestedEntries?.has(rebasedPath)) {
+              additions ??= [];
+              additions.push([rebasedPath, indexes]);
+            }
+          }
+          if (additions) {
+            childNestedEntries = new Map(nestedEntries);
+            for (const [rebasedPath, indexes] of additions) {
               childNestedEntries.set(rebasedPath, indexes);
             }
           }

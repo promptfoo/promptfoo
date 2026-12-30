@@ -4064,6 +4064,13 @@ interface NestedCopyCandidate {
   // group's surviving occurrence, which the second group's
   // child must not suppress through identity-wide support.
   originParent?: GradingResult;
+  // The emitted source slot inside that group: one group
+  // holding the same child at two child indexes, or standing
+  // at two slots itself, emits copies from distinct slots,
+  // and support from one slot's surviving occurrence must not
+  // settle another slot's copy through the shared group.
+  originChildIndex?: number;
+  originParentRank?: number;
   // Every group this identity was emitted beside in this
   // aggregation, shared by the identity's candidates: an
   // occurrence under one of them settles only that group's
@@ -4112,7 +4119,165 @@ function candidateOccurrenceAncestors(
   candidates: NestedCopyCandidate[],
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+  // Stamped lineage without the received occurrence allowance:
+  // a serialized repeat of an originating group past its
+  // allowance is a genuine repeat occurrence, but it still
+  // stands for that group, so the child inside it settles
+  // only that group's candidates instead of reading as the
+  // standalone genuine entry. Identity when no scorer ran.
+  resolveLineage: ResolveIdentity = identityResolve,
 ): number[][][] {
+  // One originating slot, or a whole originating group when
+  // the slot is not yet known. Tokens are interned per group
+  // so chain origin sets compare by identity.
+  interface OriginToken {
+    parent: GradingResult;
+    parentRank?: number;
+    childIndex?: number;
+  }
+  const originTokensByParent = new Map<GradingResult, Map<string, OriginToken>>();
+  const originToken = (
+    parent: GradingResult,
+    parentRank?: number,
+    childIndex?: number,
+  ): OriginToken => {
+    let bySlot = originTokensByParent.get(parent);
+    if (!bySlot) {
+      bySlot = new Map();
+      originTokensByParent.set(parent, bySlot);
+    }
+    const key = parentRank === undefined ? '' : `${parentRank}:${childIndex}`;
+    let token = bySlot.get(key);
+    if (!token) {
+      token = { parent, parentRank, childIndex };
+      bySlot.set(key, token);
+    }
+    return token;
+  };
+  // Candidate slots per originating group. A support tie
+  // names its exact slot only when a candidate was emitted
+  // from that slot; every other slot of the group shares one
+  // other-slot tie, so a shared branch standing in many
+  // non-candidate slots still expands once instead of once
+  // per slot or per rank.
+  const candidateSlotsByParent = new Map<GradingResult, Set<string>>();
+  // Candidate parent ranks by originating group and child
+  // index, for allocating a genuine group occurrence to a
+  // candidate in its child column below. The highest rank
+  // is tracked as candidates record, never spread into a
+  // call: one group object standing at 150,000 slots puts
+  // that many ranks in one column, and spreading them
+  // exceeds the engine argument limit.
+  interface CandidateColumn {
+    ranks: Set<number>;
+    highestRank: number;
+    // Ranks a genuine occurrence already allocated to, and
+    // the highest rank not yet allocated, walked down as
+    // allocations consume it so each allocation is constant
+    // time however wide the column is.
+    usedRanks: Set<number>;
+    highestUnusedRank: number;
+  }
+  const candidateColumnsByParentChild = new Map<GradingResult, Map<number, CandidateColumn>>();
+  // Candidate ranks not yet allocated, per originating
+  // group across its child columns. Forced re-expansion of
+  // a shared branch holding such a group stops once this
+  // reaches zero: only the first expansions can allocate a
+  // candidate, and expanding every later occurrence of a
+  // large shared subtree would be quadratic work the
+  // domination check exists to prune.
+  const remainingAllocationsByParent = new Map<GradingResult, number>();
+  const recordCandidateSlot = (
+    parent: GradingResult,
+    parentRank: number,
+    childIndex: number,
+  ): void => {
+    let candidateSlots = candidateSlotsByParent.get(parent);
+    if (!candidateSlots) {
+      candidateSlots = new Set();
+      candidateSlotsByParent.set(parent, candidateSlots);
+    }
+    candidateSlots.add(`${parentRank}:${childIndex}`);
+    let columnsByChild = candidateColumnsByParentChild.get(parent);
+    if (!columnsByChild) {
+      columnsByChild = new Map();
+      candidateColumnsByParentChild.set(parent, columnsByChild);
+    }
+    let column = columnsByChild.get(childIndex);
+    if (!column) {
+      column = {
+        ranks: new Set(),
+        highestRank: parentRank,
+        usedRanks: new Set(),
+        highestUnusedRank: parentRank,
+      };
+      columnsByChild.set(childIndex, column);
+    }
+    if (!column.ranks.has(parentRank)) {
+      remainingAllocationsByParent.set(parent, (remainingAllocationsByParent.get(parent) ?? 0) + 1);
+    }
+    column.ranks.add(parentRank);
+    if (parentRank > column.highestRank) {
+      column.highestRank = parentRank;
+      column.highestUnusedRank = parentRank;
+    }
+  };
+  const originSlotToken = (
+    parent: GradingResult,
+    parentRank: number,
+    childIndex: number,
+  ): OriginToken =>
+    candidateSlotsByParent.get(parent)?.has(`${parentRank}:${childIndex}`)
+      ? originToken(parent, parentRank, childIndex)
+      : originToken(parent, -1, -1);
+  // The slot tie for a child entered inside a genuine
+  // occurrence of an originating group. The walk rank of
+  // that occurrence need not be the rank its copies were
+  // emitted at: a scorer dropping the first occurrence of
+  // one group object and retaining the second beside a
+  // wrapper holding the second copy leaves a genuine
+  // occurrence that settles that copy, although the walk
+  // reaches it first. Genuine occurrences therefore allocate
+  // to candidate ranks in the same child column, the exact
+  // rank when a candidate sits there unused and otherwise
+  // the highest unused candidate rank, tracking ranks
+  // already allocated so two genuine occurrences never land
+  // on the same candidate: one genuine occurrence settles
+  // one candidate in the column and no more, as root
+  // allocation settles copies by genuine support slots. With
+  // every candidate rank allocated, the descent keeps the
+  // other-slot tie and settles no further candidate. An
+  // orphaned copy tie stays exact above: distinct
+  // originating occurrences both surviving settle neither.
+  const originDescentToken = (
+    parent: GradingResult,
+    walkRank: number,
+    childIndex: number,
+  ): OriginToken => {
+    const column = candidateColumnsByParentChild.get(parent)?.get(childIndex);
+    if (!column || column.ranks.size === 0) {
+      return originToken(parent, -1, -1);
+    }
+    let chosenRank: number;
+    if (column.ranks.has(walkRank) && !column.usedRanks.has(walkRank)) {
+      chosenRank = walkRank;
+    } else {
+      while (
+        column.highestUnusedRank >= 0 &&
+        (!column.ranks.has(column.highestUnusedRank) ||
+          column.usedRanks.has(column.highestUnusedRank))
+      ) {
+        column.highestUnusedRank--;
+      }
+      if (column.highestUnusedRank < 0) {
+        return originToken(parent, -1, -1);
+      }
+      chosenRank = column.highestUnusedRank;
+    }
+    column.usedRanks.add(chosenRank);
+    remainingAllocationsByParent.set(parent, (remainingAllocationsByParent.get(parent) ?? 1) - 1);
+    return originToken(parent, chosenRank, childIndex);
+  };
   interface CandidateGroup {
     // Candidates settled by any supporting occurrence of the
     // identity, and candidates settled only by an occurrence
@@ -4120,7 +4285,10 @@ function candidateOccurrenceAncestors(
     // occurrence records support for its own origin's candidates
     // without rescanning every candidate sharing the identity.
     plain: number[];
-    byOrigin: Map<GradingResult, number[]>;
+    byOrigin: Map<OriginToken, number[]>;
+    // Candidates by originating group alone, for an occurrence
+    // tied to the group before any slot narrows it.
+    byOriginParent: Map<GradingResult, number[]>;
     // Every originating group for the identity, resolved, and
     // the candidate targets already computed for an occurrence
     // under a given set of those groups, so repeated alias
@@ -4133,8 +4301,8 @@ function candidateOccurrenceAncestors(
   const byCanonical = new Map<GradingResult, Map<string, CandidateGroup>>();
   const candidateIndexByPath = new Map<string, number>();
   const originParents = new Set<GradingResult>();
-  const originIds = new Map<GradingResult, number>();
-  const originId = (origin: GradingResult): number => {
+  const originIds = new Map<OriginToken, number>();
+  const originId = (origin: OriginToken): number => {
     let id = originIds.get(origin);
     if (id === undefined) {
       id = originIds.size;
@@ -4153,6 +4321,7 @@ function candidateOccurrenceAncestors(
       group = {
         plain: [],
         byOrigin: new Map(),
+        byOriginParent: new Map(),
         originParents: new Set(),
         originParentSets: new Set(),
         targetsByOrigins: new Map(),
@@ -4169,12 +4338,40 @@ function candidateOccurrenceAncestors(
     }
     if (candidate.originParent) {
       originParents.add(candidate.originParent);
-      let byOrigin = group.byOrigin.get(candidate.originParent);
+      // A candidate whose emitted slot is unknown files
+      // under the whole group alone, never an invented slot
+      // 0:0 and never as a plain candidate a standalone
+      // occurrence could settle: only support tied to the
+      // whole group settles it, and slot support leaves it
+      // standing, a bounded undercount.
+      const slotKnown =
+        candidate.originParentRank !== undefined && candidate.originChildIndex !== undefined;
+      const token = slotKnown
+        ? originToken(
+            candidate.originParent,
+            candidate.originParentRank,
+            candidate.originChildIndex,
+          )
+        : originToken(candidate.originParent);
+      let byOrigin = group.byOrigin.get(token);
       if (!byOrigin) {
         byOrigin = [];
-        group.byOrigin.set(candidate.originParent, byOrigin);
+        group.byOrigin.set(token, byOrigin);
       }
       byOrigin.push(index);
+      let byOriginParent = group.byOriginParent.get(candidate.originParent);
+      if (!byOriginParent) {
+        byOriginParent = [];
+        group.byOriginParent.set(candidate.originParent, byOriginParent);
+      }
+      byOriginParent.push(index);
+      if (slotKnown) {
+        recordCandidateSlot(
+          candidate.originParent,
+          candidate.originParentRank!,
+          candidate.originChildIndex!,
+        );
+      }
     } else {
       group.plain.push(index);
     }
@@ -4188,11 +4385,12 @@ function candidateOccurrenceAncestors(
   interface ChainFrame {
     node: GradingResult;
     parent?: ChainFrame;
-    // Originating groups on this chain, shared with the parent
-    // frame when this node adds none, so reading them never
-    // rescans the chain: the walk asks at every occurrence and
-    // again for every earlier expansion it compares against.
-    origins: Set<GradingResult>;
+    // Originating slots and groups on this chain, shared with
+    // the parent frame when this node adds none, so reading
+    // them never rescans the chain: the walk asks at every
+    // occurrence and again for every earlier expansion it
+    // compares against.
+    origins: Set<OriginToken>;
   }
   // An earlier expansion dominates a later one only when
   // support recorded there settles at least everything the
@@ -4211,8 +4409,8 @@ function candidateOccurrenceAncestors(
   // candidates the origin sets are empty and this is the
   // plain domination check.
   const originsDominate = (
-    priorOrigins: Set<GradingResult> | undefined,
-    currentOrigins: Set<GradingResult> | undefined,
+    priorOrigins: Set<OriginToken> | undefined,
+    currentOrigins: Set<OriginToken> | undefined,
   ): boolean => {
     if (!currentOrigins || currentOrigins.size === 0) {
       return !priorOrigins || priorOrigins.size === 0;
@@ -4272,7 +4470,7 @@ function candidateOccurrenceAncestors(
   // instead, since its expansions are filed there, so deep
   // chains keep their memoization.
   interface Expansion {
-    origins: Set<GradingResult>;
+    origins: Set<OriginToken>;
   }
   // Expansions under one origin bucket, filed in a trie over
   // their sorted candidate ancestors: a dominating expansion's
@@ -4294,10 +4492,183 @@ function candidateOccurrenceAncestors(
   });
   interface ExpansionIndex {
     emptyOrigins: ExpansionBucket;
-    byOrigin: Map<GradingResult, ExpansionBucket>;
-    byOriginPair: Map<GradingResult, Map<GradingResult, ExpansionBucket>>;
+    byOrigin: Map<OriginToken, ExpansionBucket>;
+    byOriginPair: Map<OriginToken, Map<OriginToken, ExpansionBucket>>;
   }
   const expandedUnder = new Map<GradingResult, Map<string, ExpansionIndex>>();
+  // Originating groups with candidate columns to allocate,
+  // by each entry occurrence whose subtree holds one
+  // genuinely. A dominated expansion normally records
+  // nothing new, but each genuine occurrence of such a
+  // group allocates one candidate in its child column, so
+  // a later occurrence of a shared branch holding the group
+  // must expand again while that group still has
+  // unallocated candidates, or the allocation never happens
+  // and a candidate the genuine occurrence settles
+  // survives. Once every candidate is allocated, domination
+  // prunes again, so forced expansions are bounded by the
+  // candidate count. Whether the group sits genuinely or
+  // at a recorded copy index depends on the occurrence
+  // path, so reachability runs over entry states keyed by
+  // the recorded-copy pattern below the occurrence: the
+  // pattern is a trie of recorded nested copy paths,
+  // interned by structure, so a shared branch repeated at
+  // many paths with the same pattern below it is one state,
+  // while the same branch holding the group genuinely at
+  // one path and skipped at another is two. A branch whose
+  // only group sits at a skipped index is never marked, so
+  // repeating it cannot force re-expansion without bound.
+  interface NestedCopyTrie {
+    skipped: Set<number>;
+    children: Map<number, NestedCopyTrie>;
+    signature: number;
+  }
+  const nestedCopyTrieRoot: NestedCopyTrie = {
+    skipped: new Set(),
+    children: new Map(),
+    signature: -1,
+  };
+  {
+    const trieNodes: NestedCopyTrie[] = [nestedCopyTrieRoot];
+    for (const [path, indexes] of nestedCopies) {
+      let trie = nestedCopyTrieRoot;
+      if (path !== '') {
+        for (const segment of path.split('.')) {
+          const index = Number(segment);
+          let next = trie.children.get(index);
+          if (!next) {
+            next = { skipped: new Set(), children: new Map(), signature: -1 };
+            trie.children.set(index, next);
+            trieNodes.push(next);
+          }
+          trie = next;
+        }
+      }
+      for (const index of indexes) {
+        trie.skipped.add(index);
+      }
+    }
+    const signatureIds = new Map<string, number>();
+    for (let position = trieNodes.length - 1; position >= 0; position--) {
+      const trie = trieNodes[position];
+      const childSignatures = [...trie.children.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([index, child]) => `${index}:${child.signature}`)
+        .join(',');
+      const key = `${[...trie.skipped].sort((a, b) => a - b).join(',')}|${childSignatures}`;
+      let signature = signatureIds.get(key);
+      if (signature === undefined) {
+        signature = signatureIds.size;
+        signatureIds.set(key, signature);
+      }
+      trie.signature = signature;
+    }
+  }
+  const allocatingOriginsByState = new Map<string, Set<GradingResult>>();
+  const entryIds = new Map<GradingResult, number>();
+  const entryId = (node: GradingResult): number => {
+    let id = entryIds.get(node);
+    if (id === undefined) {
+      id = entryIds.size;
+      entryIds.set(node, id);
+    }
+    return id;
+  };
+  const stateKey = (node: GradingResult, trie: NestedCopyTrie | undefined): string =>
+    `${entryId(node)}|${trie?.signature ?? -1}`;
+  if (candidateColumnsByParentChild.size > 0) {
+    const parentsByState = new Map<string, string[]>();
+    const visitedStates = new Set<string>();
+    const scanStack: { node: GradingResult; trie: NestedCopyTrie | undefined }[] = [];
+    for (let index = scoringComponents.length - 1; index >= 0; index--) {
+      if (!rootCopies?.has(index)) {
+        scanStack.push({
+          node: scoringComponents[index],
+          trie: nestedCopyTrieRoot.children.get(index),
+        });
+      }
+    }
+    while (scanStack.length > 0) {
+      const { node, trie } = scanStack.pop()!;
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      const key = stateKey(node, trie);
+      if (visitedStates.has(key)) {
+        continue;
+      }
+      visitedStates.add(key);
+      for (const identity of [resolveLineage(node), resolveIdentity(node)]) {
+        if (candidateColumnsByParentChild.has(identity)) {
+          let origins = allocatingOriginsByState.get(key);
+          if (!origins) {
+            origins = new Set();
+            allocatingOriginsByState.set(key, origins);
+          }
+          origins.add(identity);
+        }
+      }
+      if (Array.isArray(node.componentResults)) {
+        for (let index = node.componentResults.length - 1; index >= 0; index--) {
+          if (trie?.skipped.has(index)) {
+            continue;
+          }
+          const child = node.componentResults[index];
+          if (!child || typeof child !== 'object') {
+            continue;
+          }
+          const childTrie = trie?.children.get(index);
+          const childKey = stateKey(child, childTrie);
+          let parents = parentsByState.get(childKey);
+          if (!parents) {
+            parents = [];
+            parentsByState.set(childKey, parents);
+          }
+          parents.push(key);
+          scanStack.push({ node: child, trie: childTrie });
+        }
+      }
+    }
+    const reachStack = [...allocatingOriginsByState.keys()];
+    while (reachStack.length > 0) {
+      const state = reachStack.pop()!;
+      const origins = allocatingOriginsByState.get(state)!;
+      for (const parent of parentsByState.get(state) ?? []) {
+        let parentOrigins = allocatingOriginsByState.get(parent);
+        if (!parentOrigins) {
+          parentOrigins = new Set();
+          allocatingOriginsByState.set(parent, parentOrigins);
+        }
+        let grew = false;
+        for (const origin of origins) {
+          if (!parentOrigins.has(origin)) {
+            parentOrigins.add(origin);
+            grew = true;
+          }
+        }
+        if (grew) {
+          reachStack.push(parent);
+        }
+      }
+    }
+  }
+  const allocatingOriginsOf = (
+    node: GradingResult,
+    trie: NestedCopyTrie | undefined,
+  ): Set<GradingResult> | undefined =>
+    entryIds.has(node) ? allocatingOriginsByState.get(stateKey(node, trie)) : undefined;
+  const hasUnallocatedOrigin = (node: GradingResult, trie: NestedCopyTrie | undefined): boolean => {
+    const origins = allocatingOriginsOf(node, trie);
+    if (!origins) {
+      return false;
+    }
+    for (const origin of origins) {
+      if ((remainingAllocationsByParent.get(origin) ?? 0) > 0) {
+        return true;
+      }
+    }
+    return false;
+  };
   const stack: {
     node: GradingResult;
     path: string;
@@ -4312,7 +4683,23 @@ function candidateOccurrenceAncestors(
     // matching the reading after a JSON reload.
     recordedGenuine: boolean;
     chain?: ChainFrame;
+    // The originating slot this entry sits in, when its
+    // parent is an originating group: descending into that
+    // group narrows the group tie to the child slot the walk
+    // actually entered, rank included.
+    originTie?: OriginToken;
+    // Recorded-copy pattern below this occurrence, for the
+    // allocating-origin state lookup above.
+    nestedTrie?: NestedCopyTrie;
   }[] = [];
+  // Occurrences of each originating group reached so far in
+  // traversal order, so the slot tie for a child names the
+  // parent occurrence rank the walk entered. One surviving
+  // group occurrence settles at most one copy in a child
+  // column, never every
+  // rank the same group object emitted from.
+  const originParentOccurrences = new Map<GradingResult, number>();
+  const effectiveOriginsCache = new WeakMap<Set<OriginToken>, Set<OriginToken>>();
   for (let index = scoringComponents.length - 1; index >= 0; index--) {
     if (!rootCopies?.has(index)) {
       stack.push({
@@ -4321,6 +4708,7 @@ function candidateOccurrenceAncestors(
         ancestors: [],
         inheritedContext: undefined,
         recordedGenuine: rootCopies !== undefined,
+        nestedTrie: nestedCopyTrieRoot.children.get(index),
       });
     }
   }
@@ -4332,11 +4720,14 @@ function candidateOccurrenceAncestors(
       inheritedContext,
       recordedGenuine,
       chain: parentChain,
+      originTie,
+      nestedTrie,
     } = stack.pop()!;
     if (!node || typeof node !== 'object') {
       continue;
     }
     const resolvedNode = resolveIdentity(node);
+    const lineageNode = resolveLineage(node);
     const parentOrigins = parentChain?.origins;
     // An orphaned copy standing as a genuine occurrence carries
     // the originating group it was emitted beside, wherever a
@@ -4349,20 +4740,73 @@ function candidateOccurrenceAncestors(
     // wrapped copy, losing one of the two originating
     // occurrences. Only origins some candidate is matched
     // against join the chain, so an unrelated copy origin does
-    // not split expansions or support keys.
-    const copyOriginParent = flattenedCopyOriginParents.get(resolvedNode)?.parent;
+    // not split expansions or support keys. The copy tie is
+    // its full emitted slot, child index and parent rank
+    // included: two slots of one group emit distinct copies,
+    // and one slot's orphan must not settle the other slot's
+    // copy through the shared group. A group occurrence ties
+    // by stamped lineage as well as by allowance-resolved
+    // identity, so a serialized repeat of the group past its
+    // allowance still settles only its own group's
+    // candidates, exactly as the in-process repeat does.
+    const copyOrigin = flattenedCopyOriginParents.get(resolvedNode);
     const resolvedCopyOrigin =
-      copyOriginParent === undefined ? undefined : resolveIdentity(copyOriginParent);
-    let chainOrigins = parentOrigins ?? new Set<GradingResult>();
-    if (originParents.has(resolvedNode) && !chainOrigins.has(resolvedNode)) {
-      chainOrigins = new Set(chainOrigins).add(resolvedNode);
+      copyOrigin === undefined ? undefined : resolveIdentity(copyOrigin.parent);
+    let chainOrigins = parentOrigins ?? new Set<OriginToken>();
+    const addOrigin = (token: OriginToken): void => {
+      if (!chainOrigins.has(token)) {
+        chainOrigins = new Set(chainOrigins).add(token);
+      }
+    };
+    if (originTie) {
+      addOrigin(originTie);
     }
-    if (
-      resolvedCopyOrigin !== undefined &&
-      originParents.has(resolvedCopyOrigin) &&
-      !chainOrigins.has(resolvedCopyOrigin)
-    ) {
-      chainOrigins = new Set(chainOrigins).add(resolvedCopyOrigin);
+    if (originParents.has(lineageNode)) {
+      addOrigin(originToken(lineageNode));
+    }
+    if (resolvedNode !== lineageNode && originParents.has(resolvedNode)) {
+      addOrigin(originToken(resolvedNode));
+    }
+    if (copyOrigin && resolvedCopyOrigin !== undefined && originParents.has(resolvedCopyOrigin)) {
+      addOrigin(originSlotToken(resolvedCopyOrigin, copyOrigin.parentRank, copyOrigin.childIndex));
+    }
+    // A slot tie narrows a whole-group tie for the same group:
+    // support inside one child slot settles that slot's
+    // candidates, not every slot the group emitted. Computed
+    // only where a support group reads it, and cached per
+    // chain origin set, which siblings share.
+    const effectiveOrigins = (): Set<OriginToken> => {
+      let effective = effectiveOriginsCache.get(chainOrigins);
+      if (!effective) {
+        const slotParents = new Set<GradingResult>();
+        for (const token of chainOrigins) {
+          if (token.childIndex !== undefined) {
+            slotParents.add(token.parent);
+          }
+        }
+        effective =
+          slotParents.size === 0
+            ? chainOrigins
+            : new Set(
+                [...chainOrigins].filter(
+                  (token) => token.childIndex !== undefined || !slotParents.has(token.parent),
+                ),
+              );
+        effectiveOriginsCache.set(chainOrigins, effective);
+      }
+      return effective;
+    };
+    // This occurrence's rank among its originating group, for
+    // the slot ties its children carry.
+    const originParentNode = originParents.has(lineageNode)
+      ? lineageNode
+      : originParents.has(resolvedNode)
+        ? resolvedNode
+        : undefined;
+    let originParentRank: number | undefined;
+    if (originParentNode !== undefined) {
+      originParentRank = originParentOccurrences.get(originParentNode) ?? 0;
+      originParentOccurrences.set(originParentNode, originParentRank + 1);
     }
     const chain: ChainFrame = { node: resolvedNode, parent: parentChain, origins: chainOrigins };
     const context = assertionContext(node, inheritedContext);
@@ -4395,15 +4839,18 @@ function candidateOccurrenceAncestors(
         // originating group matches, so its targets are the
         // plain candidates alone.
         let originsKey = '';
+        const relevantOrigins: OriginToken[] = [];
         if (group.byOrigin.size > 0) {
           const relevant: number[] = [];
-          for (const origin of chain.origins) {
-            if (group.originParents.has(origin)) {
+          for (const origin of effectiveOrigins()) {
+            if (group.originParents.has(origin.parent)) {
+              relevantOrigins.push(origin);
               relevant.push(originId(origin));
             }
           }
           relevant.sort((a, b) => a - b);
-          originsKey = relevant.length > 0 ? relevant.join(',') : chain.origins.size > 0 ? '-' : '';
+          originsKey =
+            relevant.length > 0 ? relevant.join(',') : effectiveOrigins().size > 0 ? '-' : '';
         }
         const supportKey = `${ancestors.join(',')}|${originsKey}`;
         let byAssertion = recordedSupport.get(canonical);
@@ -4420,14 +4867,30 @@ function candidateOccurrenceAncestors(
           recorded.add(supportKey);
           let targets = group.targetsByOrigins.get(originsKey);
           if (!targets) {
+            // Append iteratively, never by argument spread: a
+            // group holding 150,000 references to one child
+            // makes that many origin candidates, and spreading
+            // them into a call exceeds the engine argument
+            // limit, turning a passing result into a scoring
+            // failure. Provenance bookkeeping must not change
+            // the grading outcome.
+            targets = [...group.plain];
             if (originsKey === '') {
-              targets = [...group.plain, ...group.byOrigin.values()].flat();
+              for (const byOrigin of group.byOrigin.values()) {
+                for (const candidateIndex of byOrigin) {
+                  targets.push(candidateIndex);
+                }
+              }
             } else {
-              targets = [...group.plain];
-              for (const origin of chain.origins) {
-                const byOrigin = group.byOrigin.get(origin);
+              for (const origin of relevantOrigins) {
+                const byOrigin =
+                  origin.childIndex === undefined
+                    ? group.byOriginParent.get(origin.parent)
+                    : group.byOrigin.get(origin);
                 if (byOrigin) {
-                  targets.push(...byOrigin);
+                  for (const candidateIndex of byOrigin) {
+                    targets.push(candidateIndex);
+                  }
                 }
               }
             }
@@ -4536,7 +4999,15 @@ function candidateOccurrenceAncestors(
         }
       }
     }
-    if (dominated) {
+    // A dominated expansion forced only to reach an
+    // allocating group walks just the paths to that group
+    // and its candidate columns below, not the whole
+    // subtree again: wide siblings beside the group were
+    // already recorded by the dominating expansion, and
+    // re-walking them per forced occurrence is quadratic
+    // in the sibling and occurrence counts.
+    const forcedExpansion = dominated && hasUnallocatedOrigin(node, nestedTrie);
+    if (dominated && !forcedExpansion) {
       continue;
     }
     const expansion: Expansion = { origins: chain.origins };
@@ -4595,10 +5066,24 @@ function candidateOccurrenceAncestors(
       }
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         if (!skippedIndexes?.has(index)) {
+          const child = node.componentResults[index];
+          const childTrie = nestedTrie?.children.get(index);
+          if (
+            forcedExpansion &&
+            child &&
+            typeof child === 'object' &&
+            !allocatingOriginsOf(child, childTrie) &&
+            !(
+              originParentNode !== undefined &&
+              candidateColumnsByParentChild.get(originParentNode)?.has(index)
+            )
+          ) {
+            continue;
+          }
           const childPath = `${path}.${index}`;
           const childCandidate = candidateIndexByPath.get(childPath);
           stack.push({
-            node: node.componentResults[index],
+            node: child,
             path: childPath,
             ancestors:
               childCandidate === undefined || ancestors.includes(childCandidate)
@@ -4607,6 +5092,10 @@ function candidateOccurrenceAncestors(
             inheritedContext: context,
             recordedGenuine: recordedIndexes !== undefined && !recordedIndexes.has(index),
             chain,
+            nestedTrie: childTrie,
+            ...(originParentNode !== undefined && originParentRank !== undefined
+              ? { originTie: originDescentToken(originParentNode, originParentRank, index) }
+              : {}),
           });
         }
       }
@@ -4731,6 +5220,7 @@ function resolveNestedCopyCandidates(
   resolveIdentity: ResolveIdentity,
   nestedCopyEntries: Record<string, number[]>,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+  resolveLineage: ResolveIdentity = identityResolve,
 ): void {
   if (candidates.length === 0) {
     return;
@@ -4746,6 +5236,7 @@ function resolveNestedCopyCandidates(
     candidates,
     resolveIdentity,
     savedCopyOriginals,
+    resolveLineage,
   );
   // A candidate is skipped as a copy when a supporting occurrence
   // sits under no skipped candidate, and genuine when every
@@ -5314,6 +5805,7 @@ function nestedCopyEntryIndexes(
   receivedOwners: Set<GradingResult> = new Set(),
   receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
   emittedCopyOrigins?: EmittedCopyOrigins,
+  resolveLineage: ResolveIdentity = identityResolve,
 ): Record<string, number[]> {
   const subtreeChanged = changedSubtreeOwners(
     scoringComponents,
@@ -5403,6 +5895,7 @@ function nestedCopyEntryIndexes(
     receivedOwners,
     receivedLists,
     emittedCopyOrigins,
+    resolveLineage,
   );
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
@@ -5567,7 +6060,8 @@ function nestedCopyEntryIndexes(
             } else if (!recorded.has(index) && !repeat) {
               candidateIndexesInList.add(index);
               const canonical = canonicalWithSaved(component, resolveIdentity, savedCopyOriginals);
-              const originParent = flattenedCopyOriginParents.get(resolved)?.parent;
+              const copyOrigin = flattenedCopyOriginParents.get(resolved);
+              const originParent = copyOrigin?.parent;
               const emittedKey = occurrenceAssertionKey(component, undefined);
               const originParents =
                 emittedCopyOrigins === undefined
@@ -5603,6 +6097,8 @@ function nestedCopyEntryIndexes(
                 originCount > 1
                   ? {
                       originParent: resolveIdentity(originParent),
+                      originChildIndex: copyOrigin?.childIndex,
+                      originParentRank: copyOrigin?.parentRank,
                       originParents,
                     }
                   : {}),
@@ -5640,6 +6136,7 @@ function nestedCopyEntryIndexes(
       resolveIdentity,
       nested,
       savedCopyOriginals,
+      resolveLineage,
     );
     const resolvedTainted = candidates.filter(
       (candidate) =>
@@ -5739,6 +6236,7 @@ function resolveCopyRoles(
   receivedOwners: Set<GradingResult> = new Set(),
   receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
   emittedCopyOrigins?: EmittedCopyOrigins,
+  resolveLineage: ResolveIdentity = identityResolve,
 ): { copyEntryIndexes: number[]; nestedCopyEntries: Record<string, number[]> } {
   // A copy already skipped inside a marked whole-list repeat has
   // used its copy role in that list, so the same copy standing
@@ -5799,6 +6297,7 @@ function resolveCopyRoles(
     receivedOwners,
     receivedLists,
     emittedCopyOrigins,
+    resolveLineage,
   );
   const reconciled = reconcileRootClaims(copyEntryIndexes, nestedCopyEntries);
   if (reconciled.length !== copyEntryIndexes.length) {
@@ -5812,6 +6311,7 @@ function resolveCopyRoles(
       receivedOwners,
       receivedLists,
       emittedCopyOrigins,
+      resolveLineage,
     );
   }
   const seenRootStates: number[][] = [copyEntryIndexes];
@@ -5914,6 +6414,7 @@ function resolveCopyRoles(
         receivedOwners,
         receivedLists,
         emittedCopyOrigins,
+        resolveLineage,
       );
       break;
     }
@@ -5928,6 +6429,7 @@ function resolveCopyRoles(
       receivedOwners,
       receivedLists,
       emittedCopyOrigins,
+      resolveLineage,
     );
   }
   return { copyEntryIndexes, nestedCopyEntries };
@@ -5990,6 +6492,13 @@ interface ComponentProvenance {
   // original already claimed the sole allowance for its list
   // occurrence.
   resolveVerdict(entry: GradingResult): GradingResult;
+  // The received entry a returned clone was stamped from,
+  // without the occurrence allowance: a repeat past the
+  // allowance is a genuine addition, but its lineage still
+  // names the originating entry it repeats, which origin
+  // support resolution needs independently of the allowance
+  // that distinguishes retained occurrences from repeats.
+  resolveLineage(entry: GradingResult): GradingResult;
   // Removes every stamp from the given trees and from the stamped
   // entries themselves.
   strip(roots: GradingResult[]): void;
@@ -6723,7 +7232,15 @@ function stampComponentProvenance(
     },
     resolveVerdict(entry) {
       const id = provenanceId(entry);
-      return id === undefined ? entry : issued.get(id)!;
+      return id === undefined ? entry : (issued.get(id) ?? entry);
+    },
+    // The same stamp lookup as resolveVerdict: the
+    // difference is at the call sites, where list identity
+    // resolution claims the received occurrence allowance
+    // and lineage resolution deliberately does not.
+    resolveLineage(entry) {
+      const id = provenanceId(entry);
+      return id === undefined ? entry : (issued.get(id) ?? entry);
     },
     strip(returnedRoots) {
       if (stripCompleted) {
@@ -6804,6 +7321,7 @@ function scoringComponentProvenance(
   nestedSnapshot: Map<GradingResult, GradingResult[] | undefined>,
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+  resolveLineage: ResolveIdentity = identityResolve,
 ): {
   rawComponentList: boolean;
   rawEntryIndexes: number[];
@@ -6855,6 +7373,7 @@ function scoringComponentProvenance(
       new Set(nestedSnapshot.keys()),
       nestedSnapshot,
       flattenedCopyOrigins,
+      resolveLineage,
     );
     return { rawComponentList, rawEntryIndexes, copyEntryIndexes: undefined, nestedCopyEntries };
   }
@@ -6870,6 +7389,7 @@ function scoringComponentProvenance(
     new Set(nestedSnapshot.keys()),
     nestedSnapshot,
     flattenedCopyOrigins,
+    resolveLineage,
   );
   return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
@@ -7254,6 +7774,19 @@ export class AssertionsResult {
           const source = normalized.sources.get(entry) as GradingResult | undefined;
           return source ? resolveProvenance(source) : entry;
         };
+        // Stamped lineage without the occurrence allowance,
+        // with the same conversion-source fallback: origin
+        // support keeps the originating group of a serialized
+        // repeat even when the repeat itself is a genuine
+        // addition past the allowance.
+        const resolveLineage: ResolveIdentity = (entry) => {
+          const direct = provenance.resolveLineage(entry);
+          if (direct !== entry) {
+            return direct;
+          }
+          const source = normalized.sources.get(entry) as GradingResult | undefined;
+          return source ? provenance.resolveLineage(source) : entry;
+        };
         // Record the provenance of the list the scorer leaves behind,
         // so summaries that deduplicate flattened copies neither apply
         // copy quotas to a raw list nor consume a genuine sibling.
@@ -7266,6 +7799,7 @@ export class AssertionsResult {
             nestedSnapshot,
             resolveIdentity,
             savedCopyOriginals,
+            resolveLineage,
           );
         // A scorer that selects an existing component as the final
         // verdict promotes that component to the aggregate root: its
@@ -7598,6 +8132,11 @@ export class AssertionsResult {
               nestedSnapshot,
               resolveRetained,
               savedCopyOriginals,
+              // No conversion source exists on this path: the
+              // scorer threw, so the retained list holds the
+              // received entries and any clones it spliced in
+              // place, which carry their stamps directly.
+              (entry) => provenance.resolveLineage(entry),
             );
           refreshPromotedSelections(
             flattenedComponentResults,
