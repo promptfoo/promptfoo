@@ -180,7 +180,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.154.0',
         '0.156.0',
         '0.166.0-beta.1',
-        '0.179.0',
+        '0.180.0',
         '1.0.0',
         'invalid',
         null,
@@ -189,9 +189,9 @@ describe('OpenAICodexSDKProvider', () => {
         expect(available()).toBe(false);
         const { error } = await call();
         expect(error).toContain(
-          'requires @openai/codex-sdk@>=0.156.1 <0.179.0 (found ' + (version ?? 'unknown') + ')',
+          'requires @openai/codex-sdk@>=0.156.1 <0.180.0 (found ' + (version ?? 'unknown') + ')',
         );
-        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"');
+        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.180.0"');
       }
       expect(fs.existsSync(imported)).toBe(false);
       cliState.basePath = install('malformed', '0.156.1');
@@ -211,6 +211,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.176.0',
         '0.177.4',
         '0.178.0',
+        '0.179.0',
       ]) {
         const name = 'supported-' + version;
         cliState.basePath = install(name, version);
@@ -493,6 +494,25 @@ describe('OpenAICodexSDKProvider', () => {
       expect(result.metadata).toBeUndefined();
     });
 
+    it('orders skill attempts and successes independently across retries', async () => {
+      const [a, b, c] = ['a', 'b', 'c'].map((name) => ({
+        name,
+        path: '.agents/skills/' + name + '/SKILL.md',
+        source: 'heuristic',
+      }));
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          { ...command('first', a.path, '', 1), status: 'completed' },
+          command('second', b.path),
+          command('retry', a.path),
+          { ...command('third', c.path), status: 'failed' },
+        ]),
+      );
+      const { metadata } = await createProvider().callApi('Read skills');
+      expect(metadata).toEqual({ skillCalls: [b, a], attemptedSkillCalls: [a, b, c] });
+      expect(metadata?.skillCalls[1]).not.toBe(metadata?.attemptedSkillCalls[0]);
+    });
+
     it('reports a failed skill read only as an attempt', async () => {
       const skillPath = '.agents/skills/token-skill/SKILL.md';
       reply.mockReturnValue(
@@ -629,7 +649,7 @@ describe('OpenAICodexSDKProvider', () => {
         sandbox_mode: 'read-only',
         approval_policy: 'on-request',
       });
-      expect(flags(args, 'resume')).toEqual(['thread']);
+      expect(args.slice(-3)).toEqual(['resume', '--', 'thread']);
       expect(flags(args, '--sandbox')).toEqual(['read-only']);
       expect(effectiveConfig(args)).toContain('approval_policy="on-request"');
       await turn('thread:a');

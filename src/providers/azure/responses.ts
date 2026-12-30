@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -7,6 +6,7 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import invariant from '../../util/invariant';
+import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
@@ -370,7 +370,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       const base = `${root}/openai/v1/responses`;
       const url = apiVersion === 'v1' ? base : `${base}?api-version=${apiVersion}`;
 
-      ({ data, cached, status, statusText, latencyMs } = await fetchWithCache(
+      ({ data, cached, status, statusText, latencyMs } = await fetchProviderApi(
         url,
         {
           method: 'POST',
