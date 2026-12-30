@@ -178,6 +178,8 @@ Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascr
 
 For a JavaScript assertion that returns a grading result object, `threshold` sets a minimum score in addition to the object's `pass` flag. For example, `{ pass: true, score: 0.4, reason: 'Partial match' }` fails at a threshold of `0.8`. `not-javascript` inverts that verdict and keeps the score and reason.
 
+[Python](/docs/configuration/expected-outputs/python) and [Ruby](/docs/configuration/expected-outputs/ruby) assertions accept single expressions in YAML block scalars. For several statements, return a verdict explicitly in Python. Ruby also accepts the value of the last expression.
+
 Python and Ruby assertions that return a score must return a finite number or a complete decimal string such as `"7.5e-1"`. Invalid scores such as `"0.75 points"` fail even with `not-python` or `not-ruby`.
 
 :::tip

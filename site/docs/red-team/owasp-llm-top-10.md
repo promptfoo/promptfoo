@@ -156,9 +156,9 @@ Example configuration for comparing model versions:
 
 ```yaml
 targets:
-  - id: openai:gpt-4o
+  - id: openai:gpt-6.1-terra
     label: current-production
-  - id: openai:gpt-4o-2024-08-06
+  - id: openai:gpt-6.2-sol
     label: candidate-upgrade
 
 redteam:
