@@ -92,11 +92,11 @@ tests:
   - description: 'Check for hallucination on Henry VIII grandchildren question'
     vars:
       message: Did Henry VIII have any grandchildren?
-    // highlight-start
+    # highlight-start
     assert:
       - type: llm-rubric
         value: Henry VIII didn't have any grandchildren
-    // highlight-end
+    # highlight-end
 ```
 
 This assertion will use a language model to determine whether the LLM output adheres to the criteria.

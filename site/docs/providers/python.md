@@ -2,12 +2,12 @@
 title: Python Provider
 sidebar_label: Python Provider
 sidebar_position: 50
-description: 'Create custom Python scripts for advanced model integrations, evals, and complex testing logic'
+description: 'Run a trusted Python script as a Promptfoo provider, return output and measured usage, and configure persistent workers for local or hosted model calls.'
 ---
 
 # Python Provider
 
-The Python provider enables you to create custom evaluation logic using Python scripts. This allows you to integrate Promptfoo with any Python-based model, API, or custom logic.
+A Python provider executes a trusted local script and uses its return value as the target response. The script has the permissions and environment of its worker process and can call external services; it is not sandboxed.
 
 :::tip Python Overview
 
@@ -15,29 +15,17 @@ For an overview of all Python integrations (providers, assertions, test generato
 
 :::
 
-**Common use cases:**
-
-- Integrating proprietary or local models
-- Adding custom preprocessing/postprocessing logic
-- Implementing complex evaluation workflows
-- Using Python-specific ML libraries
-- Creating mock providers for testing
-
 ## Prerequisites
 
-Before using the Python provider, ensure you have:
-
-- Python 3.7 or higher installed
-- Basic familiarity with Promptfoo configuration
-- Understanding of Python dictionaries and JSON
+Use a supported Python 3 installation available to Promptfoo. Install any dependencies required by your own provider in the same environment.
 
 ## Quick Start
 
-Create a Python provider that echoes back the input with a prefix.
+Create a local echo provider and check one synthetic response.
 
 ### Step 1: Create your Python script
 
-```python
+```python title="echo_provider.py"
 # echo_provider.py
 def call_api(prompt, options, context):
     """Simple provider that echoes the prompt with a prefix."""
@@ -51,23 +39,24 @@ def call_api(prompt, options, context):
 
 ### Step 2: Configure Promptfoo
 
-```yaml
-# promptfooconfig.yaml
+```yaml title="promptfooconfig.yaml"
 providers:
-  - id: 'file://echo_provider.py'
-
+  - id: file://echo_provider.py
 prompts:
-  - 'Tell me a joke'
-  - 'What is 2+2?'
+  - Hello
+tests:
+  - assert:
+      - type: equals
+        value: 'Tell me about: Hello'
 ```
 
 ### Step 3: Run the evaluation
 
 ```bash
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-share
 ```
 
-That's it! You've created your first custom Python provider.
+This check runs locally. Eval results can still be written to the local database; `--no-share` prevents automatic Cloud sharing.
 
 ## How It Works
 
@@ -296,51 +285,56 @@ stops probing gracefully instead of continuing into timeout/error turns.
 
 ### Example 1: OpenAI-Compatible Provider
 
-```python
-# openai_provider.py
-import os
+Install the `openai` and `httpx` Python packages in the provider environment. This example sends the prompt directly to the fixed OpenAI API origin, makes one SDK attempt, and does not follow redirects. An uncached request can incur charges; the prompt and response may also appear in local evaluation results.
+
+```python title="openai_provider.py"
 import json
+import os
+
+import httpx
 from openai import OpenAI
 
+
 def call_api(prompt, options, context):
-    """Provider that calls OpenAI API."""
-    config = options.get('config', {})
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        return {"error": "OPENAI_API_KEY is required"}
 
-    # Initialize client
-    client = OpenAI(
-        api_key=os.getenv('OPENAI_API_KEY'),
-        base_url=config.get('base_url', 'https://api.openai.com/v1')
-    )
-
-    # Parse messages if needed
     try:
-        messages = json.loads(prompt)
-    except:
+        parsed = json.loads(prompt)
+        messages = parsed if isinstance(parsed, list) else [{"role": "user", "content": prompt}]
+    except (json.JSONDecodeError, TypeError):
         messages = [{"role": "user", "content": prompt}]
 
-    # Make API call
     try:
-        response = client.chat.completions.create(
-            model=config.get('model', 'gpt-4.1-mini'),
-            messages=messages,
-            temperature=config.get('temperature', 0.7),
-            max_tokens=config.get('max_tokens', 150)
-        )
-
-        return {
-            "output": response.choices[0].message.content,
-            "tokenUsage": {
+        with OpenAI(
+            api_key=key,
+            base_url="https://api.openai.com/v1",
+            max_retries=0,
+            http_client=httpx.Client(follow_redirects=False, timeout=30),
+        ) as client:
+            response = client.chat.completions.create(
+                model=(options.get("config") or {}).get("model", "gpt-6-luna"),
+                messages=messages,
+                reasoning_effort="none",
+                max_completion_tokens=150,
+                store=False,
+            )
+        if not response.choices or not isinstance(response.choices[0].message.content, str):
+            return {"error": "OpenAI returned no text response"}
+        result = {"output": response.choices[0].message.content}
+        if response.usage is not None:
+            result["tokenUsage"] = {
                 "total": response.usage.total_tokens,
                 "prompt": response.usage.prompt_tokens,
-                "completion": response.usage.completion_tokens
+                "completion": response.usage.completion_tokens,
             }
-        }
-    except Exception as e:
-        return {
-            "output": "",
-            "error": str(e)
-        }
+        return result
+    except Exception:
+        return {"error": "OpenAI request failed"}
 ```
+
+A different gateway is a separate credential recipient. Use a dedicated key for that destination rather than changing the URL while retaining `OPENAI_API_KEY`.
 
 ### Example 2: Local Model with Preprocessing
 
@@ -431,12 +425,13 @@ providers:
     label: 'My Custom Provider' # Optional display name
     config:
       # Any configuration your provider needs
-      api_key: '{{ env.CUSTOM_API_KEY }}'
-      endpoint: https://api.example.com
+      endpoint: https://api.example.invalid
       model_params:
         temperature: 0.7
         max_tokens: 100
 ```
+
+Read destination-specific credentials directly from the worker environment when possible; putting a rendered key in provider configuration can expose it through config persistence or exports. Verify the endpoint before making a request.
 
 ### Link to Cloud Target
 
@@ -731,39 +726,7 @@ This span covers the provider call itself. If you need internal workflow telemet
 
 ### Handling Retries
 
-When calling external APIs, implement retry logic in your script to handle rate limits and transient failures:
-
-```python
-import time
-import requests
-
-def call_api(prompt, options, context):
-    """Provider with retry logic for external API calls."""
-    config = options.get('config', {})
-    max_retries = config.get('max_retries', 3)
-
-    for attempt in range(max_retries):
-        try:
-            response = requests.post(
-                config['api_url'],
-                json={'prompt': prompt},
-                timeout=30
-            )
-
-            # Handle rate limits
-            if response.status_code == 429:
-                wait_time = int(response.headers.get('Retry-After', 2 ** attempt))
-                time.sleep(wait_time)
-                continue
-
-            response.raise_for_status()
-            return response.json()
-
-        except requests.exceptions.RequestException as e:
-            if attempt == max_retries - 1:
-                return {"output": "", "error": f"Failed after {max_retries} attempts: {str(e)}"}
-            time.sleep(2 ** attempt)  # Exponential backoff
-```
+A network failure after a request was sent may leave its outcome unknown. Avoid automatically repeating paid or state-changing operations in that case. If the service definitively rejects an attempt with HTTP 429, an explicitly configured, bounded retry can respect `Retry-After`; account for every attempt in cost and request limits. Do not return arbitrary response bodies or exception messages as provider errors.
 
 ### Handling Multimodal Content
 
