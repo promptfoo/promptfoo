@@ -1034,6 +1034,24 @@ Strict tool use does not guarantee byte-for-byte agreement with enum spelling: A
 
 See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) and the [structured outputs example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs).
 
+### Retries
+
+The Anthropic SDK retries a failed request. If the call still ends in a 429, the
+[scheduler](/docs/configuration/rate-limits/) runs the whole call again, after waiting as long as
+`retry-after` says, up to a minute. It does not retry a spend limit or a 429 sent with
+`x-should-retry: false`. `maxRetries` sets the limit for both.
+
+Once a request in an [MCP tool loop](#model-context-protocol-mcp) has completed, the scheduler
+does not run the call again, because that would repeat the completed requests and their tool
+calls. The row reports the error with the usage, cost and tool calls so far. Raise `maxRetries`
+to give the failed request more attempts.
+
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
+
 ### Tracing
 
 When [tracing](/docs/tracing/) is enabled, each call gets a `chat <model>` span with token usage,
@@ -1066,12 +1084,6 @@ retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
-
-Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
-Messages response body. If that read times out or the connection drops, the SDK can resend
-the request even after receiving HTTP 200. The first request may already have run. Set
-`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
-also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
