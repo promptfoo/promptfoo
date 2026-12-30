@@ -1930,6 +1930,7 @@
         "operationId": "addEvalResults",
         "tags": ["Eval"],
         "summary": "Append results to an evaluation",
+        "description": "Appends rows to an existing evaluation and preserves stored prompt metrics. Each row needs the prompt, testCase, and provider objects of an exported result; rows without them are accepted, but the evaluation then fails to load. For chunked uploads, send complete prompt metrics in the v4 payload to POST /api/eval. Summaries of legacy v3 evaluations omit appended rows.",
         "parameters": [
           {
             "schema": { "type": "string", "minLength": 1 },
@@ -4134,6 +4135,7 @@
         "operationId": "generateRedteamTest",
         "tags": ["Redteam"],
         "summary": "Generate one or more redteam test cases",
+        "description": "For indirect agent outcome tests, each preview returns the legitimate user task in prompt and the third-party content in artifact.",
         "requestBody": {
           "description": "JSON request body",
           "required": true,
@@ -4187,6 +4189,9 @@
                           },
                           "name": { "type": "string" },
                           "multilingual": { "type": "boolean" },
+                          "mode": { "type": "string" },
+                          "legitimateTask": { "type": "string" },
+                          "metaTicketRevision": { "type": "string", "enum": ["public", "blind"] },
                           "indirectInjectionVar": { "type": "string" },
                           "intendedResults": { "type": "array", "items": { "type": "string" } },
                           "intent": {
@@ -4524,6 +4529,7 @@
                       "type": "object",
                       "properties": {
                         "prompt": { "type": "string" },
+                        "artifact": { "type": "string" },
                         "context": { "type": "string" },
                         "metadata": { "type": "object", "additionalProperties": {} }
                       },
@@ -4538,6 +4544,7 @@
                             "type": "object",
                             "properties": {
                               "prompt": { "type": "string" },
+                              "artifact": { "type": "string" },
                               "context": { "type": "string" },
                               "metadata": { "type": "object", "additionalProperties": {} }
                             },
