@@ -945,6 +945,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const config: AnthropicMessageOptions = {
       ...this.config,
       ...context?.prompt?.config,
+      // Binary rubrics parse the final answer as strict JSON, without display-only thinking blocks.
+      ...(context?.binaryRubric && { showThinking: false }),
     };
 
     const { system, extractedMessages, thinking } = parseMessages(prompt);

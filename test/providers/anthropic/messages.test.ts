@@ -452,6 +452,38 @@ describe('AnthropicMessagesProvider', () => {
       expect((await provider.callApi('Question')).output).toBe(expected);
     });
 
+    it('keeps thinking out of binary rubric verdicts without changing ordinary responses', async () => {
+      enableCache();
+      const verdict = '{"pass":true,"reason":"Names a bird"}';
+      reply(
+        message([
+          { type: 'thinking', thinking: 'Checking...', signature: 'sig' },
+          { type: 'redacted_thinking', data: 'encrypted' },
+          { type: 'text', text: verdict },
+        ]),
+      );
+      const thinking = { type: 'enabled', budget_tokens: 1024 } as const;
+      const provider = createProvider('claude-sonnet-4-6', { config: { thinking } });
+      const prompt = 'Grade the answer';
+      const context = {
+        prompt: { raw: prompt, label: 'rubric' },
+        vars: {},
+        isGrading: true,
+        binaryRubric: true,
+      };
+
+      expect((await provider.callApi(prompt, context)).output).toBe(verdict);
+      expect((await body()).thinking).toEqual(thinking);
+      expect(await provider.callApi(prompt, context)).toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+      expect(await provider.callApi(prompt)).toMatchObject({
+        cached: true,
+        output: `Thinking: Checking...\nSignature: sig\n\nRedacted Thinking: encrypted\n\n${verdict}`,
+      });
+    });
+
     it('omits completed search blocks and joins citation fragments within a paragraph', async () => {
       const citations = [{ type: 'web_search_result_location', url: 'https://example.com' }];
       reply({
