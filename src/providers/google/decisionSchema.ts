@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { DECISION_MODELS } from './decisionModels';
 
 // Question and option IDs are user-defined. Parsing as a Map keeps valid JSON
 // keys such as "__proto__", which z.record would silently discard.
@@ -117,7 +116,7 @@ export function parseDecisionsResponse(
       return undefined;
     }
     if (answer.type === 'noul') {
-      if (modelName === DECISION_MODELS.google && (answer.noul < 0.01 || answer.noul > 0.99)) {
+      if (modelName === 'gemini-decision-1' && (answer.noul < 0.01 || answer.noul > 0.99)) {
         return undefined;
       }
       continue;
