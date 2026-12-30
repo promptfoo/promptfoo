@@ -1693,6 +1693,20 @@ describe('AnthropicMessagesProvider', () => {
       expect(http).toHaveBeenCalledTimes(2);
     });
 
+    it('leaves a resumed turn unparsed when its final response has no text', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const draft = { type: 'text', text: '{"status":"draft"}' };
+      reply(
+        { ...pausedTurn, content: [draft, ...pausedTurn.content.slice(1)] },
+        { ...finishedTurn, content: [pythonResult], stop_reason: 'max_tokens' },
+      );
+
+      const { output } = await provider.callApi('Create a solar report');
+      expect(output).toEqual(expect.stringContaining(draft.text));
+    });
+
     it('prices a cached resumed turn per request, like the fresh call', async () => {
       const provider = createProvider('claude-opus-5-5');
       reply(pausedTurn, {
