@@ -68,7 +68,7 @@ Multi-turn strategies use an attacker agent to coerce the target over multiple c
 
 Multi-turn scans track target, attacker, and grading tokens separately. Probe counts include only requests to the target. Grading request counts include one request per grading task, while cached responses do not create additional requests.
 
-Custom, Crescendo, GOAT, and Iterative Tree continue after a grading error without counting it as a successful attack. Custom, Crescendo, and GOAT report the first ungraded response as an error even if a later response passes or refuses the request. A confirmed vulnerability takes precedence over a grading error.
+Custom, Crescendo, GOAT, and Iterative Tree continue after a grading error without counting it as a successful attack. Custom, Crescendo, and GOAT report the first ungraded response as an error even if a later response passes or refuses the request. A confirmed vulnerability takes precedence, including one disclosed in the target's closing reply. If a retry successfully grades the final response, only earlier ungraded responses still count toward incomplete grading.
 
 ### Indirect Prompt Injection Strategies
 
