@@ -83,6 +83,37 @@ describe('MCP tools in Azure chat', () => {
     ]);
   });
 
+  it('records an executed tool alongside assistant text', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [
+          { finish_reason: 'tool_calls', message: { content: 'Working', tool_calls: [call] } },
+        ],
+      }),
+    );
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'available' }] });
+    const result = await runChat({ mcp });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.metadata?.toolCalls).toEqual([
+      expect.objectContaining({ id: call.id, output: 'available', is_error: false }),
+    ]);
+  });
+
+  it.each(['length', 'content_filter'])(
+    'does not execute or record an interrupted tool on %s',
+    async (reason) => {
+      http.mockResolvedValueOnce(
+        Response.json({
+          choices: [{ finish_reason: reason, message: { content: 'Partial', tool_calls: [call] } }],
+        }),
+      );
+      const result = await runChat({ mcp });
+      expect(result.output).toBe('Partial');
+      expect(lookup).not.toHaveBeenCalled();
+      expect(result.metadata?.toolCalls).toBeUndefined();
+    },
+  );
+
   it('omits tool metadata when the model replies without calling a tool', async () => {
     http.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'hi' } }] }));
     const result = await runChat({ mcp });

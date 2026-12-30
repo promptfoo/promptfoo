@@ -208,6 +208,32 @@ it('passes paths, repeated patterns and scan options to the scanner in no-write 
   });
 });
 
+it('passes a SARIF baseline as one argument and preserves the findings exit code', async () => {
+  installed.mockResolvedValue('0.3.0');
+  scanner({ exitCode: 1 });
+  const baseline = 'previous scan.sarif';
+  expect(
+    await scan(filename, '--no-write', '--format', 'sarif', '--sarif-baseline', baseline),
+  ).toBe(1);
+  expect(delegatedArgs()).toMatchObject({
+    paths: [filename],
+    options: { format: 'sarif', 'sarif-baseline': baseline },
+  });
+  expect(logger.error).not.toHaveBeenCalled();
+  expect(await ModelAudit.count()).toBe(0);
+});
+
+it.each([
+  ['persisted scans', ['--format', 'sarif']],
+  ['JSON output', ['--no-write', '--format', 'json']],
+  ['dry runs', ['--no-write', '--format', 'sarif', '--dry-run']],
+  ['scanner listings', ['--no-write', '--format', 'sarif', '--list-scanners']],
+] as const)('rejects a SARIF baseline for %s', async (_mode, args) => {
+  expect(await scan(filename, ...args, '--sarif-baseline', 'previous.sarif')).toBe(2);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('--sarif-baseline'));
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 it('delegates repeated scanner selection with text and timeout defaults', async () => {
   scanner();
   installed.mockResolvedValue('0.2.20');
@@ -542,6 +568,22 @@ describe('mutable Hugging Face aliases', () => {
     },
   );
 });
+
+it.each([false, true])(
+  'keeps a model scan local after browser login (custom host=%s)',
+  async (custom) => {
+    scanner({ output: clean });
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+    vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://promptfoo.openai.com');
+    vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('sk-promptfoo-cli-synthetic');
+    vi.spyOn(cloudConfig, 'getSharing').mockReturnValue(false);
+    if (custom) {
+      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+    }
+    expect(await scan(filename, ...(custom ? ['--share'] : []))).toBe(0);
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
 
 it('uploads by default when cloud is enabled', async () => {
   scanner({ output: clean });
