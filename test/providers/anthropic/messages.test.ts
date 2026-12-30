@@ -24,6 +24,7 @@ import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createMcpServerOptions } from '../../factories/literalFixtures';
+import { scheduledCalls } from '../../scheduler/scheduledCalls';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { message, streamed, textResponse, type WireMessage } from './wireMessage';
@@ -45,6 +46,17 @@ function rejection(message: string) {
   return Response.json(
     { type: 'error', error: { type: 'invalid_request_error', message } },
     { status: 400 },
+  );
+}
+
+function throttled(
+  headers: Record<string, string> = { 'retry-after-ms': '1' },
+  error_code?: string,
+) {
+  const details = error_code ? { error_code } : undefined;
+  return Response.json(
+    { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down', details } },
+    { status: 429, headers },
   );
 }
 
@@ -588,6 +600,69 @@ describe('AnthropicMessagesProvider', () => {
     });
   });
 
+  describe('request errors', () => {
+    it.each([
+      ['passes on a wait in seconds', { 'retry-after': '60' }, { 'retry-after-ms': '60000' }],
+      [
+        'passes on a wait in milliseconds',
+        { 'retry-after-ms': '1500' },
+        { 'retry-after-ms': '1500' },
+      ],
+      ['keeps a longer wait from the scheduler', { 'retry-after': '61' }, undefined],
+      ['keeps a zero wait from the scheduler', { 'retry-after': '0' }, undefined],
+    ])('%s', async (_, sent, headers) => {
+      http.mockImplementation(async () => throttled(sent));
+
+      const result = await createProvider(undefined, { config: { maxRetries: 0 } }).callApi('hi');
+
+      expect(result.error).toBe('API call error: Slow down, status 429, type rate_limit_error');
+      expect(result.metadata).toEqual({ rateLimitKind: 'rate_limit', ...(headers && { headers }) });
+    });
+
+    it.each([401, 529])('tells the scheduler nothing about a %d', async (status) => {
+      http.mockImplementation(async () =>
+        Response.json(
+          { error: 'Refused' },
+          { status, headers: { 'retry-after': '7', 'x-should-retry': 'false' } },
+        ),
+      );
+
+      const result = await createProvider().callApi('hi');
+
+      expect(result.error).toContain(`API call error: ${status} {"error":"Refused"}`);
+      expect(result.metadata).toBeUndefined();
+    });
+
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+
+      it('retries a 429 whose body names no error type', async () => {
+        // The SDK's three attempts at the first call.
+        reply(...[1, 2, 3].map(() => Response.json({ message: 'Busy' }, { status: 429 })));
+
+        const result = await invoke(createProvider());
+
+        expect(result.output).toBe('ok');
+        expect(http).toHaveBeenCalledTimes(4);
+      });
+
+      it.each([
+        ['an enforced spend limit', {}, 'enforced_spend_limit_reached', 3],
+        ['a contract spend limit', {}, 'contract_spend_limit_reached', 3],
+        ['a 429 the API said not to retry', { 'x-should-retry': 'false' }, undefined, 1],
+      ])('leaves %s to the SDK', async (_, headers, error_code, sdkAttempts) => {
+        http.mockImplementation(async () =>
+          throttled({ 'retry-after-ms': '1', ...headers }, error_code),
+        );
+
+        const result = await invoke(createProvider());
+
+        expect(result.error).toContain('status 429');
+        expect(http).toHaveBeenCalledTimes(sdkAttempts);
+      });
+    });
+  });
+
   describe('message input', () => {
     async function submit(raw: string) {
       await createProvider().callApi(raw);
@@ -968,12 +1043,24 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.metadata?.toolCalls).toBeUndefined();
     });
 
+    it('refuses to execute tool input when Claude reports schema failure', async () => {
+      const provider = mcpProvider({}, 'claude-opus-5-6');
+      reply(message([createSearchToolUse('solar')], 'schema_enforcement_failed'));
+      const result = await provider.callApi('Find companies');
+      expect(result.error).toContain('schema_enforcement_failed');
+      expect(result.output).toBeUndefined();
+      expect(result.cost).toBeGreaterThan(0);
+      expect(searchCompanies).not.toHaveBeenCalled();
+    });
+
     const model = 'claude-sonnet-5-5';
     const between = { type: 'between_tools' } as const;
     it.each([
       [model, { thinking: between, stream: true }, progress],
       [model, { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       [model, { thinking: between, showThinking: false }, 'Done'],
+      ['claude-opus-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
+      ['claude-sonnet-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       ['claude-sonnet-4-6', { thinking: { type: 'adaptive' } }, final],
     ] as const)('reports MCP progress from %s with %j', async (model, config, expected) => {
       const provider = mcpProvider(config, model);
@@ -1073,8 +1160,33 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
-    it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
+    it('cancels the in-flight MCP request when the evaluation is aborted', async () => {
       const provider = mcpProvider();
+      const controller = new AbortController();
+      let toolSignal: AbortSignal | undefined;
+      http.mockImplementationOnce(async () => {
+        servers[0].setRequestHandler(CallToolRequestSchema, async (_request, { signal }) => {
+          toolSignal = signal;
+          controller.abort(new Error('Evaluation cancelled'));
+          // Keep the handler active while the SDK delivers notifications/cancelled.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return { content: [] };
+        });
+        return Response.json(searchTurn('toolu_search', 'solar'));
+      });
+
+      const result = await provider.callApi('Find companies', undefined, {
+        abortSignal: controller.signal,
+      });
+
+      expect(toolSignal?.aborted).toBe(true);
+      expect(result.error).toContain('Evaluation cancelled');
+      expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 5, total: 15 });
+      expect(http).toHaveBeenCalledOnce();
+    });
+
+    it('runs tools again after cleanup and bypasses the cache even with prompt MCP overrides', async () => {
+      const provider = mcpProvider({}, 'claude-sonnet-5-6');
       const cache = await getCache();
       const read = vi.spyOn(cache, 'get');
       const write = vi.spyOn(cache, 'set');
@@ -1084,7 +1196,11 @@ describe('AnthropicMessagesProvider', () => {
       expect((await provider.callApi('Find companies')).output).toBe('First');
       await provider.cleanup();
       expect(servers[0].transport).toBeUndefined();
-      expect((await provider.callApi('Find companies')).output).toBe('Second');
+      const context = {
+        prompt: { raw: 'Find companies', label: 'Find', config: { mcp: { timeout: 5000 } } },
+        vars: {},
+      };
+      expect((await provider.callApi('Find companies', context)).output).toBe('Second');
       expect(searchCompanies).toHaveBeenCalledTimes(2);
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
@@ -1147,6 +1263,72 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.metadata?.toolCalls).toMatchObject([
         { id: 'toolu_error', name: 'search_companies', output: content, is_error: true },
       ]);
+    });
+
+    it.each([false, true])(
+      'keeps executed MCP calls when a continuation fails (stream: %s)',
+      async (stream) => {
+        const provider = mcpProvider({ stream });
+        replyWithTurns(stream, [
+          searchTurn('toolu_first', 'solar'),
+          searchTurn('toolu_second', 'wind', 8, 4),
+        ]);
+        reply(rejection('Continuation failed'));
+
+        const result = await provider.callApi('Find clean energy companies');
+
+        expect(result.error).toContain('Continuation failed');
+        expect(result.tokenUsage).toMatchObject({ prompt: 18, completion: 9, total: 27 });
+        expect(result.cost).toBeCloseTo(0.000189, 10);
+        expect(searchCompanies).toHaveBeenCalledTimes(2);
+        expect(result.metadata?.toolCalls).toMatchObject([
+          { id: 'toolu_first', name: 'search_companies', input: { query: 'solar' } },
+          { id: 'toolu_second', name: 'search_companies', input: { query: 'wind' } },
+        ]);
+
+        reply(rejection('Initial request failed'));
+        const next = await provider.callApi('Start a new search');
+        expect(next.error).toContain('Initial request failed');
+        expect(next.metadata?.toolCalls).toBeUndefined();
+      },
+    );
+
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+      const rateLimitEvent =
+        'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Over your rate limit"}}\n\n';
+
+      // The SDK tries a 429 three times, and does not retry a stream that has started.
+      it.each([
+        ['a 429', false, () => throttled(), 4],
+        [
+          'a rate limit event in the stream',
+          true,
+          () => new Response(rateLimitEvent, { headers: { 'content-type': 'text/event-stream' } }),
+          2,
+        ],
+      ])('does not replay a completed tool turn after %s', async (_, stream, failure, requests) => {
+        const toolTurn = searchTurn('toolu_first', 'solar');
+        // Every attempt at the call starts with the tool turn, so a replay would run the tool again.
+        http.mockImplementation(async (request: Request) =>
+          (await request.clone().text()).includes('tool_result')
+            ? failure()
+            : stream
+              ? streamed(toolTurn)
+              : Response.json(toolTurn),
+        );
+
+        const result = await invoke(mcpProvider({ stream }), { prompt: 'Find companies' });
+
+        expect(result.error).toContain('rate_limit_error');
+        expect(http).toHaveBeenCalledTimes(requests);
+        expect(searchCompanies).toHaveBeenCalledOnce();
+        expect(result.tokenUsage?.total).toBe(15);
+        expect(result.metadata).toMatchObject({
+          rateLimitRetryable: false,
+          toolCalls: [{ id: 'toolu_first' }],
+        });
+      });
     });
 
     it.each([false, true])(
@@ -1465,18 +1647,25 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it('includes each Sonnet 5.5 thinking block once when progress repeats across a pause', async () => {
-      const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
-      reply(
-        { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
-        { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
-      );
-      const provider = createProvider('claude-sonnet-5-5');
-      const expected =
-        'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
-      const result = await provider.callApi('Research');
-      expect(result.output).toBe(expected);
-    });
+    it.each(['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])(
+      'preserves each thinking block across a pause and cache replay on %s',
+      async (model) => {
+        const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
+        reply(
+          { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
+          { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
+        );
+        const provider = createProvider(model);
+        const expected =
+          'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
+        const result = await provider.callApi('Research');
+        expect(result.output).toBe(expected);
+        expect(await provider.callApi('Research')).toMatchObject({
+          cached: true,
+          output: expected,
+        });
+      },
+    );
 
     it('does not start an already cancelled turn', async () => {
       const provider = createProvider();
@@ -1794,6 +1983,27 @@ describe('AnthropicMessagesProvider', () => {
         expect(result.output).toBe(`${text}\n\n${JSON.stringify(block)}`);
       },
     );
+
+    it('retries a schema failure and reads the final JSON after an abandoned text block', async () => {
+      const provider = createProvider('claude-sonnet-5-6', {
+        config: { output_format: statusFormat },
+      });
+      reply(
+        message([{ type: 'text', text: '{}' }], 'schema_enforcement_failed'),
+        message([
+          { type: 'text', text: '{"status":' },
+          { type: 'text', text: '{"status":"done"}' },
+        ]),
+      );
+      expect((await provider.callApi('Extract status')).error).toContain(
+        'schema_enforcement_failed',
+      );
+      expect((await provider.callApi('Extract status')).output).toEqual({ status: 'done' });
+      expect(await provider.callApi('Extract status')).toMatchObject({
+        cached: true,
+        output: { status: 'done' },
+      });
+    });
 
     it('returns raw text when structured JSON parsing fails', async () => {
       const provider = createProvider('claude-sonnet-4-6', {
@@ -2216,6 +2426,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-fable-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-mythos-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ['claude-opus-5-6', 'Claude Opus 5.6'],
+    ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
   ])('always-on thinking for %s', (model, name) => {
     it('converts a manual budget, preserving display, and warns about unsupported sampling', async () => {
       const warn = vi.spyOn(logger, 'warn');
@@ -2255,6 +2467,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-mythos-5-2', { type: 'tool', name: 'get_weather' }],
     ['claude-mythos-5-1', { type: 'tool', name: 'get_weather' }],
     ['claude-opus-5-5', { type: 'any' }],
+    ['claude-opus-5-6', { type: 'any' }],
+    ['claude-sonnet-5-6', { type: 'tool', name: 'get_weather' }],
     ['claude-sonnet-5-5', { type: 'tool', name: 'get_weather' }],
   ] as const)('omits unsupported forced tool_choice on %s', async (model, tool_choice) => {
     const warn = vi.spyOn(logger, 'warn');
@@ -2285,6 +2499,23 @@ describe('AnthropicMessagesProvider', () => {
     });
     expect(params).toMatchObject({ tools: weatherTools, tool_choice: { type } });
   });
+
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+    'omits migrated between_tools even at low effort on %s',
+    async (model) => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams(model, {
+        thinking: { type: 'between_tools' },
+        effort: 'low',
+      });
+      expect(params).not.toHaveProperty('thinking');
+      expect(params.output_config).toEqual({ effort: 'low' });
+      expect(params.max_tokens).toBe(2048);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('thinking.type "between_tools" has been omitted'),
+      );
+    },
+  );
 
   describe('claude-sonnet-5-5 thinking', () => {
     it('sends disabled thinking as between_tools, the lowest setting the API accepts', async () => {
