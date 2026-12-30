@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import io
 import json
@@ -145,6 +146,27 @@ class TestAwaitableProviders(unittest.TestCase):
                     self.assertEqual(result["type"], "error")
                     self.assertEqual(result["error"], "provider failed")
                     self.assertEqual(self.module.calls, 1)
+
+    def test_span_exit_failure_does_not_replay_a_cancelled_provider(self) -> None:
+        for exception in (asyncio.CancelledError(), KeyboardInterrupt(), SystemExit()):
+            with (
+                self.subTest(exception=type(exception)),
+                self.tracing_context() as (_, tracer, _),
+            ):
+                tracer.start_as_current_span.return_value.__exit__.side_effect = (
+                    RuntimeError("span exit failed")
+                )
+
+                async def cancel():
+                    raise exception
+
+                provider = MagicMock(side_effect=lambda *_: cancel())
+                with self.assertRaises(type(exception)) as raised:
+                    persistent_wrapper._traced_call(
+                        provider, ["hello", {}, {"traceparent": "parent"}], "call_api"
+                    )
+                self.assertIs(raised.exception, exception)
+                provider.assert_called_once()
 
     def test_tracing_setup_failure_calls_the_provider_once(self) -> None:
         for failure in ("extract", "span_enter"):

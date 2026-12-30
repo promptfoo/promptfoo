@@ -330,11 +330,13 @@ def _traced_call(method_callable, args, function_name):
 
                 return result
 
-            except Exception as e:
+            except BaseException as e:
                 if result is pending:
+                    # A failing span exit must not turn cancellation into a retry.
                     provider_error = e
-                span.record_exception(e)
-                span.set_status(Status(StatusCode.ERROR, str(e)))
+                if isinstance(e, Exception):
+                    span.record_exception(e)
+                    span.set_status(Status(StatusCode.ERROR, str(e)))
                 raise
 
     except Exception as tracing_error:
