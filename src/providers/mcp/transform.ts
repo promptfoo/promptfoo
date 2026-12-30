@@ -26,24 +26,10 @@ import type {
 
 export function transformMCPToolsToOpenAi(tools: MCPTool[]): OpenAiTool[] {
   return tools.map((tool) => {
-    const schema: MCPToolInputSchema = tool.inputSchema;
-    // Default to empty properties for missing or invalid schemas.
-    // Also handle schemas that don't have a properties field.
-    // This shouldn't normally happen with MCP SDK, but handle it gracefully.
-    let properties: Record<string, any> = {};
-    let required: string[] | undefined = undefined;
-    let additionalProperties: boolean | Record<string, any> | undefined = undefined;
-
-    if (schema && typeof schema === 'object' && 'properties' in schema) {
-      // Extract properties and required fields from the schema
-      properties = schema.properties ?? {};
-      required = schema.required;
-
-      // Preserve additionalProperties if it exists
-      if ('additionalProperties' in schema) {
-        additionalProperties = schema.additionalProperties;
-      }
-    }
+    const schema = tool.inputSchema;
+    // Only forward constraints for schemas that declare properties.
+    const { properties, required, additionalProperties }: MCPToolInputSchema =
+      schema && typeof schema === 'object' && 'properties' in schema ? schema : {};
 
     return {
       type: 'function',
@@ -52,8 +38,8 @@ export function transformMCPToolsToOpenAi(tools: MCPTool[]): OpenAiTool[] {
         description: tool.description,
         parameters: {
           type: 'object',
-          properties,
-          ...(required && required.length > 0 ? { required } : {}),
+          properties: properties ?? {},
+          ...(required?.length ? { required } : {}),
           ...(additionalProperties === undefined ? {} : { additionalProperties }),
           // Local $refs in nested tool arguments resolve against the root schema.
           ...(schema?.$defs ? { $defs: schema.$defs } : {}),
