@@ -76,11 +76,17 @@ agent shows a hook's stderr, so read `capture-errors.log` in the queue folder in
 failed capture adds one line with the time, the agent and the reason, never conversation text.
 
 If that file is missing as well, the command probably did not start. Agents run hooks with their
-own `PATH`; when `node` is absent or too old there, put an absolute `node` in front of the
-command (`/absolute/path/to/node /absolute/path/to/promptfoo online capture ...`). Do not use
-`npx`, `npm run` or a shell background job in a hook, and leave `--env-file` out: Node reads
-that option itself and stops when the file is missing. To see the reason, run the hook command
-in a terminal with an event on stdin.
+own `PATH`. When `node` is absent or too old there, start the installed script with an absolute
+`node` (`npm root -g` prints the `node_modules` folder of a global install):
+
+```sh
+/path/to/node /path/to/node_modules/promptfoo/dist/src/entrypoint.js online capture --agent codex
+```
+
+On Windows, use this form with a plain `node` and forward slashes, because Claude Code runs hooks
+in Git Bash or PowerShell there. Do not use `npx`, `npm run` or a shell background job in a hook,
+and leave `--env-file` out: Node reads that option itself and stops when the file is missing. To
+see the reason, run the hook command in a terminal with an event on stdin.
 
 Some turns are not graded on purpose: those of a subagent or a Claude Code in-process teammate,
 those without a text reply, and those that you interrupt or that end with an API error, because
