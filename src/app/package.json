@@ -73,7 +73,7 @@
     "storybook": "^10.6.2",
     "tailwind-merge": "^3.5.0",
     "tailwindcss": "^4.2.2",
-    "typescript": "^7.0.0",
+    "typescript": "^7.1.2",
     "use-debounce": "^10.1.0",
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
