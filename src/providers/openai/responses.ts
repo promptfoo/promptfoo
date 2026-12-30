@@ -1024,14 +1024,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const bedrockEndpoint = this.getBedrockEndpoint();
     const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
     const runtimeProfile =
-      bedrockEndpoint === 'runtime' ? getBedrockGptInferenceProfile(unprefixedModelName) : null;
+      bedrockEndpoint?.service === 'runtime'
+        ? getBedrockGptInferenceProfile(unprefixedModelName, bedrockEndpoint.region)
+        : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && bedrockEndpoint !== 'runtime'
+      (isBedrock && bedrockEndpoint?.service !== 'runtime'
         ? unprefixedModelName.replace(/^openai\./, '')
         : unprefixedModelName);
     const regionalProcessing =
-      bedrockEndpoint === 'runtime'
+      bedrockEndpoint?.service === 'runtime'
         ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
         : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
@@ -1075,8 +1077,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
-  private getBedrockEndpoint(): 'mantle' | 'runtime' | undefined {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname)?.service;
+  private getBedrockEndpoint() {
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname) ?? undefined;
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
