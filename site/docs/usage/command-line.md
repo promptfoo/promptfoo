@@ -446,7 +446,7 @@ Grade the replies of a coding agent you are already using, without re-running th
 
 ### `promptfoo online capture`
 
-Read one agent hook event as JSON from stdin. A prompt event is stored until the `Stop` event of the same turn brings the reply, which queues the turn. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
+Read one agent hook event as JSON from stdin. A prompt event is stored in the queue directory, and the `Stop` event of the same turn queues it together with the reply. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
 
 | Option           | Description                                        | Default               |
 | ---------------- | -------------------------------------------------- | --------------------- |
