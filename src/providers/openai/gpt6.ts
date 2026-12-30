@@ -6,11 +6,14 @@ const MODEL_LABELS = {
   astra: 'GPT-6 Astra',
   sol: 'GPT-6 Sol',
   luna: 'GPT-6 Luna',
+  '6-cyber': 'GPT-6 Cyber',
   '6.1-sol': 'GPT-6.1 Sol',
   '6.1-terra': 'GPT-6.1 Terra',
   '6.2-astra': 'GPT-6.2 Astra',
+  '6.2-cyber': 'GPT-6.2 Cyber',
   '6.2-sol': 'GPT-6.2 Sol',
   '6.3-astra': 'GPT-6.3 Astra',
+  '6.3-astra-healthcare': 'GPT-6.3 Astra Healthcare',
 } as const;
 
 type Gpt6Variant = keyof typeof MODEL_LABELS;
@@ -25,16 +28,29 @@ function getGpt6BaseModelName(modelName: string): string {
   return name === 'ft' ? (fineTuneBase ?? '') : (name ?? '');
 }
 
+// Only these Daybreak variants share the base model's profiles, capabilities and prices.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+// Normalize for lookups, never for requests.
+export function normalizeGpt6DaybreakAlias(id: string): string {
+  return id.replace(/(^|\.)gpt-daybreak-blue-6-(sol|luna)$/, '$1gpt-6-$2');
+}
+
 export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
   if (typeof modelName !== 'string') {
     return undefined;
   }
-  const baseModel = getGpt6BaseModelName(modelName);
+  const baseModel = normalizeGpt6DaybreakAlias(getGpt6BaseModelName(modelName));
   const versioned =
-    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)(?:[-:]|$)/.exec(baseModel);
+    /(?:^|[.-])gpt-(6-cyber|6\.1-(?:sol|terra)|6\.2-(?:astra|cyber|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
+      baseModel,
+    );
   const variant =
     versioned?.[1] ?? /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1];
   return variant as Gpt6Variant | undefined;
+}
+
+export function isGpt62Or63(variant: Gpt6Variant | undefined): boolean {
+  return variant !== undefined && (variant.startsWith('6.2-') || variant.startsWith('6.3-'));
 }
 
 export function isGpt6Model(modelName: unknown): boolean {
@@ -254,7 +270,9 @@ function getOpenRouterChatEffortUpdates(messages: unknown): unknown[] {
 }
 
 function supportsReasoningNone(variant: Gpt6Variant): boolean {
-  return variant === 'sol' || variant === 'luna' || variant === '6.1-terra';
+  return (
+    variant === 'sol' || variant === 'luna' || variant === '6.1-terra' || variant === '6-cyber'
+  );
 }
 
 function validateReasoningEffort(effort: unknown, variant: Gpt6Variant, modelLabel: string): void {
@@ -391,7 +409,7 @@ export function applyGpt6RequestRules(
   options: {
     isOpenRouter?: boolean;
     isAzure?: boolean;
-    bridgesGpt62ChatTools?: boolean;
+    bridgesGptChatTools?: boolean;
     defaultResponsesTemperature?: number;
     supportsPersistedEffortUpdates?: boolean;
   } = {},
@@ -421,19 +439,18 @@ export function applyGpt6RequestRules(
       : reasoning?.effort;
   validateReasoningEffort(effort, variant, modelLabel);
 
-  if (variant === '6.3-astra' && !options.isOpenRouter) {
+  if (variant.startsWith('6.3-astra') && !options.isOpenRouter) {
     validateGpt63AstraOptions(body, reasoning);
   }
 
   if (api === 'chat') {
-    if (options.isAzure && variant.startsWith('6.2-')) {
+    if (options.isAzure && isGpt62Or63(variant)) {
       delete body.presence_penalty;
       delete body.frequency_penalty;
       delete body.logit_bias;
     }
     const allowChatTools =
-      !!options.isOpenRouter ||
-      (!!options.bridgesGpt62ChatTools && (variant === '6.2-astra' || variant === '6.2-sol'));
+      !!options.isOpenRouter || (!!options.bridgesGptChatTools && isGpt62Or63(variant));
     validateChatTools(body, variant, modelLabel, effort, allowChatTools);
   }
   const samplingEffort = getSamplingEffort(

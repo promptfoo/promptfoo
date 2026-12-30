@@ -1,5 +1,7 @@
+import { normalizeMatcherTokenUsage } from '../matchers/shared';
 import { matchesSimilarity } from '../matchers/similarity';
 import invariant from '../util/invariant';
+import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -40,69 +42,38 @@ export const handleSimilar = async ({
     }
   }
 
-  if (Array.isArray(renderedValue)) {
-    // `not-similar` is the negation of the positive "similar to at least one"
-    // semantics, so it must pass only when the output is dissimilar to EVERY
-    // value. Fail (return early) on the first value the output is too similar
-    // to, reporting that value's score. If the output clears all of them,
-    // report the lowest score — the value it came closest to (the tightest
-    // margin). matchesSimilarity already normalizes the inverse score so
-    // higher is always better.
-    let closestResult: Omit<GradingResult, 'assertion'> | undefined;
-    // The assertion passes if the output matches ANY of the values (we return
-    // early on the first pass), so when none pass, report the best (highest)
-    // score — how close the output got to its closest value — not the worst.
-    // matchesSimilarity normalizes score so higher is always better, including
-    // for inverse and euclidean. This matches gleu/meteor (Math.max).
-    let maxScore = inverse ? 0 : Number.NEGATIVE_INFINITY;
-    for (const value of renderedValue) {
-      const result = await matchesSimilarity(
-        value,
-        outputString,
-        threshold,
-        inverse,
-        test.options,
-        metric,
-        providerCallContext,
-      );
-      if (inverse ? !result.pass : result.pass) {
-        return {
-          assertion,
-          ...result,
-        };
-      }
-      if (inverse && (!closestResult || result.score < closestResult.score)) {
-        closestResult = result;
-      } else if (!inverse && result.score > maxScore) {
-        maxScore = result.score;
-      }
-    }
-    if (inverse) {
-      // renderedValue is non-empty (invariant above), so closestResult is set.
-      invariant(closestResult, 'Similarity result missing');
-      return {
-        assertion,
-        ...closestResult,
-      };
-    }
-    return {
-      assertion,
-      pass: false,
-      score: maxScore,
-      reason: `None of the provided values met the similarity threshold`,
-    };
-  } else {
-    return {
-      assertion,
-      ...(await matchesSimilarity(
-        renderedValue,
-        outputString,
-        threshold,
-        inverse,
-        test.options,
-        metric,
-        providerCallContext,
-      )),
-    };
+  const compare = (value: string) =>
+    matchesSimilarity(
+      value,
+      outputString,
+      threshold,
+      inverse,
+      test.options,
+      metric,
+      providerCallContext,
+    );
+  if (typeof renderedValue === 'string') {
+    return { assertion, ...(await compare(renderedValue)) };
   }
+
+  const tokensUsed = normalizeMatcherTokenUsage(undefined);
+  let closest: Omit<GradingResult, 'assertion'> | undefined;
+  for (const value of renderedValue) {
+    const result = await compare(value);
+    accumulateTokenUsage(tokensUsed, result.tokensUsed);
+    // A single match decides both "similar to any" and "not similar to any".
+    if (result.pass !== inverse) {
+      return { assertion, ...result, tokensUsed };
+    }
+    if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
+      closest = result;
+    }
+  }
+  invariant(closest, 'Similarity result missing');
+  return {
+    assertion,
+    ...closest,
+    tokensUsed,
+    reason: inverse ? closest.reason : 'None of the provided values met the similarity threshold',
+  };
 };

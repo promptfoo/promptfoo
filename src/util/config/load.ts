@@ -1130,7 +1130,7 @@ async function resolveLoadedConfig(
     !hasProviders
   ) {
     throw new ConfigResolutionError(
-      'You must specify at least 1 provider (for example, openai:gpt-4.1)',
+      'You must specify at least 1 provider. To check your prompts locally, set providers to [echo].',
     );
   }
 
@@ -1263,7 +1263,7 @@ async function resolveLoadedConfig(
           prompts: parsedPrompts,
         },
         {
-          firstN: cmdObj.filterFirstN,
+          firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
           sample: filterSample,

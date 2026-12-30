@@ -7,6 +7,7 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { sanitizeScriptContext } from './scriptContext';
 
 import type {
   ApiProvider,
@@ -67,10 +68,18 @@ export class ScriptCompletionProvider implements ApiProvider {
       logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
     }
 
-    const cacheKey = `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`;
+    const { value, usesCustomSerialization } = sanitizeScriptContext(
+      'ScriptCompletionProvider',
+      context,
+      '',
+    );
+    const cacheKey =
+      fileHashes.length > 0 && !usesCustomSerialization
+        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+        : undefined;
 
     let cachedResult;
-    if (fileHashes.length > 0 && isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       const cache = await getCache();
       cachedResult = await cache.get(cacheKey);
 
@@ -87,16 +96,10 @@ export class ScriptCompletionProvider implements ApiProvider {
     return new Promise<ProviderResponse>((resolve, reject) => {
       const command = scriptParts.shift();
       invariant(command, 'No command found in script path');
-      // Remove properties not useful in shell scripts and non-serializable objects
-      // These can contain circular references (e.g., Timeout objects) that break JSON serialization
-      delete context?.getCache;
-      delete context?.logger;
-      delete context?.filters; // NunjucksFilterMap contains functions
-      delete context?.originalProvider; // ApiProvider object with methods
       const scriptArgs = scriptParts.concat([
         prompt,
         safeJsonStringify(this.options || {}) as string,
-        safeJsonStringify(context || {}) as string,
+        safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
         ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
@@ -120,7 +123,7 @@ export class ScriptCompletionProvider implements ApiProvider {
         }
         logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
         const result = { output: standardOutput };
-        if (fileHashes.length > 0 && isCacheEnabled()) {
+        if (cacheKey !== undefined && isCacheEnabled()) {
           const cache = await getCache();
           await cache.set(cacheKey, JSON.stringify(result));
         }

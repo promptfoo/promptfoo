@@ -34,7 +34,7 @@ assert:
 
 ## Multiline functions
 
-Python assertions support multiline strings:
+Use a YAML block scalar for a single expression or a function body. A trailing newline after a single expression is fine. When the body contains several statements, use `return` to provide the verdict.
 
 ```yaml
 assert:
