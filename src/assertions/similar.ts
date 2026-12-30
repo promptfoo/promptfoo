@@ -67,15 +67,11 @@ export const handleSimilar = async ({
       return { assertion, ...result, tokensUsed };
     }
     if (result.metadata?.graderError) {
-      unavailable = result;
+      unavailable = result; // This value might have matched.
     }
     if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
       closest = result;
     }
-  }
-  if (unavailable) {
-    // A value that could not be compared might have matched.
-    return { assertion, ...unavailable, tokensUsed };
   }
   invariant(closest, 'Similarity result missing');
   return {
@@ -83,5 +79,6 @@ export const handleSimilar = async ({
     ...closest,
     tokensUsed,
     reason: inverse ? closest.reason : 'None of the provided values met the similarity threshold',
+    ...(unavailable && { reason: unavailable.reason, metadata: unavailable.metadata }),
   };
 };

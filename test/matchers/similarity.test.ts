@@ -120,18 +120,18 @@ it('reports the closest of several misses, including negative scores (#9721)', a
   });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
 });
-it('reports a value that could not be compared unless another value matches', async () => {
+it('names a value that could not be compared but keeps the closest score', async () => {
   const refs = ['east', 'broken', 'zero'];
   vectors.broken = [];
   try {
     const undecided = {
       pass: false,
-      score: 0,
       reason: expect.stringContaining('Invalid embedding'),
       metadata: { graderError: true },
     };
-    expect(await grade('similar', refs)).toMatchObject({ ...undecided, tokensUsed: { total: 30 } });
-    expect(await grade('not-similar', refs)).toMatchObject(undecided);
+    const tokensUsed = { total: 30 };
+    expect(await grade('similar', refs)).toMatchObject({ ...undecided, score: 0.6, tokensUsed });
+    expect(await grade('not-similar', refs)).toMatchObject({ ...undecided, score: 0 });
     const matched = await grade('similar', [...refs, 'large']);
     expect(matched).toMatchObject({ pass: true, score: 1, tokensUsed: { total: 40 } });
     expect(matched.metadata?.graderError).toBeUndefined();
