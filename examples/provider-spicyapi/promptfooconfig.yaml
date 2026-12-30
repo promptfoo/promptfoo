@@ -1,30 +1,52 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-
-description: SpicyAPI Provider Example
+description: SpicyAPI chat and embedding models
 
 prompts:
-  - |
-    You are a helpful assistant. Answer the following question concisely:
-    {{question}}
+  - 'Answer in one short sentence: {{question}}'
 
+# Both chat models and the embedding grader run on a single `SPICY_API_KEY`.
 providers:
-  - id: spicyapi:deepseek/v4.1-flash/chat
-    label: 'DeepSeek V4.1 Flash via SpicyAPI'
+  - id: openai:chat:deepseek/v4.1-flash/chat
+    label: 'DeepSeek V4.1 Flash (SpicyAPI)'
     config:
-      temperature: 0.7
-      max_tokens: 500
+      apiBaseUrl: https://api.spicyapi.ai/v1
+      apiKeyEnvar: SPICY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 1024
+  - id: openai:chat:alibaba/qwen-4-35b-a3b/chat
+    label: 'Qwen 4 35B A3B (SpicyAPI)'
+    config:
+      apiBaseUrl: https://api.spicyapi.ai/v1
+      apiKeyEnvar: SPICY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 1024
+
+defaultTest:
+  options:
+    provider:
+      embedding:
+        id: openai:embedding:openai/text-embedding-3-small/embedding
+        config:
+          apiBaseUrl: https://api.spicyapi.ai/v1
+          apiKeyEnvar: SPICY_API_KEY
+          headers:
+            OpenAI-Organization: ''
 
 tests:
-  - description: 'Basic knowledge test'
-    vars:
-      question: 'What is the capital of France?'
-    assert:
-      - type: contains
-        value: 'Paris'
-
-  - description: 'Technical explanation'
-    vars:
-      question: 'Explain machine learning in simple terms'
+  - vars:
+      question: What is the chemical symbol for gold?
     assert:
       - type: icontains
-        value: 'machine learning'
+        value: Au
+  - vars:
+      question: Why does ice float on liquid water?
+    assert:
+      - type: icontains-any
+        value: [dense, density]
+      - type: similar
+        value: Ice floats because it is less dense than liquid water.
+        threshold: 0.6

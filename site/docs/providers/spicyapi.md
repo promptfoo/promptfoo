@@ -1,60 +1,58 @@
 ---
+title: SpicyAPI
 sidebar_label: SpicyAPI
-description: "Access SpicyAPI's OpenAI-compatible LLM API to evaluate models from DeepSeek, OpenAI, Anthropic, Google, Qwen, and more through promptfoo"
+description: Configure SpicyAPI chat and embedding models in promptfoo using the OpenAI-compatible provider, with token limits and similarity assertions.
 ---
 
 # SpicyAPI
 
-[SpicyAPI](https://spicyapi.ai/) is a unified pay-as-you-go AI API gateway providing access to 200+ chat, image, video, and audio models through one API key and balance. Its chat completions API is OpenAI-compatible, so it integrates with promptfoo using the same request shape as the OpenAI chat provider.
+[SpicyAPI](https://spicyapi.ai/) serves chat and embedding models from Anthropic, OpenAI, Google, DeepSeek, xAI, Alibaba, Z.ai, and MiniMax through an [OpenAI-compatible API](https://docs.spicyapi.ai/docs/migrate-from-openai). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with SpicyAPI's endpoint and API key.
+
+SpicyAPI documents its data handling in its [privacy policy](https://spicyapi.ai/legal/privacy) and [terms of service](https://spicyapi.ai/legal/terms).
 
 ## Setup
 
-1. Create an API key (prefix `sk-spicy-`) in the [SpicyAPI console](https://spicyapi.ai/console/keys).
-2. Set the `SPICY_API_KEY` environment variable:
+Create an API key (`sk-spicy-...`) in the [SpicyAPI console](https://spicyapi.ai/console/keys) and set `SPICY_API_KEY` in your shell, or load it from a file with `--env-file`.
 
-```sh
-export SPICY_API_KEY=sk-spicy-your-api-key
-```
-
-You can also pass `apiKey` directly in the provider config or select another variable with `apiKeyEnvar`, though using an environment variable is recommended.
-
-## Basic Configuration
-
-SpicyAPI chat model IDs end in `/chat` (live discovery is available via `GET https://api.spicyapi.ai/v1/models`). See the [SpicyAPI OpenAI migration guide](https://docs.spicyapi.ai/docs/migrate-from-openai) and [model catalog](https://spicyapi.ai/models) for current model IDs.
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 providers:
-  - id: spicyapi:deepseek/v4.1-flash/chat
+  - id: openai:chat:deepseek/v4.1-flash/chat
     config:
-      temperature: 0.7
-      max_tokens: 500
-
-prompts:
-  - 'Answer clearly and concisely: {{question}}'
-
-tests:
-  - vars:
-      question: 'What is the capital of France?'
-    assert:
-      - type: contains
-        value: 'Paris'
+      apiBaseUrl: https://api.spicyapi.ai/v1
+      apiKeyEnvar: SPICY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 1024
 ```
 
-The default `apiBaseUrl` is `https://api.spicyapi.ai/v1`; promptfoo appends `/chat/completions` when sending chat requests. SpicyAPI's asynchronous image, video, and audio workflows use dedicated task endpoints; the `spicyapi:` provider implements the OpenAI-compatible chat API.
+`apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `SPICY_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
 
-## Configuration Options
+## Configuration
 
-The provider accepts the shared OpenAI chat options below. Check your selected SpicyAPI model's reference for supported parameters and features:
+- SpicyAPI chat model IDs follow `<provider>/<model>/chat` (for example `deepseek/v4.1-flash/chat`, `anthropic/claude-sonnet-5.5/chat`, `openai/gpt-6.2-sol/chat`, or `alibaba/qwen-4-35b-a3b/chat`).
+- Use `max_tokens` to cap output tokens. Increase it when evaluating reasoning-capable models so reasoning tokens do not exhaust the budget before an answer is returned.
+- Standard OpenAI Chat Completions options (`temperature`, `top_p`, `stop`, `response_format`, `tools`, `tool_choice`) are forwarded as supported by the selected model.
 
-- `temperature`
-- `max_tokens`
-- `top_p`
-- `presence_penalty`
-- `frequency_penalty`
-- `stop`
-- `response_format`
-- `tools`
-- `tool_choice`
+Check the [model catalog](https://spicyapi.ai/models) or `GET https://api.spicyapi.ai/v1/models` for current model IDs. See the [OpenAI migration guide](https://docs.spicyapi.ai/docs/migrate-from-openai) for endpoint details and [pricing](https://spicyapi.ai/pricing) for current rates.
 
-For the full shared option set, see the [OpenAI provider documentation](/docs/providers/openai/).
+## Embeddings
+
+Use SpicyAPI's OpenAI-compatible embedding models (such as `openai/text-embedding-3-small/embedding` or `openai/text-embedding-3-large/embedding`) for [similarity assertions](/docs/configuration/expected-outputs/similar/):
+
+```yaml
+defaultTest:
+  options:
+    provider:
+      embedding:
+        id: openai:embedding:openai/text-embedding-3-small/embedding
+        config:
+          apiBaseUrl: https://api.spicyapi.ai/v1
+          apiKeyEnvar: SPICY_API_KEY
+          headers:
+            OpenAI-Organization: ''
+```
+
+## Example
+
+The [provider-spicyapi example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-spicyapi) compares two SpicyAPI chat models and grades a similarity assertion using SpicyAPI embeddings with the same API key.

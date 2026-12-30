@@ -29,7 +29,6 @@ beforeEach(() =>
         'AIML_',
         'TOGETHER_',
         'ATLASCLOUD_',
-        'SPICY_',
       ],
     },
   ),
@@ -531,7 +530,6 @@ describe('Fireworks and NVIDIA NIM requests', () => {
 it.each([
   ['nvidia', 'NVIDIA_API_KEY', 'https://integrate.api.nvidia.com/v1'],
   ['atlascloud', 'ATLASCLOUD_API_KEY', 'https://api.atlascloud.ai/v1'],
-  ['spicyapi', 'SPICY_API_KEY', 'https://api.spicyapi.ai/v1'],
 ])('redacts the key when serializing %s configuration', async (family, apiKeyEnvar, apiBaseUrl) => {
   const provider = await loadApiProvider(route(family, 'default'), {
     options: { config: { apiKey: 'hidden-key', temperature: 0.7, max_tokens: 256 } },
@@ -549,7 +547,6 @@ describe('compatible chat endpoint overrides', () => {
   const processBase = 'https://process.invalid/v1';
   const proxy = 'https://proxy.invalid/v1';
   const atlas = 'https://api.atlascloud.ai/v1';
-  const spicy = 'https://api.spicyapi.ai/v1';
   const selected = { apiKeyEnvar: 'SELECTED_VENDOR_KEY' };
   const scoped = { SELECTED_VENDOR_KEY: 'scoped-secret' };
 
@@ -560,14 +557,10 @@ describe('compatible chat endpoint overrides', () => {
     ['atlascloud', {}, {}, atlas, 'default-secret'],
     ['atlascloud', { ...selected, apiBaseUrl: proxy }, {}, proxy, 'host-selected-secret'],
     ['atlascloud', selected, scoped, atlas, 'scoped-secret'],
-    ['spicyapi', {}, {}, spicy, 'default-secret'],
-    ['spicyapi', { ...selected, apiBaseUrl: proxy }, {}, proxy, 'host-selected-secret'],
-    ['spicyapi', selected, scoped, spicy, 'scoped-secret'],
   ] as const)('sends %s with %j and %j to %s', async (family, config, env, base, key) => {
     mockProcessEnv({
       FIREWORKS_API_BASE_URL: processBase,
       NVIDIA_API_BASE_URL: processBase,
-      SPICY_API_KEY: 'default-secret',
       [family.toUpperCase() + '_API_KEY']: 'default-secret',
     });
     const id = route(family, 'default');
@@ -595,21 +588,6 @@ describe('compatible chat endpoint overrides', () => {
   it('reports the AtlasCloud gateway status and diagnostic', async () => {
     const provider = await loadApiProvider('atlascloud:deepseek-v3', {
       env: { ATLASCLOUD_API_KEY: 'key' },
-    });
-    send.mockResolvedValueOnce(
-      Response.json(
-        { error: { message: 'Invalid request' } },
-        { status: 400, statusText: 'Bad Request' },
-      ),
-    );
-    const result = await provider.callApi('hello');
-    expect(result.error).toContain('400 Bad Request');
-    expect(result.error).toContain('Invalid request');
-  });
-
-  it('reports the SpicyAPI gateway status and diagnostic', async () => {
-    const provider = await loadApiProvider('spicyapi:deepseek/v4.1-flash/chat', {
-      env: { SPICY_API_KEY: 'key' },
     });
     send.mockResolvedValueOnce(
       Response.json(

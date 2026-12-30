@@ -639,9 +639,6 @@
         "SNOWFLAKE_ACCOUNT_IDENTIFIER": {
           "type": "string"
         },
-        "SPICY_API_KEY": {
-          "type": "string"
-        },
         "TOGETHER_API_KEY": {
           "type": "string"
         },
