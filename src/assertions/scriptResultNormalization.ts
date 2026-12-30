@@ -171,29 +171,29 @@ export function normalizeScriptAssertionResult(
     };
   }
 
-  const pass = result.pass !== inverse;
-  return {
+  // Grade the same snapshot that is returned, without mutating a custom grader's result.
+  const grade = {
     ...result,
-    pass,
-    reason: inverse
-      ? pass
-        ? 'Assertion passed'
-        : result.reason && result.reason !== 'Assertion passed'
-          ? result.reason
-          : `${labels.code} returned true`
-      : result.reason,
+    pass: result.pass,
+    reason: result.reason,
     assertion: result.assertion ?? assertion,
   };
-}
+  const { threshold } = assertion;
+  if (threshold !== undefined && grade.score < threshold) {
+    grade.pass = false;
+    const message = `${labels.language} score ${grade.score} is less than threshold ${threshold}`;
+    grade.reason = grade.reason ? `${message}: ${grade.reason}` : message;
+  }
 
-export function formatScriptThresholdReason(
-  language: string,
-  score: number,
-  threshold: number,
-  reason: string,
-): string {
-  const scoreMessage = `${language} score ${score} is less than threshold ${threshold}`;
-  return reason ? `${scoreMessage}: ${reason}` : scoreMessage;
+  if (inverse) {
+    grade.pass = !grade.pass;
+    if (grade.pass) {
+      grade.reason = 'Assertion passed';
+    } else if (!grade.reason || grade.reason === 'Assertion passed') {
+      grade.reason = `${labels.code} returned true`;
+    }
+  }
+  return grade;
 }
 
 /**
@@ -214,16 +214,6 @@ export function normalizeScriptObjectResult(
   if (!gradingResult) {
     throw new Error(
       `${labels.language} assertion must return a boolean, number, or {pass, score, reason} object with finite scores and weights. Got type ${typeof result}.`,
-    );
-  }
-
-  if (assertion.threshold !== undefined && gradingResult.score < assertion.threshold) {
-    gradingResult.pass = false;
-    gradingResult.reason = formatScriptThresholdReason(
-      labels.language,
-      gradingResult.score,
-      assertion.threshold,
-      gradingResult.reason,
     );
   }
 

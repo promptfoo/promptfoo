@@ -6,7 +6,6 @@ import { isSafeMode, SafeModeError } from '../util/safeMode';
 import {
   appendToReason,
   asGradingResult,
-  formatScriptThresholdReason,
   normalizeScriptAssertionResult,
 } from './scriptResultNormalization';
 
@@ -205,29 +204,11 @@ function normalizeJavascriptAssertionResult(
       'Custom function must return a GradingResult object with a finite score.',
     );
   }
-  if (typeof result !== 'object') {
-    return normalizedResult;
-  }
-
-  const threshold = assertion.threshold;
-  if (threshold !== undefined && normalizedResult.score < threshold) {
-    return {
-      ...normalizedResult,
-      pass: inverse,
-      reason: inverse
-        ? result.reason
-        : formatScriptThresholdReason(
-            'JavaScript',
-            normalizedResult.score,
-            threshold,
-            normalizedResult.reason,
-          ),
-    };
-  }
-
   // A GradingResult reason is explanatory prose, including an intentional empty string.
   // Preserve it for both inverse outcomes; primitive results keep their generated reasons.
-  return { ...normalizedResult, reason: result.reason };
+  return inverse && typeof result === 'object'
+    ? { ...normalizedResult, reason: result.reason }
+    : normalizedResult;
 }
 
 export const handleJavascript = async ({
