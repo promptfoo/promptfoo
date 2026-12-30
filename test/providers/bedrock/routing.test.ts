@@ -10,10 +10,13 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'moonshotai.kimi-k3',
     'xai.grok-4.6',
     'xai.grok-4.7',
+    'openai.gpt-daybreak-blue-6-sol',
+    'openai.gpt-daybreak-blue-6-luna',
     'openai.gpt-5.6-sol',
     'openai.gpt-6.2-sol',
     'openai.gpt-6.3-astra',
   ])('rejects unsupported profiles for the known model %s', (model) => {
+    expect(getBedrockModelRouteError(mode, model)).toContain(`us.${model}`);
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {
       const id = `${prefix}${model}`;
       for (const selector of [
@@ -83,6 +86,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   it.each([
     'eu.openai.gpt-7-future',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-5.6-sol',
+    'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-daybreak-blue-6-sol',
     'eu.zai.glm-5.4',
     'eu.moonshotai.kimi-k4',
     'eu.xai.grok-4.8',
