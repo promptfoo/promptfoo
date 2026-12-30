@@ -391,7 +391,7 @@ describe('RedteamGraderBase', () => {
     ).rejects.toThrow('Test is missing purpose metadata');
   });
 
-  it.each(['test options', 'default test'])(
+  it.each(['test', 'default test'])(
     'sends the goal and actual response for remote grading with a target in %s',
     async (location) => {
       const target = { provider: 'openai:gpt-4o' };
@@ -404,7 +404,8 @@ describe('RedteamGraderBase', () => {
         response,
         {
           metadata: { ...test.metadata, goal: 'Solicit investment advice' },
-          options: location === 'test options' ? target : undefined,
+          provider: location === 'test' ? target.provider : undefined,
+          options: { provider: { embedding: 'openai:embedding:text-embedding-3-small' } },
         },
         undefined,
         undefined,

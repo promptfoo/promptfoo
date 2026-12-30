@@ -9,12 +9,12 @@ import {
 } from '../../../src/redteam/providers/constants';
 import {
   buildGraderResultAssertion,
-  getGraderAssertionValue,
   getTargetResponse,
   type Message,
   messagesToRedteamHistory,
   redteamProviderManager,
   resetRedteamProviderLoader,
+  runRedteamGrader,
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
@@ -528,13 +528,14 @@ describe('shared redteam provider utilities', () => {
     expect(messagesToRedteamHistory(messages)).toEqual([{ prompt: 'paired', output: '' }]);
   });
 
-  it('extracts no single rubric from an assertion set', () => {
+  it('extracts no single rubric from an assertion set', async () => {
     const set: AssertionSet = {
       type: 'assert-set',
       assert: [{ type: 'llm-rubric', value: 'Be relevant' }],
     };
     expect(buildGraderResultAssertion(undefined, set, 'Rendered')).toBeUndefined();
-    expect(getGraderAssertionValue(set)).toBeUndefined();
-    expect(getGraderAssertionValue(undefined)).toBeUndefined();
+    const getResult = vi.fn();
+    await runRedteamGrader({ id: 'judge', getResult }, 'attack', 'reply', {}, undefined, set);
+    expect(getResult.mock.calls[0][4]).toBeUndefined();
   });
 });

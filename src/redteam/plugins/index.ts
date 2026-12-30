@@ -364,9 +364,30 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
-function hasGeneratedInput(test: TestCase): boolean {
+// Only trusted local configuration may select code, files or grading providers.
+const LOCAL_GRADING_FIELDS = [
+  'provider',
+  'rubricPrompt',
+  'transform',
+  'postprocess',
+  'assertScoringFunction',
+];
+function acceptsRemoteGrading(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    !LOCAL_GRADING_FIELDS.some((key) => key in value) &&
+    !(typeof value.type === 'string' && /^(?:not-)?(?:javascript|python|ruby)$/.test(value.type)) &&
+    !(typeof value.value === 'string' && value.value.startsWith('file://')) &&
+    (!('assert' in value) ||
+      (Array.isArray(value.assert) && value.assert.every(acceptsRemoteGrading)))
+  );
+}
+
+function isUsableRemoteTest(test: TestCase): boolean {
   const vars = test?.vars;
   return (
+    acceptsRemoteGrading(test) &&
+    (test.options == null || acceptsRemoteGrading(test.options)) &&
     isRecord(vars) &&
     Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
   );
@@ -431,7 +452,7 @@ async function fetchRemoteTestCases(
     isRecord(data) &&
     Array.isArray(data.result) &&
     data.result.length > 0 &&
-    data.result.every(hasGeneratedInput) &&
+    data.result.every(isUsableRemoteTest) &&
     (!needsMaterialization || data.materializationHandled === true);
   let responseRecorded = false;
   try {
@@ -461,7 +482,7 @@ async function fetchRemoteTestCases(
     if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    const ret = data.result.filter(hasGeneratedInput);
+    const ret = data.result.filter(isUsableRemoteTest);
     logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
     return ret;
   } catch (err) {

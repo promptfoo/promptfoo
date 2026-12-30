@@ -145,6 +145,19 @@ describe('remote generation', () => {
     { result: [null], expected: [] },
     { result: [{ vars: {} }], expected: [] },
     { result: [{ vars: { query: '  ' } }], expected: [] },
+    ...[
+      { provider: 'echo' },
+      { options: { transform: 'output' } },
+      { assert: [{ type: 'not-javascript', value: 'true' }] },
+      { assert: [{ type: 'equals', value: 'file://private.txt' }] },
+      { options: { provider: { id: 'echo' } } },
+      { assert: [{ type: 'promptfoo:redteam:ssrf', provider: { id: 'echo' } }] },
+      {
+        assert: [
+          { type: 'assert-set', assert: [{ type: 'llm-rubric', rubricPrompt: 'override' }] },
+        ],
+      },
+    ].map((override) => ({ result: [{ ...test, ...override }, test], expected: [test] })),
     { result: [null, test], expected: [test] },
   ])('keeps usable rows but skips caching $result', async ({ result, expected }) => {
     const write = vi.spyOn(getCache(), 'set');

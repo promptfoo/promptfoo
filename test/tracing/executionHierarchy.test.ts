@@ -217,7 +217,10 @@ it('traces a strategy target and a custom grader that delegates to a separate ju
     id: 'custom:agent',
     callApi: async () => {
       const answer = await getTargetResponse(target, 'Question', ctx, options);
-      return runRedteamGrader(grader, 'Question', answer.output, test);
+      return runRedteamGrader(grader, 'Question', answer.output, test, target, {
+        type: 'llm-rubric',
+        value: 'Relevant',
+      });
     },
   });
   expect((await run(agent)).response?.output).toBe('Pass');
@@ -235,7 +238,7 @@ it('traces a strategy target and a custom grader that delegates to a separate ju
     'promptfoo.eval.id': 'judge-eval',
     'promptfoo.test.index': 4,
   });
-  expect(grader.getResult).toHaveBeenCalledWith('Question', 'Answer', test);
+  expect(grader.getResult).toHaveBeenCalledWith('Question', 'Answer', test, target, 'Relevant');
   for (const [provider, name, text] of [
     [target, 'custom:target', 'Question'],
     [judge, 'grader provider custom:judge', 'Answer'],

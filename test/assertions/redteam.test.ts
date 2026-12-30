@@ -159,7 +159,6 @@ describe('saved strategy verdicts', () => {
     { config: { policy: 'second policy' } },
     { rubricPrompt: 'A different rubric' },
     { threshold: 0.9 },
-    { provider: 'a-different-grader' },
   ])('grades the second assertion independently when it specifies %j', async (config) => {
     const result = await grade(response(), { assert: [pii, { ...pii, ...config }] });
     expect(result.componentResults?.map(({ pass }) => pass)).toEqual([true, false]);
@@ -167,17 +166,28 @@ describe('saved strategy verdicts', () => {
     expect(judge.callApi).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects a different unknown grader instead of reusing the saved verdict', async () => {
+    const assertion = { ...pii, provider: 'a-different-grader' };
+    await expect(grade(response(), { assert: [pii, assertion] })).rejects.toThrow(
+      'Could not identify provider: a-different-grader',
+    );
+    expect(judge.callApi).not.toHaveBeenCalled();
+  });
+
   class RuntimeProvider {
     id() {
       return 'grader';
     }
-    async callApi() {
-      return { output };
+    callApi(prompt: string) {
+      return judge.callApi(prompt);
     }
   }
   it.each([
     ['callback', { value: () => true }],
-    ['provider with methods', { provider: createMockProvider() }],
+    [
+      'provider with methods',
+      { provider: createMockProvider({ callApi: (p) => judge.callApi(p) }) },
+    ],
     ['class instance', { provider: new RuntimeProvider() }],
     ['custom serializer', { value: { toJSON: () => ({}) } }],
   ] as const)('regrades assertions containing a %s', async (_, config) => {
