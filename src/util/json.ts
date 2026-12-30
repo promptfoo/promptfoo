@@ -38,7 +38,7 @@ export function compileJsonSchema(
   const ajv = getAjv();
   // Ajv registers nested IDs before validating the root. A rejected schema
   // could otherwise supply a validator for a later row, even if the root has no ID.
-  ajv.validateSchema(schema, true);
+  invariant(ajv.validateSchema(schema, true) === true, 'Expected a synchronous JSON meta-schema');
   // Rendering the same schema for another row or tool call produces a new object.
   // Ajv caches by object identity and rejects a second registration of its $id.
   const id = schema && typeof schema === 'object' && '$id' in schema ? schema.$id : undefined;
