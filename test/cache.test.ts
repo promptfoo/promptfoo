@@ -8,6 +8,7 @@ import {
   fetchWithCache,
   getCache,
   getHeadersForCacheKey,
+  hasSensitiveCacheValue,
   withCacheEnabled,
   withCacheNamespace,
 } from '../src/cache';
@@ -40,6 +41,13 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('bypasses oversized form candidates without blocking long plain text', () => {
+  const prefix = 'a '.repeat(64_000);
+  expect(hasSensitiveCacheValue(prefix)).toBe(false);
+  expect(hasSensitiveCacheValue(`${prefix}=x`)).toBe(true);
+  expect(hasSensitiveCacheValue(`${prefix}sub scription key=x`)).toBe(true);
 });
 
 describe('request identity and replay', () => {

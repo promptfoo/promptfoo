@@ -24,8 +24,16 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import {
+  isCredentialHeader,
+  isNonCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrlForLogging,
+} from './util/sanitizer';
 import { sleep } from './util/time';
+import { isUuid } from './util/uuid';
 import type { Cache } from 'cache-manager';
 
 import type { CacheOptions } from './types/cache';
@@ -393,6 +401,141 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
     );
   }
   return false;
+}
+
+/** Whether a field, variable or header name marks its value as a credential. */
+function isCredentialName(name: string, isBoolean: boolean): boolean {
+  const normalized = name.replace(/-/g, '_');
+  if (isSecretEnvVarName(normalized)) {
+    return true;
+  }
+  // A boolean under a broader match is a setting, such as "useAuth: true".
+  return (
+    !isBoolean &&
+    // Covers names such as "customAuth". A bare "oauth" names a protocol.
+    ((/auth(?:orization)?(?:_?(?:headers?|value|key|config))?\d*$/i.test(normalized) &&
+      !/^oauth\d*$/i.test(normalized)) ||
+      // Header name matching is broad, so limit it to custom headers. It would
+      // otherwise match ordinary fields such as "author" and "max_tokens".
+      (/^x_(?!author(?:s|ity)?$)/i.test(normalized) && isCredentialHeader(normalized, '')))
+  );
+}
+
+function hasSensitiveCacheText(text: string, fieldName: string): boolean {
+  // Form and query keys in arbitrary text can make URL sanitization costly.
+  // Skip the cache instead of partially scanning an oversized candidate.
+  if (
+    text.length > 16_384 &&
+    (text.includes('=') || (text.includes('?') && (text.startsWith('/') || URL.canParse(text))))
+  ) {
+    return true;
+  }
+  if (
+    looksLikeSecret(text) ||
+    text.includes('PRIVATE KEY-----') ||
+    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text) ||
+    // JWTs and URL userinfo can appear anywhere in the text. The bounded prefix
+    // finds JWTs joined to a label (e.g. "jwt-eyJ...") without quadratic scans.
+    /(?<![\w-])(?:[\w-]{0,19}[_-])?eyJ[\w-]{10,}\.[\w-]+\.[\w-]/.test(text) ||
+    /:\\?\/\\?\/[^\s/?#@]+@/.test(text)
+  ) {
+    return true;
+  }
+  // Basic credentials, quoted or not, encode "user:password". Check the
+  // separator to avoid classifying phrases like "basic math" as credentials.
+  for (const [, token] of text.matchAll(
+    /\bbasic(?:["']?\s*[:=]\s*|\s+)["'`“”‘’\\]*(?=([\w+/=-]{1,200}))/gi,
+  )) {
+    if (Buffer.from(token, 'base64').includes(':')) {
+      return true;
+    }
+  }
+  // Scan whole words once. Key assignments and HTTP headers can carry
+  // short credentials that don't look like tokens on their own.
+  for (const [, word, assignment, flag] of text.matchAll(
+    /([\w-]+)(["']?\s*[:=](\s*["']?(?:true|false)\b(?=["'`]*(?:[\s,;)}\]&!?*|]|\.(?:\s|$)|$)))?)?/gi,
+  )) {
+    if (looksLikeSecret(word) || (assignment && isCredentialName(word, Boolean(flag)))) {
+      return true;
+    }
+  }
+  // Apply the identifier exception per match, including script extensions.
+  for (const [token] of text.matchAll(/\b[a-z][a-z0-9]{1,15}_[\w.-]{20,}/gi)) {
+    if (!/^[a-z]{1,19}(?:_[a-z]{1,19})+(?:\.[a-z]{1,5})?\.?$/.test(token)) {
+      return true;
+    }
+  }
+  // Logging masks UUID path segments. A bare UUID under a non-secret ID
+  // field isn't a URL. Retain the stricter checks for paths and JWTs.
+  return !(/id$/i.test(fieldName) && isUuid(text)) && sanitizeUrlForLogging(text) !== text;
+}
+
+/**
+ * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
+ * Expects JSON-like input without circular references.
+ */
+export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0): boolean {
+  if (value == null || value === '') {
+    return false;
+  }
+  // Check each path component as well as compound names.
+  const fields = fieldName.split(/[.\[\]"'\s]+/);
+  // Vars loaded from CSV files hold booleans as strings.
+  const isBoolean =
+    typeof value === 'boolean' || (typeof value === 'string' && /^(?:true|false)$/i.test(value));
+  if (depth > 16 || fields.some((field) => isCredentialName(field, isBoolean))) {
+    return true;
+  }
+
+  const headers = fields.some((field) => field.toLowerCase() === 'headers');
+  if (headers && fields.length > 1) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.startsWith('{') || text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        // Cache identity uses the original bytes. A lossy parse (e.g. duplicate
+        // keys) can discard credentials. Allow whitespace from pretty-printing.
+        const compact = JSON.stringify(parsed);
+        if (compact !== text && compact.replace(/\s/g, '') !== text.replace(/\s/g, '')) {
+          return true;
+        }
+        return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
+      } catch {
+        // A bracketed role marker can start plain text. Keep malformed
+        // structured payloads out of the cache.
+        if (!/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
+          return true;
+        }
+      }
+    }
+    return headers || hasSensitiveCacheText(text, fieldName);
+  }
+  if (typeof value !== 'object') {
+    return false;
+  }
+
+  if (!headers && Array.isArray(value)) {
+    return value.some((item) => hasSensitiveCacheValue(item, '', depth + 1));
+  }
+
+  // Headers can be a record or an array of [name, value] pairs.
+  const entries = headers && Array.isArray(value) ? value : Object.entries(value);
+  return entries.some((entry) => {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      return true;
+    }
+    const [key, nested] = entry;
+    return (
+      typeof key !== 'string' ||
+      (headers && !isNonCredentialHeader(key)) ||
+      // Map keys are hashed verbatim too, even when the value is null.
+      hasSensitiveCacheValue(key, '', depth + 1) ||
+      hasSensitiveCacheValue(nested, key, depth + 1)
+    );
+  });
 }
 
 function getJsonValueForFetchCacheKey(value: unknown, fieldName?: string): unknown {
