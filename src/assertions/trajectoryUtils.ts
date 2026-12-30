@@ -5,7 +5,7 @@ import {
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
 } from '../tracing/toolAttributes';
-import { sanitizeObject } from '../util/sanitizer';
+import { REDACTED, sanitizeObject } from '../util/sanitizer';
 import { matchesPattern } from './traceUtils';
 
 import type { TraceData, TraceSpan } from '../types/tracing';
@@ -25,7 +25,7 @@ export interface TrajectoryStep {
   spanName: string;
   statusCode?: number;
   statusMessage?: string;
-  toolName?: string;
+  commandToolName?: string;
   type: TrajectoryStepType;
 }
 
@@ -347,7 +347,8 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
       const aliases = new Set<string>([span.name]);
       let args: unknown;
 
-      if (command && isCommandToolName(toolName, commandToolNames)) {
+      const isCommandTool = isCommandToolName(toolName, commandToolNames);
+      if (command && isCommandTool) {
         type = 'command';
         name = command;
         aliases.add(command);
@@ -397,7 +398,7 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
         startTime: span.startTime,
         statusCode: span.statusCode,
         statusMessage: span.statusMessage,
-        ...(toolName ? { toolName } : {}),
+        ...(isCommandTool ? { commandToolName: toolName } : {}),
         type,
       };
     });
@@ -413,13 +414,13 @@ export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
       return [step];
     }
 
-    if (step.type === 'command' && step.toolName) {
+    if (step.type === 'command' && step.commandToolName) {
       return [
         {
           ...step,
           // The span can be named after the command, so its name is left out here.
-          aliases: [step.toolName],
-          name: step.toolName,
+          aliases: [step.commandToolName],
+          name: step.commandToolName,
           type: 'tool',
         },
       ];
@@ -473,13 +474,17 @@ export function formatTrajectoryStep(step: TrajectoryStep): string {
   return `${step.type}:${step.name}`;
 }
 
-export function formatTrajectoryArgs(args: unknown): string {
+export function formatTrajectoryArgs(args: unknown, isCommandTool = false): string {
   if (args === undefined) {
     return '(none)';
   }
 
+  // Shell arguments can contain inline credentials even under innocuous field names.
+  if (isCommandTool) {
+    return REDACTED;
+  }
+
   try {
-    // Reasons are saved and exported, so secrets such as an API key in `env` are left out.
     const serialized = JSON.stringify(
       sanitizeObject(args, { context: 'trajectory arguments', maxDepth: Infinity }),
     );
@@ -488,7 +493,7 @@ export function formatTrajectoryArgs(args: unknown): string {
     }
   } catch {}
 
-  return String(args);
+  return REDACTED;
 }
 
 function compactJudgeTrajectorySteps(steps: JudgeTrajectoryStep[]): JudgeTrajectoryStep[] {

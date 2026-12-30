@@ -525,23 +525,30 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
     ignoredDefaults.length > 0
       ? `. Ignored default argument(s): ${ignoredDefaults.join(', ')}`
       : '';
-  const expectedArgsLabel = formatTrajectoryArgs(expectedArgs);
+  const expectedArgsLabel = formatTrajectoryArgs(
+    expectedArgs,
+    matchingSteps.some((step) => !!step.commandToolName),
+  );
+  const matchedArgsLabel =
+    matchedStep && formatTrajectoryArgs(matchedStep.args, !!matchedStep.commandToolName);
   const observedArgsLabel =
     stepsWithArgs.length > 0
-      ? stepsWithArgs.map((step) => formatTrajectoryArgs(step.args)).join(', ')
+      ? stepsWithArgs
+          .map((step) => formatTrajectoryArgs(step.args, !!step.commandToolName))
+          .join(', ')
       : '(none)';
 
   let reason: string;
   if (params.inverse) {
     if (basePass) {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}`;
+      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${matchedArgsLabel}`;
     } else if (matchingSteps.length === 0) {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed because no tool call matched it`;
     } else {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed. Observed args: ${observedArgsLabel}`;
     }
   } else if (basePass) {
-    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
+    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${matchedArgsLabel}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
   } else if (matchingSteps.length === 0) {
     reason = `No tool call matched "${matcherLabel}". Actual tools: ${formatStepList(actualTools)}`;
   } else if (stepsWithArgs.length === 0) {

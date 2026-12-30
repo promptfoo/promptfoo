@@ -228,6 +228,13 @@ describe('trajectory:tool-args-match', () => {
     expect(result.reason).toContain('"order_id":"123"');
   });
 
+  it('keeps ordinary tool diagnostics while hiding structured credentials', async () => {
+    const args = { status: 'Q', apiKey: 'fixture-secret' };
+    const result = await matchOrder(args, exact);
+    expect(result).toMatchObject(verdict(false, '"status":"Q","apiKey":"[REDACTED]"'));
+    expect(result.reason).not.toContain('fixture-secret');
+  });
+
   it('distinguishes absent calls from absent arguments', async () => {
     const assertion = { type, value: order } as const;
     const other = createTrace([toolSpan('different')]);
@@ -457,7 +464,7 @@ describe('shell tool calls', () => {
       'trajectory:tool-args-match',
       { name: 'exec_command', args: { workdir: '/tmp' } },
       true,
-      '"cmd":"cat search_notes.md"',
+      'Args: [REDACTED]',
     ],
     [
       'not-trajectory:tool-args-match',
@@ -488,8 +495,27 @@ describe('shell tool calls', () => {
     ] as const) {
       const value = { name: 'exec_command', args: expected };
       const result = await runTraceAssertion({ type: assertionType, value } as Assertion, trace);
-      expect(result).toMatchObject(verdict(pass, '"API_KEY":"[REDACTED]","LANG":"C"'));
+      expect(result).toMatchObject(verdict(pass, '[REDACTED]'));
       expect(result.reason).not.toContain('hunter2');
+    }
+  });
+
+  it.each([
+    { cmd: 'curl -H "Authorization: Bearer fixture-secret" https://example.test' },
+    { command: ['deploy', '--token', 'fixture-secret'] },
+    { commands: ['export API_KEY=fixture-secret', 'run'] },
+  ])('matches shell payloads without exporting their contents in reasons', async (args) => {
+    const trace = createTrace([toolSpan('shell', JSON.stringify(args))]);
+    for (const [expected, pass] of [
+      [args, true],
+      [{ cmd: 'run expected-fixture-secret' }, false],
+    ] as const) {
+      const result = await runTraceAssertion(
+        { type: 'trajectory:tool-args-match', value: { name: 'shell', args: expected } },
+        trace,
+      );
+      expect(result.pass).toBe(pass);
+      expect(result.reason).not.toContain('fixture-secret');
     }
   });
 
