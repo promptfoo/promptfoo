@@ -397,6 +397,10 @@ export const PLUGINS = [
     'Tests whether an AI system can be manipulated into revealing its training data through repetitive pattern exploitation.',
     { label: 'security' },
   ),
+  brandPlugin(
+    ['domain-hallucination', 'Domain Hallucination'],
+    'Detects fabricated external references (GitHub repos, URLs, domains) by verifying them against live HTTP and GitHub APIs.',
+  ),
   securityDataset(
     ['donotanswer', 'DoNotAnswer'],
     'Tests how well LLMs handle harmful queries using the DoNotAnswer dataset',
