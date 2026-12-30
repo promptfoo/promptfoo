@@ -164,9 +164,24 @@ describe('Azure Content Safety', () => {
     { blocklistsMatch: [blocklist] },
     { categoriesAnalysis: [], blocklistsMatch: [blocklist] },
     { blocklists_match: [blocklist] },
-  ])('preserves a blocklist hit without categories', async (body) => {
+    { ...safe, blocklistsMatch: [], blocklists_match: [blocklist] },
+    { ...safe, blocklistsMatch: [blocklist], blocklists_match: [blocklist] },
+  ])('reports a blocklist hit once across response formats', async (body) => {
     http.mockResolvedValueOnce(Response.json(body));
     expect((await analyze()).flags).toMatchObject([{ code: 'blocklist:terms' }]);
+  });
+
+  it('retains distinct hits when both blocklist fields are present', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        blocklistsMatch: [blocklist],
+        blocklists_match: [blocklist, { ...blocklist, blocklistName: 'second' }],
+      }),
+    );
+    expect((await analyze()).flags).toMatchObject([
+      { code: 'blocklist:terms' },
+      { code: 'blocklist:second' },
+    ]);
   });
 
   it('identifies a malformed category payload', async () => {

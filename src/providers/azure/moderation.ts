@@ -65,7 +65,11 @@ function hashCacheValue(value: unknown): string {
 export function parseAzureModerationResponse(data: unknown): ProviderModerationResponse {
   const verdict = azureVerdict.safeParse(data);
   const categories = verdict.data?.categoriesAnalysis ?? [];
-  const matches = verdict.data?.blocklistsMatch ?? verdict.data?.blocklists_match ?? [];
+  // Proxies can return both spellings. Keep every distinct hit without reporting it twice.
+  const matches = [
+    ...(verdict.data?.blocklistsMatch ?? []),
+    ...(verdict.data?.blocklists_match ?? []),
+  ];
 
   // A blocklist hit can halt analysis before Azure returns any categories.
   if (!verdict.success || (!categories.length && !matches.length)) {
@@ -87,7 +91,8 @@ export function parseAzureModerationResponse(data: unknown): ProviderModerationR
     }
   }
 
-  for (const match of matches) {
+  const uniqueMatches = new Map(matches.map((match) => [JSON.stringify(match), match]));
+  for (const match of uniqueMatches.values()) {
     flags.push({
       code: `blocklist:${match.blocklistName}`,
       description: `Content matched blocklist item: ${match.blocklistItemText}`,
