@@ -347,9 +347,11 @@ it.each([
   expect(JSON.parse((raw() as HTMLTextAreaElement).value)).toEqual({ retained: 'original' });
   await replace(raw(), '{');
   expect(next()).toBeDisabled();
-  await replace(raw(), '{"new":"value"}');
+  await replace(raw(), '{"new":"value","apiKey":"live-credential"}');
+  expect(validation().targetConfigError).toBeNull();
+  expect(useRedTeamConfig.getState().config.target.config.apiKey).toBe('live-credential');
   await user.click(next());
-  expect(saved().config).toEqual({ new: 'value' });
+  expect(saved().config).toEqual({ new: 'value', apiKey: '[Re-enter credential]' });
   expect(onNext).toHaveBeenCalled();
 });
 
@@ -374,7 +376,11 @@ it.each([
     expect(next()).toBeEnabled();
     await replace(editor, value + ' ');
     await user.click(next());
-    expect(saved()).toMatchObject({ inputs: { variable: '' }, config: { [key]: value + ' ' } });
+    expect(useRedTeamConfig.getState().config.target).toMatchObject({
+      inputs: { variable: '' },
+      config: { [key]: value + ' ' },
+    });
+    expect(saved().inputs).toEqual({ variable: '' });
     expect(onNext).toHaveBeenCalled();
   },
 );

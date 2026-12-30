@@ -22,6 +22,17 @@ describe.each([
     expect(body.tool_choice).toEqual(expected);
   });
 
+  it('applies native Claude restrictions after a Unity system service override', async () => {
+    const model = 'system.ai.claude-opus-5-6';
+    const { body } = await new Provider('custom', {
+      config: { ...endpoint, passthrough: { model, ...sampling, tool_choice: 'required' } },
+    }).getOpenAiBody('hi');
+    expect(body.model).toBe(model);
+    for (const key of [...Object.keys(sampling), 'tool_choice']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
   it('recognizes OpenRouter variants on an OpenAI-compatible endpoint', async () => {
     const model = 'anthropic/claude-sonnet-5.6:nitro';
     const { body } = await new Provider(model, {
@@ -81,6 +92,7 @@ describe.each([
     ['gpt-4.1', undefined],
     ['claude-haiku-4-5', undefined],
     ['prod-claude-router-5', undefined],
+    ['prod-system.ai.claude-opus-5-6', undefined],
     ['anthropic/claude-sonnet-5.6:tenant', undefined],
     ['claude-tenant-proxy-claude-haiku-5-5', undefined],
     ['claude-haiku-5-5-internal-example', undefined],

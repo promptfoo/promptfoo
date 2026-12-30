@@ -533,6 +533,14 @@ export function normalizeAnthropicModelName(modelName: string): string {
 
 /** Shared gateways may use opaque deployment aliases. Only match complete known model IDs. */
 export function getGatewayClaudeCapabilities(modelId: string) {
+  // Unity system services identify a native model, including regional and ZDR variants.
+  if (modelId.startsWith('system.ai.claude-')) {
+    const model = modelId.slice('system.ai.'.length);
+    return {
+      samplingParamsDeprecated: isSamplingParamsDeprecatedClaudeModel(model),
+      forcedToolChoiceUnsupported: isForcedToolChoiceUnsupportedClaudeModel(model),
+    };
+  }
   // Only the fine-tune base identifies the model. Later fields are user-defined.
   const model = /(?:^|\/)ft:([^:]+)(?::|$)/.exec(modelId)?.[1] ?? modelId;
   const leaf = model.slice(model.lastIndexOf('/') + 1);

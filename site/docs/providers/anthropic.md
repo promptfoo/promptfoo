@@ -60,15 +60,14 @@ This also enables [model-graded assertions](#model-graded-tests) such as `llm-ru
 
 Find IDs available to your organization with Anthropic’s [Models API](https://platform.claude.com/docs/en/api/models/list). Some models, including Mythos, require approval. An unavailable model can return the same `not_found_error` as a retired model.
 
+Starting with Claude 4.6, IDs without dates identify [pinned model versions](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions). Use the exact ID from the catalog. Appending `-latest` can cause a `not_found_error`.
+
 ### Retired on the Anthropic API
 
-Check [model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) for retirement dates and replacements. Promptfoo retains prices for historical evaluations. Partner platforms set their own availability dates.
+Check [Anthropic’s retirement schedule](https://platform.claude.com/docs/en/about-claude/model-deprecations) for your model. Promptfoo retains prices for historical evaluations.
 
-:::note Model aliases
-
-Copy the exact ID or alias from the vendor catalog. For example, on the Anthropic API, `claude-sonnet-4-5` resolves to `claude-sonnet-4-5-20250929`. Appending `-latest` can cause a `not_found_error`.
-
-:::
+- Sonnet 4.5 (`claude-sonnet-4-5` and `claude-sonnet-4-5-20250929`) retired on November 30, 2026. Migrate to `claude-sonnet-5-6`.
+- Opus 4.5 (`claude-opus-4-5` and `claude-opus-4-5-20251101`) is scheduled for retirement on January 22, 2027. Migrate to `claude-opus-5-6` or `claude-opus-5-5`.
 
 ### Cross-Platform Model Availability
 
@@ -90,6 +89,7 @@ Check the provider guide for supported regions and authentication. Use a geograp
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
 | apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
+| maxRetries      | -                     | Maximum retries for each SDK request and each [scheduler call](/docs/configuration/rate-limits/). Set to `0` to disable both. Defaults to 2 for the SDK and 3 for the scheduler.      |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
 | cost            | -                     | Legacy per-token override applied to both input and output pricing                                                                                                                    |
@@ -1075,8 +1075,9 @@ context the same way as its own: W3C trace context only, and trace context that 
 
 Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
 Messages response body. If that read times out or the connection drops, the SDK can resend
-the request even after receiving HTTP 200. The first request may already have run. If you operate
-a gateway, return `x-should-retry: false` in the response headers to prevent this SDK retry.
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
