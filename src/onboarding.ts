@@ -563,8 +563,8 @@ export async function createDummyFiles(
       choice('[Ollama] Llama, Qwen, Phi, ...', 'ollama:chat:llama3.2:3b', 'ollama:chat:phi4'),
       choice(
         '[WatsonX] Llama, IBM Granite, ...',
-        'watsonx:meta-llama/llama-3-2-11b-vision-instruct',
-        'watsonx:ibm/granite-3-3-8b-instruct',
+        'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+        'watsonx:chat:ibm/granite-4-h-small',
       ),
     ];
 

@@ -6,6 +6,7 @@ import { isPlainObject } from '@app/utils/isPlainObject';
 import { AlertTriangle, Info } from 'lucide-react';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { getTargetCredentialError } from '../../utils/wizardDraft';
 import PageWrapper from '../PageWrapper';
 import Prompts from '../Prompts';
 import ProviderConfigEditor from './ProviderConfigEditor';
@@ -28,7 +29,8 @@ const requiresPrompt = (target: ProviderOptions) => {
 
 export default function TargetConfiguration({ onNext, onBack }: TargetConfigurationProps) {
   const { config, updateConfig, providerType } = useRedTeamConfig();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: draftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = draftError ?? getTargetCredentialError(config);
   const selectedTarget: ProviderOptions = config.target || DEFAULT_HTTP_TARGET;
   const [providerError, setProviderError] = useState<string | null>(null);
   const promptRequired = requiresPrompt(selectedTarget);

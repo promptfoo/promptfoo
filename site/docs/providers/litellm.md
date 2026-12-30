@@ -9,7 +9,7 @@ keywords:
     openai compatible,
     language models,
     ai evaluation,
-    gpt-4,
+    gpt-6,
     claude,
     gemini,
     llama,
@@ -44,9 +44,9 @@ Example:
 
 ```yaml
 providers:
-  - id: litellm:gpt-5-mini
+  - id: litellm:gpt-6-luna
   # or
-  - id: litellm:chat:gpt-5-mini
+  - id: litellm:chat:gpt-6-luna
 ```
 
 Use the model name exposed by your proxy, such as `litellm:gpt-6.3-astra`. If the model requires Responses for function tools, configure the proxy to forward those Chat Completions requests to the Responses API.
@@ -78,7 +78,7 @@ If you're running a LiteLLM proxy server:
 
 ```yaml
 providers:
-  - id: litellm:gpt-5-mini # Sends LITELLM_API_KEY as the bearer token
+  - id: litellm:gpt-6-luna # Sends LITELLM_API_KEY as the bearer token
     config:
       apiBaseUrl: http://localhost:4000
       # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
@@ -90,7 +90,7 @@ Since LiteLLM uses the OpenAI format, you can use the OpenAI provider:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5-mini
+  - id: openai:chat:gpt-6-luna
     config:
       apiBaseUrl: http://localhost:4000
       apiKeyEnvar: LITELLM_API_KEY # the OpenAI provider reads OPENAI_API_KEY unless you redirect it
@@ -102,11 +102,12 @@ providers:
 
 ```yaml
 providers:
-  - id: litellm:gpt-4.1-mini # Sends LITELLM_API_KEY as the bearer token
+  - id: litellm:gpt-6-luna # Sends LITELLM_API_KEY as the bearer token
     config:
+      reasoning_effort: none
       # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
       temperature: 0.7
-      max_tokens: 1000
+      max_completion_tokens: 1000
 ```
 
 ### Advanced configuration
@@ -189,7 +190,7 @@ description: LiteLLM evaluation example
 
 providers:
   # Chat models
-  - id: litellm:gpt-5-mini
+  - id: litellm:gpt-6-luna
   - id: litellm:claude-sonnet-5 # Sends LITELLM_API_KEY; the proxy holds ANTHROPIC_API_KEY
     # config:
     # apiKey: "{{ env.LITELLM_API_KEY }}"  # optional, overrides LITELLM_API_KEY
@@ -217,7 +218,7 @@ tests:
 
 LiteLLM supports models from all major providers:
 
-- **OpenAI**: GPT-4.1, GPT-4, GPT-3.5, embeddings, and more
+- **OpenAI**: GPT-6 Luna, GPT-6.1 Terra and embeddings
 - **Anthropic**: Claude 5, Claude 4.x, and earlier models
 - **Google**: Gemini and PaLM models
 - **Meta**: Llama models

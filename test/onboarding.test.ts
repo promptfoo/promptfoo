@@ -273,6 +273,14 @@ describe('project onboarding', () => {
     expect(readme).not.toContain('OPENAI_API_KEY');
   });
 
+  it('offers watsonx chat models for the comparison', async () => {
+    await choose('compare', '[WatsonX]');
+    expect(suite().providers).toEqual([
+      'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+      'watsonx:chat:ibm/granite-4-h-small',
+    ]);
+  });
+
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
     const expectedProviders = ['cohere:command-a-plus-05-2026', 'cohere:command-a-03-2025'];

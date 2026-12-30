@@ -294,7 +294,7 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.1.1'], // GHSA-hjrx-998g-jwmr and earlier node-tar advisories
+  ['tar', '<8.2.2'], // GHSA-q375-c72j-q2hj, GHSA-h4px-73qx-fmc4 and earlier advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
@@ -501,6 +501,8 @@ describe('package manifests', () => {
       'code-scan-action/package.json',
       'examples/config-websockets/basic/test-server/package.json',
       'examples/config-websockets/streaming/server/package.json',
+      'examples/openai-agents-basic/package.json',
+      'examples/openai-agents-advanced/package.json',
       'examples/provider-http/auth-signature/package.json',
       'examples/provider-http/auth-signature-jks/package.json',
       'examples/provider-http/auth-signature-pfx/package.json',
