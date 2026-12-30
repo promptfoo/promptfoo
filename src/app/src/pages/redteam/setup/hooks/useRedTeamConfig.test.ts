@@ -865,6 +865,8 @@ describe('useRedTeamConfig', () => {
     it.each([
       '[',
       'div:',
+      'button >> ',
+      'button:near(div,)',
       'button:has-text()',
       'button:has-text',
       'button:has-text(Submit)',
@@ -997,6 +999,7 @@ describe('useRedTeamConfig', () => {
         { action: 'navigate', args: { url: '{{url}}' } },
         { action: 'navigate', args: { url: 'https://{{ prompt }}.test' } },
         { action: 'click', args: { selector: 'button:has-text("Submit")' } },
+        { action: 'click', args: { selector: 'div >> button:has-text("left, right >> next")' } },
         { action: 'click', args: { selector: 'button:text("Submit")' } },
         { action: 'click', args: { selector: 'button:text-is("Submit")' } },
         { action: 'click', args: { selector: 'button:text-matches("^Submit$", "i")' } },
@@ -1086,7 +1089,7 @@ describe('useRedTeamConfig', () => {
 
   const unrelatedEdits = [
     ['description', () => useRedTeamConfig.getState().updateConfig('description', 'edited')],
-    ['plugins', () => useRedTeamConfig.getState().updatePlugins(['harmful:privacy'])],
+    ['plugins', () => useRedTeamConfig.getState().updateConfig('plugins', ['harmful:privacy'])],
     [
       'application definition',
       () => useRedTeamConfig.getState().updateApplicationDefinition('purpose', 'edited'),
@@ -1869,36 +1872,6 @@ describe('useRedTeamConfig', () => {
 
     useRedTeamConfig.getState().setProviderType('openai');
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(invalidJsonError);
-  });
-
-  describe('updatePlugins', () => {
-    it('keeps overrides for the selected plugin while applying edits and replacing the selection', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([
-        { id: 'bfla', numTests: 3, config: { targetSystems: ['unrelated'] } },
-        { id: 'bola', numTests: 10, config: { targetSystems: ['billing'], severity: 'high' } },
-      ]);
-
-      updatePlugins(['harmful:hate', { id: 'bola', config: { targetSystems: ['accounts'] } }]);
-
-      expect(useRedTeamConfig.getState().config.plugins).toEqual([
-        'harmful:hate',
-        { id: 'bola', numTests: 10, config: { targetSystems: ['accounts'], severity: 'high' } },
-      ]);
-    });
-
-    it('avoids notifying subscribers when an editor update merges back to the current plugins', () => {
-      const { updatePlugins } = useRedTeamConfig.getState();
-      updatePlugins([{ id: 'bola', numTests: 5, config: { targetSystems: ['billing'] } }]);
-      const onChange = vi.fn();
-      const unsubscribe = useRedTeamConfig.subscribe(onChange);
-      try {
-        updatePlugins([{ id: 'bola', config: { targetSystems: ['billing'] } }]);
-        expect(onChange).not.toHaveBeenCalled();
-      } finally {
-        unsubscribe();
-      }
-    });
   });
 
   describe('setFullConfig', () => {
