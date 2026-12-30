@@ -24,6 +24,7 @@ prompts:
           name: MovieReviewSentiment
           schema:
             type: object
+            additionalProperties: false
             properties:
               sentiment:
                 type: string
