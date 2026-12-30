@@ -560,6 +560,12 @@ providers:
 | `scopes`            | Custom OAuth scopes (default: `cloud-platform`)          |
 | `googleAuthOptions` | Passthrough options for `google-auth-library` GoogleAuth |
 
+These settings also apply when you pass service account JSON through `credentials`.
+For service accounts, `googleAuthOptions.universeDomain` takes precedence over the
+domain in the credential file. It configures authentication only. Vertex requests
+still use the API endpoint selected by the provider. The Google Auth library does
+not support domain-wide delegation for service accounts outside `googleapis.com`.
+
 ## Configuration
 
 ### Environment Variables

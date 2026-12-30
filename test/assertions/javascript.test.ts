@@ -48,6 +48,7 @@ describe('inline JavaScript', () => {
     'const x = { return: 4 }; x./* ; */ return / 2 === 2',
     'const x = { default: 4 }; x?.default / /[;/*]/.source.length === 0.8',
     'const x = { of: 4 }; x?.of / 2 === 2',
+    'const x = { class: 4 }; (x?.class) / 2 === 2',
     'const x = { if: () => 4 }; x?.if() / 2 === 2',
     'const x = { while: () => 4 }; x.while() / 2 === 2',
     'const x = { function: 4 }; const n = x?.function * 2; const f = () => {}; n === 8',
