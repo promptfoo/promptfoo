@@ -332,3 +332,30 @@ it.each(['grouped', 'serial', 'concurrent'])(
     expect(error.mock.calls.flat().join()).not.toContain('Assertion grading failed');
   },
 );
+
+it('processes model-graded errors row-by-row when maxErrors is enabled', async () => {
+  const judge = createMockProvider({
+    id: 'judge',
+    callApi: async () => {
+      throw new Error('grader unavailable');
+    },
+  });
+  const testSuite = suite([], {
+    tests: ['alpha', 'beta', 'gamma'].map((topic) => ({
+      vars: { topic },
+      assert: [{ ...rubric(judge), value: `Judge ${topic}` }],
+    })),
+  });
+  const record = await evaluateSuite(testSuite, { ...serial, maxErrors: 1 });
+  const summary = await record.toEvaluateSummary();
+
+  expect(testSuite.providers[0].callApi).toHaveBeenCalledOnce();
+  expect(judge.callApi).toHaveBeenCalledOnce();
+  expect(summary.stats.errors).toBe(1);
+  expect(summary.results).toMatchObject([
+    {
+      failureReason: ResultFailureReason.ERROR,
+      error: expect.stringContaining('grader unavailable'),
+    },
+  ]);
+});

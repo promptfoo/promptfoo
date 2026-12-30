@@ -11,6 +11,7 @@ import {
   getEnvInt,
   getEnvString,
   getEvalTimeoutMs,
+  getMaxErrors,
   getMaxEvalTimeMs,
   getProcessEnv,
   getProviderEnvString,
@@ -244,5 +245,21 @@ it('keeps implicit file loading for downstream Vitest consumers', () => {
     expect(output).toBe('fixture');
   } finally {
     removeTempDir(dir);
+  }
+});
+
+it('uses the max-errors fallback for absent and invalid values and honors explicit zero', () => {
+  vi.stubEnv('PROMPTFOO_MAX_ERRORS', undefined);
+  expect(getMaxErrors()).toBe(0);
+  expect(getMaxErrors(3)).toBe(3);
+
+  vi.stubEnv('PROMPTFOO_MAX_ERRORS', '4');
+  expect(getMaxErrors()).toBe(4);
+  vi.stubEnv('PROMPTFOO_MAX_ERRORS', '0');
+  expect(getMaxErrors(3)).toBe(0);
+
+  for (const value of ['invalid', '2fail', '1.5', '-1', ' ', '9007199254740992']) {
+    vi.stubEnv('PROMPTFOO_MAX_ERRORS', value);
+    expect(getMaxErrors(3)).toBe(3);
   }
 });
