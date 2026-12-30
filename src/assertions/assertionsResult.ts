@@ -5895,7 +5895,6 @@ function nestedCopyEntryIndexes(
     receivedOwners,
     receivedLists,
     emittedCopyOrigins,
-    resolveLineage,
   );
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
