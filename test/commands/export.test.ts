@@ -195,11 +195,12 @@ it.each(['file', 'console'])(
 );
 
 it.each(['process', 'saved config'])(
-  'omits bytes referenced by residual blobUris when %s enables stripping',
+  'removes legacy response blob references and bytes when %s enables stripping',
   async (source) => {
     useBlobStore();
     const record = await EvalFactory.createOldResult();
     const blob = await image(record, 'stripped image');
+    const errors = vi.spyOn(logger, 'error');
     const db = await getDb();
     const results = record.results as EvaluateSummaryV2;
     results.results[0].response = {
@@ -220,7 +221,9 @@ it.each(['process', 'saved config'])(
     }
     await run('eval', record.id, '--output', filename, '--include-media');
     const saved = read();
-    expect(saved.results.results[0].response.metadata.blobUris).toEqual([blob.uri]);
+    expect(errors).not.toHaveBeenCalled();
+    expect(saved.results.table.body[0].outputs).toHaveLength(2);
+    expect(JSON.stringify(saved)).not.toContain(blob.uri);
     expect(saved).not.toHaveProperty('blobAssets');
   },
 );

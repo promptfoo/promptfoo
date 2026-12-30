@@ -183,6 +183,9 @@ describe('local server OpenAPI contract', () => {
       paths['/api/model-audit/scans/{id}']?.get,
       paths['/api/model-audit/scans/{id}']?.delete,
       paths['/api/providers/test']?.post,
+      paths['/api/results/{id}']?.get,
+      paths['/api/results/{id}/tools']?.get,
+      paths['/api/results/{id}/rows/{testIdx}/{promptIdx}']?.get,
       paths['/api/blobs/{hash}']?.get,
     ]) {
       const validate = ajv.compile(mediaSchema(operation?.responses?.[500]));

@@ -337,3 +337,46 @@ it('imports server DTO schemas without mutating the user config directory', () =
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+it('serves a compact report and fetches the full matching row and tool list separately', async () => {
+  const evaluation = await save({});
+  const output = 'x'.repeat(20_000);
+  await evaluation.addResult(
+    createEvaluateResult({ testIdx: 1, promptIdx: 0, response: { output } }),
+  );
+  const url = results + '/' + evaluation.id;
+  const { body } = await api
+    .get(url + '?resultProjection=redteamReport&includeTraces=false')
+    .expect(200);
+  expect(body.data.traces).toBeUndefined();
+  const [row] = body.data.results.results;
+  expect(row.response.output).toBe(output.slice(0, 10240));
+  const response = await api.get(url + '/rows/1/0?resultId=' + row.id).expect(200);
+  expect(response.body.data.response.output).toBe(output);
+  await api.get(url + '/rows/1/0?resultId=wrong').expect(404);
+  await api.get(url + '/tools').expect(200, { data: [] });
+});
+
+it.each([
+  '/rows/-1/0',
+  '/rows/1/0.5',
+  '/rows/0/0?resultId=',
+  '/rows/0/0?legacyResultIndex=-1',
+  '?includeTraces=oops',
+  '?resultProjection=unknown',
+])('rejects malformed report queries %s before lookup', async (path) => {
+  await api.get(results + '/missing' + path).expect(400);
+});
+
+it('distinguishes missing report data from internal errors without leaking details', async () => {
+  const url = results + '/' + (await save({})).id;
+  const error = new Error('private-db-token');
+  vi.spyOn(Eval, 'findById').mockRejectedValue(error);
+  vi.spyOn(Eval, 'getReportTools').mockRejectedValue(error);
+  vi.spyOn(Eval, 'getResultByIdAndIndices').mockRejectedValue(error);
+  for (const suffix of ['', '/tools', '/rows/1/2']) {
+    const response = await api.get(url + suffix).expect(500);
+    expect(response.body.error).toBeTruthy();
+    expect(response.text).not.toContain(error.message);
+  }
+});

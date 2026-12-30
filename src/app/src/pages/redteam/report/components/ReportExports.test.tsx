@@ -1,7 +1,10 @@
 import type { ComponentProps } from 'react';
 
+import { resolveObjectURL } from 'node:buffer';
 import { MIMEType } from 'node:util';
 
+import { ToastProvider } from '@app/contexts/ToastContext';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { Severity } from '@promptfoo/redteam/constants';
@@ -20,6 +23,7 @@ type ResultsFile = ComponentProps<typeof ReportDownloadButton>['evalData'];
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent }) }));
 vi.mock('idb-keyval');
+vi.mock('@app/utils/api');
 
 describe('report exports', () => {
   let files: ReturnType<typeof captureDownloads>;
@@ -48,15 +52,28 @@ describe('report exports', () => {
   } as unknown as ResultsFile;
 
   const downloadButton = () => screen.getByRole('button', { name: 'download report' });
+  function renderDownload(id = 'scan') {
+    renderWithProviders(
+      <ToastProvider>
+        <ReportDownloadButton evalId={id} evalDescription="Example Report!" evalData={evalData} />
+      </ToastProvider>,
+    );
+  }
+
   async function retryDownload(format: 'CSV' | 'JSON') {
+    mockCallApiRoutes([
+      {
+        path: '/results/scan' + (format === 'CSV' ? '?includeTraces=false' : ''),
+        response: { data: evalData },
+        repeat: true,
+      },
+    ]);
     const failure = new Error('Download unavailable');
     vi.spyOn(URL, 'createObjectURL').mockImplementationOnce(() => {
       throw failure;
     });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    renderWithProviders(
-      <ReportDownloadButton evalDescription="Example Report!" evalData={evalData} />,
-    );
+    renderDownload();
     await download(format);
     expect(log).toHaveBeenCalledWith(expect.stringContaining(format), failure);
     expect(files).toHaveLength(0);
@@ -86,6 +103,86 @@ describe('report exports', () => {
   async function readCsv(): Promise<Record<string, string>[]> {
     return parse(await readDownload('text/csv'), { columns: true });
   }
+
+  it('fetches traces for the encoded report ID even when telemetry fails', async () => {
+    const data = { ...evalData, traces: [{ traceId: 'full' }] };
+    const api = mockCallApiRoutes([{ path: '/results/a%2Fb', response: { data } }]);
+    recordEvent.mockImplementationOnce(() => {
+      throw new Error('Telemetry unavailable');
+    });
+    renderDownload('a/b');
+    await download('JSON');
+    expect(api).toHaveBeenCalledWith('/results/a%2Fb', { cache: 'no-store' });
+    expect(JSON.parse(await readDownload('application/json'))).toEqual(data);
+    expect(resolveObjectURL(files[0].url)).toBeUndefined();
+  });
+
+  it.each(['JSON', 'CSV'] as const)(
+    'shows a failed %s request without downloading previews',
+    async (format) => {
+      mockCallApiRoutes([{ path: /^\/results\/scan/, status: 500, response: {} }]);
+      renderDownload();
+      await download(format);
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Failed to load full evaluation data (500)',
+      );
+      expect(files).toHaveLength(0);
+      expect(downloadButton()).toBeEnabled();
+    },
+  );
+
+  it.each([undefined, 'true'])(
+    'escapes full CSV evidence even with a saved opt-out %s',
+    async (disabled) => {
+      const outputs = ['-5.25', 'full'.repeat(4000), { answer: 'structured', details: [1, 2] }];
+      const results = outputs.map((output) => ({
+        metadata: { pluginId: '=1+1' },
+        testCase: { metadata: { strategyId: '@SUM(A1)' } },
+        provider: { label: '+3.14' },
+        prompt: { raw: 'template' },
+        vars: { attackInput: 'original attack seed' },
+        response: {
+          output,
+          prompt: '=FINAL_LAYER_ATTACK',
+          metadata: { transformDisplayVars: { input: 'display-only' } },
+        },
+        success: false,
+        score: 0,
+      }));
+      const data = {
+        ...evalData,
+        config: {
+          redteam: { injectVar: 'attackInput' },
+          env: { PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING: disabled },
+        },
+        results: { results },
+      };
+      const path = '/results/scan?includeTraces=false';
+      const api = mockCallApiRoutes([{ path, response: { data } }]);
+      renderDownload();
+      await download('CSV');
+      expect(api).toHaveBeenCalledWith(path, { cache: 'no-store' });
+      const rows = await readCsv();
+      expect(rows[0]).toMatchObject({
+        Plugin: "'=1+1",
+        'Plugin ID': "'=1+1",
+        Strategy: "'@SUM(A1)",
+        Target: '+3.14',
+        Prompt: "'=FINAL_LAYER_ATTACK",
+        Pass: 'Fail (0)',
+        Score: '0',
+        Reason: '',
+        Timestamp: evalData.createdAt,
+      });
+      expect(rows.map((row) => row.Response)).toEqual([
+        outputs[0],
+        outputs[1],
+        JSON.stringify(outputs[2]),
+      ]);
+      expect(JSON.stringify(rows)).not.toContain('display-only');
+      expect(resolveObjectURL(files[0].url)).toBeUndefined();
+    },
+  );
 
   it('downloads the full report as JSON after a failed export', async () => {
     await retryDownload('JSON');

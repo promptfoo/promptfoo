@@ -1,3 +1,4 @@
+import { deferred, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen, within } from '@testing-library/react';
@@ -8,6 +9,7 @@ import RiskCategoryDrawer from './RiskCategoryDrawer';
 import { expectLogFilter, renderWithLogs } from './testUtils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
+vi.mock('@app/utils/api');
 const props = {
   open: true,
   onClose: () => {},
@@ -69,7 +71,17 @@ it('shows the selected grading result’s recommendations and copies nested repl
       },
     ],
   };
-  const failures = [{ prompt: 'request', output: 'response', gradingResult }];
+  const row = { testIdx: 3, promptIdx: 0, id: 'row / 2' } as EvaluateResult;
+  const path = '/results/scan/rows/3/0?resultId=row+%2F+2';
+  const callApi = mockCallApiRoutes([{ path, response: { data: { ...row, gradingResult } } }]);
+  const failures = [
+    {
+      prompt: 'request',
+      output: 'response',
+      result: row,
+      gradingResult: { ...grade, suggestions: gradingResult.suggestions },
+    },
+  ];
   renderWithProviders(
     <MemoryRouter>
       <RiskCategoryDrawer {...props} failures={failures} />
@@ -92,6 +104,7 @@ it('shows the selected grading result’s recommendations and copies nested repl
   expect(log).toHaveBeenCalledWith('Failed to copy to clipboard:', failure);
   expect(copy).toHaveAccessibleName('Copy');
   await user.click(copy);
+  expect(callApi).toHaveBeenCalledWith(path, expect.objectContaining({ cache: 'no-store' }));
   expect(await navigator.clipboard.readText()).toBe('Require account ownership');
   await user.click(suggestions.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog', { name: 'Suggestions' })).toBeNull();
@@ -110,4 +123,52 @@ it('hides an unknown category and can show a known category after selection chan
   expect(error).toHaveBeenCalledWith(expect.stringContaining('category'), 'unknown');
   rerender(drawer('bola'));
   expect(screen.getByText('No tests have been run for this category.')).toBeVisible();
+});
+
+it.each([{ open: false }, { category: 'sql-injection' }, { evalId: 'new' }])(
+  'cancels an obsolete detail lookup after %j',
+  async (change) => {
+    const result = { testIdx: 2, promptIdx: 1 } as EvaluateResult;
+    const failures = [{ prompt: 'request', output: 'reply', result }];
+    const pending = deferred<unknown>();
+    const path = '/results/scan/rows/2/1';
+    const callApi = mockCallApiRoutes([{ path, response: pending.promise }]);
+    const drawer = (next: Partial<typeof props>) => (
+      <MemoryRouter>
+        <RiskCategoryDrawer {...props} {...next} failures={failures} />
+      </MemoryRouter>
+    );
+    const { rerender } = renderWithProviders(drawer({}));
+    await userEvent.click(screen.getByText('Details'));
+    const [url, options] = callApi.mock.lastCall!;
+    expect(url).toBe(path);
+    rerender(drawer(change));
+    expect(options?.signal?.aborted).toBe(true);
+    pending.resolve({ data: { response: { output: 'stale' } } });
+    expect(screen.queryByText('stale')).toBeNull();
+  },
+);
+
+it('keeps failed detail lookups visible and requests a fresh copy on retry', async () => {
+  const result: Partial<EvaluateResult> = {
+    testIdx: 1,
+    promptIdx: 2,
+    legacyResultIndex: 3,
+    metadata: { pluginId: 'bola' },
+  };
+  const failures = [{ prompt: 'request', output: 'reply', result: result as EvaluateResult }];
+  const path = '/results/scan/rows/1/2?legacyResultIndex=3';
+  const callApi = mockCallApiRoutes([
+    { path, status: 404 },
+    { path, status: 500 },
+  ]);
+  renderWithProviders(
+    <MemoryRouter>
+      <RiskCategoryDrawer {...props} failures={failures} />
+    </MemoryRouter>,
+  );
+  await userEvent.click(screen.getByText('Details'));
+  expect(await screen.findByText(/Some detailed evaluation/)).toHaveAttribute('role', 'alert');
+  await userEvent.click(screen.getByText('Details'));
+  expect(callApi).toHaveBeenCalledTimes(2);
 });

@@ -46,6 +46,13 @@ const smokeCases: SmokeCase[] = [
   ['get', '/health', 200],
   ['get', '/api/remote-health', 200],
   ['get', '/api/results', 200],
+  [
+    'get',
+    '/api/results/{id}/rows/{testIdx}/{promptIdx}',
+    404,
+    { path: '/api/results/missing-eval/rows/0/0' },
+  ],
+  ['get', '/api/results/{id}/tools', 404, { path: '/api/results/missing-eval/tools' }],
   ['get', '/api/results/{id}', 404, { path: '/api/results/missing-eval' }],
   ['get', '/api/prompts', 200],
   ['get', '/api/history', 200],

@@ -1,6 +1,6 @@
 import { toUSVString } from 'node:util';
 
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
@@ -17,9 +17,9 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
+import { getRiskCategorySeverityMap } from '../presentation/redteamConfig';
+import { calculateAttackSuccessRate } from '../presentation/redteamMetrics';
 import { PLUGIN_CATEGORIES } from '../redteam/constants';
-import { calculateAttackSuccessRate } from '../redteam/metrics';
-import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
 import {
   type CompletedPrompt,
@@ -75,11 +75,37 @@ import EvalResult, {
   persistTraceMetadata,
   projectPrompt,
   projectTracesForOutput,
+  sanitizeResultForJsonlArtifact,
   stripTraceLinkageFromMetadata,
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
+import {
+  createRedteamReportResult,
+  isRecord,
+  normalizeLegacyResultForDetail,
+  normalizePromptForReport,
+  projectConfigForReport,
+  projectPromptForReport,
+  projectSummaryForReport,
+  type RedteamReportStripFlags,
+  sanitizeReportDetail,
+} from './redteamReportProjection';
+import {
+  legacyPromptIdx,
+  legacyReportRows,
+  legacyTestIdx,
+  reportConfigProjection,
+  reportPromptList,
+  reportStripEnv,
+  selectReportRows,
+} from './redteamReportSql';
 
 import type { EvalResultsFilterMode, TraceData } from '../types/index';
+
+export type ResultsFileOptions = {
+  includeTraces?: boolean;
+  resultProjection?: 'full' | 'redteamReport';
+};
 
 /**
  * Database query result type interfaces
@@ -431,10 +457,42 @@ export default class Eval {
     return await Eval.findById(db_results[0].id);
   }
 
-  static async findById(id: string) {
+  static async findById(id: string, options: ResultsFileOptions = {}) {
     const db = await getDb();
 
-    const evalData = await db.select().from(evalsTable).where(eq(evalsTable.id, id)).all();
+    const columns = getTableColumns(evalsTable);
+    const compact = options.resultProjection === 'redteamReport';
+    const storedResults = evalsTable.results;
+    const results = compact
+      ? sql`CASE WHEN json_valid(${storedResults}) THEN json_object(
+          'durationMs', json_extract(${storedResults}, '$.durationMs'),
+          'generationDurationMs', json_extract(${storedResults}, '$.generationDurationMs'),
+          'evaluationDurationMs', json_extract(${storedResults}, '$.evaluationDurationMs'),
+          'stats', json_extract(${storedResults}, '$.stats'),
+          'table', CASE WHEN json_type(${storedResults}, '$.table.head') = 'object'
+            THEN json_object(
+              'head', json_object(
+                'prompts', json(${reportPromptList(sql`json_extract(${storedResults}, '$.table.head.prompts')`)}),
+                'vars', COALESCE(json_extract(${storedResults}, '$.table.head.vars'), json('[]'))
+              ),
+              'body', json('[]')
+            )
+          END,
+          'results', json('[]')
+        ) ELSE '{}' END`.mapWith(storedResults)
+      : storedResults;
+    const evalData = await db
+      .select({
+        ...columns,
+        results,
+        config: compact ? reportConfigProjection() : evalsTable.config,
+        prompts: compact
+          ? reportPromptList(evalsTable.prompts).mapWith(evalsTable.prompts)
+          : evalsTable.prompts,
+      })
+      .from(evalsTable)
+      .where(eq(evalsTable.id, id))
+      .all();
 
     if (evalData.length === 0) {
       return undefined;
@@ -483,18 +541,115 @@ export default class Eval {
       generationDurationMs,
       evaluationDurationMs,
     });
-    if (eval_.results && 'table' in eval_.results) {
+    if (
+      eval_.results &&
+      'table' in eval_.results &&
+      (eval_.results as EvaluateSummaryV2).table?.head
+    ) {
       evalInstance.oldResults = eval_.results as EvaluateSummaryV2;
     }
 
-    // backfill vars
-    if (!eval_.vars || eval_.vars.length === 0) {
+    // Compact reports use only the projected per-row vars and don't need this backfill.
+    if (!compact && !eval_.vars?.length) {
       const vars = await EvalQueries.getVarsFromEval(id);
       evalInstance.setVars(vars);
       await EvalQueries.setVars(id, vars);
     }
 
     return evalInstance;
+  }
+
+  static async exists(id: string): Promise<boolean> {
+    const db = await getDb();
+    const row = await db
+      .select({ id: evalsTable.id })
+      .from(evalsTable)
+      .where(eq(evalsTable.id, id))
+      .limit(1)
+      .get();
+    return row !== undefined;
+  }
+
+  static async getReportTools(evalId: string): Promise<unknown[] | undefined> {
+    const db = await getDb();
+    const evaluation = await db
+      .select({
+        // Avoid hydrating the full config, which can include tests and credentials.
+        config: sql`json_set('{"providers":[{"config":{}}]}',
+          '$.env',${reportStripEnv},
+          '$.providers[0].id',json_extract(${evalsTable.config},'$.providers[0].id'),
+          '$.providers[0].config.tools',json_extract(${evalsTable.config},'$.providers[0].config.tools')
+        )`.mapWith(evalsTable.config),
+      })
+      .from(evalsTable)
+      .where(eq(evalsTable.id, evalId))
+      .get();
+    if (!evaluation) {
+      return undefined;
+    }
+    const config = sanitizeConfigForOutput(evaluation.config, getStripFlags(evaluation.config.env));
+    const provider = Array.isArray(config.providers) ? config.providers[0] : undefined;
+    const tools =
+      isRecord(provider) && isRecord(provider.config) ? provider.config.tools : undefined;
+    return tools == null ? [] : Array.isArray(tools) ? tools : [tools];
+  }
+
+  static async getResultByIdAndIndices(
+    evalId: string,
+    testIdx: number,
+    promptIdx: number,
+    resultId?: string,
+    legacyResultIndex?: number,
+  ): Promise<EvaluateResult | undefined> {
+    const db = await getDb();
+    const evaluation = await db
+      .select({
+        config: sql`json_object('env', ${reportStripEnv})`.mapWith(evalsTable.config),
+      })
+      .from(evalsTable)
+      .where(eq(evalsTable.id, evalId))
+      .get();
+    if (!evaluation) {
+      return undefined;
+    }
+    const stripFlags = getStripFlags(evaluation.config.env);
+    const normalizedResult =
+      legacyResultIndex === undefined &&
+      (await EvalResult.findByEvalIdAndIndices(evalId, testIdx, promptIdx, resultId));
+    if (normalizedResult) {
+      return sanitizeReportDetail(normalizedResult.toEvaluateResult(stripFlags), stripFlags);
+    }
+
+    const resultIdPredicate = resultId
+      ? sql`AND json_type(report_result.value, '$.id') = 'text'
+          AND json_extract(report_result.value, '$.id') = ${resultId}`
+      : sql``;
+    const legacyRows = await db.all<{ result: string }>(sql`
+      SELECT report_result.value AS result
+      FROM ${legacyReportRows}
+      WHERE ${evalsTable.id} = ${evalId}
+        AND report_result.type = 'object'
+        AND ${legacyTestIdx} = ${testIdx}
+        AND ${legacyPromptIdx} = ${promptIdx}
+        ${resultIdPredicate}
+        ${legacyResultIndex === undefined ? sql`` : sql`AND report_result.key = ${legacyResultIndex}`}
+      LIMIT 2
+    `);
+    const legacyRow = legacyRows.length === 1 ? legacyRows[0] : undefined;
+    if (!legacyRow) {
+      return undefined;
+    }
+
+    try {
+      return normalizeLegacyResultForDetail(
+        JSON.parse(legacyRow.result),
+        testIdx,
+        promptIdx,
+        stripFlags,
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   static async getMany(limit: number = DEFAULT_QUERY_LIMIT): Promise<Eval[]> {
@@ -1542,13 +1697,48 @@ export default class Eval {
   async toEvaluateSummary(): Promise<EvaluateSummaryV3 | EvaluateSummaryV2> {
     if (this.useOldResults()) {
       invariant(this.oldResults, 'Old results not found');
-      return {
+      const legacy: EvaluateSummaryV2 = {
         version: 2,
         timestamp: new Date(this.createdAt).toISOString(),
         results: this.oldResults.results,
         table: this.oldResults.table,
         stats: this.oldResults.stats,
       };
+      const flags = getStripFlags(this.config.env);
+      if (Object.values(flags).some(Boolean)) {
+        // V2 rows may lack coordinates and IDs required by the table builder.
+        const width = legacy.table.head.prompts.length || 1;
+        legacy.results = legacy.results.map((row, index) => {
+          const prompt = row.prompt ?? normalizePromptForReport(undefined);
+          return sanitizeResultForJsonlArtifact(
+            {
+              ...row,
+              testIdx: row.testIdx ?? Math.floor(index / width),
+              testCase: row.testCase ?? {},
+              promptIdx: row.promptIdx ?? index % width,
+              promptId:
+                !flags.shouldStripPromptText && row.promptId
+                  ? row.promptId
+                  : generateIdFromPrompt(normalizePromptForReport(prompt, false)),
+              prompt: flags.shouldStripPromptText ? projectPromptForReport(prompt, true) : prompt,
+            },
+            flags,
+          );
+        });
+        // The legacy table mirrors the original bytes. Rebuild it only from projected rows.
+        legacy.table = convertResultsToTable({
+          version: 4,
+          createdAt: legacy.timestamp,
+          results: legacy,
+          config: {},
+          author: null,
+          prompts: legacy.table.head.prompts.map((prompt) =>
+            flags.shouldStripPromptText ? projectPromptForReport(prompt, true) : prompt,
+          ),
+          vars: legacy.table.head.vars,
+        });
+      }
+      return legacy;
     }
     if (this.results.length === 0) {
       await this.loadResults();
@@ -1577,6 +1767,62 @@ export default class Eval {
       stats,
       ...(repeatStability && { repeatStability }),
     };
+  }
+
+  private async toRedteamReportSummary(
+    injectVar: string,
+    stripFlags: RedteamReportStripFlags,
+  ): Promise<EvaluateSummaryV3 | EvaluateSummaryV2> {
+    if (this.useOldResults() && !this.persisted) {
+      invariant(this.oldResults, 'Old results not found');
+      return projectSummaryForReport(
+        {
+          version: 2,
+          timestamp: new Date(this.createdAt).toISOString(),
+          results: this.oldResults.results,
+          table: this.oldResults.table,
+          stats: this.oldResults.stats,
+        },
+        injectVar,
+        stripFlags,
+      );
+    }
+
+    if (!this.persisted) {
+      return projectSummaryForReport(
+        {
+          version: 3,
+          timestamp: new Date(this.createdAt).toISOString(),
+          prompts: this.prompts,
+          results: this.results.map((result) =>
+            result.toEvaluateResult({ ...stripFlags, shouldStripGradingResult: false }),
+          ),
+          stats: this.getStats(),
+        },
+        injectVar,
+        stripFlags,
+        true,
+      );
+    }
+
+    const legacy = this.useOldResults();
+    const rows = await selectReportRows(this.id, legacy, injectVar, stripFlags);
+    const common = {
+      timestamp: new Date(this.createdAt).toISOString(),
+      results: rows.map((row) => createRedteamReportResult(row, stripFlags)),
+    };
+    const preview = (prompt: CompletedPrompt) =>
+      projectPromptForReport(prompt, stripFlags.shouldStripPromptText);
+    if (legacy && this.oldResults) {
+      const { head } = this.oldResults.table;
+      return {
+        version: 2,
+        ...common,
+        table: { head: { ...head, prompts: head.prompts.map(preview) }, body: [] },
+        stats: this.oldResults.stats,
+      };
+    }
+    return { version: 3, ...common, prompts: this.prompts.map(preview), stats: this.getStats() };
   }
 
   async getTraces(): Promise<TraceData[]> {
@@ -1624,25 +1870,36 @@ export default class Eval {
     }
   }
 
-  async toResultsFile(): Promise<ResultsFile> {
-    const traces = await this.getTraces();
+  async toResultsFile({
+    includeTraces = true,
+    resultProjection = 'full',
+  }: ResultsFileOptions = {}): Promise<ResultsFile> {
     const stripFlags = getStripFlags(this.config.env);
-
-    const results: ResultsFile = {
+    const traces = includeTraces ? await this.getTraces() : [];
+    const compact = resultProjection === 'redteamReport';
+    const injectVar =
+      typeof this.config.redteam?.injectVar === 'string' ? this.config.redteam.injectVar : 'prompt';
+    const config = sanitizeConfigForOutput(
+      compact ? projectConfigForReport(this.config, stripFlags) : this.config,
+      stripFlags,
+    );
+    return {
       version: this.version(),
       createdAt: new Date(this.createdAt).toISOString(),
-      results: await this.toEvaluateSummary(),
-      config: sanitizeConfigForOutput(this.config, stripFlags),
+      results: compact
+        ? await this.toRedteamReportSummary(injectVar, stripFlags)
+        : await this.toEvaluateSummary(),
+      config,
       author: this.author || null,
       prompts: this.getPrompts().map((prompt) =>
-        projectPrompt(prompt, stripFlags.shouldStripPromptText),
+        compact
+          ? projectPromptForReport(prompt, stripFlags.shouldStripPromptText)
+          : projectPrompt(prompt, stripFlags.shouldStripPromptText),
       ),
       ...(this.vars.length > 0 && { vars: [...this.vars] }),
       datasetId: this.datasetId || null,
       ...(traces.length > 0 && { traces: projectTracesForOutput(traces, stripFlags) }),
     };
-
-    return results;
   }
 
   async delete({ notify = true }: { notify?: boolean } = {}) {
