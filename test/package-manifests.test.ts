@@ -241,6 +241,7 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-fc93-c74h-77mv, GHSA-v2xw-v38h-4hcm, GHSA-v58w-qm4h-mqpq,
   // GHSA-v7w6-2782-mvq5, and GHSA-vpwj-rpc9-pr89 are fixed in 2.1.13.
   ['@hono/node-server', '<2.1.13'],
+  ['@isaacs/nonrecursive-glob-match', '<1.1.4'], // GHSA-5r2g-5pfx-4x5m
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
@@ -281,8 +282,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w,
-  // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8.
-  ['minimatch', '>=11.0.0 <=11.0.11'],
+  // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2.
+  ['minimatch', '>=11.0.0 <11.0.14'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.6 || >=7.0.0 <7.1.8'], // GHSA-rj75-hqrm-r3gf, GHSA-67xj-gfww-g738
