@@ -1,5 +1,16 @@
 import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
-import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
+import {
+  expandStrategyCollections,
+  matchesStrategy,
+  REDTEAM_DEFAULTS,
+  STRATEGY_COLLECTION_MAPPINGS,
+  strategyTestLimit,
+} from '@promptfoo/redteam/constants';
+import {
+  getBijectionVariantCount,
+  getLayerVariantCount,
+  isAttackProvider,
+} from '@promptfoo/redteam/shared/attackProviders';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
 
@@ -7,6 +18,25 @@ import type { Config } from '../../types';
 
 export function getStrategyId(strategy: RedteamStrategy): string {
   return typeof strategy === 'string' ? strategy : strategy.id;
+}
+
+export function getLayerConfigError(steps: RedteamStrategy[]): string | undefined {
+  const attackIndex = steps.findIndex((step) => isAttackProvider(getStrategyId(step)));
+  if (
+    attackIndex >= 0 &&
+    steps
+      .slice(attackIndex + 1)
+      .some(
+        (step) =>
+          typeof step !== 'string' &&
+          step.id === 'bijection' &&
+          typeof step.config?.n === 'number' &&
+          step.config.n > 1,
+      )
+  ) {
+    return 'Bijection fan-out must be 1 after an attack provider';
+  }
+  return undefined;
 }
 
 // Strategies that require configuration before they can be used
@@ -24,7 +54,8 @@ function isLayerStrategyConfigValid(strategy: RedteamStrategy): boolean {
   return (
     Array.isArray(steps) &&
     steps.length > 0 &&
-    steps.every((step) => step != null && step !== '' && typeof step !== 'undefined')
+    steps.every((step) => step != null && step !== '' && typeof step !== 'undefined') &&
+    !getLayerConfigError(steps)
   );
 }
 
@@ -68,6 +99,7 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   base64: 1,
   basic: 0, // The base cases are counted separately below.
   'best-of-n': 1,
+  bijection: 1,
   camelcase: 1,
   citation: 1,
   crescendo: 10,
@@ -93,18 +125,27 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   'mischievous-user': 5,
   morse: 1,
   multilingual: 1, // Deprecated: now handled by global language config
-  'other-encodings': 1,
+  'other-encodings': STRATEGY_COLLECTION_MAPPINGS['other-encodings'].length,
   emoji: 1,
   piglatin: 1,
   'prompt-injection': 1,
+  'random-case': 1,
   retry: 1,
   rot13: 1,
+  'text-mutations': STRATEGY_COLLECTION_MAPPINGS['text-mutations'].length,
+  'unicode-noise': 1,
   video: 1,
+  'whitespace-obfuscation': 1,
+  zalgo: 1,
+  'zero-width': 1,
 };
 
-export function getEstimatedProbes(config: Config) {
-  const { numTests, plugins, strategies, language } = normalizeRedteamConfigForPreview(config);
-  const pluginCounts = new Map<string, number>();
+function estimatePluginCounts({
+  numTests,
+  plugins,
+  language,
+}: ReturnType<typeof normalizeRedteamConfigForPreview>) {
+  const pluginCounts = new Map<string, { id: string; count: number }>();
   for (const entry of plugins) {
     const plugin = typeof entry === 'string' ? { id: entry } : entry;
     const severity = 'severity' in plugin ? plugin.severity : undefined;
@@ -119,29 +160,44 @@ export function getEstimatedProbes(config: Config) {
     const count = plugin.id === 'intent' ? intentCount : pluginNumTests || numTests;
     const pluginLanguage = plugin.config?.language ?? language;
     const numLanguages = Array.isArray(pluginLanguage) ? pluginLanguage.length : 1;
-    pluginCounts.set(key, count * numLanguages);
+    pluginCounts.set(key, { id: plugin.id, count: count * numLanguages });
   }
-  const baseProbes = Array.from(pluginCounts.values()).reduce((total, count) => total + count, 0);
 
-  // Calculate total multiplier for all active strategies
-  const strategyMultiplier = strategies.reduce((total, strategy) => {
-    const strategyId: Strategy =
-      typeof strategy === 'string' ? (strategy as Strategy) : (strategy.id as Strategy);
-    return strategyId === 'retry' ? total : total + STRATEGY_PROBE_MULTIPLIER[strategyId];
-  }, 0);
+  return [...pluginCounts.values()];
+}
 
-  const basicStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'basic');
-  const includeBasicTests =
-    typeof basicStrategy === 'object' ? (basicStrategy.config?.enabled ?? true) : true;
-  const basicProbes = includeBasicTests ? baseProbes : 0;
-  // Runtime applies retry to the enabled base cases before adding other strategies.
-  const retryStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'retry');
-  const retryProbes = retryStrategy
-    ? typeof retryStrategy === 'object' && typeof retryStrategy.config?.numTests === 'number'
-      ? retryStrategy.config.numTests
-      : basicProbes
-    : 0;
-  return basicProbes + retryProbes + baseProbes * strategyMultiplier;
+export function getEstimatedProbes(config: Config) {
+  const normalized = normalizeRedteamConfigForPreview(config);
+  const counts = estimatePluginCounts(normalized);
+  const baseProbes = counts.reduce((sum, plugin) => sum + plugin.count, 0);
+  const expanded = expandStrategyCollections(
+    normalized.strategies.map((s) => (typeof s === 'string' ? { id: s } : s)),
+    counts.map((plugin) => plugin.id),
+  );
+  let strategyProbes = 0;
+  for (const strategy of expanded) {
+    const { id, config } = strategy;
+    if (id === 'basic' || id === 'retry') {
+      continue;
+    }
+    const sources = counts.reduce(
+      (sum, plugin) => (matchesStrategy(strategy, plugin.id) ? sum + plugin.count : sum),
+      0,
+    );
+    const multiplier =
+      id === 'layer'
+        ? getLayerVariantCount(config)
+        : id === 'bijection'
+          ? getBijectionVariantCount(config)
+          : (STRATEGY_PROBE_MULTIPLIER[id as Strategy] ?? 1);
+    strategyProbes += Math.min(sources * multiplier, strategyTestLimit(config?.numTests));
+  }
+
+  const basic = expanded.find((s) => s.id === 'basic');
+  const basicProbes = basic?.config?.enabled === false ? 0 : baseProbes;
+  const retry = expanded.find((s) => s.id === 'retry');
+  const retryProbes = retry ? (retry.config?.numTests ?? basicProbes) : 0;
+  return basicProbes + retryProbes + strategyProbes;
 }
 
 export function getEstimatedDuration(config: Config): string {

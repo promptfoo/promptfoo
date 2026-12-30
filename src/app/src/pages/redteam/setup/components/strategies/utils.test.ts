@@ -202,3 +202,42 @@ describe('duration estimates', () => {
     expect(duration(3598)).toBe('~1h 1m');
   });
 });
+
+it.each([
+  ['text-mutations', 'zalgo', 14],
+  ['other-encodings', 'morse', 10],
+] as const)('counts each member of %s once', (collection, member, expected) => {
+  const options = { numTests: 2, plugins: ['bola'] } satisfies Workload;
+  expect(probes({ ...options, strategies: [collection] })).toBe(expected);
+  expect(
+    probes({ ...options, strategies: [collection, { id: member, config: { seed: 'override' } }] }),
+  ).toBe(expected);
+});
+
+it('keeps collection coverage outside a scoped member override', () => {
+  expect(
+    probes({
+      numTests: 2,
+      plugins: ['pii:direct', 'harmful:privacy'],
+      strategies: [
+        { id: 'text-mutations', config: { plugins: ['harmful'] } },
+        { id: 'zalgo', config: { plugins: ['pii'], intensity: 8 } },
+      ],
+    }),
+  ).toBe(18);
+});
+
+it('counts bijection variants within limits and in valid provider layers', () => {
+  const step = { id: 'bijection', config: { n: 3 } } as const;
+  const options = { plugins: ['bola', 'bfla'], numTests: 1 } satisfies Workload;
+  expect(probes({ ...options, strategies: [step] })).toBe(8);
+  expect(probes({ ...options, strategies: [{ ...step, config: { n: 3, numTests: 1 } }] })).toBe(3);
+  expect(probes({ ...options, strategies: [{ ...step, config: { n: 3, dispersion: 0 } }] })).toBe(
+    4,
+  );
+  const layer = { id: 'layer' as const, config: { steps: [step, 'jailbreak'] } };
+  expect(probes({ ...options, strategies: [layer] })).toBe(8);
+  expect(isStrategyConfigured('layer', layer)).toBe(true);
+  layer.config.steps.reverse();
+  expect(isStrategyConfigured('layer', layer)).toBe(false);
+});

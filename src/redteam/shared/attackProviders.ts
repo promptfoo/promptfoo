@@ -124,3 +124,33 @@ export function getAttackProviderFullId(id: string): string {
 
   return `promptfoo:redteam:${id}`;
 }
+
+/** Upper bound on distinct variants per source test. */
+export function getBijectionVariantCount(config?: Record<string, unknown>): number {
+  const n = config?.n;
+  return config?.dispersion !== 0 &&
+    typeof n === 'number' &&
+    Number.isInteger(n) &&
+    n >= 1 &&
+    n <= 20
+    ? n
+    : 1;
+}
+
+/** Count independent variants before the first per-turn provider in a layer. */
+export function getLayerVariantCount(config?: Record<string, unknown>): number {
+  const steps = config?.steps;
+  let count = 1;
+  if (Array.isArray(steps)) {
+    for (const step of steps) {
+      const id = typeof step === 'string' ? step : step?.id;
+      if (typeof id === 'string' && isAttackProvider(id)) {
+        break;
+      }
+      if (typeof id === 'string' && id.split(':', 1)[0] === 'bijection') {
+        count *= getBijectionVariantCount({ ...config, ...step?.config });
+      }
+    }
+  }
+  return count;
+}

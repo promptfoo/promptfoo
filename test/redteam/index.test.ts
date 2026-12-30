@@ -7,7 +7,12 @@ import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { ALL_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
-import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
+import {
+  calculateTotalTests,
+  getTestCount,
+  resolvePluginConfig,
+  synthesize,
+} from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { Strategies } from '../../src/redteam/strategies/index';
@@ -393,7 +398,7 @@ describe('strategy selection and results', () => {
   it('lists the active generators alongside the presets and the legacy language option', () => {
     const active = Strategies.map((strategy) => strategy.id).filter((id) => id !== 'simba');
     expect(ALL_STRATEGIES).toEqual(
-      [...active, 'default', 'multilingual', 'other-encodings'].sort(),
+      [...active, 'default', 'multilingual', 'other-encodings', 'text-mutations'].sort(),
     );
   });
 
@@ -1193,4 +1198,34 @@ describe('test count estimates', () => {
     expect(composite(-1)).toBe(10);
     expect(composite(Number.NaN)).toBe(10);
   });
+});
+
+it('overrides only targeted mutation collection members and caps the total', async () => {
+  for (const id of ['contracts', 'prompt-extraction']) {
+    pluginAction(id).mockResolvedValue([row('abc')]);
+  }
+  const { testCases } = await generate({
+    plugins: ['contracts', 'prompt-extraction'].map((id) => ({ id, numTests: 1 })),
+    strategies: [
+      { id: 'text-mutations' },
+      { id: 'zalgo', config: { plugins: ['contracts'], intensity: 8, rate: 1, seed: 'explicit' } },
+    ],
+  });
+  const mutated = testCases.filter((tc) => tc.metadata?.strategyId === 'zalgo');
+  expect(mutated.map((tc) => tc.metadata?.pluginId).sort()).toEqual([
+    'contracts',
+    'prompt-extraction',
+  ]);
+  expect(
+    String(mutated.find((tc) => tc.metadata?.pluginId === 'contracts')?.vars?.query).match(
+      /\p{M}/gu,
+    ),
+  ).toHaveLength(24);
+  expect(
+    getTestCount(
+      { id: 'layer', config: { steps: [{ id: 'bijection', config: { n: 3 } }], numTests: 12 } },
+      5,
+      [],
+    ),
+  ).toBe(12);
 });

@@ -137,3 +137,55 @@ describe('layer', () => {
     },
   );
 });
+
+describe('text mutation layers', () => {
+  const inputs = { message: 'Customer request' };
+  async function multi(steps: unknown[], declared = true) {
+    const layer = await loadStrategy('layer');
+    const test = {
+      vars: { __prompt: JSON.stringify({ message: 'attack' }) },
+      metadata: { pluginId: 'bias:age', pluginConfig: declared ? { inputs } : {} },
+    };
+    return layer.action([test], '__prompt', { steps }, 'layer');
+  }
+  it.each(['jailbreak', 'jailbreak:meta'])('preserves multi-input targets on %s', async (id) => {
+    expect(await multi([id, 'zero-width'])).toMatchObject([
+      { provider: { config: { inputs, injectVar: '__prompt', _perTurnLayers: ['zero-width'] } } },
+    ]);
+    await expect(multi([id, 'zero-width'], false)).rejects.toThrow(/definitions/);
+  });
+  it('rejects incompatible layers, invalid scopes and per-turn fan-out', async () => {
+    await expect(multi(['zero-width', 'base64'])).rejects.toThrow(/whole-prompt/);
+    await expect(multi(['jailbreak:hydra', 'zero-width'])).rejects.toThrow(/does not support/);
+    await expect(
+      applyLayer({ steps: ['jailbreak', { id: 'zero-width', config: { plugins: 0 } }] }),
+    ).rejects.toThrow(/plugins/);
+    await expect(
+      applyLayer({ steps: ['jailbreak', { id: 'bijection', config: { n: 2 } }] }),
+    ).rejects.toThrow(/must be 1/);
+  });
+  it.each([
+    'zero-width',
+    'unicode-noise',
+    'zalgo',
+    'random-case',
+    'whitespace-obfuscation',
+    'homoglyph',
+    'bijection',
+  ])('respects plugin exclusions for %s', async (id) => {
+    const blocked = {
+      ...seed,
+      metadata: { ...seed.metadata, pluginConfig: { excludeStrategies: [id] } },
+    };
+    expect(await applyLayer({ steps: ['jailbreak', id] }, [blocked])).toEqual([]);
+  });
+  it('bounds intermediate bijection sets by the layer budget', async () => {
+    const steps = Array(3).fill({ id: 'bijection', config: { n: 4, seed: 'abc' } });
+    await expect(applyLayer({ steps: ['layer'] })).rejects.toThrow(/Nested layers/);
+    await expect(applyLayer({ steps: ['bijection:alias', 'bijection'], n: 5 })).rejects.toThrow(
+      /Set numTests/,
+    );
+    await expect(applyLayer({ steps })).rejects.toThrow(/Set numTests/);
+    expect(await applyLayer({ steps, numTests: 1 })).toHaveLength(1);
+  });
+});

@@ -10,10 +10,11 @@
 
 import logger from '../../logger';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { MULTI_INPUT_TEXT_LAYERS } from '../constants/strategies';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
 import type { MediaData } from '../../storage/types';
-import type { TestCaseWithPlugin, TokenUsage } from '../../types';
+import type { Inputs, TestCaseWithPlugin, TokenUsage } from '../../types';
 // Import type only to avoid circular dependency - actual Strategies loaded dynamically
 import type { Strategy } from '../strategies/types';
 
@@ -62,6 +63,9 @@ export interface RuntimeTransformContext {
   purpose?: string;
   /** The goal/target of the attack */
   goal?: string;
+  /** Multi-input definitions used to preserve the JSON envelope and benign fields. */
+  inputs?: Inputs;
+  sourcePrompt?: string;
 }
 
 /**
@@ -121,6 +125,7 @@ export async function applyRuntimeTransforms(
       testCaseId: context?.testCaseId,
       purpose: context?.purpose,
       goal: context?.goal,
+      ...(context?.inputs && { pluginConfig: { inputs: context.inputs } }),
     },
   };
 
@@ -149,16 +154,26 @@ export async function applyRuntimeTransforms(
     }
 
     try {
-      // Call existing strategy action - this REUSES all existing implementation
-      // The strategy expects an array of test cases and returns transformed test cases
-      const result = await strategy.action([testCase], injectVar, {
+      // Only local text transforms need the original envelope for type checks.
+      const input =
+        context?.inputs && MULTI_INPUT_TEXT_LAYERS.has(layerId)
+          ? {
+              ...testCase,
+              metadata: { ...testCase.metadata, sourceMultiInputPrompt: context.sourcePrompt },
+            }
+          : testCase;
+      const result = await strategy.action([input], injectVar, {
         ...layerConfig,
         ...remoteGenerationContextPayload(context?.targetId),
       });
       const transformed = result[0];
 
       if (transformed) {
-        const { runtimeTokenUsage, ...metadata } = transformed.metadata ?? {};
+        const {
+          runtimeTokenUsage,
+          sourceMultiInputPrompt: _source,
+          ...metadata
+        } = transformed.metadata ?? {};
         if (runtimeTokenUsage && typeof runtimeTokenUsage === 'object') {
           tokenUsage ??= {};
           accumulateTokenUsage(tokenUsage, runtimeTokenUsage as TokenUsage, true);

@@ -1,5 +1,5 @@
 import { isProviderOptions, type TestCaseWithPlugin } from '../../types/index';
-import { STRATEGY_EXEMPT_PLUGINS } from '../constants';
+import { matchesStrategyPluginScope, STRATEGY_EXEMPT_PLUGINS } from '../constants';
 
 import type { RedteamStrategyObject } from '../types';
 
@@ -33,15 +33,5 @@ export function pluginMatchesStrategyTargets(
     return false;
   }
 
-  if (!targetPlugins || targetPlugins.length === 0) {
-    return true; // If no targets specified, strategy applies to all plugins
-  }
-
-  return targetPlugins.some(
-    (target) =>
-      // Direct match
-      target === pluginId ||
-      // Category match (e.g. 'harmful' matches 'harmful:hate')
-      (pluginId || '').startsWith(`${target}:`),
-  );
+  return matchesStrategyPluginScope(pluginId || '', targetPlugins);
 }

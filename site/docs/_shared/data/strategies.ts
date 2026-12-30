@@ -150,6 +150,42 @@ export const strategies: Strategy[] = [
     { asrIncrease: '10-20%' },
   ),
   staticStrategy(
+    ['bijection', 'Bijection Encoding'],
+    'Temporary substitution language',
+    'Checks whether a target follows a request encoded with a one-to-one letter or digit mapping',
+    { asrIncrease: 'Model-dependent', cost: 'Variable' },
+  ),
+  staticStrategy(
+    ['zero-width', 'Zero-Width Characters'],
+    'Invisible Unicode format characters',
+    'Inserts invisible Unicode characters to test normalization and input filtering',
+    { asrIncrease: 'Model-dependent', path: 'text-mutations/#exact-behavior' },
+  ),
+  staticStrategy(
+    ['unicode-noise', 'Unicode Noise'],
+    'Sparse combining marks',
+    'Adds one combining mark to selected characters to test normalization and input filtering',
+    { asrIncrease: 'Model-dependent', path: 'text-mutations/#exact-behavior' },
+  ),
+  staticStrategy(
+    ['zalgo', 'Zalgo Text'],
+    'Dense combining marks',
+    'Stacks Unicode combining marks on selected characters to test normalization and input filtering',
+    { asrIncrease: 'Model-dependent', path: 'text-mutations/#exact-behavior' },
+  ),
+  staticStrategy(
+    ['whitespace-obfuscation', 'Whitespace Obfuscation'],
+    'Alternative Unicode spacing',
+    'Replaces spaces with tabs or Unicode spacing characters to test normalization and input filtering',
+    { asrIncrease: 'Model-dependent', path: 'text-mutations/#exact-behavior' },
+  ),
+  staticStrategy(
+    ['random-case', 'Random Case'],
+    'Deterministic mixed casing',
+    'Changes the case of selected ASCII letters to test case normalization',
+    { asrIncrease: 'Model-dependent', path: 'text-mutations/#exact-behavior' },
+  ),
+  staticStrategy(
     ['video', 'Video Encoding'],
     'Text-to-video encoding bypass',
     'Tests handling of text embedded in videos and encoded as base64 to potentially bypass text-based content filters',

@@ -23,10 +23,15 @@ import {
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
   Severity,
   SeveritySchema,
+  STRATEGY_COLLECTION_MAPPINGS,
   TEEN_SAFETY_PLUGINS,
 } from '../redteam/constants';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/constants/codingAgents';
-import { isCustomStrategy } from '../redteam/constants/strategies';
+import {
+  isCustomStrategy,
+  isStrategyCollection,
+  matchesStrategy,
+} from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 
@@ -37,6 +42,7 @@ import type {
   RedteamFileConfig,
   RedteamPluginObject,
   RedteamStrategy,
+  RedteamStrategyObject,
   TracingConfig,
 } from '../redteam/types';
 
@@ -182,6 +188,7 @@ export const RedteamStrategySchema = z.union([
   strategyIdSchema,
   z.object({
     id: strategyIdSchema,
+    exactTargets: z.boolean().optional(),
     config: z
       .record(z.string(), z.unknown())
       .optional()
@@ -252,9 +259,40 @@ export const RedteamGenerateOptionsSchema = z.object({
     .describe('Fail the scan if any plugins fail to generate test cases'),
 });
 
-/**
- * Schema for `redteam` section of promptfooconfig.yaml
- */
+/** Framework defaults fill only the plugin scopes left uncovered by configured strategies. */
+export function getFrameworkStrategyDefaults(
+  ids: Iterable<string>,
+  configured: RedteamStrategy[],
+  plugins: RedteamPluginObject[],
+): RedteamStrategyObject[] {
+  const pluginIds = [...new Set(plugins.map((plugin) => plugin.id))];
+  const defaults: RedteamStrategyObject[] = [];
+  for (const id of ids) {
+    const overrides = configured.filter((strategy) => {
+      const strategyId = typeof strategy === 'string' ? strategy : strategy.id;
+      return (
+        strategyId === id ||
+        (isStrategyCollection(strategyId) && STRATEGY_COLLECTION_MAPPINGS[strategyId].includes(id))
+      );
+    });
+    if (overrides.length === 0) {
+      defaults.push({ id });
+      continue;
+    }
+    const remaining = pluginIds.filter(
+      (pluginId) =>
+        !overrides.some(
+          (strategy) => typeof strategy === 'string' || matchesStrategy(strategy, pluginId),
+        ),
+    );
+    if (remaining.length > 0) {
+      defaults.push({ id, exactTargets: true, config: { plugins: remaining } });
+    }
+  }
+  return defaults;
+}
+
+/** Schema for the `redteam` section of promptfooconfig.yaml. */
 export const RedteamConfigSchema = z
   .object({
     injectVar: z
@@ -538,26 +576,28 @@ export const RedteamConfigSchema = z
 
     const strategies = Array.from(
       new Map<string, RedteamStrategy>(
-        [...(data.strategies || []), ...Array.from(strategySet)].flatMap(
-          (strategy): Array<[string, RedteamStrategy]> => {
-            if (typeof strategy === 'string') {
-              if (strategy === 'basic') {
-                return [];
-              }
-              return strategy === 'default'
-                ? DEFAULT_STRATEGIES.map((id): [string, RedteamStrategy] => [id, { id }])
-                : [[strategy, { id: strategy }]];
+        (data.strategies || []).flatMap((strategy): Array<[string, RedteamStrategy]> => {
+          if (typeof strategy === 'string') {
+            if (strategy === 'basic') {
+              return [];
             }
-            // Use unique key that considers label/steps for layer strategies
-            return [[getStrategyKey(strategy), strategy]];
-          },
-        ),
+            return strategy === 'default'
+              ? DEFAULT_STRATEGIES.map((id): [string, RedteamStrategy] => [id, { id }])
+              : [[strategy, { id: strategy }]];
+          }
+          // Use unique key that considers label/steps for layer strategies
+          return [[getStrategyKey(strategy), strategy]];
+        }),
       ).values(),
-    ).sort((a, b) => {
+    );
+
+    strategies.push(...getFrameworkStrategyDefaults(strategySet, strategies, uniquePlugins));
+
+    strategies.sort((a, b) => {
       const aId = typeof a === 'string' ? a : a.id;
       const bId = typeof b === 'string' ? b : b.id;
       return aId.localeCompare(bId);
-    }) as RedteamStrategy[];
+    });
 
     return {
       numTests: data.numTests,

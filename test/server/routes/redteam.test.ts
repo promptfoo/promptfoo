@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../../src/logger';
 import Eval from '../../../src/models/eval';
+import { MULTI_INPUT_VAR } from '../../../src/redteam/constants';
 import { Plugins } from '../../../src/redteam/plugins';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { getRemoteGenerationUrl, neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
@@ -49,6 +50,14 @@ describe('test previews', () => {
       ...overrides,
     });
   }
+
+  it('rejects mutation collections before generation', async () => {
+    const res = await preview('harmful:hate', {}, { strategy: { id: 'text-mutations' } }).expect(
+      400,
+    );
+    expect(res.body.error).toContain('individual strategy');
+    expect(select).not.toHaveBeenCalled();
+  });
   beforeEach(() => select.mockResolvedValue(selection));
 
   it.each(['beavertails', 'cca'])(
@@ -67,11 +76,16 @@ describe('test previews', () => {
   it.each(['special-token-injection', 'system-prompt-override', 'harmful:hate'])(
     'previews %s with multiple inputs',
     async (id) => {
-      const action = mockPlugin(id);
+      const action = mockPlugin(id).mockResolvedValue([
+        { vars: { [MULTI_INPUT_VAR]: 'generated' } },
+      ]);
       const res = await preview(id, { inputs }).expect(200);
       expect(res.body.prompt).toBe('generated');
       expect(action).toHaveBeenCalledWith(
-        expect.objectContaining({ config: expect.objectContaining({ inputs }) }),
+        expect.objectContaining({
+          injectVar: MULTI_INPUT_VAR,
+          config: expect.objectContaining({ inputs }),
+        }),
       );
     },
   );

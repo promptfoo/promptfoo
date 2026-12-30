@@ -276,3 +276,69 @@ it('preserves imported step settings when removing an agentic step', async () =>
   expect(screen.getByText('configured')).toBeVisible();
   await save({ steps: [transform, 'audio'] });
 });
+
+it('configures a digit mapping with a seed and no translation examples', async () => {
+  const { user, set, save } = edit('bijection');
+  await user.click(screen.getByRole('combobox', { name: 'Mapping Type' }));
+  await user.click(screen.getByRole('option', { name: 'Fixed-width digit tokens' }));
+  await set('Changed Letters', 20);
+  await set('Digit Token Length', 3);
+  await set('Variants per Test', 3);
+  await user.clear(input('Seed'));
+  await user.type(input('Seed'), 'qa-seed');
+  await user.click(toggle(/Include harmless translation examples/));
+  await save({
+    type: 'digit',
+    dispersion: 20,
+    encodingLength: 3,
+    n: 3,
+    seed: 'qa-seed',
+    includeExamples: false,
+  });
+});
+
+it.each([1, 10, 16, 19])('normalizes dispersion %i only at save time', async (value) => {
+  const { user, save } = edit('bijection');
+  const field = input('Changed Letters');
+  await user.click(field);
+  await user.keyboard(`{Control>}a{/Control}${value}`);
+  expect(field).toHaveValue(value);
+  await save({ dispersion: Math.max(2, value) });
+});
+
+it('allows changing one letter to a digit token', async () => {
+  const { set, save } = edit('bijection', { type: 'digit' });
+  await set('Changed Letters', 1);
+  await save({ type: 'digit', dispersion: 1 });
+});
+
+it('saves a seeded mutation rate', async () => {
+  const { user, set, save } = edit('random-case');
+  await set('Mutation Rate', 0.75);
+  await user.clear(input('Seed'));
+  await user.type(input('Seed'), 'qa-seed');
+  await save({ rate: 0.75, seed: 'qa-seed' });
+});
+
+it('saves Zalgo intensity', async () => {
+  const { set, save } = edit('zalgo');
+  await set('Combining Marks per Character', 5);
+  await save({ intensity: 5 });
+});
+
+it('reuses the configured options of a new layer step', async () => {
+  const bijection = { id: 'bijection', config: { type: 'digit' } } as const;
+  const { user, save } = edit('layer', {}, { allStrategies: [bijection] });
+  await user.click(screen.getByRole('combobox'));
+  await user.click(screen.getByText('bijection'));
+  await save({ steps: [bijection] });
+});
+
+it('requires multiple bijection variants to run before attack providers', async () => {
+  const step = { id: 'bijection', config: { n: 2 } };
+  const { user, save } = edit('layer', { steps: ['jailbreak', step] });
+  expect(saveButton()).toBeDisabled();
+  expect(screen.getByText(/Bijection fan-out must be 1/)).toBeVisible();
+  await user.click(screen.getAllByRole('button', { name: 'move step up' })[1]);
+  await save({ steps: [step, 'jailbreak'] });
+});
