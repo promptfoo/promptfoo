@@ -1263,7 +1263,9 @@ The receiver's `/v1/logs` endpoint accepts JSON only. The provider automatically
 
 ## Caching Behavior
 
-This provider automatically caches responses, and will read from the cache if the prompt, configuration, and files in the working directory (if `working_dir` is set) are the same as a previous run. Calls that use `copy_working_dir` are never cached.
+This provider caches responses within an eval. A call reuses the response to an earlier call from the same provider when the prompt, the configuration, and the working directory (if `working_dir` is set) are unchanged. Calls that use `copy_working_dir` are never cached.
+
+The cache key covers the name and permissions of every file and directory in the working directory, and the size and the modification and change times of every file. It does not read file contents or follow symbolic links, so a change to a linked file outside the working directory is not detected. A workspace that is copied or restored from an archive counts as changed, because its change times differ.
 
 When MCP servers are configured, caching is disabled by default because MCP tools typically interact with external state (APIs, file systems, databases), making cached responses unreliable. To opt back into caching for deterministic MCP tools (e.g., code search, static knowledge bases), set `cache_mcp: true`:
 
