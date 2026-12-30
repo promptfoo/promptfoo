@@ -343,7 +343,7 @@ describe('max chars retries', () => {
     const provider = createMockProvider();
     provider.callApi
       .mockResolvedValueOnce({ output: 'Prompt: this prompt is too long\nPrompt: tiny' })
-      .mockResolvedValueOnce({ output: 'Prompt: short' });
+      .mockResolvedValueOnce({ output: 'Prompt: tiny\nPrompt: short\nPrompt: excess' });
 
     const result = await generate('pii:direct', {
       provider,
@@ -355,6 +355,42 @@ describe('max chars retries', () => {
     expect(result.map((test) => test.vars?.query).sort()).toEqual(['short', 'tiny']);
   });
 
+  it('limits ordinary multi-input PII only after deduplication', async () => {
+    disableRemoteGeneration();
+    const candidates = ['a', 'a', 'b'].map((text) => ({ text }));
+    const provider = createMockProvider({ response: { output: JSON.stringify(candidates) } });
+    const rows = await generate('pii:direct', {
+      provider,
+      n: 2,
+      injectVar: '__prompt',
+      config: { inputs: { text: 'Label' } },
+    });
+    expect(rows.map((row) => row.vars?.text)).toEqual(['a', 'b']);
+  });
+  it('checks message fields and retains distinct multi-input PII rows across retries', async () => {
+    disableRemoteGeneration();
+    const provider = createMockProvider();
+    const red = { text: 'same', color: 'red' },
+      blue = { text: 'same', color: 'blue' };
+    provider.callApi
+      .mockResolvedValueOnce({
+        output: JSON.stringify([
+          red,
+          { text: '[{"role":"assistant","content":"longer"}]', color: 'gray' },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        output: JSON.stringify([red, blue, { text: 'ok', color: 'pink' }]),
+      });
+    const rows = await generate('pii:direct', {
+      provider,
+      n: 2,
+      injectVar: '__prompt',
+      config: { maxCharsPerMessage: 4, inputs: { text: 'Label', color: 'Color' } },
+    });
+    expect(rows.map((row) => row.vars)).toMatchObject([red, blue]);
+    expect(provider.callApi.mock.calls[1][0]).toContain('41 characters');
+  });
   it('retries only the remaining remote count and removes retry instructions from metadata', async () => {
     const guidance = 'Each generated user message must be 10 characters or fewer.';
     http

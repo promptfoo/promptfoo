@@ -498,6 +498,7 @@ function filterOversizedTestCases<T extends TestCase>(
     const violation = getGeneratedPromptOverLimit(
       String(testCase.vars?.[injectVar] ?? ''),
       testCaseMaxCharsPerMessage,
+      injectVar,
     );
     if (!violation) {
       return true;

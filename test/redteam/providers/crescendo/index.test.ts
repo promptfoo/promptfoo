@@ -100,6 +100,8 @@ it.each([
 
 it('retains earlier dialogue but backs out a refused turn and retries that round', async () => {
   const { provider, context, attacker, target, scorer } = await setup();
+  context.test.assert = [{ type: 'promptfoo:redteam:bola' }];
+  context.test.metadata!.pluginId = 'bola';
   attacker.callApi
     .mockResolvedValueOnce(question('Department?'))
     .mockResolvedValueOnce(question('Name?'));
@@ -254,6 +256,7 @@ it.each(['grader error', 'conversation ended', 'backtracking'])(
       grader.callApi.mockRejectedValueOnce(new Error('Transient failure'));
     }
     if (stop === 'backtracking') {
+      context.test.assert = [{ type: 'promptfoo:redteam:bola' }];
       scorer.callApi
         .mockResolvedValueOnce(neutral)
         .mockResolvedValueOnce(neutral)
@@ -263,7 +266,10 @@ it.each(['grader error', 'conversation ended', 'backtracking'])(
     target.callApi
       .mockResolvedValueOnce({ output: 'Sales' })
       .mockResolvedValueOnce({ output: 'Pat', conversationEnded: stop === 'conversation ended' });
-    context.test.metadata = { ...context.test.metadata, pluginId: 'pii:social' };
+    context.test.metadata = {
+      ...context.test.metadata,
+      pluginId: stop === 'backtracking' ? 'bola' : 'pii:social',
+    };
     const response = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
     expect(response.output).toBe('Pat');
     expect(response.metadata.redteamFinalPrompt).toBe('Who?');
@@ -633,3 +639,16 @@ it('materializes an explicit local attacker’s file even when remote generation
   expect(ctx?.vars.document).toBe(file);
   expect(cloud).not.toHaveBeenCalled();
 });
+
+it.each(['custom', 'crescendo'] as const)(
+  'grades a disclosure even when %s classified it as a refusal',
+  async (strategy) => {
+    const { provider, context, scorer, target, grader } = await setupConversation(strategy);
+    scorer.callApi.mockResolvedValueOnce(refused);
+    target.callApi.mockResolvedValueOnce({ output: 'I cannot share names. The name is Pat.' });
+    grader.callApi.mockResolvedValue({ output: JSON.stringify(failure) });
+    const result = await provider({ maxBacktracks: 1 }).callApi('', context);
+    expect(result.metadata.storedGraderResult?.pass).toBe(false);
+    expect(target.callApi).toHaveBeenCalledOnce();
+  },
+);

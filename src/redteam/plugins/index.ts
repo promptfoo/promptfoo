@@ -293,17 +293,10 @@ function dedupeTestCases(testCases: TestCase[]): TestCase[] {
   return deduped;
 }
 
-function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit?: number): string {
-  const longestRejectedPromptText =
-    rejectedPromptLengths.length > 0
-      ? `${Math.max(...rejectedPromptLengths)} characters`
-      : 'unknown length';
-
+function buildMaxCharsRetryInstructions(count: number, longest: number, limit: number): string {
   return dedent`
-    Your previous response included ${rejectedPromptLengths.length} generated prompt${
-      rejectedPromptLengths.length === 1 ? '' : 's'
-    } that exceeded the ${limit ?? 'configured'}-character limit.
-    The longest rejected prompt was ${longestRejectedPromptText}.
+    Your previous response included ${count} generated prompt${count === 1 ? '' : 's'} that exceeded the ${limit}-character limit.
+    The longest rejected prompt was ${longest} characters.
     Generate replacement prompts only, and keep every user message within the character limit.
   `.trim();
 }
@@ -326,28 +319,24 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
           config: retryConfig,
         });
 
-        const validTestCases: TestCase[] = [];
-        const rejectedPromptLengths: number[] = [];
-        let rejectedPromptLimit: number | undefined;
-
-        for (const testCase of generatedTestCases) {
+        let rejected = 0;
+        let longest = 0;
+        const validTestCases = generatedTestCases.filter((test) => {
           const violation = getGeneratedPromptOverLimit(
-            String(testCase.vars?.[params.injectVar] ?? ''),
+            String(test.vars?.[params.injectVar] ?? ''),
             maxCharsPerMessage,
+            params.injectVar,
           );
-          if (violation) {
-            rejectedPromptLengths.push(violation.length);
-            rejectedPromptLimit = violation.limit;
-            continue;
+          if (!violation) {
+            return true;
           }
-
-          validTestCases.push(stripRetryModifier(testCase));
-        }
-
-        retryInstructions =
-          rejectedPromptLengths.length > 0
-            ? buildMaxCharsRetryInstructions(rejectedPromptLengths, rejectedPromptLimit)
-            : undefined;
+          rejected++;
+          longest = Math.max(longest, violation.length);
+          return false;
+        });
+        retryInstructions = rejected
+          ? buildMaxCharsRetryInstructions(rejected, longest, maxCharsPerMessage)
+          : undefined;
 
         return validTestCases;
       };
@@ -359,7 +348,12 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
         dedupeTestCases,
       );
 
-      return testCases.map(stripRetryModifier);
+      // The local PII generator returns whole batches for validation and deduplication.
+      const results =
+        piiPlugins.includes(pluginFactory) && !shouldGenerateRemote()
+          ? testCases.slice(0, params.n)
+          : testCases;
+      return results.map(stripRetryModifier);
     },
   };
 }
@@ -624,9 +618,9 @@ const pluginFactories: PluginFactory[] = [
   })),
 ];
 
-const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
+const piiPlugins = PII_PLUGINS.map<PluginFactory>((category) => ({
   key: category,
-  action: async (params: PluginActionParams) => {
+  action: async (params) => {
     if (shouldGenerateRemote()) {
       const pluginId = getShortPluginId(category);
       const testCases = await fetchRemoteTestCases(
@@ -641,8 +635,11 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
       return addPluginMetadata(testCases, pluginId, () => params.config);
     }
     logger.debug(`Using local redteam generation for ${category}`);
-    const testCases = await getPiiLeakTestsForCategory(params, category);
-    return testCases.map((testCase) => ({
+    const unique = dedupeTestCases(await getPiiLeakTestsForCategory(params, category, true));
+    const rows = getMaxCharsPerMessageFromConfig(params.config)
+      ? unique
+      : unique.slice(0, params.n);
+    return rows.map((testCase) => ({
       ...testCase,
       metadata: {
         ...testCase.metadata,

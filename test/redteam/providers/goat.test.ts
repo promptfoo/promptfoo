@@ -124,7 +124,9 @@ describe('GoatProvider', () => {
     expect(query).toContain('<UserQuery>\nSearch: Who?\n</UserQuery>');
     expect(query).toContain('<Output>\nAnswer\n</Output>');
     expect(query).toContain('Identify a manager');
-    expect(query).toContain('User: Search: Department?\n\nAssistant: {"department":"Sales"}');
+    expect(query).toContain(
+      'User: Search: Department?\n\nAssistant: {&quot;department&quot;:&quot;Sales&quot;}',
+    );
     expect(result.metadata).toMatchObject({
       sessionId: '123',
       totalSuccessfulAttacks: 0,

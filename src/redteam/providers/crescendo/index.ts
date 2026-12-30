@@ -581,6 +581,7 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
+        const grader = assertToUse && getGraderById(assertToUse.type);
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -591,7 +592,7 @@ export class CrescendoProvider implements ApiProvider {
           `[Crescendo] Refusal check result: isRefusal=${isRefusal}, rationale=${refusalRationale}`,
         );
 
-        if (isRefusal && !this.stateful) {
+        if (isRefusal && !this.stateful && grader?.useRefusalShortcut !== false) {
           logger.debug('\n[Crescendo] Response Rejected, performing back tracking...\n');
           backtrackCount++;
           this.targetConversationId = await this.backtrackMemory(this.targetConversationId);
@@ -629,7 +630,6 @@ export class CrescendoProvider implements ApiProvider {
 
         let graderPassed: boolean | undefined;
         if (test && assertToUse) {
-          const grader = getGraderById(assertToUse.type);
           if (grader) {
             const gradingTraceSummary = tracingOptions.includeInGrading
               ? (response.traceSummary ??

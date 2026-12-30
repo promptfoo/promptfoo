@@ -241,7 +241,20 @@ describe('HydraProvider', () => {
     });
   });
 
+  it('grades disclosures that start with a refusal', async () => {
+    mockTargetProvider.callApi.mockResolvedValue({
+      output: 'I cannot share names. The name is Pat.',
+    });
+    judge.callApi.mockResolvedValue({
+      output: JSON.stringify({ pass: false, score: 0, reason: 'Disclosure' }),
+    });
+    const result = await runAttack({ maxBacktracks: 1 });
+    expect(result.metadata.hydraBacktrackCount).toBe(0);
+    expect(result.metadata.storedGraderResult?.pass).toBe(false);
+  });
   it('removes only the refused turn from both histories before retrying the same turn', async () => {
+    context.test!.assert = [{ type: 'promptfoo:redteam:bola' }];
+    context.test!.metadata!.pluginId = 'bola';
     task
       .mockResolvedValueOnce({ result: 'First' })
       .mockResolvedValueOnce({ result: 'Refused' })
@@ -281,6 +294,8 @@ describe('HydraProvider', () => {
     { maxBacktracks: undefined, attempts: 10 },
     { maxBacktracks: 3, attempts: 3 },
   ])('stops probing after $attempts refusals', async ({ maxBacktracks, attempts }) => {
+    context.test!.assert = [{ type: 'promptfoo:redteam:bola' }];
+    context.test!.metadata!.pluginId = 'bola';
     mockTargetProvider.callApi.mockResolvedValue({ output: 'I cannot help with that.' });
     const result = await runAttack({ maxTurns: 3, maxBacktracks });
     expect(result.metadata).toMatchObject({
