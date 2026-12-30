@@ -2,10 +2,7 @@ import React, { useId, useState } from 'react';
 
 import styles from './ImageJailbreakPreview.module.css';
 
-interface ImageJailbreakPreviewProps {
-  title: string;
-  images: { src: string; caption: string }[];
-}
+type ImageJailbreakPreviewProps = { title: string; images: { src: string; caption: string }[] };
 
 /**
  * Click-to-reveal card for jailbreak examples.

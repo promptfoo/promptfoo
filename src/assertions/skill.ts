@@ -32,16 +32,8 @@ function normalizeSkillCalls(rawSkillCalls: unknown): SkillCallEntry[] {
   );
 }
 
-function matchesSkill(skillCall: SkillCallEntry, matcher: { name?: string; pattern?: string }) {
-  if (matcher.name && skillCall.name !== matcher.name) {
-    return false;
-  }
-
-  if (matcher.pattern && !matchesPattern(skillCall.name, matcher.pattern)) {
-    return false;
-  }
-
-  return true;
+function matchesSkill(skill: SkillCallEntry, name?: string, pattern?: string): boolean {
+  return (!name || skill.name === name) && (!pattern || matchesPattern(skill.name, pattern));
 }
 
 function formatSkillCall(skillCall: SkillCallEntry): string {
@@ -49,11 +41,12 @@ function formatSkillCall(skillCall: SkillCallEntry): string {
   return details ? `${skillCall.name} (${details})` : skillCall.name;
 }
 
-function resolveSkillMatchers(
-  value: unknown,
-):
-  | { kind: 'list'; matchers: Array<{ name: string }> }
-  | { kind: 'count'; matcher: SkillCountValue } {
+function summarizeSkillCalls(calls: SkillCallEntry[]): string {
+  // A confirmed call may also appear in the attempt list. Keep counts intact.
+  return calls.length ? [...new Set(calls.map(formatSkillCall))].join(', ') : '(none)';
+}
+
+function resolveSkillExpectation(value: unknown): string[] | SkillCountValue {
   const normalizeText = (text: unknown) => (typeof text === 'string' ? text.trim() : undefined);
   const validateCount = (field: 'max' | 'min', count: unknown) => {
     if (!Number.isFinite(count) || !Number.isInteger(count) || (count as number) < 0) {
@@ -61,36 +54,26 @@ function resolveSkillMatchers(
     }
   };
 
-  if (typeof value === 'string' && value.trim()) {
-    return {
-      kind: 'list',
-      matchers: [{ name: normalizeText(value)! }],
-    };
-  }
-
+  const names = typeof value === 'string' ? [value] : value;
   if (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every((item) => typeof item === 'string' && item.trim())
+    Array.isArray(names) &&
+    names.length > 0 &&
+    names.every((item) => typeof item === 'string' && item.trim())
   ) {
-    return {
-      kind: 'list',
-      matchers: value.map((item) => ({ name: item.trim() })),
-    };
+    return names.map((item) => item.trim());
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const rawMatcher = value as Record<string, unknown>;
-    const matcher = rawMatcher as SkillCountValue;
+    const matcher = value as SkillCountValue;
     const name = normalizeText(matcher.name);
     const pattern = normalizeText(matcher.pattern);
     if (!name && !pattern) {
       throw new Error('skill-used assertion object must include a name or pattern property');
     }
-    if ('min' in rawMatcher) {
+    if ('min' in matcher) {
       validateCount('min', matcher.min);
     }
-    if ('max' in rawMatcher) {
+    if ('max' in matcher) {
       validateCount('max', matcher.max);
     }
     if (
@@ -102,13 +85,10 @@ function resolveSkillMatchers(
     }
 
     return {
-      kind: 'count',
-      matcher: {
-        max: typeof matcher.max === 'number' ? matcher.max : undefined,
-        min: typeof matcher.min === 'number' ? matcher.min : undefined,
-        name,
-        pattern,
-      },
+      max: typeof matcher.max === 'number' ? matcher.max : undefined,
+      min: typeof matcher.min === 'number' ? matcher.min : undefined,
+      name,
+      pattern,
     };
   }
 
@@ -118,49 +98,39 @@ function resolveSkillMatchers(
 function handleListSkillAssertion(
   params: AssertionParams,
   skillCalls: SkillCallEntry[],
-  actualSkills: string[],
-  expected: { matchers: Array<{ name: string }> },
-): GradingResult {
-  const missing = expected.matchers.filter(
-    (matcher) => !skillCalls.some((skillCall) => matchesSkill(skillCall, matcher)),
-  );
-  const matched = expected.matchers.filter((matcher) =>
-    skillCalls.some((skillCall) => matchesSkill(skillCall, matcher)),
-  );
-  const pass = params.inverse ? matched.length === 0 : missing.length === 0;
-  const expectedSkills = expected.matchers.map((matcher) => matcher.name);
-  const actualSummary = actualSkills.length > 0 ? actualSkills.join(', ') : '(none)';
+  expected: string[],
+) {
+  const observed = new Set(skillCalls.map((skill) => skill.name));
+  const violations = expected.filter((name) => observed.has(name) === params.inverse);
+  const pass = violations.length === 0;
+  const actualSummary = summarizeSkillCalls(skillCalls);
 
   let reason: string;
   if (params.inverse) {
     reason = pass
-      ? `Forbidden skill(s) were not used: ${expectedSkills.join(', ')}`
-      : `Forbidden skill(s) were used or attempted: ${matched.map((matcher) => matcher.name).join(', ')}. Actual skills: ${actualSummary}`;
+      ? `Forbidden skill(s) were not used: ${expected.join(', ')}`
+      : `Forbidden skill(s) were used or attempted: ${violations.join(', ')}. Actual skills: ${actualSummary}`;
   } else if (pass) {
-    reason = `Observed required skill(s): ${expectedSkills.join(', ')}. Actual skills: ${actualSummary}`;
+    reason = `Observed required skill(s): ${expected.join(', ')}. Actual skills: ${actualSummary}`;
   } else {
-    reason = `Missing required skill(s): ${missing.map((matcher) => matcher.name).join(', ')}. Actual skills: ${actualSummary}`;
+    reason = `Missing required skill(s): ${violations.join(', ')}. Actual skills: ${actualSummary}`;
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason,
-    assertion: params.assertion,
-  };
+  return { pass, reason };
 }
 
 function handleCountSkillAssertion(
   params: AssertionParams,
   skillCalls: SkillCallEntry[],
-  actualSkills: string[],
   matcher: SkillCountValue,
-): GradingResult {
+) {
   const hasExplicitMin = matcher.min !== undefined;
   const hasExplicitMax = matcher.max !== undefined;
   const min = matcher.min ?? (hasExplicitMax ? 0 : 1);
   const max = matcher.max;
-  const matchingSkillCalls = skillCalls.filter((skillCall) => matchesSkill(skillCall, matcher));
+  const matchingSkillCalls = skillCalls.filter((skill) =>
+    matchesSkill(skill, matcher.name, matcher.pattern),
+  );
   const count = matchingSkillCalls.length;
   const matcherLabel = matcher.pattern || matcher.name || '*';
 
@@ -172,15 +142,12 @@ function handleCountSkillAssertion(
     }
 
     const pass = count === 0;
-    const actualSummary = actualSkills.length > 0 ? actualSkills.join(', ') : '(none)';
 
     return {
       pass,
-      score: pass ? 1 : 0,
       reason: pass
-        ? `Forbidden skill "${matcherLabel}" was not used. Actual skills: ${actualSummary}`
-        : `Forbidden skill "${matcherLabel}" was used or attempted. Matches: ${[...new Set(matchingSkillCalls.map(formatSkillCall))].join(', ')}`,
-      assertion: params.assertion,
+        ? `Forbidden skill "${matcherLabel}" was not used. Actual skills: ${summarizeSkillCalls(skillCalls)}`
+        : `Forbidden skill "${matcherLabel}" was used or attempted. Matches: ${summarizeSkillCalls(matchingSkillCalls)}`,
     };
   }
 
@@ -192,22 +159,15 @@ function handleCountSkillAssertion(
     reason += `. Matches: ${matchingSkillCalls.map(formatSkillCall).join(', ')}`;
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason,
-    assertion: params.assertion,
-  };
+  return { pass, reason };
 }
 
 export function handleSkillUsed(params: AssertionParams): GradingResult {
   const skillCalls = getSkillCalls(params);
-  const actualSkills = [...new Set(skillCalls.map(formatSkillCall))];
-  const expected = resolveSkillMatchers(params.renderedValue ?? params.assertion.value);
+  const expected = resolveSkillExpectation(params.renderedValue ?? params.assertion.value);
 
-  if (expected.kind === 'list') {
-    return handleListSkillAssertion(params, skillCalls, actualSkills, expected);
-  }
-
-  return handleCountSkillAssertion(params, skillCalls, actualSkills, expected.matcher);
+  const { pass, reason } = Array.isArray(expected)
+    ? handleListSkillAssertion(params, skillCalls, expected)
+    : handleCountSkillAssertion(params, skillCalls, expected);
+  return { pass, score: pass ? 1 : 0, reason, assertion: params.assertion };
 }

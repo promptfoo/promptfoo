@@ -387,6 +387,67 @@ describe('OAuth account selection', () => {
     }
   });
 
+  it('preserves explicit client options and domain precedence for inline credentials', async () => {
+    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'target' });
+    const credentials = JSON.stringify({
+      ...serviceAccount('inline'),
+      universe_domain: 'credential.invalid',
+    });
+    const clientOptions = Object.freeze({
+      universe_domain: 'nested.invalid',
+      eagerRefreshThresholdMillis: 12_000,
+    });
+    const { client } = await GoogleAuthManager.getOAuthClient({
+      credentials,
+      googleAuthOptions: { clientOptions, universeDomain: 'configured.invalid' },
+    });
+    expect(client.universeDomain).toBe('configured.invalid');
+    expect(client.eagerRefreshThresholdMillis).toBe(12_000);
+
+    const nested = await GoogleAuthManager.getOAuthClient({
+      credentials,
+      googleAuthOptions: { clientOptions },
+    });
+    expect(nested.client.universeDomain).toBe('nested.invalid');
+    const legacy = await GoogleAuthManager.getOAuthClient({
+      credentials: JSON.stringify({ ...serviceAccount('inline'), type: undefined }),
+      googleAuthOptions: { universeDomain: 'configured.invalid' },
+    });
+    expect(legacy.client.universeDomain).toBe('configured.invalid');
+    const fallback = await GoogleAuthManager.getOAuthClient(credentials);
+    expect(fallback.client.universeDomain).toBe('credential.invalid');
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it('keeps client options from replacing other inline credential sources', async () => {
+    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'target' });
+    const credentials = JSON.stringify({
+      type: 'authorized_user',
+      client_id: 'synthetic-client',
+      client_secret: 'synthetic-secret',
+      refresh_token: 'synthetic-refresh',
+    });
+    const { client } = await GoogleAuthManager.getOAuthClient({
+      credentials,
+      googleAuthOptions: { clientOptions: { universeDomain: 'other.invalid' } },
+    });
+    expect(client.universeDomain).toBe('googleapis.com');
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it('rejects delegation outside the default universe before requesting a token', async () => {
+    mockProcessEnv({ GOOGLE_CLOUD_PROJECT: 'target' });
+    const { client } = await GoogleAuthManager.getOAuthClient({
+      credentials: JSON.stringify(serviceAccount('inline')),
+      googleAuthOptions: {
+        universeDomain: 'configured.invalid',
+        clientOptions: { subject: 'delegate@fixture.invalid' },
+      },
+    });
+    await expect(client.getAccessToken()).rejects.toThrow(/domain-wide delegation/i);
+    expect(grant).not.toHaveBeenCalled();
+  });
+
   it('returns the legacy inline client even when project identification fails', async () => {
     vi.spyOn(GoogleAuth.prototype, 'getProjectId').mockRejectedValue(new Error('no project'));
     const credentials = JSON.stringify(serviceAccount('inline'));

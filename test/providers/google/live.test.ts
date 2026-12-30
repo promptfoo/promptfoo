@@ -68,9 +68,7 @@ vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
 vi.mock('../../../src/providers/google/util', async (importOriginal) => {
   return {
     ...(await importOriginal()),
-    // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
-    // This prevents the test from actually trying to authenticate with Google
-    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
+    getGoogleAccessToken: vi.fn(),
   };
 });
 
@@ -409,6 +407,102 @@ describe('GoogleLiveProvider', () => {
       });
       expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('?key=prompt-key'));
     });
+  });
+
+  describe.each(['gemini-live-1', 'gemini-4-live'])('%s', (model) => {
+    const blockingTool = { functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] };
+
+    it.each([undefined, 'MINIMAL'])(
+      'finishes at turnComplete with thinking level %s',
+      async (level) => {
+        const thinkingConfig = level ? { thinkingLevel: level } : undefined;
+        provider = live(model, {
+          generationConfig: { thinkingConfig },
+          tools: [blockingTool],
+        });
+        ws.respond(
+          {},
+          { ...outputTranscript('Paris.', { turnComplete: true }), usageMetadata: mixedUsage },
+        );
+        const result = await provider.callApi('Capital of France?');
+        expect(WebSocket).toHaveBeenCalledWith(
+          expect.stringContaining('generativelanguage.v1beta.'),
+        );
+        const [{ setup }, input] = ws.sent();
+        expect(setup).toMatchObject({
+          model: `models/${model}`,
+          generationConfig: { responseModalities: ['AUDIO'] },
+          outputAudioTranscription: {},
+          tools: [blockingTool],
+        });
+        expect(setup.generationConfig.thinkingConfig).toEqual(thinkingConfig);
+        expect(input).toEqual({ realtimeInput: { text: 'Capital of France?' } });
+        expect(result.output.text).toBe('Paris.');
+        expect(result.cost).toBeCloseTo(0.0042, 12);
+      },
+    );
+
+    it.each(['LOW', 'MEDIUM', 'HIGH'])(
+      'waits for IDLE across intermediate turns at %s',
+      async (level) => {
+        const generationConfig =
+          level === 'LOW'
+            ? { thinking_config: { thinking_level: 'low', include_thoughts: true } }
+            : { thinkingConfig: { thinkingLevel: level, includeThoughts: true } };
+        provider = live(model, { generationConfig, tools: [addNumbersTool] });
+        ws.respond(
+          outputTranscript('Checking. ', { turnComplete: true, interactionStatus: 'IN_PROGRESS' }),
+          text('Summary'),
+          outputTranscript('Four.', { interactionStatus: 'IDLE' }),
+        );
+        const result = await provider.callApi('Two plus two?');
+        expect(result.output).toMatchObject({ text: 'Checking. Four.', thinking: 'Summary' });
+        const { setup } = ws.sent()[0];
+        expect(setup.generationConfig).toEqual({
+          responseModalities: ['AUDIO'],
+          thinkingConfig: { thinkingLevel: level, includeThoughts: true },
+        });
+        expect(setup.tools).toEqual([
+          { functionDeclarations: [{ name: 'addNumbers', behavior: 'NON_BLOCKING' }] },
+        ]);
+      },
+    );
+
+    it('configures a voice and proactive video and marks the finite PCM boundaries', async () => {
+      const speechConfig = { voiceConfig: { voice: 'Kore' } };
+      provider = live(model, {
+        speechConfig,
+        generationConfig: { proactivity: { proactiveVideo: true } },
+      });
+      ws.respond(completedTranscription);
+      await provider.callApi(audioPrompt);
+      const [{ setup }, ...input] = ws.sent();
+      expect(setup).toMatchObject({
+        generationConfig: { speechConfig },
+        proactivity: { proactiveAudio: true, proactiveVideo: true },
+        realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+      });
+      expect(input).toEqual([
+        { realtimeInput: { activityStart: {} } },
+        { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } } },
+        { realtimeInput: { activityEnd: {} } },
+      ]);
+    });
+
+    it.each([
+      [{ thinkingConfig: { thinkingLevel: 'XHIGH' } }, 'MINIMAL, LOW, MEDIUM, or HIGH'],
+      [{ thinking_config: { thinking_budget: 0 } }, 'thinkingBudget'],
+      [{ proactivity: { proactiveAudio: false } }, 'proactive audio'],
+      [{ enableAffectiveDialog: true }, 'enableAffectiveDialog'],
+      [{ thinkingConfig: { thinkingLevel: 'LOW' } }, 'NON_BLOCKING'],
+    ] as const)(
+      'rejects incompatible settings %j without connecting',
+      async (generationConfig, message) => {
+        provider = live(model, { generationConfig, tools: [blockingTool] });
+        expect((await provider.callApi('Hello')).error).toContain(message);
+        expect(WebSocket).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('Gemini 3.8 Live', () => {
@@ -940,6 +1034,79 @@ describe('GoogleLiveProvider', () => {
     },
   );
 
+  describe('Gemini 4 Live Translate', () => {
+    const model = 'gemini-4-live-translate';
+
+    it('sends translation instructions and transcript settings on setup and bills only audio', async () => {
+      const systemInstruction = 'Keep product names in English.';
+      const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } };
+      provider = live(model, {
+        systemInstruction,
+        generationConfig: {
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          translationConfig,
+          speechConfig,
+        },
+      });
+      ws.respond({
+        ...outputTranscript('Dzień dobry.', { turnComplete: true }),
+        usageMetadata: mixedUsage,
+      });
+      const result = await provider.callApi(audioPrompt);
+      expect(WebSocket).toHaveBeenCalledWith(expect.stringContaining('generativelanguage.v1beta.'));
+      const [{ setup }, ...input] = ws.sent();
+      expect(setup).toEqual({
+        model: 'models/gemini-4-live-translate',
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig, translationConfig },
+      });
+      expect(input).toEqual([
+        { realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } } },
+        { realtimeInput: { audioStreamEnd: true } },
+      ]);
+      expect(result.output.text).toBe('Dzień dobry.');
+      expect(result.cost).toBeCloseTo((200 * 3.5 + 100 * 21) / 1e6, 12);
+    });
+
+    it.each([
+      [{}, audioPrompt, 'requires generationConfig.translationConfig'],
+      [{ generationConfig: { translationConfig } }, 'Translate me', 'raw PCM audio'],
+      [
+        { generationConfig: { translationConfig }, tools: [addNumbersTool] },
+        audioPrompt,
+        'does not support tools.',
+      ],
+      [
+        {
+          generationConfig: { translationConfig },
+          speechConfig: { voiceConfig: { voice: 'voice_123' } },
+        },
+        audioPrompt,
+        'preset voices',
+      ],
+      [
+        { generationConfig: { translationConfig, thinkingConfig: {} } },
+        audioPrompt,
+        'thinkingConfig',
+      ],
+    ])('rejects unsupported requests %j before connecting', async (config, prompt, message) => {
+      expect((await live(model, config).callApi(prompt)).error).toContain(message);
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+
+    it('keeps the preview restriction on instructions', async () => {
+      provider = live(translateModel, {
+        systemInstruction: 'Keep product names in English.',
+        generationConfig: { translationConfig },
+      });
+      expect((await provider.callApi(audioPrompt)).error).toContain('tools or instructions');
+      expect(WebSocket).not.toHaveBeenCalled();
+    });
+  });
+
   it('should serialize Gemini 3.5 Live Translate setup and raw PCM audio input', async () => {
     provider = live(translateModel, {
       generationConfig: {
@@ -1136,6 +1303,10 @@ describe('GoogleLiveProvider', () => {
 
   it.each([
     [{ text: 'Translate me' }, 'only supports raw PCM audio'],
+    [
+      { text: 'Mixed input', inlineData: { mimeType: 'audio/pcm;rate=16000', data: 'YXVkaW8=' } },
+      'only supports raw PCM audio',
+    ],
     [{ inline_data: { mime_type: 'audio/pcm', data: 'YXVkaW8=' } }, 'audio/pcm;rate=16000'],
     [
       { inline_data: { mime_type: 'audio/pcm;rate=8000', data: 'YXVkaW8=' } },
@@ -1272,6 +1443,7 @@ describe('GoogleLiveProvider', () => {
   const end = { realtimeInput: { audioStreamEnd: true } };
   it.each([
     ['terminates finite PCM', [recording], [audio, end]],
+    ['accepts mixed PCM field spellings', [{ inlineData: recording.inline_data }], [audio, end]],
     [
       'sends text before ending PCM',
       [{ text: 'Transcribe' }, recording],
@@ -1422,6 +1594,33 @@ describe('GoogleLiveProvider', () => {
     expect(response.cost).toBeCloseTo(1 / 30000 + 0.0004575, 12);
   });
 
+  it('bills reported Live 1 visual tokens and their cache reads instead of estimating frames', async () => {
+    respondWithUsage({
+      ...usageCounts(800, 100),
+      promptTokensDetails: modalityCounts({ TEXT: 100, IMAGE: 200, VIDEO: 500 }),
+      cachedContentTokenCount: 400,
+      cacheTokensDetails: modalityCounts({ TEXT: 20, IMAGE: 80, VIDEO: 300 }),
+    });
+    const result = await live('gemini-live-1').callApi(userInput(jpeg));
+    expect(result.tokenUsage).toMatchObject({ prompt: 800, cached: 400 });
+    expect(result.cost).toBeCloseTo(
+      (80 * 0.75 + 20 * 0.0375 + 320 * 1 + 380 * 0.05 + 100 * 4.5) / 1e6,
+      12,
+    );
+  });
+
+  it.each([
+    [undefined, 0.015 / 60],
+    [modalityCounts({ TEXT: 10, VIDEO: 0 }), 0],
+  ] as const)(
+    'estimates Live 1 video cost only for unreported usage (%j)',
+    async (details, cost) => {
+      respondWithUsage({ ...usageCounts(10, 100), promptTokensDetails: details });
+      const result = await live('gemini-live-1').callApi(userInput(jpeg));
+      expect(result.cost).toBeCloseTo(cost + (10 * 0.75 + 100 * 4.5) / 1e6, 12);
+    },
+  );
+
   it('should not double-bill Gemini Live thinking tokens included in the response count', async () => {
     provider = live(flashLive, textConfig);
     respondWithUsage({
@@ -1443,6 +1642,35 @@ describe('GoogleLiveProvider', () => {
       completionDetails: { reasoning: 60 },
     });
     expect(response.cost).toBeCloseTo((100 * 0.75 + 60 * 4.5 + 20 * 12) / 1e6, 12);
+  });
+
+  it('uses the first finite count across aliases and prices tool prompts and documents', async () => {
+    respondWithUsage({
+      promptTokenCount: 'invalid',
+      prompt_token_count: 100,
+      tool_use_prompt_token_count: 10,
+      responseTokenCount: null,
+      candidatesTokenCount: 25,
+      response_token_count: 30,
+      thoughts_token_count: 10,
+      total_token_count: 135,
+      prompt_tokens_details: [
+        { modality: 'DOCUMENT', token_count: 5 },
+        { modality: 'AUDIO', tokenCount: -1, token_count: 10 },
+      ],
+      tool_use_prompt_tokens_details: modalityCounts({ AUDIO: 4 }),
+      candidates_tokens_details: modalityCounts({ AUDIO: 5 }),
+    });
+
+    const response = await live(flashLive, textConfig).callApi('test prompt');
+    expect(response.tokenUsage).toEqual({
+      prompt: 110,
+      completion: 25,
+      total: 135,
+      numRequests: 1,
+      completionDetails: { reasoning: 10 },
+    });
+    expect(response.cost).toBeCloseTo((101 * 0.75 + 4 * 3 + 5 * 1 + 20 * 4.5 + 5 * 12) / 1e6, 12);
   });
 
   it('should apply the Gemini Live cached-input rate and report cached usage', async () => {

@@ -56,101 +56,38 @@ This also enables [model-graded assertions](#model-graded-tests) such as `llm-ru
 
 ## Models
 
-These models currently resolve on the Anthropic Messages API:
+Use `anthropic:messages:<model-id>` with an ID from [Anthropic's catalog](https://platform.claude.com/docs/en/models/overview). Shorthand IDs such as `anthropic:claude-opus-5-5` also work. New models may lack price estimates and model-specific defaults.
 
-| Model ID                                                            | Description       |
-| ------------------------------------------------------------------- | ----------------- |
-| `anthropic:messages:claude-fable-5-2`                               | Claude Fable 5.2  |
-| `anthropic:messages:claude-mythos-5-2`                              | Claude Mythos 5.2 |
-| `anthropic:messages:claude-fable-5-1`                               | Claude Fable 5.1  |
-| `anthropic:messages:claude-mythos-5-1`                              | Claude Mythos 5.1 |
-| `anthropic:messages:claude-fable-5`                                 | Claude Fable 5    |
-| `anthropic:messages:claude-mythos-5`                                | Claude Mythos 5   |
-| `anthropic:messages:claude-haiku-5-5`                               | Claude Haiku 5.5  |
-| `anthropic:messages:claude-opus-5-5`                                | Claude Opus 5.5   |
-| `anthropic:messages:claude-sonnet-5-5`                              | Claude Sonnet 5.5 |
-| `anthropic:messages:claude-opus-5`                                  | Claude Opus 5     |
-| `anthropic:messages:claude-opus-4-8`                                | Claude 4.8 Opus   |
-| `anthropic:messages:claude-opus-4-7`                                | Claude 4.7 Opus   |
-| `anthropic:messages:claude-sonnet-5`                                | Claude Sonnet 5   |
-| `anthropic:messages:claude-sonnet-4-6`                              | Claude 4.6 Sonnet |
-| `anthropic:messages:claude-opus-4-6`                                | Claude 4.6 Opus   |
-| `anthropic:messages:claude-opus-4-5-20251101` (claude-opus-4-5)     | Claude 4.5 Opus   |
-| `anthropic:messages:claude-sonnet-4-5-20250929` (claude-sonnet-4-5) | Claude 4.5 Sonnet |
-| `anthropic:messages:claude-haiku-4-5-20251001` (claude-haiku-4-5)   | Claude 4.5 Haiku  |
+| Model                                                                | Provider ID                            |
+| -------------------------------------------------------------------- | -------------------------------------- |
+| [Claude Opus 5.5](#claude-opus-55-notes)                             | `anthropic:messages:claude-opus-5-5`   |
+| [Claude Sonnet 5.5](#claude-sonnet-55-notes)                         | `anthropic:messages:claude-sonnet-5-5` |
+| [Claude Haiku 5.5](#claude-haiku-55-notes)                           | `anthropic:messages:claude-haiku-5-5`  |
+| [Claude Fable 5.2](#claude-fable-52-and-mythos-52)                   | `anthropic:messages:claude-fable-5-2`  |
+| [Claude Mythos 5.2](#claude-fable-52-and-mythos-52) (limited access) | `anthropic:messages:claude-mythos-5-2` |
 
-The Mythos rows are limited-access models: the ID is correct, but an org without access gets
-the same `not_found_error` a retired model returns.
+From Claude 4.6 onward, dateless IDs identify [pinned model versions](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions). Don't append `-latest`.
 
 ### Retired on the Anthropic API
 
-These IDs return `404 not_found_error` from Anthropic, so a direct `anthropic:messages:`
-call will fail. Promptfoo still keeps their pricing, because cost attribution on historical
-evals needs it and because partner platforms set their own lifecycle dates.
+If you get `404 not_found_error`, check your organization's access and [Anthropic's retirement schedule](https://platform.claude.com/docs/en/about-claude/model-deprecations). Promptfoo retains historical pricing even after Anthropic stops serving an ID.
 
-Availability elsewhere is per-model, not a blanket rule — check the row in
-[Cross-Platform Model Availability](#cross-platform-model-availability) before assuming a
-retired ID still works somewhere. Three of these are withdrawn from Bedrock as well
-(`claude-3-opus-20240229`, `claude-opus-4-20250514`, `claude-3-5-haiku-20241022`) and are
-rejected locally with `Unknown Amazon Bedrock model`.
-
-| Model ID                     | Description            | Suggested replacement |
-| ---------------------------- | ---------------------- | --------------------- |
-| `claude-opus-4-1-20250805`   | Claude 4.1 Opus        | `claude-opus-5-5`     |
-| `claude-opus-4-20250514`     | Claude 4 Opus          | `claude-opus-5-5`     |
-| `claude-sonnet-4-20250514`   | Claude 4 Sonnet        | `claude-sonnet-5`     |
-| `claude-3-7-sonnet-20250219` | Claude 3.7 Sonnet      | `claude-sonnet-5`     |
-| `claude-3-5-sonnet-20241022` | Claude 3.5 Sonnet (v2) | `claude-sonnet-5`     |
-| `claude-3-5-sonnet-20240620` | Claude 3.5 Sonnet (v1) | `claude-sonnet-5`     |
-| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku       | `claude-haiku-5-5`    |
-| `claude-3-opus-20240229`     | Claude 3 Opus          | `claude-opus-5-5`     |
-| `claude-3-haiku-20240307`    | Claude 3 Haiku         | `claude-haiku-5-5`    |
-
-:::note Model aliases
-
-Anthropic does not publish `-latest` aliases — `claude-sonnet-4-5-latest` returns a
-`not_found_error`. Where a shorter alias exists it is the bare family ID shown in
-parentheses above: `claude-sonnet-4-5` resolves to `claude-sonnet-4-5-20250929`.
-Claude 4.6 and newer are already unversioned IDs, so there is nothing to shorten.
-
-Rows without a parenthetical have no alias.
-[Retired on the Anthropic API](#retired-on-the-anthropic-api) lists retirements from the
-direct Anthropic API. Check the platform guides below for availability through other providers.
-
-:::
+- Sonnet 4.5 (`claude-sonnet-4-5` and `claude-sonnet-4-5-20250929`) retired on November 30, 2026. Migrate to `claude-sonnet-5-5`.
+- Opus 4.5 (`claude-opus-4-5` and `claude-opus-4-5-20251101`) is scheduled for retirement on January 22, 2027. Migrate to `claude-opus-5-5`.
 
 ### Cross-Platform Model Availability
 
-Claude models are available across multiple platforms. Here's how the model names map across different providers:
+Opus 5.5 uses different IDs across platforms.
 
-| Model             | Anthropic API                                  | Azure AI Foundry ([docs](/docs/providers/azure/#using-claude-models)) | AWS Bedrock ([docs](/docs/providers/aws-bedrock)) | GCP Vertex AI ([docs](/docs/providers/vertex)) |
-| ----------------- | ---------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------- |
-| Claude Fable 5.2  | claude-fable-5-2                               | claude-fable-5-2                                                      | global.anthropic.claude-fable-5-2                 | claude-fable-5-2                               |
-| Claude Mythos 5.2 | claude-mythos-5-2                              | claude-mythos-5-2 (limited)                                           | global.anthropic.claude-mythos-5-2 (limited)      | claude-mythos-5-2 (limited)                    |
-| Claude Fable 5.1  | claude-fable-5-1                               | claude-fable-5-1                                                      | global.anthropic.claude-fable-5-1                 | claude-fable-5-1                               |
-| Claude Mythos 5.1 | claude-mythos-5-1                              | claude-mythos-5-1 (limited)                                           | global.anthropic.claude-mythos-5-1 (limited)      | claude-mythos-5-1 (limited)                    |
-| Claude Fable 5    | claude-fable-5                                 | claude-fable-5                                                        | anthropic.claude-fable-5                          | claude-fable-5                                 |
-| Claude Mythos 5   | claude-mythos-5                                | Not available                                                         | anthropic.claude-mythos-5 (limited)               | Limited availability; ID not public            |
-| Claude Opus 5.5   | claude-opus-5-5                                | claude-opus-5-5                                                       | anthropic.claude-opus-5-5                         | claude-opus-5-5                                |
-| Claude Sonnet 5.5 | claude-sonnet-5-5                              | claude-sonnet-5-5                                                     | global.anthropic.claude-sonnet-5-5                | claude-sonnet-5-5                              |
-| Claude Haiku 5.5  | claude-haiku-5-5                               | claude-haiku-5-5                                                      | global.anthropic.claude-haiku-5-5                 | claude-haiku-5-5                               |
-| Claude Opus 5     | claude-opus-5                                  | claude-opus-5                                                         | anthropic.claude-opus-5                           | claude-opus-5                                  |
-| Claude 4.8 Opus   | claude-opus-4-8                                | claude-opus-4-8                                                       | anthropic.claude-opus-4-8                         | claude-opus-4-8                                |
-| Claude 4.7 Opus   | claude-opus-4-7                                | claude-opus-4-7                                                       | anthropic.claude-opus-4-7                         | claude-opus-4-7                                |
-| Claude Sonnet 5   | claude-sonnet-5                                | claude-sonnet-5                                                       | anthropic.claude-sonnet-5                         | claude-sonnet-5                                |
-| Claude 4.6 Sonnet | claude-sonnet-4-6                              | claude-sonnet-4-6                                                     | anthropic.claude-sonnet-4-6                       | claude-sonnet-4-6                              |
-| Claude 4.6 Opus   | claude-opus-4-6                                | claude-opus-4-6-20260205                                              | anthropic.claude-opus-4-6-v1                      | claude-opus-4-6                                |
-| Claude 4.5 Opus   | claude-opus-4-5-20251101 (claude-opus-4-5)     | claude-opus-4-5-20251101                                              | anthropic.claude-opus-4-5-20251101-v1:0           | claude-opus-4-5@20251101                       |
-| Claude 4.5 Sonnet | claude-sonnet-4-5-20250929 (claude-sonnet-4-5) | claude-sonnet-4-5-20250929                                            | anthropic.claude-sonnet-4-5-20250929-v1:0         | claude-sonnet-4-5@20250929                     |
-| Claude 4.5 Haiku  | claude-haiku-4-5-20251001 (claude-haiku-4-5)   | claude-haiku-4-5-20251001                                             | anthropic.claude-haiku-4-5-20251001-v1:0          | claude-haiku-4-5@20251001                      |
-| Claude 4.1 Opus   | Retired on the direct API                      | claude-opus-4-1-20250805                                              | anthropic.claude-opus-4-1-20250805-v1:0           | claude-opus-4-1@20250805                       |
-| Claude 4 Opus     | Retired on the direct API                      | claude-opus-4-20250514                                                | Withdrawn from Bedrock                            | claude-opus-4@20250514                         |
-| Claude 4 Sonnet   | Retired on the direct API                      | claude-sonnet-4-20250514                                              | anthropic.claude-sonnet-4-20250514-v1:0           | claude-sonnet-4@20250514                       |
-| Claude 3.7 Sonnet | Retired on the direct API                      | claude-3-7-sonnet-20250219                                            | anthropic.claude-3-7-sonnet-20250219-v1:0         | claude-3-7-sonnet@20250219                     |
-| Claude 3.5 Sonnet | Retired on the direct API                      | claude-3-5-sonnet-20241022                                            | anthropic.claude-3-5-sonnet-20241022-v2:0         | claude-3-5-sonnet-v2@20241022                  |
-| Claude 3.5 Haiku  | Retired on the direct API                      | claude-3-5-haiku-20241022                                             | Withdrawn from Bedrock                            | claude-3-5-haiku@20241022                      |
-| Claude 3 Opus     | Retired on the direct API                      | claude-3-opus-20240229                                                | Withdrawn from Bedrock                            | claude-3-opus@20240229                         |
-| Claude 3 Haiku    | Retired on the direct API                      | claude-3-haiku-20240307                                               | anthropic.claude-3-haiku-20240307-v1:0            | claude-3-haiku@20240307                        |
+| Platform                                                        | Example provider ID                                 |
+| --------------------------------------------------------------- | --------------------------------------------------- |
+| Anthropic                                                       | `anthropic:messages:claude-opus-5-5`                |
+| [Microsoft Foundry](/docs/providers/azure/#using-claude-models) | `anthropic:messages:claude-opus-5-5`                |
+| [AWS Bedrock](/docs/providers/aws-bedrock/)                     | `bedrock:us.anthropic.claude-opus-5-5` (US profile) |
+| [Google Vertex AI](/docs/providers/vertex/)                     | `vertex:claude-opus-5-5`                            |
+| [OpenRouter](/docs/providers/openrouter/)                       | `openrouter:anthropic/claude-opus-5.5`              |
+
+On Foundry, use your deployment name for the model ID and set `config.apiBaseUrl` to your resource's Anthropic endpoint. Availability, parameters, and retirement dates vary by platform and region.
 
 ### Supported Parameters
 
@@ -159,6 +96,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
 | apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
+| maxRetries      | -                     | Maximum retries for each SDK request and each [scheduler call](/docs/configuration/rate-limits/). Set to `0` to disable both. Defaults to 2 for the SDK and 3 for the scheduler.      |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
 | cost            | -                     | Legacy per-token override applied to both input and output pricing                                                                                                                    |
@@ -167,7 +105,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | top_p           | -                     | Controls nucleus sampling. Mutually exclusive with `temperature`.                                                                                                                     |
 | top_k           | -                     | Only sample from the top K options for each subsequent token                                                                                                                          |
 | stop_sequences  | -                     | Array of strings that will stop generation when encountered                                                                                                                           |
-| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333)                                                                                                                                |
+| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333). Set `streamIdleTimeout` to control how long the SDK waits between chunks.                                                     |
 | tools           | -                     | An array of tool or function definitions for the model to call                                                                                                                        |
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
@@ -551,9 +489,7 @@ Common use cases for caching:
 - Large context documents
 - Frequently used images
 
-Cache read and creation token counts are tracked in the response's token usage details.
-Cost estimates use the reported cache duration: five-minute writes cost 1.25 times
-the base input rate, and one-hour writes cost twice the base input rate.
+Promptfoo tracks cache reads and writes in token usage and uses the reported cache duration to estimate cost.
 
 See [Anthropic's Prompt Caching Guide](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for more details on requirements, pricing, and best practices.
 
@@ -626,11 +562,7 @@ providers:
       effort: high
 ```
 
-Both models have a 1M-token context window, support up to 128K output tokens, and cost
-**$8 per million input tokens and $40 per million output tokens**. Cache reads cost $0.20 per
-million tokens, and promptfoo's cost estimates include cache pricing. Fast mode
-(`extra_body: { speed: fast }`) costs $16 / $80. Promptfoo applies these rates
-when Anthropic reports `usage.speed: fast`.
+Both models have a 1M-token context window and support up to 128K output tokens. Request Fast mode with `extra_body: { speed: fast }`. Promptfoo uses `usage.speed` to identify the mode Anthropic served.
 
 Promptfoo adjusts requests to these rules and logs a warning:
 
@@ -654,8 +586,7 @@ See [What's new in Claude Fable 5.2](https://platform.claude.com/docs/en/models/
 
 `claude-fable-5-1` and `claude-mythos-5-1` follow the same rules as Fable 5.2, with two
 exceptions: they also accept the `computer_20251124` tool, and on Fable 5.1 the thinking-replay
-rule applies only to accounts created on or after August 31, 2026. They cost $10 / $50 per million input / output tokens,
-with cache reads at $0.25. Mythos 5.1 requires Project Glasswing access and provider approval.
+rule applies only to accounts created on or after August 31, 2026. Mythos 5.1 requires Project Glasswing access and provider approval.
 
 ### Claude Fable 5 and Mythos 5 notes
 
@@ -667,9 +598,7 @@ Set `thinking: { type: 'adaptive', display: 'summarized' }` to include a readabl
 thinking summary; the default `display: 'omitted'` returns an empty thinking block,
 which Promptfoo excludes from the output.
 
-Both models use a 1M-token context window, support up to 128K output tokens, and are
-priced at $10 per million input tokens and $50 per million output tokens. Mythos 5
-access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
+Both models use a 1M-token context window and support up to 128K output tokens. Mythos 5 access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
 
 ### Claude Opus 5.5 notes
 
@@ -684,10 +613,7 @@ Its request rules match Fable 5.2's, and promptfoo adjusts requests to follow th
 - **Forced tool use and sampling controls are rejected.** Promptfoo omits `tool_choice` values
   of type `any` or `tool` (use `auto` or `none`) and all of `temperature`, `top_p`, and `top_k`.
 
-Opus 5.5 costs a flat **$4 per million input tokens and $20 per million output tokens** across
-its 1M-token context window. Cache reads cost **$0.20 per million tokens**, and promptfoo's cost
-estimates include that rate. Responses served in Anthropic's fast mode (`usage.speed: fast`) are
-estimated at its $8 / $40 rates.
+Opus 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -721,10 +647,7 @@ handles for you:
   agentic work, then sweep downward — `low` and `medium` are unusually strong on this model
   and are the main cost and latency lever. See the [Effort Level](#effort-level) section.
 
-Opus 5 uses a 1M-token context window (both the default and the maximum) billed at a flat
-**$5 per million input / $25 per million output** — the same list rates as Opus 4.8, with no
-long-context surcharge above 200K tokens. Responses served in Anthropic's fast mode ($10 / $50,
-Claude API only) are estimated at those rates.
+Opus 5 uses its full 1M-token context window by default.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -742,11 +665,7 @@ budgets to adaptive thinking. Set `thinking: { type: disabled }` with `effort: h
 or lower to disable thinking; at `xhigh` or `max`, promptfoo omits that setting.
 Unlike Opus 5.5 and Sonnet 5.5, it accepts forced `tool_choice`.
 
-Pricing depends on total input, including cache reads and writes: up to **100,000**
-input tokens costs **$0.10/$0.50 per million input/output tokens**; above that threshold,
-the entire request uses **$0.50/$2.50**. Cache reads cost 0.1 times the applicable input
-rate, and 5-minute/1-hour cache writes cost 1.25/2 times that rate. Promptfoo selects
-the tier from usage counters; explicit pricing overrides still take precedence.
+Promptfoo estimates costs from total input usage, including cache reads and writes. Explicit pricing overrides take precedence.
 
 ```yaml
 providers:
@@ -777,8 +696,7 @@ to its API requirements:
   `display: 'omitted'` those blocks are empty. Set `thinking: { type: 'adaptive', display: 'summarized' }`
   or use `between_tools` to keep that text in the output.
 
-Sonnet 5.5 costs **$2 per million input tokens and $10 per million output tokens** across its
-1M-token context window, with cache reads at $0.10 per million tokens.
+Sonnet 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -806,7 +724,7 @@ from `low` through `max`. It does not support manual sampling controls:
   adaptive thinking. Pass `thinking: { type: 'disabled' }` to turn it off, and leave enough
   `max_tokens` headroom for thinking plus the visible response.
 
-Sonnet 5 uses a 1M-token context window billed at **$2 per million input / $10 per million output**, with no long-context surcharge above 200K tokens. Anthropic made these rates permanent on August 10, 2026, canceling the planned September increase. See [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing). The newer tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
+Sonnet 5 has a 1M-token context window. Its tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
 
 ### Claude Opus 4.8 notes
 
@@ -986,6 +904,8 @@ Sometimes Claude's internal reasoning may be flagged by safety systems. When thi
 Redacted thinking blocks are automatically decrypted when passed back to the API, allowing Claude to maintain context without compromising safety guardrails.
 
 #### Extended Output with Thinking
+
+By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to an integer from 1 to 2,147,483,647 milliseconds, or set it to `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
 
 For longer responses, raise `max_tokens` and enable streaming:
 
@@ -1178,6 +1098,12 @@ retries recorded on it as `http.request.resend_count`. They count in
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
 
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
+
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
 
@@ -1260,15 +1186,12 @@ tests:
 - **Caching**: Promptfoo caches previous LLM requests by default.
 - **Token Usage Tracking**: Provides detailed information on the number of tokens used in each request, aiding in usage monitoring and optimization.
 - **Cost Calculation**: Estimates each request from its model and reported token usage.
-  For Claude 4.6 and later, U.S. inference adds 10% to token costs, including cache
-  reads and writes. The response's `usage.inference_geo` takes precedence over
-  `config.extra_body.inference_geo`. See
-  [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing).
+  For Claude 4.6 and later, the estimate uses `usage.inference_geo` when available and falls back to `config.extra_body.inference_geo`. See [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 - When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
   deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
 - An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
   fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
-- Web search adds $0.01 per search reported in `usage.server_tool_use.web_search_requests`.
+- Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
 

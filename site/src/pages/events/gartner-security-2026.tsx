@@ -3,8 +3,10 @@ import React from 'react';
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { EventFooter, EventStat } from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import summit from '../../components/Events/SummitPage.module.css';
 import { SITE_CONSTANTS } from '../../constants';
 import { scrollToEventRecap as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './gartner-security-2026.module.css';
@@ -54,16 +56,16 @@ export default function GartnerSecurity2026(): React.ReactElement {
 
       <main className={styles.gartnerPage}>
         {/* Hero Section */}
-        <section className={styles.hero}>
+        <section className={summit.hero}>
           <div className={styles.heroBackground}>
-            <div className={styles.heroContent}>
+            <div className={summit.heroContent}>
               <div className={styles.badge}>Gartner Security & Risk Management Summit 2026</div>
-              <h1 className={styles.heroTitle}>
+              <h1 className={summit.heroTitle}>
                 Make AI Risk
                 <br />
-                <span className={styles.highlight}>Measurable</span>
+                <span className={summit.highlight}>Measurable</span>
               </h1>
-              <p className={styles.heroSubtitle}>
+              <p className={summit.heroSubtitle}>
                 We met with teams building AI security programs and mapped the move from ad hoc
                 testing to continuous coverage: demos of automated red teaming, runtime guardrails,
                 and reporting security leadership can track.
@@ -82,25 +84,25 @@ export default function GartnerSecurity2026(): React.ReactElement {
                   <span className={styles.riskMeterStatus}>Monitoring</span>
                 </div>
               </div>
-              <div className={styles.heroButtons}>
+              <div className={summit.heroButtons}>
                 <a
                   href="#learn-more"
-                  className={styles.primaryButton}
+                  className={summit.primaryButton}
                   onClick={(e) => handleSmoothScroll(e, '#learn-more')}
                 >
                   Learn More
                 </a>
-                <Link to="/contact" className={styles.secondaryButton}>
+                <Link to="/contact" className={summit.secondaryButton}>
                   Book a Briefing
                 </Link>
               </div>
-              <div className={styles.eventDetails}>
-                <div className={styles.detail}>
-                  <CalendarIcon className={styles.icon} />
+              <div className={summit.eventDetails}>
+                <div className={summit.detail}>
+                  <CalendarIcon className={summit.icon} />
                   <span>June 1-3, 2026</span>
                 </div>
-                <div className={styles.detail}>
-                  <LocationIcon className={styles.icon} />
+                <div className={summit.detail}>
+                  <LocationIcon className={summit.icon} />
                   <span>National Harbor, MD</span>
                 </div>
               </div>
@@ -109,33 +111,33 @@ export default function GartnerSecurity2026(): React.ReactElement {
         </section>
 
         {/* What to Expect Section */}
-        <section className={styles.offerSection} id="learn-more">
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What to Expect</h2>
-              <p className={styles.sectionSubtitle}>
+        <section className={summit.featureSection} id="learn-more">
+          <div className={summit.container}>
+            <div className={summit.sectionHeader}>
+              <h2 className={summit.sectionTitle}>What to Expect</h2>
+              <p className={summit.sectionSubtitle}>
                 Tools and frameworks for security leaders building AI governance programs.
               </p>
             </div>
-            <div className={styles.offerGrid}>
-              <div className={styles.offerCard}>
-                <div className={styles.cardIcon}>📊</div>
+            <div className={summit.featureGrid}>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>📊</div>
                 <h3>Operationalize AI Security</h3>
                 <p>
                   How to move from ad hoc testing to structured coverage that tracks risk reduction
                   over time.
                 </p>
               </div>
-              <div className={styles.offerCard}>
-                <div className={styles.cardIcon}>📋</div>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>📋</div>
                 <h3>Executive-ready Reporting</h3>
                 <p>
                   Dashboards and artifacts that translate technical findings into board-level
                   summaries.
                 </p>
               </div>
-              <div className={styles.offerCard}>
-                <div className={styles.cardIcon}>🎯</div>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>🎯</div>
                 <h3>Briefings and Architecture Reviews</h3>
                 <p>
                   Teams walked through their program design with us and left with specific
@@ -147,38 +149,31 @@ export default function GartnerSecurity2026(): React.ReactElement {
         </section>
 
         {/* Stats Section */}
-        <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={styles.statLabel}>Developers</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={styles.statLabel}>Fortune 500 Companies</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>Jun 1-3</div>
-                <div className={styles.statLabel}>National Harbor, MD</div>
-              </div>
+        <section className={summit.statsSection}>
+          <div className={summit.container}>
+            <div className={summit.statsGrid}>
+              <EventStat label="Developers">{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</EventStat>
+              <EventStat label="Fortune 500 Companies">
+                {SITE_CONSTANTS.FORTUNE_500_COUNT}
+              </EventStat>
+              <EventStat label="National Harbor, MD">Jun 1-3</EventStat>
             </div>
           </div>
         </section>
 
         {/* Final CTA */}
-        <section className={styles.ctaSection}>
-          <div className={styles.container}>
-            <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Missed us at the summit?</h2>
-              <p className={styles.ctaText}>
+        <section className={summit.ctaSection}>
+          <div className={summit.container}>
+            <div className={summit.ctaContent}>
+              <h2 className={summit.ctaTitle}>Missed us at the summit?</h2>
+              <p className={summit.ctaText}>
                 Reach out to book a demo or an architecture review with our team.
               </p>
-              <div className={styles.ctaButtons}>
-                <Link to="/contact" className={styles.primaryButton}>
+              <div className={summit.ctaButtons}>
+                <Link to="/contact" className={summit.primaryButton}>
                   Schedule a Meeting
                 </Link>
-                <Link to="https://discord.gg/gHPS9jjfbs" className={styles.secondaryButton}>
+                <Link to="https://discord.gg/gHPS9jjfbs" className={summit.secondaryButton}>
                   Join our Discord
                 </Link>
               </div>
@@ -186,27 +181,7 @@ export default function GartnerSecurity2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter className={styles.footerNav} />
       </main>
     </Layout>
   );

@@ -18,7 +18,7 @@ export function registerCompareProvidersTool(server: McpServer) {
         .describe(
           dedent`
             List of providers to compare.
-            Examples: ["openai:gpt-5.6", "anthropic:claude-sonnet-5", "google:gemini-2.5-flash"]
+            Examples: ["openai:gpt-5.6", "anthropic:claude-sonnet-5", "google:gemini-3.8-flash"]
           `,
         ),
 
@@ -73,6 +73,10 @@ export function registerCompareProvidersTool(server: McpServer) {
                 timeoutMs,
                 `Provider ${provider.id} test`,
               );
+
+              if (response.error) {
+                throw new Error(response.error);
+              }
 
               const providerEndTime = Date.now();
 

@@ -357,7 +357,7 @@ prompts:
   - 'Tell me about {{topic}}'
 
 providers:
-  - openai:o4-mini
+  - openai:gpt-5.4-mini
 # ... rest of config ...
 ```
 
@@ -376,6 +376,8 @@ When configured correctly, your self-hosted server handles requests like:
 
 - **API Endpoint**: `http://your-server:3000/api/eval`
 - **Web UI Link**: `http://your-server:3000/eval/{evalId}`
+
+For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config`, `results: []`, and `prompts` containing complete metrics for each prompt. Then append scored rows with `POST /api/eval/{id}/results`. Send complete rows, such as the `results.results` entries of a JSON export: the endpoint accepts rows without `prompt`, `testCase`, and `provider`, but the eval then fails to load. Appending rows preserves the stored prompt metrics. Summaries of legacy v3 evals omit appended rows.
 
 ## Advanced Configuration
 
@@ -419,11 +421,11 @@ providers:
   - anthropic:messages:claude-sonnet-5
 
   # With labels and defaults
-  - id: openai:gpt-5.1
-    label: GPT-5.1 (Company Approved)
+  - id: openai:gpt-6.2-sol
+    label: GPT-6.2 Sol (Company Approved)
     config:
-      temperature: 0.7
-      max_tokens: 4096
+      reasoning_effort: low
+      max_output_tokens: 4096
 
   # Custom HTTP provider with env var credentials
   - id: 'http://llm-gateway.company.com/v1'
@@ -458,7 +460,7 @@ metadata:
 data:
   ui-providers.yaml: |
     providers:
-      - openai:gpt-5.1
+      - openai:gpt-6.2-sol
       - anthropic:messages:claude-sonnet-5
 ---
 apiVersion: apps/v1
@@ -531,7 +533,7 @@ providers:
 
 **Provider ID formats:**
 
-- **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
+- **OpenAI:** `openai:gpt-6.2-sol`, `openai:gpt-5.4-mini`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
 - **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
