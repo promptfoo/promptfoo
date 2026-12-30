@@ -201,7 +201,7 @@ describe('local tabular test files', () => {
           compact_date: date, // yyyymmdd
           compact_time: time, // hhmm
         },
-        // #10249 left entities escaped in both the header and cell values.
+        // Decode entities (#10249) and keep the entire cell across CDATA and comments.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
