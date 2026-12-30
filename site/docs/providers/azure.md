@@ -1092,9 +1092,7 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-Azure AI Foundry model IDs include `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`. Anthropic hosts `claude-opus-5-6` and `claude-fable-5-2`, and requires approval for `claude-mythos-5-2`.
-
-Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` when migrating from Sonnet 4.5.
+See the [Foundry model catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) for availability by region and deployment type. Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` for deployments migrating from Sonnet 4.5.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,
