@@ -15,6 +15,7 @@ import {
   getBedrockGptInferenceProfile,
 } from '../openai/billing';
 import { getBedrockGlmProfile, isBedrockErgoProfile } from './routing';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -148,7 +149,7 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // Mistral
   'mistral.mistral-7b': { input: 0.15, output: 0.2 },
   'mistral.mixtral-8x7b': { input: 0.45, output: 0.7 },
-  'mistral.mistral-large': { input: 4, output: 12 },
+  'mistral.mistral-large-24': { input: 4, output: 12 },
   'mistral.mistral-small': { input: 1, output: 3 },
   'mistral.pixtral-large': { input: 2, output: 6 },
   // AI21 Jamba
@@ -620,7 +621,7 @@ export function calculateBedrockCost(
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
-    if (serviceTier?.type === 'priority') {
+    if (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') {
       return undefined;
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
@@ -671,6 +672,23 @@ export function calculateBedrockCost(
       return undefined;
     }
     return profileCost(grokRates);
+  }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      !validProfileUsage
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
@@ -740,6 +758,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&
