@@ -21,10 +21,10 @@ npm install
 
 ```yaml
 providers:
-  - openai:gpt-4o # OpenAI
+  - openai:gpt-6.1-terra # OpenAI
   - anthropic:messages:claude-sonnet-5 # Anthropic
   - ollama:chat:llama3.3 # Ollama
-  - replicate:meta/llama-2-70b-chat # Replicate
+  - replicate:meta/meta-llama-3-70b-instruct # Replicate
 ```
 
 ## Usage
