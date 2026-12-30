@@ -7,6 +7,7 @@ import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
+import { getTargetCredentialError } from '../../utils/wizardDraft';
 import A2AEndpointConfiguration from './A2AEndpointConfiguration';
 import AgentFrameworkConfiguration from './AgentFrameworkConfiguration';
 import BrowserAutomationConfiguration from './BrowserAutomationConfiguration';
@@ -95,8 +96,13 @@ function ProviderConfigEditor({
   const isRedTeam = mode === 'redteam';
   const editorKind = getProviderEditorKind(providerType);
   const isTargetConfigInvalid = useCallback(
-    () => isRedTeam && Boolean(useRedTeamTargetConfigValidation.getState().targetConfigError),
-    [isRedTeam],
+    () =>
+      isRedTeam &&
+      Boolean(
+        useRedTeamTargetConfigValidation.getState().targetConfigError ??
+          getTargetCredentialError({ ...config, target: provider }),
+      ),
+    [isRedTeam, provider, config],
   );
   const structuredProvider = useMemo(() => getStructuredProvider(provider), [provider]);
   const preserveConfigErrorOnUnchangedConfig =

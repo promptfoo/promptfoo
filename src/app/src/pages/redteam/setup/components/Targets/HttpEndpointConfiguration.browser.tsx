@@ -140,7 +140,8 @@ it('shows imported TLS settings and drops them before testing a replacement raw 
   await expect
     .element(page.getByText(/Disabling certificate verification is dangerous/))
     .toBeVisible();
-  expect(savedConfig().target.config.tls).toEqual(tls);
+  await expect.element(page.getByLabelText(/Keystore Password/)).toHaveValue(tls.passphrase);
+  expect(savedConfig().target.config.tls).toEqual({ ...tls, passphrase: '[Re-enter credential]' });
 
   await page.getByRole('switch', { name: 'Use Raw HTTP Request' }).click();
   const raw = page.getByPlaceholder(/Enter your HTTP request/);

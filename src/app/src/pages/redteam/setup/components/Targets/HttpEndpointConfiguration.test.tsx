@@ -1,7 +1,8 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { act, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { renderTarget, savedConfig } from './testutils';
+import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 import { importTarget, resetWizard, wizard } from './wizardTestutils';
 import type { UserEvent } from '@testing-library/user-event';
 
@@ -81,7 +82,13 @@ it.each([
     await user.click(submit);
 
     const sent = await testTarget(user);
-    expect(saved()).toEqual(sent);
+    expect(liveTargetConfig()).toEqual(sent);
+    expect(saved()).toEqual({
+      ...sent,
+      body: JSON.stringify(JSON.parse(sent.body)),
+      ...(sent.auth && { auth: { ...auth, token: '[Re-enter credential]' } }),
+      ...(importedAuth && { headers: { ...sent.headers, Authorization: '[Re-enter credential]' } }),
+    });
     expect(sent.request).toBeUndefined();
     expect(sent.auth).toEqual(sameOrigin && !importedAuth ? auth : undefined);
     expect(sent.tls).toEqual(sameOrigin ? tls : undefined);
@@ -135,8 +142,11 @@ it.each([
     await replace(screen.getByPlaceholderText(/Paste Postman/), JSON.stringify({ request }));
     await user.click(screen.getByRole('button', { name: 'Parse Collection' }));
     await user.click(screen.getByRole('button', { name: 'Import Selected Request' }));
-    expect(saved().headers?.authorization).toBe(authorization);
-    expect(saved().auth).toEqual(keep ? auth : undefined);
+    expect(liveTargetConfig().headers?.authorization).toBe(authorization);
+    expect(liveTargetConfig().auth).toEqual(keep ? auth : undefined);
+    if (authorization !== bearerTemplate) {
+      expect(saved().headers?.authorization).toBe('[Re-enter credential]');
+    }
   },
 );
 
@@ -159,7 +169,10 @@ it('keeps the imported token through edits and testing, then clears it in raw mo
   await replace(screen.getAllByPlaceholderText('Value')[2], '{{request_id}}');
   await user.click(screen.getByRole('button', { name: 'Remove header 2' }));
   const headers = { Authorization: token, 'X-Trace': '{{request_id}}' };
-  expect(saved().headers).toEqual(headers);
+  expect(saved().headers).toEqual({
+    Authorization: '[Re-enter credential]',
+    'X-Trace': '{{request_id}}',
+  });
   expect(await testTarget(user)).toEqual({ url, headers });
 
   act(() => {
@@ -197,6 +210,20 @@ it('keeps draft headers editable and restores an earlier duplicate after removal
   expect(screen.getByPlaceholderText('Name')).toHaveValue('');
 });
 
+it('blocks restored HTTP tests until the missing Authorization header is replaced or removed', async () => {
+  resetWizard();
+  importTarget({
+    id: 'http',
+    label: 'Target',
+    config: { url, headers: { Authorization: 'Bearer private' } },
+  });
+  await useRedTeamConfig.persist.rehydrate();
+  const { user } = wizard('config');
+  expect(screen.getByRole('button', { name: 'Test Target' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Remove header 1' }));
+  expect((await testTarget(user)).headers).not.toHaveProperty('Authorization');
+});
+
 it('uses the configured token multiplier when enabling estimation, and its default after a reset', async () => {
   const { user } = renderTarget('http', {
     id: 'http',
@@ -232,10 +259,12 @@ it('masks the OAuth password again after changing grants', async () => {
   await user.type(password, '1');
   expect(password).toHaveFocus();
   expect(password).toHaveAttribute('type', 'text');
-  expect(saved().auth.password).toBe('old1');
+  expect(liveTargetConfig().auth.password).toBe('old1');
+  expect(saved().auth.password).toBe('[Re-enter credential]');
 
   await select(grant, 'Client Credentials');
-  expect(saved().auth).toEqual(client);
+  expect(liveTargetConfig().auth).toEqual(client);
+  expect(saved().auth).toEqual({ ...client, clientSecret: '[Re-enter credential]' });
   await select(grant, 'Username & Password');
   expect(screen.getByLabelText(/^Password/)).toHaveValue('');
   expect(screen.getByLabelText(/^Password/)).toHaveAttribute('type', 'password');
@@ -257,7 +286,8 @@ it('replaces signature credentials as the key format and auth type change', asyn
   await replace(screen.getByLabelText('Keystore Path'), './keys.jks');
   await replace(screen.getByLabelText('Keystore Password'), password);
   await replace(screen.getByLabelText('Key Alias'), 'signer');
-  expect(saved().signatureAuth).toEqual({
+  expect(saved().signatureAuth.keystorePassword).toBe('[Re-enter credential]');
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...jks,
     keystorePath: './keys.jks',
     keystorePassword: password,
@@ -268,7 +298,8 @@ it('replaces signature credentials as the key format and auth type change', asyn
   expect(saved().signatureAuth).toEqual(pfx);
   await replace(screen.getByLabelText('PFX File Path'), './next.pfx');
   await replace(screen.getByLabelText('PFX Password'), 'next-password');
-  expect(saved().signatureAuth).toEqual({
+  expect(saved().signatureAuth.pfxPassword).toBe('[Re-enter credential]');
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...pfx,
     pfxPath: './next.pfx',
     pfxPassword: 'next-password',
@@ -325,7 +356,10 @@ it.each([
     const signatureAuth = { enabled: true, certificatePassword: '', ...source };
     const { selectType } = await openEditor({ id: 'http', config: { signatureAuth } });
     await selectType(select);
-    expect(saved().signatureAuth.certificatePassword).toBe(expected);
+    expect(liveTargetConfig().signatureAuth.certificatePassword).toBe(expected);
+    expect(saved().signatureAuth.certificatePassword).toBe(
+      expected ? '[Re-enter credential]' : expected,
+    );
   },
 );
 
@@ -353,7 +387,7 @@ it.each([
   };
   const { user } = await openEditor(selectedTarget);
   await user.clear(screen.getByLabelText('PFX Password'));
-  expect(saved().signatureAuth).toEqual({
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...signatureAuth,
     certificatePassword: expected,
     pfxPassword: undefined,
@@ -382,7 +416,7 @@ it.each([
   await user.type(password, 'x');
   await user.clear(password);
   await selectType('JKS');
-  expect(saved().signatureAuth).toMatchObject({
+  expect(liveTargetConfig().signatureAuth).toMatchObject({
     type: 'jks',
     certificatePassword: 'legacy',
     ...(!tls && source),
@@ -451,7 +485,8 @@ it('saves PEM paths, a PFX bundle and a JKS alias in their respective TLS fields
   await select(type, /PFX/);
   await user.click(screen.getByRole('button', { name: 'Base64' }));
   await replace(screen.getByPlaceholderText('Base64-encoded PFX content'), 'cGZ4');
-  expect(saved().tls).toMatchObject({ certificateType: 'pfx', pfx: 'cGZ4' });
+  expect(liveTargetConfig().tls).toMatchObject({ certificateType: 'pfx', pfx: 'cGZ4' });
+  expect(saved().tls.pfx).toBe('[Re-enter credential]');
   expect(saved().tls.certPath).toBeUndefined();
   expect(saved().tls.keyPath).toBeUndefined();
 
@@ -486,7 +521,12 @@ it('keeps the configured key until upload and saves an invalid key with a warnin
 
   await user.upload(key.getByLabelText('Choose Key File'), new File(['bad!'], 'new.key'));
   expect(await screen.findByText(/Key loaded but validation failed/)).toBeVisible();
-  expect(saved().tls).toMatchObject({ key: 'bad!', cert: 'client', rejectUnauthorized: false });
+  expect(liveTargetConfig().tls).toMatchObject({
+    key: 'bad!',
+    cert: 'client',
+    rejectUnauthorized: false,
+  });
+  expect(saved().tls.key).toBe('[Re-enter credential]');
   expect(saved().tls.keyPath).toBeUndefined();
 });
 
@@ -519,7 +559,12 @@ it.each([
     const input = screen.getByLabelText(`Choose ${type.toUpperCase()} File`);
     await user.upload(input, new File([Uint8Array.of(0, 255)], file));
     expect(await screen.findByText(/uploaded successfully/)).toBeVisible();
-    expect(saved().tls).toEqual({ ...tls, ...expected });
+    expect(liveTargetConfig().tls).toEqual({ ...tls, ...expected });
+    expect(saved().tls).toEqual({
+      ...tls,
+      ...expected,
+      [type === 'pfx' ? 'pfx' : 'jksContent']: '[Re-enter credential]',
+    });
     await select(
       within(screen.getByRole('tabpanel')).getByRole('combobox'),
       'No Client Certificate',
