@@ -93,6 +93,9 @@ describe('CSV expectation syntax', () => {
 
   it.each([
     ['similar:cosine(x)', { type: 'similar', value: 'cosine(x)' }],
+    ['similar:cosine(.5)', { type: 'similar', value: 'cosine(.5)' }],
+    ['not-similar:dot(1e309)', { type: 'not-similar', value: 'dot(1e309)' }],
+    ['similar:cosine(.5):hello', { type: 'similar:cosine', value: 'hello', threshold: 0.5 }],
     ['not-similar:cosine(x)', { type: 'not-similar', value: 'cosine(x)' }],
     ['similar(1e308):hello', { type: 'similar', value: 'hello', threshold: 1e308 }],
     ['levenshtein(1e1):hello', { type: 'levenshtein', value: 'hello', threshold: 10 }],
