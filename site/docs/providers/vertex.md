@@ -251,6 +251,31 @@ providers:
 
 To send an image, use a chat message with an `image_url` content part. See the [runnable Llama image example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.llama.yaml).
 
+### Meta Muse and xAI Grok
+
+Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval --no-cache --no-share` to check both endpoints. Both requests may incur charges.
+
+```yaml title="promptfooconfig.yaml"
+prompts: ['Reply with exactly hello in lowercase, without punctuation.']
+
+providers:
+  - id: vertex:responses:muse-wonder-1.0
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/publishers/meta/v1
+      omitDefaults: true
+      store: false
+  - id: vertex:responses:xai/grok-4.7
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/endpoints/openapi
+      omitDefaults: true
+      store: false
+
+tests:
+  - assert: [{ type: equals, value: hello }]
+```
+
+The Vertex provider refreshes Google OAuth tokens and appends `/responses` to each URL. [Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) uses a bare model ID and requires stateless requests with automatic tool choice. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) uses the `xai/` prefix. For cost estimates, set each provider’s `inputCost` and `outputCost` in dollars per token.
+
 ### Other hosted open models
 
 For publishers that Google serves through Chat Completions, use `openai:chat:<publisher>/<model-id>`. Set `config.apiBaseUrl` to the endpoint for your project and location (ending in `/endpoints/openapi`) and `config.apiKeyEnvar` to an environment variable containing a Google Cloud access token. Obtain a fresh token with `gcloud auth print-access-token` before running an eval. Refresh the variable and start a new run when the token expires. See [Google's endpoint and authentication examples](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/maas/call-open-model-apis) and [Promptfoo's connection settings](/docs/providers/openai/#connection-settings).
@@ -1402,7 +1427,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
-| OpenAI Responses         | ✅        | [OpenAI models](#openai-models-private-preview) enabled for your project                  |
+| OpenAI Responses         | ✅        | [OpenAI](#openai-models-private-preview), [Muse and Grok](#meta-muse-and-xai-grok)        |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |

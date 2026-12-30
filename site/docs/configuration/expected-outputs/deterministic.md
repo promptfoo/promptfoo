@@ -1771,7 +1771,7 @@ tests:
 
 **Currently Supported Providers:**
 
-- **OpenAI and OpenAI-compatible providers** (GPT-3.5, GPT-4, Azure OpenAI, etc.)
+- **OpenAI and OpenAI-compatible providers** (GPT-5.4 mini, GPT-5.5, Azure OpenAI, etc.)
 - **Anthropic** (Claude models)
 - **Vercel AI Gateway** (models accessed through the `vercel:` provider)
 

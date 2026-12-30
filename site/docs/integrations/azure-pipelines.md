@@ -163,7 +163,7 @@ Test across multiple configurations or models in parallel:
 strategy:
   matrix:
     gpt:
-      PROVIDER: 'openai:gpt-5.1'
+      PROVIDER: 'openai:gpt-6.2-sol'
     claude:
       PROVIDER: 'anthropic:claude-sonnet-5'
 

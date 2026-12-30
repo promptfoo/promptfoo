@@ -6,10 +6,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
+import { ENTRYPOINT_PATH, ROOT_DIR } from './runCli';
 
 import type { EvaluateResult } from '../../src/types/index';
-
-const repoRoot = path.resolve(__dirname, '../..');
 
 describe('OpenAI model CLI smoke tests', () => {
   it('routes GPT-6 models and bills the returned service tier', async () => {
@@ -122,7 +121,7 @@ describe('OpenAI model CLI smoke tests', () => {
       await promisify(execFile)(
         process.execPath,
         [
-          path.join(repoRoot, 'dist/src/entrypoint.js'),
+          ENTRYPOINT_PATH,
           'eval',
           '-c',
           configPath,
@@ -133,7 +132,7 @@ describe('OpenAI model CLI smoke tests', () => {
           '--no-progress-bar',
         ],
         {
-          cwd: repoRoot,
+          cwd: ROOT_DIR,
           encoding: 'utf8',
           env: {
             ...process.env,

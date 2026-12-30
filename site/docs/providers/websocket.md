@@ -56,7 +56,7 @@ providers:
 tests:
   - vars:
       sessionId: 'conversation-123'
-      model: 'gpt-4'
+      model: 'your-served-model-name'
       language: 'French'
 ```
 

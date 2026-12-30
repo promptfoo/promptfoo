@@ -123,7 +123,7 @@ prompts:
   - 'Write a documented Python function to {{task}}'
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:
