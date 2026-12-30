@@ -658,7 +658,7 @@ assert:
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
-For legacy Chat Completions, Promptfoo recognizes both an assistant message with `function_call` and the unwrapped `{ name, arguments }` object returned when message content is empty. Both require the provider's normalized `tool_calls` finish reason. OpenAI Chat, Azure Chat, and Bedrock Converse mark callback results so their JSON cannot be mistaken for a legacy call. A failed callback that returns the original model call leaves it eligible for scoring.
+For legacy Chat Completions, Promptfoo recognizes an assistant message with `function_call` or the unwrapped `{ name, arguments }` object. OpenAI Chat and Azure Chat identify the original call when they return it, including after a failed callback. A custom provider must set `finishReason` to `tool_calls` and `metadata.legacyFunctionCallName` to the returned function's name. This prevents ordinary assistant text and callback results from earning credit for a legacy call.
 
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
