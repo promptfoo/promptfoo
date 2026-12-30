@@ -91,6 +91,19 @@ export async function matchesSelectBest(
   });
 }
 
+// Neumaier summation keeps a low-order term that would otherwise be lost when
+// adding scores of different magnitudes, including signed scores.
+function compensatedSum(values: number[]): number {
+  let sum = 0;
+  let correction = 0;
+  for (const value of values) {
+    const next = sum + value;
+    correction += Math.abs(sum) >= Math.abs(value) ? sum - next + value : value - next + sum;
+    sum = next;
+  }
+  return Number.isFinite(sum) ? sum + correction : sum;
+}
+
 export async function selectMaxScore(
   outputs: string[],
   resultsWithGradingResults: Array<{
@@ -152,27 +165,29 @@ export async function selectMaxScore(
       );
     }
 
-    // Calculate weighted scores for each assertion
-    let totalWeightedScore = 0;
-    let totalWeight = 0;
-
-    relevantResults.forEach((componentResult: GradingResult) => {
-      const assertionType = componentResult.assertion?.type || 'unknown';
-      const weight =
-        options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
-
-      const score = componentResult.score || 0;
-      totalWeightedScore += score * weight;
-      totalWeight += weight;
-    });
-
-    // Calculate aggregate score based on method
-    let aggregateScore: number;
-    if (options.method === 'sum') {
-      aggregateScore = totalWeightedScore;
-    } else {
-      // Average method (default)
+    const weights = relevantResults.map(
+      (r) => options.weights[r.assertion?.type ?? 'unknown'] ?? 1,
+    );
+    const terms = relevantResults.map((r, i) => (r.score || 0) * weights[i]);
+    const totalWeight = compensatedSum(weights);
+    const totalWeightedScore = compensatedSum(terms);
+    let aggregateScore = totalWeightedScore;
+    if (options.method !== 'sum') {
       aggregateScore = totalWeight > 0 ? totalWeightedScore / totalWeight : 0;
+      // Rounding the total before division can put three scores of 0.7 below
+      // a 0.7 cutoff. Refine the mean without relaxing the winner or cutoff checks.
+      // With mixed signs the mean can be too small to subtract from individual
+      // scores accurately, so keep the compensated quotient in that case.
+      const mixedSigns = terms.some((x) => x < 0) && terms.some((x) => x > 0);
+      if (totalWeight > 0 && !mixedSigns && Number.isFinite(aggregateScore)) {
+        const residual = relevantResults.map(
+          (r, i) => ((r.score || 0) - aggregateScore) * weights[i],
+        );
+        const refined = aggregateScore + compensatedSum(residual) / totalWeight;
+        if (Number.isFinite(refined)) {
+          aggregateScore = refined;
+        }
+      }
     }
 
     return {
