@@ -58,6 +58,7 @@ export const handleSimilar = async ({
 
   const tokensUsed = normalizeMatcherTokenUsage(undefined);
   let closest: Omit<GradingResult, 'assertion'> | undefined;
+  let unavailable: typeof closest;
   for (const value of renderedValue) {
     const result = await compare(value);
     accumulateTokenUsage(tokensUsed, result.tokensUsed);
@@ -65,9 +66,16 @@ export const handleSimilar = async ({
     if (result.pass !== inverse) {
       return { assertion, ...result, tokensUsed };
     }
+    if (result.metadata?.graderError) {
+      unavailable = result;
+    }
     if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
       closest = result;
     }
+  }
+  if (unavailable) {
+    // A value that could not be compared might have matched.
+    return { assertion, ...unavailable, tokensUsed };
   }
   invariant(closest, 'Similarity result missing');
   return {

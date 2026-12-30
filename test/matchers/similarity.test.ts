@@ -120,6 +120,25 @@ it('reports the closest of several misses, including negative scores (#9721)', a
   });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
 });
+it('reports a value that could not be compared unless another value matches', async () => {
+  const refs = ['east', 'broken', 'zero'];
+  vectors.broken = [];
+  try {
+    const undecided = {
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('Invalid embedding'),
+      metadata: { graderError: true },
+    };
+    expect(await grade('similar', refs)).toMatchObject({ ...undecided, tokensUsed: { total: 30 } });
+    expect(await grade('not-similar', refs)).toMatchObject(undecided);
+    const matched = await grade('similar', [...refs, 'large']);
+    expect(matched).toMatchObject({ pass: true, score: 1, tokensUsed: { total: 40 } });
+    expect(matched.metadata?.graderError).toBeUndefined();
+  } finally {
+    delete vectors.broken;
+  }
+});
 it('rejects missing, empty or invalid references', async () => {
   await expect(grade('similar', {})).rejects.toThrow(/string or array/);
   await expect(grade('similar', [])).rejects.toThrow(/at least one value/);
@@ -234,6 +253,20 @@ it('keeps returned embedding errors distinct from thrown transport errors', asyn
   const error = new Error('provider failed');
   callEmbeddingApi.mockRejectedValue(error);
   await expect(check()).rejects.toBe(error);
+});
+
+it.each([
+  [{ callSimilarityApi: async () => ({ error: 'rate limited' }) }, 'rate limited'],
+  [{ callSimilarityApi: async () => ({}) }, 'Unknown error fetching similarity'],
+  [{ callEmbeddingApi: async () => ({}) }, 'Embedding not found'],
+])('marks a grader without an answer as no verdict: %#', async (api, reason) => {
+  const grader = { ...createMockProvider(), ...api };
+  expect(await matchesSimilarity('ref', 'out', 0.5, false, { provider: grader })).toMatchObject({
+    pass: false,
+    score: 0,
+    reason,
+    metadata: { graderError: true },
+  });
 });
 
 it('includes the active target in remote cosine requests and grades other metrics locally', async () => {
