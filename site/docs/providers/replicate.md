@@ -27,17 +27,13 @@ For production use, always specify the version to ensure consistent results. You
 
 ## Examples
 
-Here's an example of using Llama on Replicate. In the case of Llama, the version hash and everything under `config` is optional:
+Use an [official model](https://replicate.com/collections/official) without a version hash. For [Llama 3 8B Instruct](https://replicate.com/meta/meta-llama-3-8b-instruct/api/schema), send plain text and set `max_tokens` to limit the response.
 
 ```yaml
 providers:
-  - id: replicate:meta/llama-2-7b-chat
+  - id: replicate:meta/meta-llama-3-8b-instruct
     config:
-      temperature: 0.01
-      max_length: 1024
-      prompt:
-        prefix: '[INST] '
-        suffix: ' [/INST]'
+      max_tokens: 1024
 ```
 
 Here's an example of using Gemma on Replicate. Note that unlike Llama, it does not have a default version, so we specify the model version:

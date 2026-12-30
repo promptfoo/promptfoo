@@ -1,9 +1,9 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getAbortError, isAbortError } from '../../util/fetch/errors';
+import { fetchProviderApi } from '../fetch';
 import {
   calculateOpenRouterResponseCost,
   getOpenRouterBillingMetadata,
@@ -301,7 +301,7 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       let cached = false;
 
       try {
-        ({ data, cached, status, statusText } = await fetchWithCache(
+        ({ data, cached, status, statusText } = await fetchProviderApi(
           appendOpenAiApiPath(apiUrl, 'audio/transcriptions'),
           {
             method: 'POST',

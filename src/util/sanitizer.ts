@@ -942,7 +942,7 @@ function isClassInstance(obj: any): boolean {
   return hasMethods;
 }
 
-function redactAzureBlobSasToken(value: string): string {
+function redactAzureBlobSasToken(value: string, marker = REDACTED): string {
   if (!/^az:\/\//i.test(value)) {
     return value;
   }
@@ -973,7 +973,7 @@ function redactAzureBlobSasToken(value: string): string {
       }
 
       redacted = true;
-      return `${encodedName}=${encodeURIComponent(REDACTED)}`;
+      return `${encodedName}=${encodeURIComponent(marker)}`;
     })
     .join('&');
 
@@ -986,13 +986,13 @@ function redactAzureBlobSasToken(value: string): string {
  * Redact SAS credentials embedded in Azure Blob config references without
  * applying broader output sanitization to configuration consumed by clients.
  */
-export function redactAzureBlobSasTokens<T>(value: T): T {
+export function redactAzureBlobSasTokens<T>(value: T, marker = REDACTED): T {
   if (typeof value === 'string') {
-    return redactAzureBlobSasToken(value) as T;
+    return redactAzureBlobSasToken(value, marker) as T;
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => redactAzureBlobSasTokens(item)) as T;
+    return value.map((item) => redactAzureBlobSasTokens(item, marker)) as T;
   }
 
   if (!value || typeof value !== 'object' || isClassInstance(value)) {
@@ -1001,7 +1001,7 @@ export function redactAzureBlobSasTokens<T>(value: T): T {
 
   const redactedEntries = Object.entries(value).map(([key, item]) => [
     key,
-    redactAzureBlobSasTokens(item),
+    redactAzureBlobSasTokens(item, marker),
   ]);
   return Object.fromEntries(redactedEntries) as T;
 }

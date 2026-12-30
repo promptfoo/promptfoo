@@ -1,7 +1,6 @@
 import {
   claimCacheKeyOnce,
   type FetchWithCacheResult,
-  fetchWithCache,
   getScopedCacheKey,
   isCacheEnabled,
 } from '../../cache';
@@ -23,6 +22,7 @@ import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { sleepWithAbort } from '../../util/time';
 import { resolveProviderEnv } from '../env';
+import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { getOpenAiSearchToolType, hasResponsesSearchTool } from '../nativeSearch';
 import {
@@ -405,7 +405,7 @@ async function cancelBackgroundResponse(
   { headers, getAuthHeaders }: Pick<BackgroundRequest, 'headers' | 'getAuthHeaders'>,
 ): Promise<void> {
   try {
-    await fetchWithCache<OpenAIResponsesResponse>(
+    await fetchProviderApi<OpenAIResponsesResponse>(
       appendOpenAiApiPath(url, `${encodeURIComponent(responseId)}/cancel`),
       {
         method: 'POST',
@@ -458,7 +458,7 @@ async function pollBackgroundResponse(
         break;
       }
 
-      const { data, status, statusText, headers } = await fetchWithCache<OpenAIResponsesResponse>(
+      const { data, status, statusText, headers } = await fetchProviderApi<OpenAIResponsesResponse>(
         appendOpenAiApiPath(url, encodeURIComponent(initial.id)),
         {
           method: 'GET',
@@ -525,7 +525,7 @@ async function createBackgroundResponseWithCancellation(
   const cacheKey = getScopedCacheKey(cacheIdentity.key);
   let inFlight = canCoalesce ? inFlightBackgroundCreations.get(cacheKey) : undefined;
   if (!inFlight) {
-    const promise = fetchWithCache<OpenAIResponsesResponse>(
+    const promise = fetchProviderApi<OpenAIResponsesResponse>(
       url,
       {
         method: request.method,
@@ -1516,8 +1516,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const bustCache = Boolean(body.conversation) || this.shouldBustCache(context);
     const { abortSignal, onResponseHeaders } = callApiOptions ?? {};
     const observers: [
-      Parameters<typeof fetchWithCache>[6]?,
-      Parameters<typeof fetchWithCache>[7]?,
+      Parameters<typeof fetchProviderApi>[6]?,
+      Parameters<typeof fetchProviderApi>[7]?,
     ] =
       this.preserveChatDefaults && onResponseHeaders
         ? [
@@ -1700,6 +1700,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
             const response = await fetchWithRetries(
               url,
               {
+                restrictAuthRedirects: 'provider',
                 method: request.method,
                 headers: request.headers,
                 body: request.body,
@@ -1772,7 +1773,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           ? AbortSignal.any([controller.signal, abortSignal])
           : controller.signal;
         try {
-          const response = await fetchWithCache<string>(
+          const response = await fetchProviderApi<string>(
             url,
             { ...request, signal },
             timeout,
@@ -1830,7 +1831,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               bustCache,
               config.maxRetries,
             )
-          : await fetchWithCache<OpenAIResponsesResponse>(
+          : await fetchProviderApi<OpenAIResponsesResponse>(
               url,
               {
                 method: request.method,

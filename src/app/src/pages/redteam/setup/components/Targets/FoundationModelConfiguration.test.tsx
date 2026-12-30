@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
@@ -41,17 +41,23 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
   ] as const) {
     expect(field(label)).toHaveValue(initial[key]);
     await replace(field(label), String(value));
-    expect(saved().config[key]).toBe(value);
+    expect(liveTargetConfig()[key]).toBe(value);
   }
   await user.clear(field('API Base URL'));
   for (const label of ['Temperature', 'Top P']) {
     await user.clear(field(label));
   }
-  expect(saved().config).toEqual({ apiKey: 'new-key', max_tokens: 2048 });
+  expect(liveTargetConfig()).toEqual({ apiKey: 'new-key', max_tokens: 2048 });
   for (const label of ['Temperature', 'Top P']) {
     await user.type(field(label), '0');
   }
-  expect(saved().config).toEqual({ temperature: 0, top_p: 0, max_tokens: 2048, apiKey: 'new-key' });
+  expect(liveTargetConfig().apiKey).toBe('new-key');
+  expect(saved().config).toEqual({
+    temperature: 0,
+    top_p: 0,
+    max_tokens: 2048,
+    apiKey: '[Re-enter credential]',
+  });
 });
 
 it.each([

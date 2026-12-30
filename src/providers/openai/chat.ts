@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
@@ -13,6 +12,7 @@ import {
 } from '../../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
+import { fetchProviderApi } from '../fetch';
 import { getChatFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
@@ -996,7 +996,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           latencyMs,
           deleteFromCache,
           headers: responseHeaders,
-        } = await fetchWithCache<OpenAIChatCompletionResponse>(
+        } = await fetchProviderApi<OpenAIChatCompletionResponse>(
           appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
           {
             method: 'POST',
