@@ -8,6 +8,10 @@ packages:
 # `npm ci`, which has no equivalent setting, so this covers the optional local pnpm path
 # only -- Renovate remains the control that gates what actually reaches main.
 minimumReleaseAge: 14400
+# Allow only the patched minimatch pair for GHSA-p9q2-3w37-w9wr during the cooldown.
+minimumReleaseAgeExclude:
+  - 'minimatch@11.0.26'
+  - '@isaacs/nonrecursive-glob-match@1.1.13'
 
 # Use the CLI's patched glob for Storybook and literal profile cleanup for Playwright.
 overrides:
