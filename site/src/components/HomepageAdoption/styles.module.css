@@ -1,217 +1,82 @@
 .adoption {
-  --line: rgba(106, 69, 69, 0.15);
-  --muted: #44515c;
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: 1.24fr 1fr;
+  grid-template-columns: 3fr minmax(0, 1fr);
+  align-items: start;
   width: 95%;
   max-width: 1120px;
-  margin: 0 auto 18px;
-  padding: 14px 0 18px;
-  border-block: 1px solid var(--line);
+  margin: 0 auto;
+  padding: 16px 0;
+  border-block: 1px solid var(--ifm-color-emphasis-300);
+  color: var(--ifm-color-emphasis-800);
+  font-size: 14px;
   line-height: 1.5;
-}
-
-/* Use part of the desktop hero's bottom padding to keep the product tabs in view. */
-@media (min-width: 997px) {
-  .adoption {
-    position: relative;
-    margin-top: -3.5rem;
-    min-height: 167px;
-  }
-}
-
-.usage {
-  padding: 0 6.9% 0 1.1%;
-}
-
-.label {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  margin: 0;
-  color: #65676c;
-  font-size: 11px;
-  font-weight: 630;
-  line-height: 1.4;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.label b {
-  color: var(--pf-red-darker);
+  text-align: center;
 }
 
 .metrics {
   display: grid;
-  grid-template-columns: 0.82fr 1fr 1fr;
-  gap: 18px;
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 15px;
-  letter-spacing: -0.025em;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .metrics strong {
   display: block;
-  margin-bottom: 4px;
   color: var(--ifm-font-color-base);
-  font-size: clamp(35px, 3.22vw, 42px);
-  font-weight: 750;
-  line-height: 1.07;
-  letter-spacing: -0.055em;
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.2;
+  letter-spacing: -0.04em;
 }
 
-.trend {
-  display: block;
-  width: 81px;
-  height: 25px;
-  margin-top: 5px;
-  color: var(--pf-red-dark);
+.context {
+  padding-top: 8px;
 }
 
-.reach {
-  padding-left: 9%;
-  border-left: 1px solid var(--line);
-}
-
-.companies {
-  display: flex;
-  align-items: center;
-  gap: clamp(14px, 1.9vw, 29px);
-  margin-top: 8px;
-}
-
-.companies h2 {
-  margin: 0;
-  text-wrap: balance;
-  font-size: clamp(21px, 1.95vw, 26px);
-  font-weight: 735;
-  line-height: 1.17;
-  letter-spacing: -0.041em;
-}
-
-.dots {
-  display: grid;
-  grid-template-columns: repeat(10, 1fr);
-  gap: 4px;
-  flex: 0 0 98px;
-  aspect-ratio: 1;
-}
-
-.dots span {
-  border-radius: 50%;
-  background: var(--dot, #e1e3e4);
-}
-
-.dots .active {
-  background: var(--pf-red-dark);
-}
-
-.methodology {
-  grid-column: 1 / -1;
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.methodology summary {
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.methodology summary strong {
-  margin-right: 0.75rem;
+.context summary {
   color: var(--pf-red-darker);
+  cursor: pointer;
+  font-weight: 600;
 }
 
-.methodology summary span {
-  display: inline-block;
+.context p {
+  /* Extend the explanation under all three figures. */
+  margin: 1rem 0 0 calc(100% - 100cqi);
+  text-wrap: balance;
 }
 
-.methodology p {
-  max-width: 85ch;
-  margin: 0.5rem 0 0;
+:global([data-theme='dark']) .context summary {
+  color: var(--pf-red-lighter);
 }
 
-@media (max-width: 1130px) {
-  .adoption {
-    grid-template-columns: 1.13fr 1fr;
-  }
-
-  .usage {
-    padding-right: 4%;
-  }
-
-  .reach {
-    padding-left: 6%;
-  }
-
-  .label {
-    font-size: 10px;
-  }
-
-  .metrics {
-    gap: 9px;
-    font-size: 14px;
-  }
-
-  .dots {
-    flex-basis: clamp(75px, 9vw, 98px);
-    gap: 3px;
-  }
-}
-
-@media (max-width: 900px) {
+@media (max-width: 720px) {
   .adoption {
     grid-template-columns: 1fr;
+    gap: 12px;
     width: 100%;
-    margin-top: 9px;
-  }
-
-  .usage {
-    padding: 0 0 18px;
+    padding: 12px 0;
   }
 
   .metrics {
-    gap: 3px;
-    font-size: clamp(11px, 3.2vw, 14px);
+    grid-template-columns: 1fr 1.3fr 1fr;
+    font-size: clamp(12px, 3.3vw, 14px);
   }
 
-  .metrics strong {
-    font-size: clamp(24px, 7vw, 36px);
+  .context {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 1fr);
+    gap: 1rem;
+    padding-top: 0;
+    font-size: 13px;
   }
 
-  .trend {
-    width: 65px;
-    height: 22px;
+  .context span {
+    text-align: right;
   }
 
-  .reach {
-    padding: 18px 0 0;
-    border-left: none;
-    border-top: 1px solid var(--line);
+  .context summary,
+  .context p {
+    text-align: left;
   }
-
-  .companies h2 {
-    font-size: clamp(18px, 5.5vw, 22px);
-  }
-
-  .dots {
-    flex-basis: clamp(65px, 20vw, 86px);
-    gap: 2.5px;
-  }
-}
-
-:global([data-theme='dark']) .adoption {
-  --line: var(--ifm-color-emphasis-300);
-  --muted: var(--ifm-color-emphasis-800);
-  --pf-red-darker: var(--pf-red-lighter);
-  --pf-red-dark: var(--pf-red-light);
-  --dot: var(--ifm-color-emphasis-300);
-}
-
-:global([data-theme='dark']) .label {
-  color: var(--muted);
 }

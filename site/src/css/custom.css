@@ -124,7 +124,7 @@ html:not(.docs-wrapper) .DocSearch {
 
   /* Keep hamburger top-level items consistent */
   .navbar-sidebar__items .menu__list > .menu__list-item > .menu__link,
-  .navbar-sidebar__items .header-book-demo-link,
+  .navbar-sidebar__items .header-contact-link,
   .navbar-sidebar__items .header-discord-link {
     display: flex;
     align-items: center;
@@ -220,8 +220,8 @@ html:not(.docs-wrapper) .DocSearch {
   background-size: 16px;
 }
 
-/* Book a Demo button styling */
-.header-book-demo-link {
+/* Navbar contact and hosted access buttons */
+.header-contact-link {
   background-color: var(--pf-red-base);
   color: white !important;
   padding: 0.5rem 1rem;
@@ -231,7 +231,7 @@ html:not(.docs-wrapper) .DocSearch {
   margin-right: 0.75rem;
 }
 
-.header-book-demo-link:hover {
+.header-contact-link:hover {
   background-color: var(--pf-red-dark);
   color: white !important;
   text-decoration: none;
@@ -239,12 +239,12 @@ html:not(.docs-wrapper) .DocSearch {
   box-shadow: 0 4px 12px rgba(229, 58, 58, 0.3);
 }
 
-[data-theme='dark'] .header-book-demo-link {
+[data-theme='dark'] .header-contact-link {
   background-color: var(--pf-red-light);
   color: var(--pf-dark-darkest) !important;
 }
 
-[data-theme='dark'] .header-book-demo-link:hover {
+[data-theme='dark'] .header-contact-link:hover {
   background-color: var(--pf-red-lighter);
   color: var(--pf-dark-darkest) !important;
   box-shadow: 0 4px 12px rgba(255, 122, 122, 0.3);
@@ -256,7 +256,7 @@ html:not(.docs-wrapper) .DocSearch {
     --ifm-navbar-item-padding-horizontal: 0.25rem;
   }
 
-  .navbar__items--right .header-book-demo-link {
+  .navbar__items--right .header-contact-link {
     padding-inline: 0.625rem;
   }
 
@@ -265,9 +265,9 @@ html:not(.docs-wrapper) .DocSearch {
   }
 }
 
-/* Mobile adjustments for book demo button */
+/* Mobile contact button */
 @media (max-width: 996px) {
-  .header-book-demo-link {
+  .header-contact-link {
     margin-right: 0;
     margin-bottom: 0.5rem;
   }

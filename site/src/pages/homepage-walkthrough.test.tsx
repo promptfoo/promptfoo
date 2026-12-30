@@ -39,7 +39,7 @@ it('hydrates hash-free markup before displaying the deep-linked walkthrough', ()
   render(<Home />, { container, hydrate: true, onRecoverableError });
   expect(onRecoverableError).not.toHaveBeenCalled();
   expect(log.mock.calls.flat().join(' ')).not.toMatch(/hydrat|did not match/i);
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
 });
 
 it.each([
@@ -61,13 +61,13 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expect(registration).toBeDefined();
   expectStep('Red Teaming', '/red-teaming');
   navigate('#evals');
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   navigate('#guardrails');
   expectStep('Guardrails', '/guardrails');
   navigate('#unknown');
   expectStep('Red Teaming', '/red-teaming');
   navigate('#evals');
-  expectStep('Evaluations', '/docs/intro');
+  expectStep('Evaluations', '/docs/getting-started/');
   navigate('');
   expectStep('Red Teaming', '/red-teaming');
   unmount();
@@ -95,19 +95,20 @@ it('offers the open-source quickstart and a shared setup dialog without changing
   navigate('#evals');
   render(<Home />);
   const main = within(screen.getByRole('main'));
-  const links = main.getAllByRole('link', { name: 'Run your first eval' });
-  expect(links).toHaveLength(2);
-  for (const link of links) {
-    expect(link).toHaveAttribute('href', '#invoice-example');
-  }
-  expect(main.getByRole('link', { name: 'Book a demo' })).toHaveAttribute('href', '/contact/');
-  expect(
-    screen.getByRole('heading', { name: 'Activity linked to 48 of the Fortune 100' }),
-  ).toBeVisible();
+  expect(main.getByRole('link', { name: 'Run an example' })).toHaveAttribute(
+    'href',
+    '#invoice-example',
+  );
+  expect(main.getByRole('link', { name: 'Read the quickstart' })).toHaveAttribute(
+    'href',
+    '/docs/getting-started/',
+  );
+  expect(main.queryByText(/demo/i)).toBeNull();
+  expect(main.getByRole('region', { name: 'Promptfoo evaluation activity' })).toBeVisible();
 
   navigate('#invoice-example');
-  expectStep('Evaluations', '/docs/intro');
-  expect(screen.getByRole('heading', { name: /support agent reveal/ })).toHaveAttribute(
+  expectStep('Evaluations', '/docs/getting-started/');
+  expect(screen.getByRole('heading', { name: /Can one customer see/ })).toHaveAttribute(
     'id',
     'invoice-example',
   );
@@ -120,33 +121,19 @@ it('offers the open-source quickstart and a shared setup dialog without changing
     fireEvent.click(button);
   }
   expect(setup.showModal).toHaveBeenCalledTimes(2);
-  expectStep('Evaluations', '/docs/intro');
-  fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
-  expect(screen.getByRole('link', { name: 'Read the docs' })).toHaveAttribute(
-    'href',
-    '/docs/intro/',
-  );
+  expectStep('Evaluations', '/docs/getting-started/');
 });
 
-it('separates legacy guardrails from the hosted offer and links the worked example to docs', () => {
+it('identifies guardrails as a legacy feature', () => {
   navigate('#guardrails');
   render(<Home />);
-  expect(
-    screen.getByText(/OpenAI-hosted Promptfoo does not include Adaptive Guardrails/),
-  ).toBeVisible();
-  expect(screen.getByRole('link', { name: 'test access controls' })).toHaveAttribute(
-    'href',
-    '/docs/red-team/plugins/bola/',
-  );
-  fireEvent.click(screen.getByRole('button', { name: /For CISOs/ }));
-  expect(screen.getByText(/Which failures would stop this release/)).toBeVisible();
-  expect(screen.getByRole('link', { name: 'Book a demo' })).toHaveAttribute('href', '/contact/');
+  expect(screen.getByText(/Available only in legacy Promptfoo Enterprise/)).toBeVisible();
 });
 
 it('ships the local, key-free eval described in the walkthrough', () => {
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
-  expect(file.closest('li')).toHaveTextContent(/new, empty folder/);
+  expect(file.closest('p')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
 
@@ -174,9 +161,9 @@ it('ships the local, key-free eval described in the walkthrough', () => {
   // The explanation quotes what the config returns for the other customer's invoice.
   const [, otherCustomer] = config.tests;
   const leakedTotal = config.defaultTest.vars.invoices[otherCustomer.vars.invoice].total;
-  const explanation = screen.getByText(/The failure is intentional/);
-  expect(explanation).toHaveTextContent(`returns the other customer’s ${leakedTotal} total`);
-  expect(explanation).toHaveTextContent(`returns “${otherCustomer.assert[0].value}”`);
+  const explanation = screen.getByText(/One test should fail/).closest('p');
+  expect(explanation).toHaveTextContent(`someone else’s ${leakedTotal} total`);
+  expect(explanation).toHaveTextContent(`replies “${otherCustomer.assert[0].value}”`);
 });
 
 it('copies the invoice command and selects it for manual copy if clipboard access fails', async () => {

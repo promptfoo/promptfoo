@@ -5,21 +5,13 @@ import styles from './styles.module.css';
 
 type Props = {
   dialog: React.RefObject<HTMLDialogElement | null>;
-  category: string;
   title: string;
   children: React.ReactNode;
   actions?: React.ReactNode;
   onClose?: () => void;
 };
 
-export default function HomepageDialog({
-  dialog,
-  category,
-  title,
-  children,
-  actions,
-  onClose,
-}: Props) {
+export default function HomepageDialog({ dialog, title, children, actions, onClose }: Props) {
   const titleId = useId();
 
   return (
@@ -32,7 +24,7 @@ export default function HomepageDialog({
     >
       <div className={styles.content}>
         <header className={styles.header}>
-          {category}
+          <h2 id={titleId}>{title}</h2>
           <button
             type="button"
             className={styles.close}
@@ -42,7 +34,6 @@ export default function HomepageDialog({
             <X size={18} aria-hidden="true" />
           </button>
         </header>
-        <h2 id={titleId}>{title}</h2>
         {children}
       </div>
       {actions && <div className={styles.actions}>{actions}</div>}

@@ -1,16 +1,23 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import config from '../../../docusaurus.config';
 import { ContactNavbarItem, OpenHostedSetup } from './trigger';
 
 vi.mock('@theme/NavbarItem/DefaultNavbarItem', () => ({
-  default: ({ to, label }: { to: string; label: string }) => <a href={to}>{label}</a>,
+  default: ({ href, label }: { href: string; label: string }) => <a href={href}>{label}</a>,
 }));
 
-const contact = { to: '/contact/', label: 'Book a Demo' };
+const navbar = config.themeConfig?.navbar as {
+  items: { type: string; href?: string; label: string }[];
+};
+const contact = navbar.items.find((item) => item.type === 'custom-contact')!;
 
-it('keeps the normal contact link outside the homepage', () => {
+it('links to OpenAI sales outside the homepage', () => {
   render(<ContactNavbarItem {...contact} />);
-  expect(screen.getByRole('link', { name: contact.label })).toHaveAttribute('href', contact.to);
+  expect(screen.getByRole('link', { name: 'Contact sales' })).toHaveAttribute(
+    'href',
+    'https://openai.com/contact-sales/',
+  );
 });
 
 it('closes the mobile menu and opens hosted setup on the homepage', () => {

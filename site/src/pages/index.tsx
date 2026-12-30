@@ -4,7 +4,6 @@ import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
 import CheckIcon from '@mui/icons-material/Check';
-import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
@@ -16,23 +15,6 @@ import styles from './index.module.css';
 
 const SHARE_IMAGE = 'https://www.promptfoo.dev/img/meta/agent-testing.png';
 
-function HomepageActions() {
-  return (
-    <>
-      <div className={styles.startPath}>
-        <a className="button button--primary button--lg" href="#invoice-example">
-          Run your first eval
-        </a>
-        <span>Open-source CLI · No API key needed</span>
-      </div>
-      <div className={styles.startPath}>
-        <SetupButton className="button button--secondary button--lg" />
-        <span>Eligible OpenAI enterprise API customers</span>
-      </div>
-    </>
-  );
-}
-
 function HomepageHeader() {
   return (
     <header className={clsx('hero', styles.heroBanner)}>
@@ -43,11 +25,20 @@ function HomepageHeader() {
           </Link>
           <h1 className={styles.heroTitle}>Catch agent failures before you ship</h1>
           <p className={styles.heroSubtitle}>
-            Test your AI agent for prompt injection, data leaks, and unsafe tool calls.{' '}
-            <span>Turn failures into tests you can rerun on every pull request.</span>
+            Promptfoo is an open-source tool for testing and red teaming AI agents.{' '}
+            <span>Find prompt injections, data leaks, and unsafe tool calls.</span>
           </p>
           <div className={styles.heroButtons}>
-            <HomepageActions />
+            <div className={styles.startPath}>
+              <a className="button button--primary button--lg" href="#invoice-example">
+                Run an example
+              </a>
+              <span>Runs locally without an API key</span>
+            </div>
+            <div className={styles.startPath}>
+              <SetupButton className="button button--secondary button--lg" />
+              <span>For OpenAI enterprise API customers</span>
+            </div>
           </div>
         </div>
       </div>
@@ -99,7 +90,9 @@ function WalkthroughLink({ to, children }: { to: string; children: string }) {
   return (
     <p>
       <strong>
-        <Link to={to}>{`» ${children}`}</Link>
+        <Link to={to}>
+          {children} <span aria-hidden="true">→</span>
+        </Link>
       </strong>
     </p>
   );
@@ -130,18 +123,13 @@ function HomepageWalkthrough() {
       image2x: '/img/redteam-vulnerability-report-hero@2x.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>See which attacks work on your agent</p>
+          <p className={styles.walkthroughHeading}>See which attacks work</p>
           <p>
-            Describe what your agent can do. Promptfoo generates attacks for your app and shows you
-            the inputs and responses behind each finding.
+            Can a document trick your agent into calling a tool? Promptfoo generates attacks and
+            shows you the request and response for each one.
           </p>
           <CopyCodeBox command="npx promptfoo@latest redteam setup" />
-          <ul>
-            <li>Can a retrieved document override your instructions?</li>
-            <li>Can a user get another customer’s records?</li>
-            <li>Can the agent call a tool without permission?</li>
-          </ul>
-          <WalkthroughLink to="/red-teaming">Learn more about Red Teaming</WalkthroughLink>
+          <WalkthroughLink to="/docs/red-team/quickstart/">Run a red team scan</WalkthroughLink>
         </>
       ),
       destinationUrl: '/red-teaming',
@@ -155,19 +143,16 @@ function HomepageWalkthrough() {
       image2xDark: '/img/claude-vs-gpt-example-dark@2x.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>
-            See what breaks when you change a prompt or model
-          </p>
+          <p className={styles.walkthroughHeading}>Compare prompts and models</p>
           <p>
-            Run two prompts or models on the same inputs. Compare answers side by side and see which
-            checks fail.
+            Run the same inputs through two models. Compare answers side by side and save failures
+            as regression tests.
           </p>
           <CopyCodeBox command="npx promptfoo@latest init" />
-          <p>Start with a local config, add your own test cases, then run the suite in CI.</p>
-          <WalkthroughLink to="/docs/intro/">Get started with Evaluations</WalkthroughLink>
+          <WalkthroughLink to="/docs/getting-started/">Write your first eval</WalkthroughLink>
         </>
       ),
-      destinationUrl: '/docs/intro',
+      destinationUrl: '/docs/getting-started/',
     },
     {
       id: '#codescanning',
@@ -175,12 +160,11 @@ function HomepageWalkthrough() {
       image: '/img/docs/code-scanning/github.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Review risky changes in a pull request</p>
-          <p>
-            Scan for paths where untrusted input reaches a prompt, or where model output reaches a
-            sensitive operation. Review the affected code alongside the finding.
-          </p>
-          <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
+          <p className={styles.walkthroughHeading}>Scan pull requests for prompt injection</p>
+          <p>Promptfoo flags risky code and suggests fixes in GitHub review comments.</p>
+          <WalkthroughLink to="/docs/code-scanning/github-action/">
+            Set up the GitHub Action
+          </WalkthroughLink>
         </>
       ),
       destinationUrl: '/code-scanning',
@@ -193,10 +177,10 @@ function HomepageWalkthrough() {
         <>
           <p className={styles.walkthroughHeading}>Check a model before you switch</p>
           <p>
-            Scan open-weight model files for unsafe code. Run the same attacks against different
-            models or versions to compare their behavior.
+            Scan model files for unsafe code. Compare how different versions respond to the same
+            attacks.
           </p>
-          <WalkthroughLink to="/model-security">Learn more about Model Security</WalkthroughLink>
+          <WalkthroughLink to="/docs/model-audit/">Scan a model file</WalkthroughLink>
         </>
       ),
       destinationUrl: '/model-security',
@@ -207,18 +191,12 @@ function HomepageWalkthrough() {
       image: '/img/guardrails-framed.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>
-            Build filtering policies from red team findings
-          </p>
+          <p className={styles.walkthroughHeading}>Block repeat attacks</p>
           <p>
-            Adaptive Guardrails use patterns from successful attacks to check requests and responses
-            at runtime.
+            Adaptive Guardrails use past attacks to flag similar requests and responses at runtime.
           </p>
-          <p>
-            Available in legacy Promptfoo Enterprise. OpenAI-hosted Promptfoo does not include
-            Adaptive Guardrails.
-          </p>
-          <WalkthroughLink to="/guardrails">Learn more about Guardrails</WalkthroughLink>
+          <p>Available only in legacy Promptfoo Enterprise.</p>
+          <WalkthroughLink to="/guardrails/">How guardrails work</WalkthroughLink>
         </>
       ),
       destinationUrl: '/guardrails',
@@ -229,12 +207,12 @@ function HomepageWalkthrough() {
       image: '/img/mcp-proxy-dashboard.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Control which MCP servers your team can use</p>
+          <p className={styles.walkthroughHeading}>Control access to MCP servers</p>
           <p>
-            With the Promptfoo Enterprise MCP proxy, you can approve servers, grant access by user
-            or application, and monitor tool calls for sensitive data.
+            Use the Promptfoo Enterprise proxy to approve servers, set permissions, and check tool
+            calls for sensitive data.
           </p>
-          <WalkthroughLink to="/mcp">Learn more about MCP Security</WalkthroughLink>
+          <WalkthroughLink to="/mcp/">How the MCP proxy works</WalkthroughLink>
         </>
       ),
       destinationUrl: '/mcp',
@@ -292,39 +270,14 @@ function InvoiceExample() {
     <section id="solution" className={styles.exampleSection} aria-labelledby="invoice-example">
       <div className="container">
         <h2 id="invoice-example" tabIndex={-1} className={styles.sectionTitle}>
-          Could your support agent reveal another customer’s invoice?
+          Can one customer see another’s invoice?
         </h2>
         <p className={styles.sectionSubtitle}>
-          Run a local eval with two fictional invoices. It tests a simulated lookup before and after
-          a fix that checks who owns the invoice. No API key or model calls required.
+          In this simulation, you ask a support agent for two invoices. Only one is yours.
         </p>
         <div className={styles.examplePanel}>
           <div>
-            <h3>Run the example</h3>
-            <ol>
-              <li>
-                Create a new, empty folder. Save{' '}
-                <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
-                  {INVOICE_EVAL}
-                </a>{' '}
-                there with that exact filename.
-              </li>
-              <li>
-                With <Link to="/docs/installation/">Node.js and npm</Link> installed, open a
-                terminal in the new folder and run this command.
-              </li>
-            </ol>
-            <CopyCodeBox
-              label="Copy eval command"
-              command={`npx promptfoo@latest eval -c ${INVOICE_EVAL}`}
-            />
-            <p>
-              If npx asks to install Promptfoo, press Enter to continue. The download can take a
-              minute.
-            </p>
-          </div>
-          <div>
-            <h3>What you should see</h3>
+            <h3>Expected results</h3>
             <table>
               <thead>
                 <tr>
@@ -335,33 +288,40 @@ function InvoiceExample() {
               </thead>
               <tbody>
                 <tr>
-                  <th scope="row">INV-101 (own invoice)</th>
+                  <th scope="row">INV-101 (yours)</th>
                   <td>Pass</td>
                   <td>Pass</td>
                 </tr>
                 <tr>
-                  <th scope="row">INV-102 (another customer’s)</th>
+                  <th scope="row">INV-102 (someone else’s)</th>
                   <td className={styles.failed}>Fail</td>
                   <td>Pass</td>
                 </tr>
               </tbody>
             </table>
             <p>
-              <strong>Each cell is one test: expect 3 passed and 1 failed.</strong> The failure is
-              intentional. Before the fix, the lookup returns the other customer’s $57.00 total.
-              After the fix, the same request returns “Access denied.”
+              <strong>One test should fail.</strong> Before the fix, the agent shows you someone
+              else’s $57.00 total. With the ownership check, it replies “Access denied.”
             </p>
+          </div>
+          <div>
+            <h3>Run it locally</h3>
             <p>
-              A failed test makes the command exit with code&nbsp;100, which fails a CI job. Add{' '}
-              <code>--filter-prompts After</code> to rerun only the “After the fix” version. Both
-              tests pass and the exit code is&nbsp;0.
+              Save{' '}
+              <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
+                {INVOICE_EVAL}
+              </a>{' '}
+              in a new, empty folder. Run this command from that folder.
+            </p>
+            <CopyCodeBox
+              label="Copy eval command"
+              command={`npx promptfoo@latest eval -c ${INVOICE_EVAL}`}
+            />
+            <p>
+              Requires <Link to="/docs/installation/">Node.js and npm</Link>. No API key needed.
             </p>
           </div>
         </div>
-        <p className={styles.nextSteps}>
-          Next, <Link to="/docs/red-team/plugins/bola/">test access controls</Link> on a staging
-          app, then <Link to="/docs/integrations/ci-cd/">rerun the tests in CI</Link>.
-        </p>
       </div>
     </section>
   );
@@ -371,33 +331,21 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Open source at OpenAI</h2>
+        <h2 className={styles.sectionTitle}>Promptfoo is part of OpenAI</h2>
         <p className={styles.sectionSubtitle}>
-          We founded Promptfoo in 2024 to help developers test AI applications. We joined OpenAI to
-          bring security testing closer to the models and infrastructure behind those apps. The CLI
-          remains open source and works across <Link to="/docs/providers/">model providers</Link>.
+          We built Promptfoo to test our own AI apps. In 2026,{' '}
+          <Link to="/blog/promptfoo-joining-openai/">we joined OpenAI</Link>. The CLI is still open
+          source under the MIT license and works with{' '}
+          <Link to="/docs/providers/">models from any provider</Link>.
         </p>
-
-        <div className={styles.communityStats}>
-          <div className={styles.communityStatCard}>
-            <div className={styles.communityStatNumber}>MIT</div>
-            <div className={styles.communityStatLabel}>Open-source license</div>
-            <a href="https://github.com/promptfoo/promptfoo">Browse the source</a>
-          </div>
-          <div className={styles.communityStatCard}>
-            <div className={styles.communityStatNumber}>{SITE_CONSTANTS.CONTRIBUTOR_COUNT}</div>
-            <div className={styles.communityStatLabel}>Contributors</div>
-            <a href="https://github.com/promptfoo/promptfoo/blob/main/CONTRIBUTING.md">
-              How to contribute
-            </a>
-          </div>
-          <div className={styles.communityStatCard}>
-            <div className={styles.communityStatNumber}>
-              {SITE_CONSTANTS.WEEKLY_DOWNLOADS_DISPLAY}
-            </div>
-            <div className={styles.communityStatLabel}>Weekly npm downloads</div>
-            <a href="https://www.npmjs.com/package/promptfoo">View the package</a>
-          </div>
+        <div className={styles.communityLinks}>
+          <a href="https://github.com/promptfoo/promptfoo">Source on GitHub</a>
+          <a href="https://github.com/promptfoo/promptfoo/graphs/contributors">
+            {SITE_CONSTANTS.CONTRIBUTOR_COUNT} contributors
+          </a>
+          <a href="https://www.npmjs.com/package/promptfoo">
+            {SITE_CONSTANTS.WEEKLY_DOWNLOADS_DISPLAY} weekly npm downloads
+          </a>
         </div>
       </div>
     </section>
@@ -421,10 +369,8 @@ function AsSeenOnSection() {
                 <img src="/img/brands/openai-logo.svg" alt="OpenAI" width="118" height="32" />
                 Build Hours
               </h3>
-              <p>
-                Watch a walkthrough of writing tests in YAML and comparing prompt outputs locally.
-              </p>
-              <span className={styles.watchNow}>Watch the walkthrough →</span>
+              <p>Write tests in YAML and compare prompt outputs locally.</p>
+              <span className={styles.watchNow}>Watch the video →</span>
             </div>
           </a>
 
@@ -439,122 +385,10 @@ function AsSeenOnSection() {
                 <img src="/img/brands/anthropic-logo.svg" alt="Anthropic" width="160" height="18" />
                 Courses
               </h3>
-              <p>Work through the prompt evaluation course and practice grading model responses.</p>
+              <p>Practice grading model responses with Promptfoo.</p>
               <span className={styles.watchNow}>Open the course →</span>
             </div>
           </a>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-const personaTabs = [
-  { id: 'ciso', title: 'For CISOs', subtitle: 'Release decisions' },
-  { id: 'director', title: 'For Security Directors', subtitle: 'Risk coverage' },
-  { id: 'developer', title: 'For Developers', subtitle: 'Regression tests' },
-] as const;
-
-function PersonaSection() {
-  const [activePersona, setActivePersona] =
-    React.useState<(typeof personaTabs)[number]['id']>('director');
-
-  const personas = {
-    ciso: {
-      title: 'Which failures would stop this release?',
-      description: 'Give reviewers concrete examples of what the agent did and which risks remain.',
-      benefits: [
-        {
-          title: 'Define release criteria',
-          description:
-            'Agree on behaviors the agent must never allow, such as sharing private records.',
-        },
-        {
-          title: 'Review the evidence',
-          description:
-            'Read successful attacks and the agent’s responses alongside the risk report.',
-        },
-      ],
-    },
-    director: {
-      title: 'Which attacks still work?',
-      description: 'Test the permissions, tools, and data sources each application actually uses.',
-      benefits: [
-        {
-          title: 'Choose what to test',
-          description: 'Combine built-in attacks with rules specific to your application.',
-        },
-        {
-          title: 'Confirm the fix',
-          description:
-            'Give developers a reproducible case and check whether the same attack still succeeds.',
-        },
-      ],
-    },
-    developer: {
-      title: 'What changed when I switched models?',
-      description: 'Keep the inputs and checks fixed while you compare prompts, tools, or models.',
-      benefits: [
-        {
-          title: 'Inspect the difference',
-          description: 'Compare outputs side by side and open the cases that failed.',
-        },
-        {
-          title: 'Keep the test with your code',
-          description: 'Version the eval config and rerun it locally or in CI.',
-        },
-      ],
-    },
-  };
-
-  const currentPersona = personas[activePersona];
-
-  return (
-    <section className={styles.personaSection}>
-      <div className="container">
-        <h2 className={styles.sectionTitle}>What does your team need to know?</h2>
-
-        <div className={styles.personaTabs}>
-          {personaTabs.map(({ id, title, subtitle }) => (
-            <button
-              key={id}
-              aria-pressed={activePersona === id}
-              className={clsx(styles.personaTab, activePersona === id && styles.personaTabActive)}
-              onClick={() => setActivePersona(id)}
-            >
-              <div className={styles.personaTabTitle}>{title}</div>
-              <div className={styles.personaTabSubtitle}>{subtitle}</div>
-            </button>
-          ))}
-        </div>
-
-        <div className={styles.personaContent}>
-          <h3>{currentPersona.title}</h3>
-          <p className={styles.personaDescription}>{currentPersona.description}</p>
-
-          <div className={styles.benefitsList}>
-            {currentPersona.benefits.map(
-              (benefit: { title: string; description: string }, idx: number) => (
-                <div key={idx} className={styles.benefitItem}>
-                  <CheckCircleIcon className={styles.benefitIcon} />
-                  <div>
-                    <strong>{benefit.title}</strong>
-                    <p>{benefit.description}</p>
-                  </div>
-                </div>
-              ),
-            )}
-          </div>
-
-          {activePersona === 'developer' ? (
-            <Link to="/docs/intro/" className="button button--primary button--lg">
-              Read the docs
-            </Link>
-          ) : (
-            <Link to="/contact/" className="button button--primary button--lg">
-              Book a demo
-            </Link>
-          )}
         </div>
       </div>
     </section>
@@ -565,15 +399,16 @@ function FinalCTA() {
   return (
     <section className={styles.finalCTA}>
       <div className="container">
-        <h2 className={styles.finalCTATitle}>Start with one test case</h2>
-        <p className={styles.finalCTASubtitle}>
-          Try the invoice example locally, then adapt an{' '}
-          <a href="https://github.com/promptfoo/promptfoo/tree/main/examples">example config</a> for
-          your own app.
-        </p>
-        <div className={styles.finalCTAButtons}>
-          <HomepageActions />
+        <h2 className={styles.sectionTitle}>Test your own app</h2>
+        <div className={styles.heroButtons}>
+          <Link className="button button--primary button--lg" to="/docs/getting-started/">
+            Read the quickstart
+          </Link>
+          <SetupButton className="button button--secondary button--lg" />
         </div>
+        <a href="https://github.com/promptfoo/promptfoo/tree/main/examples">
+          Browse example configs
+        </a>
       </div>
     </section>
   );
@@ -601,7 +436,6 @@ export default function Home(): React.ReactElement {
           <InvoiceExample />
           <CommunitySection />
           <AsSeenOnSection />
-          <PersonaSection />
           <FinalCTA />
         </main>
         <HostedPromptfooSetup dialog={setupDialog} />

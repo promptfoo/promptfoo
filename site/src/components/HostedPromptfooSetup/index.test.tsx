@@ -18,17 +18,22 @@ function renderSetup() {
   return element;
 }
 
-it('distinguishes workspace and API-only access', async () => {
+it('explains enterprise API access and links to the setup guide and OpenAI sales', async () => {
   const user = userEvent.setup();
   renderSetup();
   expect(screen.getByRole('dialog', { name: 'OpenAI-hosted Promptfoo' })).toBeVisible();
-  expect(screen.getByText(/Permissions → Workspace default/)).toBeVisible();
-  expect(screen.getByText(/whole workspace/)).toBeVisible();
-  expect(screen.getByText(/may cost extra/)).toBeVisible();
-  expect(screen.getByText(/Confirm access for each organization and project/)).toBeVisible();
-  expect(screen.getByRole('link', { name: 'Contact us about a demo' })).toHaveAttribute(
+  expect(screen.getByText(/enterprise API agreements/)).toHaveTextContent(
+    /ChatGPT subscription alone doesn’t qualify/,
+  );
+  expect(screen.getByText(/may cost extra/)).toHaveTextContent(/at your API rates/);
+  expect(screen.queryByText(/demo/i)).toBeNull();
+  expect(screen.getByRole('link', { name: 'contact OpenAI Sales' })).toHaveAttribute(
     'href',
-    '/contact/',
+    'https://openai.com/contact-sales/',
+  );
+  expect(screen.getByRole('link', { name: 'Setup guide' })).toHaveAttribute(
+    'href',
+    'https://developers.openai.com/api/docs/guides/promptfoo-enterprise',
   );
   expect(screen.getByRole('link', { name: 'Sign in with OpenAI' })).toHaveAttribute(
     'href',

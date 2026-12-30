@@ -54,6 +54,8 @@ const pageLink = (label: string, to: string) => ({ label, to });
 
 const anchorLink = (label: string, href: string) => ({ label, href });
 
+const contactSales = anchorLink('Contact sales', 'https://openai.com/contact-sales/');
+
 const loginLinks = [
   anchorLink('OpenAI account', 'https://promptfoo.openai.com/'),
   anchorLink('Promptfoo account', 'https://promptfoo.app/'),
@@ -209,11 +211,9 @@ const config: Config = {
         { to: '/pricing/', label: 'Pricing', position: 'left' },
         {
           type: 'custom-contact',
-          to: '/contact/',
+          ...contactSales,
           position: 'right',
-          'aria-label': 'Book a Demo',
-          label: 'Book a Demo',
-          className: 'header-book-demo-link',
+          className: 'header-contact-link',
         },
         {
           type: 'custom-navMenuCard',
@@ -270,7 +270,7 @@ const config: Config = {
             pageLink('Release Notes', '/docs/releases/'),
             pageLink('Press', '/press/'),
             pageLink('Events', '/events/'),
-            pageLink('Contact', '/contact/'),
+            contactSales,
             pageLink('Swag', '/store/'),
             ...loginLinks.map(({ label, href }) => anchorLink(`${label} login`, href)),
           ],
