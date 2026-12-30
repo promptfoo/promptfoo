@@ -30,6 +30,27 @@ describe('AI21 chat', () => {
     ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
   });
 
+  it('preserves a malformed completion when cancelled after reading the body', async () => {
+    const controller = new AbortController();
+    const response = Response.json({ detail: 'Invalid response' });
+    const read = response.text.bind(response);
+    response.text = async () => {
+      const body = await read();
+      controller.abort();
+      return body;
+    };
+    send
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(Response.json(createChatCompletion()));
+    const provider = new AI21ChatCompletionProvider('jamba-mini');
+
+    await expect(
+      provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({ error: expect.stringContaining('Invalid response') });
+    await expect(provider.callApi('prompt')).resolves.toMatchObject({ cached: false });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
     const controller = new AbortController();
     using fetchWithCache = vi.spyOn(cache, 'fetchWithCache');

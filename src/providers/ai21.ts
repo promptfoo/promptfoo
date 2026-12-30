@@ -7,6 +7,7 @@ import {
   getRequestTimeoutMs,
   parseChatPrompt,
   rethrowCallerAbort,
+  shouldBustProviderCache,
   throwIfAborted,
 } from './shared';
 
@@ -48,6 +49,11 @@ interface AI21ChatCompletionOptions {
   cost?: number;
   inputCost?: number;
   outputCost?: number;
+}
+
+function getCompletionContent(data: unknown): unknown {
+  const response = data as { choices?: { message?: { content?: unknown } }[] } | null;
+  return response?.choices?.[0]?.message?.content;
 }
 
 function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
@@ -182,7 +188,10 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
         'json',
-        context?.bustCache ?? context?.debug,
+        {
+          bust: shouldBustProviderCache(context),
+          canCacheResponse: (response) => typeof getCompletionContent(response) === 'string',
+        },
       )) as unknown as { data: any; cached: boolean });
     } catch (err) {
       rethrowCallerAbort(err, signal);
@@ -196,15 +205,15 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         error: `API call error: ${data.error}`,
       };
     }
-    throwIfAborted(signal);
 
-    const content = data?.choices?.[0]?.message?.content;
+    const content = getCompletionContent(data);
     if (typeof content !== 'string') {
       return {
         error: `Malformed response data: ${JSON.stringify(data)}`,
       };
     }
 
+    throwIfAborted(signal);
     return {
       output: content,
       tokenUsage: getTokenUsage(data, cached),
