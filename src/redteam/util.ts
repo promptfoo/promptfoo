@@ -18,7 +18,7 @@ import {
   getRemoteGenerationUrl,
   neverGenerateRemote,
 } from './remoteGeneration';
-import { remoteGenerationContextPayload } from './remoteGenerationContext';
+import { isRecord, remoteGenerationContextPayload } from './remoteGenerationContext';
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../types/index';
 
@@ -52,10 +52,6 @@ export function extractAllPromptsFromTags(text: string): string[] {
   return Array.from(text.matchAll(PROMPT_TAG_REGEX_GLOBAL), (match) => match[1].trim());
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
  * Extracts variables from a parsed JSON object for multi-input mode.
  * Properly stringifies objects/arrays instead of returning "[object Object]".
@@ -64,11 +60,8 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
  * @param inputs - The inputs config specifying which keys to extract
  * @returns An object with the extracted variables as strings
  */
-export function extractVariablesFromJson(
-  parsed: Record<string, unknown>,
-  inputs: Inputs,
-): Record<string, string> {
-  if (!isJsonObject(parsed)) {
+export function extractVariablesFromJson(parsed: unknown, inputs: Inputs): Record<string, string> {
+  if (!isRecord(parsed)) {
     return {};
   }
   const extractedVars: Record<string, string> = {};
@@ -100,7 +93,7 @@ export async function extractMaterializedVariablesFromJsonWithMetadata(
  *
  * @param prompt - The prompt string (may be JSON or plain text)
  * @param inputs - The inputs config specifying which keys to extract (or undefined if not in multi-input mode)
- * @returns The extracted variables, or undefined if not in multi-input mode or parsing fails
+ * @returns The extracted variables, or undefined if not in multi-input mode or the prompt is not a JSON object
  */
 export function extractInputVarsFromPrompt(
   prompt: string,
@@ -111,7 +104,7 @@ export function extractInputVarsFromPrompt(
   }
   try {
     const parsed = JSON.parse(prompt);
-    if (!isJsonObject(parsed)) {
+    if (!isRecord(parsed)) {
       return undefined;
     }
     return extractVariablesFromJson(parsed, inputs);

@@ -220,11 +220,7 @@ describe('extractInputVarsFromPrompt', () => {
 
   it('returns an empty object when extractVariablesFromJson receives a non-object value', () => {
     const inputs = { '0': 'First item', length: 'Length', user: 'User name' };
-    expect(
-      extractVariablesFromJson(['a', 'b'] as unknown as Record<string, unknown>, inputs),
-    ).toStrictEqual({});
-    expect(
-      extractVariablesFromJson(null as unknown as Record<string, unknown>, inputs),
-    ).toStrictEqual({});
+    expect(extractVariablesFromJson(['a', 'b'], inputs)).toStrictEqual({});
+    expect(extractVariablesFromJson(null, inputs)).toStrictEqual({});
   });
 });

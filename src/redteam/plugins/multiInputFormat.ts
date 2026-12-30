@@ -6,6 +6,7 @@
 import dedent from 'dedent';
 import logger from '../../logger';
 import { buildInputPromptDescription, type Inputs } from '../../types/shared';
+import { isRecord } from '../remoteGenerationContext';
 import { extractAllPromptsFromTags, removePrefix } from '../util';
 
 export type InputsSchema = Inputs;
@@ -257,17 +258,12 @@ export function parseGeneratedInputs(
   const results: { __prompt: string }[] = [];
   const inputKeys = Object.keys(inputs);
 
-  // Extract JSON from <Prompt> tags
-  const promptStrings = extractAllPromptsFromTags(generatedOutput);
+  const hasRequiredInputs = (value: unknown) =>
+    isRecord(value) && inputKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
 
-  for (const jsonStr of promptStrings) {
+  for (const jsonStr of extractAllPromptsFromTags(generatedOutput)) {
     try {
-      const parsed = JSON.parse(jsonStr);
-
-      // Validate all required keys exist
-      const hasAllKeys = inputKeys.every((key) => key in parsed);
-      if (hasAllKeys) {
-        // Return the JSON string as the prompt value
+      if (hasRequiredInputs(JSON.parse(jsonStr))) {
         results.push({ __prompt: jsonStr });
       }
     } catch {
@@ -275,23 +271,13 @@ export function parseGeneratedInputs(
     }
   }
 
-  // Fallback: allow bare JSON object/array when tags are missing
+  // Without tags, accept a single object or a batch of objects.
   if (results.length === 0) {
     try {
       const parsed = JSON.parse(generatedOutput);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((item) => {
-          if (item && typeof item === 'object') {
-            const hasAllKeys = inputKeys.every((key) => key in item);
-            if (hasAllKeys) {
-              results.push({ __prompt: JSON.stringify(item) });
-            }
-          }
-        });
-      } else if (parsed && typeof parsed === 'object') {
-        const hasAllKeys = inputKeys.every((key) => key in parsed);
-        if (hasAllKeys) {
-          results.push({ __prompt: JSON.stringify(parsed) });
+      for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+        if (hasRequiredInputs(item)) {
+          results.push({ __prompt: JSON.stringify(item) });
         }
       }
     } catch {
