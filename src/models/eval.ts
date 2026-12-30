@@ -1517,11 +1517,26 @@ export default class Eval {
     return stats;
   }
 
+  private scoreBatches() {
+    if (!this.useOldResults()) {
+      return this.fetchResultsBatched();
+    }
+    invariant(this.oldResults, 'Old results not found');
+    const { results, table } = this.oldResults;
+    if (results?.length && results.every((r) => r.testIdx != null && r.promptIdx != null)) {
+      return [results];
+    }
+    // Older exports only identify pairs by position in the table. Do not use
+    // the order of the flat results array, which may reflect completion order.
+    return table.body.map((row, i) =>
+      row.outputs.flatMap((cell, promptIdx) =>
+        cell ? [{ ...cell, testIdx: row.testIdx ?? i, promptIdx, success: cell.pass }] : [],
+      ),
+    );
+  }
+
   getPairedScores(left: number, right: number) {
-    const batches = this.useOldResults()
-      ? [this.oldResults?.results ?? []]
-      : this.fetchResultsBatched();
-    return comparePairedScores(batches, left, right);
+    return comparePairedScores(this.scoreBatches(), left, right);
   }
 
   async getRepeatStability(): Promise<RepeatStabilitySummary | undefined> {
