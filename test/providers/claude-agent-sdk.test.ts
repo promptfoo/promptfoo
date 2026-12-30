@@ -3221,6 +3221,7 @@ describe('ClaudeCodeSDKProvider', () => {
         missingResult?: boolean;
         incompleteTool?: boolean;
         absent?: boolean;
+        throws?: 'before any turn' | 'mid-tool';
         active?: boolean;
         lease?: boolean;
         sibling?: boolean;
@@ -3247,6 +3248,17 @@ describe('ClaudeCodeSDKProvider', () => {
           synthetic,
         ],
         ['with a native sibling instead of a child', { sibling: true }, synthetic],
+        ['with native spans and a failed stream', { throws: 'mid-tool' }, []],
+        [
+          'without native spans after a failed stream',
+          { throws: 'mid-tool', absent: true },
+          synthetic,
+        ],
+        [
+          'for nothing when the stream fails first',
+          { throws: 'before any turn', absent: true },
+          [],
+        ],
         ['when the receiver failed to start', { active: false }, synthetic],
         ['when another evaluation owns the receiver', { lease: false }, synthetic],
         [
@@ -3280,6 +3292,7 @@ describe('ClaudeCodeSDKProvider', () => {
           missingResult,
           incompleteTool,
           absent,
+          throws,
         }, expected) => {
           const spans = installTracerSpy();
           const warn = vi.spyOn(logger, 'warn');
@@ -3305,7 +3318,13 @@ describe('ClaudeCodeSDKProvider', () => {
                 },
               ]);
             }
+            if (throws === 'before any turn') {
+              throw new Error('stream disconnected');
+            }
             yield assistant([createReadToolUse()]);
+            if (throws) {
+              throw new Error('stream disconnected');
+            }
             if (!incompleteTool) {
               yield createReadToolResultMessage();
             }
@@ -3338,7 +3357,14 @@ describe('ClaudeCodeSDKProvider', () => {
           if (useEvaluator) {
             expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBe(evaluatorParent);
           }
-          if (missingResult) {
+          if (throws) {
+            expect(result.error).toContain('stream disconnected');
+            // A stream that failed before any turn has no spans to wait for.
+            expect(lookup.mock.calls.length > 0).toBe(throws === 'mid-tool');
+            if (absent && throws === 'mid-tool') {
+              expect(spans[1].attributes['tool.incomplete']).toBe(true);
+            }
+          } else if (missingResult) {
             expect(result.error).toBe("Claude Agent SDK call didn't return a result");
             expect(lookup).toHaveBeenCalled();
             if (absent) {
