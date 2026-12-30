@@ -147,7 +147,7 @@
     },
     "@docusaurus/core": {
       "tinypool": "^2.2.0",
-      "webpack-dev-server": "6.4.0"
+      "webpack-dev-server": "6.4.1"
     },
     "@openai/agents-core": {
       "tar@7.5.22": "^8.1.2",
@@ -177,7 +177,7 @@
     },
     "socket.io-parser": ">=4.2.7 <5",
     "qs": ">=6.16.1 <7.0.0",
-    "@cacheable/utils": ">=2.5.0 <2.5.1",
+    "@cacheable/utils": ">=2.5.2 <2.5.3",
     "brace-expansion@5": "^5.0.6",
     "fast-xml-parser": "$fast-xml-parser",
     "@joshwooding/vite-plugin-react-docgen-typescript": {
@@ -197,7 +197,7 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@anthropic-ai/claude-agent-sdk": "0.3.352",
     "@asteasolutions/zod-to-openapi": "^9.3.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
@@ -207,7 +207,7 @@
     "@aws/bedrock-token-generator": "^1.1.0",
     "@biomejs/biome": "2.6.10",
     "@fal-ai/client": "~1.11.0",
-    "@ibm-cloud/watsonx-ai": "^1.7.17",
+    "@ibm-cloud/watsonx-ai": "^1.7.18",
     "@langfuse/client": "^6.1.0",
     "@openai/agents": "^0.23.2",
     "@openai/codex-sdk": "^0.178.0",
@@ -243,16 +243,16 @@
     "node-sql-parser": "^5.4.0",
     "oxc-parser": "^0.163.0",
     "pdf-parse": "^2.4.5",
-    "playwright": "^1.66.0",
+    "playwright": "^1.66.1",
     "playwright-extra": "^4.3.6",
     "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "read-excel-file": "^9.3.29",
+    "read-excel-file": "^9.3.30",
     "sharp": "^0.35.5",
     "source-map-support": "^0.5.21",
     "supertest": "^7.3.0",
     "tsdown": "0.23.10",
-    "typescript": "^7.0.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "yaml": "^2.9.0"
   },
@@ -273,11 +273,11 @@
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.4.1",
     "hono": "^4.13.26",
-    "read-excel-file": "^9.3.29"
+    "read-excel-file": "^9.3.30"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.21.0",
-    "@apidevtools/json-schema-ref-parser": "^16.1.4",
+    "@anthropic-ai/sdk": "1.22.0",
+    "@apidevtools/json-schema-ref-parser": "^16.1.8",
     "@hono/node-server": "2.1.13",
     "@inquirer/checkbox": "^7.0.1",
     "@inquirer/confirm": "^8.0.1",
@@ -324,8 +324,8 @@
     "json5": "^2.2.3",
     "keyv": "^6.2.0",
     "keyv-file": "^5.3.3",
-    "lru-cache": "^11.6.0",
-    "minimatch": "^11.0.13",
+    "lru-cache": "^11.6.3",
+    "minimatch": "^11.0.26",
     "nunjucks": "^3.2.4",
     "openai": "^7.74.1",
     "opener": "^1.5.2",
@@ -346,7 +346,7 @@
     "tsx": "^4.23.16",
     "undici": ">=7.30.2 <8",
     "winston": "^3.19.0",
-    "ws": "^8.23.3",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "madge": {
