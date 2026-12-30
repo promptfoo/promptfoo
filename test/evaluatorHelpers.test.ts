@@ -148,6 +148,25 @@ describe('rendering', () => {
     },
   );
 
+  it.each([
+    ['a comment', '{# Note:\n   keep it short #}Hi {{ name }}', 'Hi Ada'],
+    ['an expression', 'Hi {{ name\n  | upper }}', 'Hi ADA'],
+    ['a block tag', "{% if name == 'Ada'\n  or name == 'Bob' %}Hi {{ name }}{% endif %}", 'Hi Ada'],
+  ])('renders a prompt with %s that spans several lines', async (_, input, expected) => {
+    expect(await render(input, { name: 'Ada' })).toBe(expected);
+    expect(await render('{{ alias }}', { alias: input, name: 'Ada' })).toBe(expected);
+    mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: 'true' });
+    expect(await render(input, { name: 'Ada' })).toBe(expected);
+  });
+
+  it.each([
+    'Write {{ on this line\nHi {{ name }}',
+    'Return {{\n  "score": 1,\n}} for {{ name }}',
+    'Hi {{ name }}\n{# unfinished',
+  ])('preserves text with a multi-line tag that does not parse: %j', async (text) => {
+    expect(await render(text, { name: 'Ada' })).toBe(text);
+  });
+
   it('resolves file variables for prompt functions while keeping skipped references literal', async () => {
     await writeFile(path.join(dir, 'name.txt'), 'reader');
     const ref = 'file://name.txt';

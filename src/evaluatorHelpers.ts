@@ -29,7 +29,11 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  isParsableTemplate,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -100,7 +104,8 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
   // e.g. "{%" or "{{" not followed by a closing "%}" or "}}"
   const hasPartialTag = /({%[^%]*$|{{[^}]*$|{#[^#]*$)/m.test(prompt);
   const alreadyWrapped = /{\%\s*raw\s*\%}/.test(prompt) && /{\%\s*endraw\s*\%}/.test(prompt);
-  if (hasPartialTag && !alreadyWrapped) {
+  // A tag or comment may also close on a later line, so keep templates that parse as they are.
+  if (hasPartialTag && !alreadyWrapped && !isParsableTemplate(prompt)) {
     return `{% raw %}${prompt}{% endraw %}`;
   }
   return prompt;
