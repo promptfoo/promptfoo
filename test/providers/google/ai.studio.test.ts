@@ -110,7 +110,7 @@ describe('AI Studio chat requests', () => {
     expect(result.cost).toBeCloseTo(0.0000125, 10);
   });
 
-  it('routes Lyria 4 to GenerateContent and prices the audio without token counts', async () => {
+  it('routes Lyria 4 to GenerateContent and prices the audio per song', async () => {
     const parts = [
       { text: 'Instrumental' },
       { inlineData: { mimeType: 'audio/mpeg', data: 'YWJj' } },
@@ -119,6 +119,13 @@ describe('AI Studio chat requests', () => {
     const result = await chat({}, 'lyria-4').callApi('Solo piano');
     expect(request().url).toBe(`${host}/v1beta/models/lyria-4:generateContent`);
     expect(result).toMatchObject({ audio: { data: 'YWJj', format: 'mpeg' }, cost: 0.1 });
+
+    // A per-token rate in the config does not replace the per-song price.
+    reply({
+      candidates: [{ content: { parts } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 30 },
+    });
+    expect((await chat({ cost: 1e-6 }, 'lyria-4').callApi('Solo piano')).cost).toBe(0.1);
   });
 
   it('enforces the request timeout while waiting for the service', async () => {
