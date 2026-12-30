@@ -227,7 +227,7 @@ it('caches separate repeats with command defaults and gives explicit CLI options
     commandLineOptions: command,
   };
   const first = await run(suite);
-  expect(first.runtimeOptions).toMatchObject({ ...command, delay: undefined });
+  expect(first.runtimeOptions).toMatchObject(command);
   expect((await outputs(first)).sort()).toEqual(['1', '2']);
   const cached = await run(
     {
@@ -237,7 +237,7 @@ it('caches separate repeats with command defaults and gives explicit CLI options
     },
     { repeat: 2, delay: 0, cache: true },
   );
-  expect(cached.runtimeOptions).toMatchObject({ ...command, delay: undefined });
+  expect(cached.runtimeOptions).toMatchObject(command);
   expect((await outputs(cached)).sort()).toEqual(['1', '2']);
   expect(cached.getStats().cacheHits).toBe(2);
 
@@ -247,7 +247,7 @@ it('caches separate repeats with command defaults and gives explicit CLI options
     maxConcurrency: 6,
     repeat: 1,
     cache: false,
-    delay: undefined,
+    delay: 0,
     showProgressBar: true,
   });
   expect(await outputs(result)).toEqual(['3']);
@@ -300,14 +300,14 @@ it('only persists results and renders a table when requested', async () => {
 
 it.each([
   { flags: [], expected: 41 },
-  { flags: ['--env-file'], expected: undefined },
+  { flags: ['--env-file'], expected: 0 },
   { flags: ['--env-file='], expected: 41 },
-  { flags: ['--delay', '0'], configured: 23, expected: undefined },
+  { flags: ['--delay', '0'], configured: 23, expected: 0 },
   { flags: ['--delay', '17'], configured: 23, expected: 17 },
   { flags: [], configured: 23, expected: 23 },
-  { flags: [], configured: 0, expected: undefined },
+  { flags: [], configured: 0, expected: 0 },
   { flags: [], configured: 23, command: 13, expected: 13 },
-  { flags: [], configured: 23, nested: true, expected: undefined },
+  { flags: [], configured: 23, nested: true, expected: 23 },
 ])('resolves the delay from the selected eval inputs (%j)', async (scenario) => {
   const { configured, command, expected, nested } = scenario;
   vi.stubEnv('PROMPTFOO_DELAY_MS', undefined);

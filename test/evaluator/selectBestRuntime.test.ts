@@ -616,7 +616,7 @@ it('compares only replacement outputs on an error-only retry', async () => {
 
 it('keeps ordinary and comparison-like target errors when the judge recovers', async () => {
   const { grader, target, test, suite, start, resume } = comparison();
-  suite.prompts.push(toPrompt('third'));
+  suite.prompts.push(toPrompt('third'), toPrompt('fourth'));
   const errors = ['target unavailable', 'Error grading select-best: target unavailable'];
   const spoof = { success: true, score: 1, failureReason: NONE };
   for (const error of errors) {
@@ -642,7 +642,8 @@ it('keeps ordinary and comparison-like target errors when the judge recovers', a
     expect(results[i].metadata?.__promptfoo).toEqual({ retained: true });
   }
   expect(results[2]).toMatchObject({ promptIdx: 2, success: true });
-  expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 2 });
+  expect(JSON.parse(grader.callApi.mock.calls.at(-1)![0])).toEqual(['third', 'fourth']);
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 2 });
 });
 
 it('counts a fresh comparison error even when the sibling has no comparison', async () => {
@@ -830,9 +831,93 @@ it('restores the missing verdict to the original winning row without persisting 
     gradingResult: { pass: true, assertion: { type: 'select-best' } },
   });
   await resume(record);
+  const sibling = (await rows(record)).find((row) => row.id !== id)!;
+  expect(sibling.gradingResult?.componentResults).toHaveLength(1);
   expect(target.callApi).toHaveBeenCalledTimes(2);
   expect(grader.callApi).toHaveBeenCalledTimes(2);
 });
+
+it('restores the original score when a recovered comparison changes its winner', async () => {
+  const { grader, test, target, start, resume } = comparison();
+  test.options = { rubricPrompt: outputs };
+  test.assert!.unshift({ type: 'javascript', value: '0.75' });
+  const record = await start();
+  await removeWinnerVerdict(record);
+  grader.callApi.mockImplementation(voteFor('second'));
+  await resume(record);
+  expect(await expectWinner(record)).toMatchObject({ promptIdx: 1, score: 0.75 });
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+});
+
+async function removeFirstSelection(record: Eval) {
+  const first = (await rows(record)).find((r) => r.promptIdx === 0)!;
+  first.gradingResult!.componentResults = first.gradingResult!.componentResults!.filter(
+    (r) => r.assertion?.type !== 'select-best',
+  );
+  await first.save();
+}
+
+it('changing select-best cannot clear a losing max-score verdict', async () => {
+  const { grader, test, start, resume } = comparison();
+  test.options = { rubricPrompt: outputs };
+  test.assert!.push(
+    { type: 'javascript', value: "output === 'first' ? 0.8 : 0.7" },
+    { type: 'max-score' },
+  );
+  const record = await start();
+  await removeFirstSelection(record);
+  grader.callApi.mockImplementation(voteFor('second'));
+  await resume(record);
+  expect(record.getStats()).toMatchObject({ successes: 0, failures: 2, errors: 0 });
+  expect((await rows(record)).find((r) => r.promptIdx === 1)).toMatchObject({
+    score: 0,
+    failureReason: ASSERT,
+    error: expect.stringContaining('max: 0.800'),
+  });
+});
+
+it.each([false, true])(
+  'keeps nested assertion failures when selection changes (max-score %s)',
+  async (both) => {
+    const { grader, test, target, start, resume } = comparison();
+    test.options = { rubricPrompt: outputs };
+    test.assert!.unshift({
+      type: 'assert-set',
+      assert: [
+        {
+          type: 'javascript',
+          value:
+            "({ pass: output === 'first', score: output === 'first' ? 0.2 : 0.4, reason: 'nested check' })",
+        },
+      ],
+    });
+    if (both) {
+      test.assert!.push({ type: 'max-score' });
+    }
+    const record = await start();
+    await removeFirstSelection(record);
+    grader.callApi.mockImplementation(voteFor('second'));
+    await resume(record);
+    const second = (await rows(record)).find((r) => r.promptIdx === 1)!;
+    expect(second).toMatchObject({
+      success: false,
+      score: 0.4,
+      failureReason: ASSERT,
+      error: 'nested check',
+      gradingResult: { pass: false, score: 0.4, reason: 'nested check' },
+    });
+    expect(record.getStats()).toMatchObject({ successes: 0, failures: 2, errors: 0 });
+    expect((await Eval.findById(record.id))?.prompts[1].metrics).toMatchObject({
+      testFailCount: 1,
+      score: 0.4,
+      assertPassCount: both ? 2 : 1,
+      assertFailCount: 2, // The set and its child both failed.
+    });
+    await resume(record);
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+  },
+);
 
 it.each([0, false])('preserves native %s in the select-best grader prompt', async (output) => {
   const { grader, target, test, start } = comparison();

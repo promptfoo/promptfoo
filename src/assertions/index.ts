@@ -894,6 +894,7 @@ export async function runCompareAssertion(
   assertion: Assertion,
   outputs: string[],
   context?: CallApiContextParams,
+  candidateCount = outputs.length,
 ): Promise<GradingResult[]> {
   invariant(typeof assertion.value === 'string', 'select-best must have a string value');
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
@@ -901,13 +902,10 @@ export async function runCompareAssertion(
   test = getFinalTest({ ...test, assert: undefined }, assertion);
   const resolvedVars = context?.vars ?? test.vars ?? {};
   const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
-  const comparisonResults = await matchesSelectBest(
-    renderedCriteria,
-    outputs,
-    test.options,
-    test.vars,
-    context,
-  );
+  const comparisonResults: GradingResult[] =
+    outputs.length === 1 && candidateCount > 1
+      ? [{ pass: true, score: 1, reason: 'Only available output' }]
+      : await matchesSelectBest(renderedCriteria, outputs, test.options, test.vars, context);
   // The runtime assertion may contain a live grader and secrets. Results only need
   // the comparison criteria and scoring labels, so keep provider config out of memory.
   const safeAssertion: Assertion = {

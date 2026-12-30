@@ -261,17 +261,25 @@ export default class EvalResult {
    */
   static async getCompletedIndexPairs(
     evalId: string,
-    opts?: { excludeErrors?: boolean; restoreOutcomesFor?: CompletedPrompt[] },
+    opts?: {
+      excludeErrors?: boolean;
+      interruptedGradingOnly?: boolean;
+      restoreOutcomesFor?: CompletedPrompt[];
+    },
   ): Promise<Set<string>> {
     const db = await getDb();
-    const whereClause = opts?.excludeErrors
-      ? and(
-          eq(evalResultsTable.evalId, evalId),
-          // Exclude ERROR results so they can be retried
-          // This prevents resume mode from skipping ERROR results during retry
-          ne(evalResultsTable.failureReason, ResultFailureReason.ERROR),
-        )
-      : eq(evalResultsTable.evalId, evalId);
+    const whereClause = and(
+      eq(evalResultsTable.evalId, evalId),
+      opts?.excludeErrors
+        ? ne(evalResultsTable.failureReason, ResultFailureReason.ERROR)
+        : undefined,
+      opts?.interruptedGradingOnly
+        ? and(
+            eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+            sql`CASE WHEN json_valid(${evalResultsTable.gradingResult}) THEN json_extract(${evalResultsTable.gradingResult}, '$.metadata.__promptfoo.assertionGradingInterrupted') END = 1`,
+          )
+        : undefined,
+    );
 
     const { testIdx, promptIdx, success, failureReason } = evalResultsTable;
     const rows = await db
@@ -538,6 +546,7 @@ export default class EvalResult {
             shouldStripResponseOutput,
             fields.response?.metadata,
             this.testCase.metadata,
+            shouldStripGradingResult,
           ),
       failureReason: this.failureReason,
     };

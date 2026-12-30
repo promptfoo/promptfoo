@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
 import { loadApiProvider } from '../../src/providers';
@@ -9,6 +9,7 @@ import {
   redteamProviderManager,
 } from '../../src/redteam/providers/shared';
 import * as remoteGeneration from '../../src/redteam/remoteGeneration';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { composeResponseHeadersObservers } from '../../src/util/fetch/responseHeadersObserver';
@@ -16,6 +17,16 @@ import { composeResponseHeadersObservers } from '../../src/util/fetch/responseHe
 import type { ApiProvider } from '../../src/types/providers';
 
 let registry: RateLimitRegistry;
+aroundEach((run) =>
+  withProviderCallExecutionContext(
+    {
+      get rateLimitRegistry() {
+        return registry;
+      },
+    },
+    run,
+  ),
+);
 const failure = Object.freeze(new Error('metrics rate limit exceeded'));
 const base = 'https://selected.test/v1';
 const generation = 'https://selected.test/generate';
@@ -26,11 +37,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
   redteamProviderManager.clearProvider();
-  redteamProviderManager.setRateLimitRegistry(registry);
 });
 afterEach(() => {
   redteamProviderManager.clearProvider();
-  redteamProviderManager.setRateLimitRegistry(undefined);
   registry.dispose();
   vi.useRealTimers();
   vi.restoreAllMocks();

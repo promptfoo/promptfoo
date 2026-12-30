@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import { AwsBedrockCompletionProvider } from '../../../src/providers/bedrock';
 import { AwsBedrockAgentsProvider } from '../../../src/providers/bedrock/agents';
 import { AwsBedrockConverseProvider } from '../../../src/providers/bedrock/converse';
@@ -148,6 +149,23 @@ describe.each(Object.entries(providers))('%s response cache', (api, createProvid
     },
   );
 });
+
+it.each(['InvokeAgent', 'RetrieveAndGenerate'] as const)(
+  '%s signs with the current invocation credentials when reusing a provider',
+  async (api) => {
+    selectIdentity('process credentials', 'A');
+    const signed = captureSignedRequests(api);
+    const provider = providers[api]();
+    const call = () => withCacheEnabled(true, () => provider.callApi(directory));
+    await call();
+    await cliState.withEnvFileOverrides(
+      { AWS_ACCESS_KEY_ID: 'TESTB', AWS_SECRET_ACCESS_KEY: 'secretB' },
+      call,
+    );
+    await call();
+    expect(signed).toEqual(['A', 'B', 'A']);
+  },
+);
 
 describe.each(['InvokeModel', 'Converse'] as const)('%s scoped authentication', (api) => {
   it('uses configured and provider-scoped bearer tokens without IAM credentials', async () => {

@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 
 import { PythonShell } from 'python-shell';
-import { getEnvString } from '../../envars';
+import { getEnvString, getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
 import { safeJsonStringify } from '../../util/json';
@@ -34,7 +34,7 @@ export const pythonPromptFunctionLegacy = async (
   context: ScriptPromptInput<Record<string, unknown>>,
 ): Promise<string> => {
   const transformedContext = toScriptContext(context);
-  const env = PythonShell.defaultOptions.env ?? process.env;
+  const env = PythonShell.defaultOptions.env ?? getProcessEnv();
   const options: PythonShellOptions = {
     mode: 'text',
     // PythonShell decodes redirected output as UTF-8, even when Python's locale differs.

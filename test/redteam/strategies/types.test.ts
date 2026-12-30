@@ -5,6 +5,7 @@ import {
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { getStrategyGenerationProvider } from '../../../src/redteam/strategies/types';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
 import { createMockProvider } from '../../factories/provider';
@@ -55,7 +56,6 @@ it.each(['replaced', 'cleared'])(
     const first = new RateLimitRegistry({ maxConcurrency: 1 });
     const second = new RateLimitRegistry({ maxConcurrency: 1 });
     onTestFinished(() => {
-      manager.setRateLimitRegistry(undefined);
       first.dispose();
       second.dispose();
     });
@@ -63,25 +63,27 @@ it.each(['replaced', 'cleared'])(
     const current = vi.spyOn(second, 'execute');
     const tokenUsage = createEmptyTokenUsage();
 
-    manager.setRateLimitRegistry(first);
     await manager.setProvider('first-provider');
-    const selection = await manager.getProviderSelection();
+    const selection = await withProviderCallExecutionContext({ rateLimitRegistry: first }, () =>
+      manager.getProviderSelection(),
+    );
 
-    manager.setRateLimitRegistry(second);
     if (cacheChange === 'replaced') {
       await manager.setProvider('second-provider');
     } else {
       manager.clearProvider();
     }
 
-    const result = await getStrategyGenerationProvider({
-      runtimeContext: {
-        generationProviderSelection: selection,
-        wrapGenerationProvider: (provider) => trackGenerationTokenUsage(provider, tokenUsage),
-      },
-      jsonOnly: true,
-      preferSmallModel: true,
-    });
+    const result = await withProviderCallExecutionContext({ rateLimitRegistry: second }, () =>
+      getStrategyGenerationProvider({
+        runtimeContext: {
+          generationProviderSelection: selection,
+          wrapGenerationProvider: (provider) => trackGenerationTokenUsage(provider, tokenUsage),
+        },
+        jsonOnly: true,
+        preferSmallModel: true,
+      }),
+    );
 
     expect(result.id()).toBe('first-json-provider');
     expect((await result.callApi('Color?')).output).toBe('Blue');

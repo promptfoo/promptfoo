@@ -20,6 +20,7 @@ import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { EchoProvider } from '../../src/providers/echo';
+import { getProviderDelay } from '../../src/scheduler/providerCallExecutionContext';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
@@ -361,7 +362,7 @@ it.each([
       peak = Math.max(peak, ++running);
       await new Promise<void>((resolve) => setImmediate(resolve));
       running--;
-      return { output: { input, workers: cliState.maxConcurrency, delay: this.delay } };
+      return { output: { input, workers: cliState.maxConcurrency, delay: getProviderDelay(this) } };
     });
     await cli(record.id, ...args, '--no-share');
     expect(process.exitCode).toBeUndefined();
