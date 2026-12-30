@@ -177,23 +177,30 @@ export const fileFormatter = winston.format.printf(
   },
 );
 
+function createConsoleTransport(stderr: boolean, level = getEnvString('LOG_LEVEL', 'info')) {
+  return new winston.transports.Console({
+    level,
+    ...(stderr ? { stderrLevels: Object.keys(LOG_LEVELS) } : {}),
+    format: winston.format.combine(winston.format.simple(), consoleFormatter),
+  });
+}
+
+// The launcher sets this before startup imports for machine-readable output.
+const logsToStderr = getEnvString('PROMPTFOO_LOG_TO_STDERR') === 'true';
+const consoleTransport = createConsoleTransport(logsToStderr);
 export const winstonLogger = winston.createLogger({
   levels: LOG_LEVELS,
-  transports: [
-    new winston.transports.Console({
-      level: getEnvString('LOG_LEVEL', 'info'),
-      // Commands that print a machine-readable payload (SARIF/JSON) to stdout
-      // set PROMPTFOO_LOG_TO_STDERR so log lines are routed to stderr and
-      // cannot corrupt that payload. Read via getEnvString (not getEnvBool):
-      // this runs at module init, and getEnvString is the only envars export
-      // logger init already depends on, so partial test mocks stay valid.
-      ...(getEnvString('PROMPTFOO_LOG_TO_STDERR') === 'true'
-        ? { stderrLevels: Object.keys(LOG_LEVELS) }
-        : {}),
-      format: winston.format.combine(winston.format.simple(), consoleFormatter),
-    }),
-  ],
+  transports: [consoleTransport],
 });
+
+/** Reserve stdout when the built CLI is invoked directly, bypassing the launcher. */
+export function routeConsoleToStderr(): void {
+  if (!logsToStderr && winstonLogger.transports[0] === consoleTransport) {
+    winstonLogger.remove(consoleTransport);
+    winstonLogger.add(createConsoleTransport(true, consoleTransport.level));
+    internalLogger.transports = winstonLogger.transports;
+  }
+}
 
 export function getLogLevel(): LogLevel {
   return winstonLogger.transports[0].level as LogLevel;

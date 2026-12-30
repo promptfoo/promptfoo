@@ -13,7 +13,7 @@ import * as path from 'path';
 
 import { Server as SocketIOServer } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spoofedNodeVersionEnv } from '../util/utils';
+import { createTempDir, removeTempDir, spoofedNodeVersionEnv } from '../util/utils';
 
 // Path to the built CLI binaries
 const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
@@ -284,6 +284,26 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.5 List Commands', () => {
+    it.each([runCli, runEntrypoint])(
+      'keeps list JSON clean with executable project configs (%#)',
+      (launch) => {
+        const cwd = createTempDir();
+        try {
+          for (const file of ['promptfooconfig.cjs', 'redteam.cjs']) {
+            fs.writeFileSync(path.join(cwd, file), "throw new Error('unexpected project config');");
+          }
+          const result = launch(['list', 'evals', '--json'], {
+            cwd,
+            env: { PROMPTFOO_CONFIG_DIR: path.join(cwd, 'store'), LOG_LEVEL: 'debug' },
+          });
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(JSON.parse(result.stdout)).toEqual([]);
+        } finally {
+          removeTempDir(cwd);
+        }
+      },
+    );
+
     it('1.5.1 - list evals executes without error', () => {
       const { exitCode } = runCli(['list', 'evals']);
 
