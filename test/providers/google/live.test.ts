@@ -68,9 +68,7 @@ vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
 vi.mock('../../../src/providers/google/util', async (importOriginal) => {
   return {
     ...(await importOriginal()),
-    // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
-    // This prevents the test from actually trying to authenticate with Google
-    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
+    getGoogleAccessToken: vi.fn(),
   };
 });
 
@@ -1618,6 +1616,35 @@ describe('GoogleLiveProvider', () => {
       completionDetails: { reasoning: 60 },
     });
     expect(response.cost).toBeCloseTo((100 * 0.75 + 60 * 4.5 + 20 * 12) / 1e6, 12);
+  });
+
+  it('uses the first finite count across aliases and prices tool prompts and documents', async () => {
+    respondWithUsage({
+      promptTokenCount: 'invalid',
+      prompt_token_count: 100,
+      tool_use_prompt_token_count: 10,
+      responseTokenCount: null,
+      candidatesTokenCount: 25,
+      response_token_count: 30,
+      thoughts_token_count: 10,
+      total_token_count: 135,
+      prompt_tokens_details: [
+        { modality: 'DOCUMENT', token_count: 5 },
+        { modality: 'AUDIO', tokenCount: -1, token_count: 10 },
+      ],
+      tool_use_prompt_tokens_details: modalityCounts({ AUDIO: 4 }),
+      candidates_tokens_details: modalityCounts({ AUDIO: 5 }),
+    });
+
+    const response = await live(flashLive, textConfig).callApi('test prompt');
+    expect(response.tokenUsage).toEqual({
+      prompt: 110,
+      completion: 25,
+      total: 135,
+      numRequests: 1,
+      completionDetails: { reasoning: 10 },
+    });
+    expect(response.cost).toBeCloseTo((101 * 0.75 + 4 * 3 + 5 * 1 + 20 * 4.5 + 5 * 12) / 1e6, 12);
   });
 
   it('should apply the Gemini Live cached-input rate and report cached usage', async () => {

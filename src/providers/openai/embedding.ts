@@ -1,5 +1,5 @@
-import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -10,6 +10,7 @@ import {
   normalizeOpenAiBillingModelName,
 } from './util';
 
+import type { FetchWithCacheResult } from '../../cache';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
@@ -92,7 +93,7 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
     let response: FetchWithCacheResult<{ data?: { embedding?: unknown }[]; usage?: unknown }>;
     try {
       const apiKey = this.getApiKey();
-      response = await fetchWithCache(
+      response = await fetchProviderApi(
         appendOpenAiApiPath(this.getApiUrl(), 'embeddings'),
         {
           method: 'POST',
