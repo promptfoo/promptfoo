@@ -102,10 +102,12 @@ describe('agent hook capture', () => {
   });
 
   it('pairs a reply with every message that was sent while its turn ran', async () => {
-    // An image without text arrives as an empty prompt, and a hook can run twice for a message.
-    const messages = ['Refactor\n"billing"', 'Keep the API', ...'abcdef'];
-    for (const prompt of ['', messages[0], messages[1], '', messages[1], ...messages.slice(2)]) {
-      await captureEvent(directory, 'claude-code', submit({ prompt }));
+    const messages = ['Refactor\n"billing"', 'Keep the API', ...'abcdef', 'Keep the API'];
+    for (const prompt of messages) {
+      // An image without text arrives as an empty prompt, and a hook can be installed twice.
+      for (const text of ['', prompt, prompt]) {
+        await captureEvent(directory, 'claude-code', submit({ prompt: text }));
+      }
     }
     const prompts = path.join(directory, 'prompts');
     const [file] = await fs.readdir(prompts);

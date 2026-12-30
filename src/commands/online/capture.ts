@@ -45,8 +45,9 @@ async function readMessages(prompts: string, key: string): Promise<string> {
   const messages = await Promise.all(
     files.sort().map((file) => readJson(path.join(prompts, file))),
   );
-  // A hook that is installed twice stores every message twice.
-  return [...new Set(messages)].join('\n\n');
+  // A hook that is installed twice stores every message twice in a row. The same message further
+  // on was sent again, and may take back what came in between.
+  return messages.filter((message, index) => message !== messages[index - 1]).join('\n\n');
 }
 
 /** Remember what the user sent, and queue the turn once its reply arrives. */
