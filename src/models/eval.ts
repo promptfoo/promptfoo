@@ -1217,7 +1217,7 @@ export default class Eval {
           query,
           'json',
         ),
-        matchResultSearch(sql`json_extract(test_case, '$.vars')`, query, 'vars'),
+        matchResultSearch(sql`json_extract(test_case, '$.vars')`, query, 'json'),
         matchResultSearch(sql`json_extract(test_case, '$.metadata')`, query, 'json'),
       ];
 

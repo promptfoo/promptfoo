@@ -12,15 +12,15 @@ const SQLITE_MAX_LIKE_PATTERN_BYTES = 50_000;
 export function matchResultSearch(
   field: SQL,
   query: string,
-  format: 'text' | 'json' | 'response' | 'vars',
+  format: 'text' | 'json' | 'response',
 ): SQL {
   const contains = (value: SQL) => sql`instr(lower(${value}), lower(${query})) > 0`;
   if (format === 'text') {
     return contains(field);
   }
 
-  const hasNul = query.includes('\0');
-  if (!hasNul && !query.includes('\\')) {
+  // Only search the serialized field directly when JSON leaves the text unchanged.
+  if (JSON.stringify(query) === `"${query}"`) {
     const pattern = `%${escapeLikePattern(query)}%`;
     return Buffer.byteLength(pattern) <= SQLITE_MAX_LIKE_PATTERN_BYTES
       ? sql`${field} LIKE ${pattern} ESCAPE '\\'`
@@ -31,13 +31,18 @@ export function matchResultSearch(
   // Their children still supply decoded values for searches such as a file path.
   const cell = format === 'response' ? sql`key = 'output'` : sql`key IS NOT NULL`;
   const value = sql`CASE WHEN path = '$' AND ${cell} THEN value ELSE atom END`;
-  const hasEscape = hasNul
-    ? sql`(instr(${field}, '\\u0000') OR instr(${field}, char(0)))`
-    : sql`instr(${field}, '\\')`;
-  return sql`(${hasEscape} AND EXISTS (
+  const decoded = sql`EXISTS (
     SELECT 1 FROM json_tree(CASE WHEN json_valid(${field}) THEN ${field} ELSE json_quote(${field}) END)
     WHERE ${contains(value)} OR ${contains(sql`key`)}
-  ))`;
+  )`;
+  // Quotes can also be part of a rendered container without any backslashes.
+  if (query.includes('"')) {
+    return decoded;
+  }
+  const hasEscape = query.includes('\0')
+    ? sql`(instr(${field}, '\\u0000') OR instr(${field}, char(0)))`
+    : sql`instr(${field}, '\\')`;
+  return sql`(${hasEscape} AND ${decoded})`;
 }
 
 /** Result from COUNT queries using db.all() - count is always a number in result array */

@@ -941,6 +941,9 @@ describe('evaluator', () => {
         'nul\0right',
         'nul\0wrong',
         longQuery,
+        'He said "100%"',
+        { value: '100%' },
+        'Line\nbreak',
       ];
       const eval_ = await storedRows(
         outputs.map(() => ({ namedScores: { accuracy: 1 }, testCase: { vars: {} }, metadata: {} })),
@@ -968,9 +971,11 @@ describe('evaluator', () => {
       const filters = [metric('accuracy')];
       for (const [searchQuery, expected, filtered = expected] of [
         ['SNAKE_CASE', [0]],
-        ['100%', [2]],
+        ['100%', [2, 13, 14]],
+        ['100%"', [13, 14]],
+        ['Line\nbreak', [15]],
         ['_', [0, 4, 12]],
-        ['%', [2, 4]],
+        ['%', [2, 4, 13, 14]],
         ['C:\\path\\%_', [4]],
         ['C:\\\\path', [5]],
         ['\\', [4, 5, 7, 8, 9], [0, 1, 2, 3, 4, 5, 7, 8, 9]],
