@@ -79,19 +79,18 @@ export function getBedrockModelRouteError(
   ) {
     return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
   }
-  const mantleOnlyGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-5\.6-cyber|gpt-daybreak-blue-5\.6-sol)$/.exec(profileModel);
-  if (mantleOnlyGpt) {
-    return `Use the Mantle provider bedrock:responses:openai.${mantleOnlyGpt[1]} for this model.`;
+  // Leave opaque ARNs alone. Without a prefix, slice(0) keeps the bare ID.
+  const gpt = /[:/]/.test(profileModel)
+    ? undefined
+    : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
+  if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
+    return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
-      profileModel,
-    )?.[1];
+  const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
-    profileModel === `us.openai.${knownGpt}` ||
-    profileModel === `global.openai.${knownGpt}` ||
+    profileModel === `us.openai.${gpt}` ||
+    profileModel === `global.openai.${gpt}` ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
@@ -185,13 +184,7 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // Models without a default Mantle Region can still use a configured Region.
-  return (
-    modelName === 'openai.gpt-6.3-astra' ||
-    modelName === 'openai.gpt-6.2-astra' ||
-    modelName === 'openai.gpt-6.2-sol' ||
-    BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
-  );
+  return BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName);
 }
 
 export function isBedrockGptOssResponsesModel(modelName: string): boolean {
