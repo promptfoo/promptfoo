@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import { readTests } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -83,11 +84,11 @@ it('appends generated assertions to defaultTest with --write', async () => {
   });
 });
 
-it('writes generated tests as a bare list in a separate YAML file', async () => {
-  await run('dataset', '-c', configPath, '-o', outputPath);
-  // Referenced from a config as `tests: - file://generated.yaml`, the file must
-  // contain the list itself (like CSV), not a `{ tests: [...] }` wrapper.
-  expect(readYaml(outputPath)).toEqual(tests);
+it.each(['generated.yaml', 'generated.yml'])('writes reusable test cases to %s', async (name) => {
+  const file = path.join(directory, name);
+  await run('dataset', '-c', configPath, '-o', file);
+  expect(readYaml(file)).toEqual(tests);
+  await expect(readTests([`file://${name}`], directory)).resolves.toEqual(tests);
   expect(readYaml(configPath)).toEqual(config);
 });
 

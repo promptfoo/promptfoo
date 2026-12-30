@@ -68,15 +68,11 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     provider: options.provider,
   });
   const configAddition = { tests: results.map((result) => ({ vars: result })) };
-  const yamlString = yaml.dump(configAddition);
   if (options.output) {
-    // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
     } else if (options.output.endsWith('.yaml') || options.output.endsWith('.yml')) {
-      // A file referenced from `tests:` (e.g. `- file://tests.yaml`) must contain
-      // the list of test cases itself, like the CSV output. The `{ tests: [...] }`
-      // wrapper is only for copying into a config / `--write`.
+      // A file referenced by tests: file://... contains the list itself.
       await fs.writeFile(options.output, yaml.dump(configAddition.tests));
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
@@ -88,7 +84,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     printBorder();
     logger.info('New test Cases');
     printBorder();
-    logger.info(yamlString);
+    logger.info(yaml.dump(configAddition));
   }
 
   printBorder();
