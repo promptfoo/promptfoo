@@ -147,8 +147,15 @@
   pointer-events: all;
 }
 
+@media (min-width: 997px) {
+  .navMenuCardContainer {
+    max-height: calc(100dvh - var(--ifm-navbar-height) - var(--pf-consent-height, 0px));
+    overflow-y: auto;
+  }
+}
+
 /* Anchor wide dropdowns to the header when they would extend off screen. */
-@container navbar (width < 68rem) {
+@container navbar (width < max(68rem, 1088px)) {
   .navMenuCard {
     position: static;
   }
@@ -191,10 +198,6 @@
     position: static;
     padding: 0;
     width: 100%;
-  }
-
-  /* Show dropdown inline when open, hide when closed */
-  .navMenuCardDropdown {
     max-height: 0;
     overflow: hidden;
     transition: max-height 0.3s ease;

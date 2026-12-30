@@ -6,8 +6,19 @@ import GitHubIcon from '@mui/icons-material/GitHub';
 import DiscordIcon from '@site/src/components/DiscordIcon';
 import Logo from '@theme/Logo';
 import clsx from 'clsx';
-import styles from './styles.module.css';
+import styles from '../styles.module.css';
 import type { Props } from '@theme/Footer/Layout';
+
+// Keep the current section and history entry. The hash still works before hydration.
+function openCookieSettings(event: React.MouseEvent<HTMLAnchorElement>) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  if ('__pf_manage_cookies' in window && typeof window.__pf_manage_cookies === 'function') {
+    event.preventDefault();
+    window.__pf_manage_cookies();
+  }
+}
 
 export default function FooterLayout({ links, copyright }: Props) {
   return (
@@ -30,7 +41,9 @@ export default function FooterLayout({ links, copyright }: Props) {
           <nav className={styles.legal} aria-label="Legal">
             <Link to="/privacy/">Privacy</Link>
             <Link to="/terms-of-service/">Terms</Link>
-            <a href="#manage-cookies">Cookie settings</a>
+            <a href="#manage-cookies" aria-haspopup="dialog" onClick={openCookieSettings}>
+              Cookie settings
+            </a>
           </nav>
         </div>
       </div>

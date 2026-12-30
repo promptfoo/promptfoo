@@ -6,7 +6,7 @@ import mermaid from 'mermaid';
 import { afterEach, expect, it, vi } from 'vitest';
 import reference from '../../docs/configuration/reference.md?raw';
 import architecture from '../../docs/red-team/architecture.md?raw';
-import { MermaidTestProvider, mermaidSiteConfig } from './mermaidBrowserRuntime';
+import { MermaidTestProvider, mermaidSiteConfig } from './docusaurusBrowserRuntime';
 import type { RenderResult } from 'mermaid';
 
 afterEach(() => {

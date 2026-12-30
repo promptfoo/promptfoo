@@ -1,7 +1,7 @@
 import React from 'react';
 
 import LinkItem from '@theme/Footer/LinkItem';
-import styles from './styles.module.css';
+import styles from '../../styles.module.css';
 import type { Props } from '@theme/Footer/Links/MultiColumn';
 
 export default function FooterLinksMultiColumn({ columns }: Props) {

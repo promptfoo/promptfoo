@@ -3,6 +3,13 @@
   margin-top: 0;
 }
 
+/* Set the article width before the browser scrolls to a linked heading. */
+@media (width < 1280px) {
+  .tocColumn {
+    display: none;
+  }
+}
+
 @media (min-width: 1280px) {
   .docItemCol {
     max-width: 75% !important;

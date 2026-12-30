@@ -223,7 +223,6 @@ const config: Config = {
       ],
     },
     footer: {
-      style: 'light',
       links: [
         {
           title: 'Developers',

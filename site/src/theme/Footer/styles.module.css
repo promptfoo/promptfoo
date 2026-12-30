@@ -7,6 +7,9 @@
   --footer-line: #dce3e7;
   --footer-link-height: 2.25rem;
 
+  /* Keep floating page controls behind the footer, below the sticky navbar. */
+  position: relative;
+  z-index: calc(var(--ifm-z-index-fixed) - 1);
   container-type: inline-size;
   border-top: 1px solid var(--footer-line);
   /* Reserve banner space immediately, even with the homepage’s reduced-motion transition. */
@@ -84,6 +87,31 @@
   width: var(--footer-link-height);
 }
 
+.groups {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 2.25rem;
+}
+
+.groups h2 {
+  margin: 0 0 0.5rem;
+  font: 650 0.975rem/1.5 var(--ifm-font-family-base);
+  color: var(--footer-heading);
+}
+
+.groups ul,
+.groups li {
+  margin: 0;
+}
+
+.groups a {
+  line-height: 1.42;
+}
+
+.groups svg {
+  flex-shrink: 0;
+}
+
 .bottom {
   grid-column: 1 / -1;
   display: flex;
@@ -112,6 +140,10 @@
   .inner {
     grid-template-columns: 1fr;
     gap: 1.25rem;
+  }
+
+  .groups {
+    gap: 1rem;
   }
 
   .identity {
@@ -169,8 +201,6 @@
 
 @container (width < 31rem) {
   .inner {
-    --footer-utility-columns: minmax(max-content, 1fr) 0.62fr minmax(max-content, 1fr);
-
     gap: 1rem;
   }
 
@@ -187,17 +217,45 @@
     margin-top: -1rem;
   }
 
+  .groups {
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem 0.875rem;
+  }
+
+  .groups h2 {
+    margin-bottom: 0.25rem;
+    font-size: 0.9375rem;
+  }
+
+  /* Keep Help & access available to screen readers above the mobile utility row. */
+  .groups > :last-child {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--footer-line);
+    padding-top: 0.5rem;
+  }
+
+  .groups > :last-child h2 {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .groups > :last-child ul,
   .legal {
     display: grid;
     width: 100%;
-    grid-template-columns: var(--footer-utility-columns);
+    grid-template-columns: minmax(max-content, 1fr) 0.62fr minmax(max-content, 1fr);
     column-gap: 0.375rem;
   }
 
+  .groups > :last-child li:nth-child(2),
   .legal a:nth-child(2) {
     justify-self: center;
   }
 
+  .groups > :last-child li:last-child,
   .legal a:last-child {
     justify-self: end;
   }
@@ -208,8 +266,14 @@
     margin-top: 0;
   }
 
+  .groups {
+    grid-template-columns: 1fr;
+  }
+
+  .groups > :last-child ul,
   .legal {
     display: flex;
+    flex-wrap: wrap;
     column-gap: 1rem;
   }
 }

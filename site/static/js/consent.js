@@ -1,11 +1,11 @@
 /**
  * Lightweight cookie consent banner.
- * Blocks analytics/tracking scripts until the user opts in.
- * Only shown to EU/EEA/UK visitors (detected via Cloudflare CF-IPCountry header).
- * Non-EU visitors get scripts immediately unless they decline or open settings.
+ * First-time visitors in the EU, EEA, UK and Switzerland must opt in.
+ * Elsewhere, scripts load by default unless the visitor declined or opened
+ * the page with #manage-cookies.
  *
  * To reopen the banner, call window.__pf_manage_cookies() or click the
- * "Cookie Settings" footer link (which navigates to #manage-cookies).
+ * "Cookie Settings" footer link. Direct #manage-cookies links also work.
  * Withdrawing consent after acceptance reloads the page to stop trackers.
  */
 (function () {
