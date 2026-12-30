@@ -4134,22 +4134,45 @@ function candidateOccurrenceAncestors(
     parent: GradingResult;
     parentRank?: number;
     childIndex?: number;
+    // The child identity the slot holds. The emitted child
+    // index is a rank among matching child objects, so two
+    // distinct children of one group both record index 0;
+    // a slot key without the child identity cannot tell
+    // their copies apart, and support descending into the
+    // group at an absolute index never names the second
+    // child's slot. Recording and descent therefore key
+    // every slot by parent, rank, child identity, and the
+    // matching rank together.
+    child?: GradingResult;
   }
   const originTokensByParent = new Map<GradingResult, Map<string, OriginToken>>();
+  const originChildIds = new Map<GradingResult, number>();
+  const originChildId = (child: GradingResult): number => {
+    let id = originChildIds.get(child);
+    if (id === undefined) {
+      id = originChildIds.size;
+      originChildIds.set(child, id);
+    }
+    return id;
+  };
   const originToken = (
     parent: GradingResult,
     parentRank?: number,
     childIndex?: number,
+    child?: GradingResult,
   ): OriginToken => {
     let bySlot = originTokensByParent.get(parent);
     if (!bySlot) {
       bySlot = new Map();
       originTokensByParent.set(parent, bySlot);
     }
-    const key = parentRank === undefined ? '' : `${parentRank}:${childIndex}`;
+    const key =
+      parentRank === undefined
+        ? ''
+        : `${parentRank}:${child === undefined ? -1 : originChildId(child)}:${childIndex}`;
     let token = bySlot.get(key);
     if (!token) {
-      token = { parent, parentRank, childIndex };
+      token = { parent, parentRank, childIndex, child };
       bySlot.set(key, token);
     }
     return token;
@@ -4178,7 +4201,10 @@ function candidateOccurrenceAncestors(
     usedRanks: Set<number>;
     highestUnusedRank: number;
   }
-  const candidateColumnsByParentChild = new Map<GradingResult, Map<number, CandidateColumn>>();
+  const candidateColumnsByParentChild = new Map<
+    GradingResult,
+    Map<GradingResult, Map<number, CandidateColumn>>
+  >();
   // Candidate ranks not yet allocated, per originating
   // group across its child columns. Forced re-expansion of
   // a shared branch holding such a group stops once this
@@ -4191,19 +4217,25 @@ function candidateOccurrenceAncestors(
     parent: GradingResult,
     parentRank: number,
     childIndex: number,
+    child: GradingResult,
   ): void => {
     let candidateSlots = candidateSlotsByParent.get(parent);
     if (!candidateSlots) {
       candidateSlots = new Set();
       candidateSlotsByParent.set(parent, candidateSlots);
     }
-    candidateSlots.add(`${parentRank}:${childIndex}`);
+    candidateSlots.add(`${parentRank}:${originChildId(child)}:${childIndex}`);
     let columnsByChild = candidateColumnsByParentChild.get(parent);
     if (!columnsByChild) {
       columnsByChild = new Map();
       candidateColumnsByParentChild.set(parent, columnsByChild);
     }
-    let column = columnsByChild.get(childIndex);
+    let columnsByIndex = columnsByChild.get(child);
+    if (!columnsByIndex) {
+      columnsByIndex = new Map();
+      columnsByChild.set(child, columnsByIndex);
+    }
+    let column = columnsByIndex.get(childIndex);
     if (!column) {
       column = {
         ranks: new Set(),
@@ -4211,7 +4243,7 @@ function candidateOccurrenceAncestors(
         usedRanks: new Set(),
         highestUnusedRank: parentRank,
       };
-      columnsByChild.set(childIndex, column);
+      columnsByIndex.set(childIndex, column);
     }
     if (!column.ranks.has(parentRank)) {
       remainingAllocationsByParent.set(parent, (remainingAllocationsByParent.get(parent) ?? 0) + 1);
@@ -4226,9 +4258,10 @@ function candidateOccurrenceAncestors(
     parent: GradingResult,
     parentRank: number,
     childIndex: number,
+    child: GradingResult,
   ): OriginToken =>
-    candidateSlotsByParent.get(parent)?.has(`${parentRank}:${childIndex}`)
-      ? originToken(parent, parentRank, childIndex)
+    candidateSlotsByParent.get(parent)?.has(`${parentRank}:${originChildId(child)}:${childIndex}`)
+      ? originToken(parent, parentRank, childIndex, child)
       : originToken(parent, -1, -1);
   // The slot tie for a child entered inside a genuine
   // occurrence of an originating group. The walk rank of
@@ -4253,8 +4286,9 @@ function candidateOccurrenceAncestors(
     parent: GradingResult,
     walkRank: number,
     childIndex: number,
+    child: GradingResult,
   ): OriginToken => {
-    const column = candidateColumnsByParentChild.get(parent)?.get(childIndex);
+    const column = candidateColumnsByParentChild.get(parent)?.get(child)?.get(childIndex);
     if (!column || column.ranks.size === 0) {
       return originToken(parent, -1, -1);
     }
@@ -4276,7 +4310,7 @@ function candidateOccurrenceAncestors(
     }
     column.usedRanks.add(chosenRank);
     remainingAllocationsByParent.set(parent, (remainingAllocationsByParent.get(parent) ?? 1) - 1);
-    return originToken(parent, chosenRank, childIndex);
+    return originToken(parent, chosenRank, childIndex, child);
   };
   interface CandidateGroup {
     // Candidates settled by any supporting occurrence of the
@@ -4351,6 +4385,7 @@ function candidateOccurrenceAncestors(
             candidate.originParent,
             candidate.originParentRank,
             candidate.originChildIndex,
+            candidate.canonical,
           )
         : originToken(candidate.originParent);
       let byOrigin = group.byOrigin.get(token);
@@ -4370,6 +4405,7 @@ function candidateOccurrenceAncestors(
           candidate.originParent,
           candidate.originParentRank!,
           candidate.originChildIndex!,
+          candidate.canonical,
         );
       }
     } else {
@@ -4768,7 +4804,14 @@ function candidateOccurrenceAncestors(
       addOrigin(originToken(resolvedNode));
     }
     if (copyOrigin && resolvedCopyOrigin !== undefined && originParents.has(resolvedCopyOrigin)) {
-      addOrigin(originSlotToken(resolvedCopyOrigin, copyOrigin.parentRank, copyOrigin.childIndex));
+      addOrigin(
+        originSlotToken(
+          resolvedCopyOrigin,
+          copyOrigin.parentRank,
+          copyOrigin.childIndex,
+          canonicalWithSaved(node, resolveIdentity, savedCopyOriginals),
+        ),
+      );
     }
     // A slot tie narrows a whole-group tie for the same group:
     // support inside one child slot settles that slot's
@@ -5064,10 +5107,30 @@ function candidateOccurrenceAncestors(
           recordedIndexesByArray.set(recordedEntries, recordedIndexes);
         }
       }
+      // The slot key each child sits in, when this node is an
+      // originating group: the child identity and its rank
+      // among matching children, the same key candidate
+      // recording uses, never the absolute index.
+      let childSlots: { canonical: GradingResult; matchingRank: number }[] | undefined;
+      if (originParentNode !== undefined && originParentRank !== undefined) {
+        childSlots = [];
+        const matchingRanks = new Map<GradingResult, number>();
+        for (const child of node.componentResults) {
+          if (!child || typeof child !== 'object') {
+            childSlots.push({ canonical: child, matchingRank: 0 });
+            continue;
+          }
+          const canonical = canonicalWithSaved(child, resolveIdentity, savedCopyOriginals);
+          const matchingRank = matchingRanks.get(canonical) ?? 0;
+          matchingRanks.set(canonical, matchingRank + 1);
+          childSlots.push({ canonical, matchingRank });
+        }
+      }
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         if (!skippedIndexes?.has(index)) {
           const child = node.componentResults[index];
           const childTrie = nestedTrie?.children.get(index);
+          const childSlot = childSlots?.[index];
           if (
             forcedExpansion &&
             child &&
@@ -5075,7 +5138,11 @@ function candidateOccurrenceAncestors(
             !allocatingOriginsOf(child, childTrie) &&
             !(
               originParentNode !== undefined &&
-              candidateColumnsByParentChild.get(originParentNode)?.has(index)
+              childSlot !== undefined &&
+              candidateColumnsByParentChild
+                .get(originParentNode)
+                ?.get(childSlot.canonical)
+                ?.has(childSlot.matchingRank)
             )
           ) {
             continue;
@@ -5093,8 +5160,17 @@ function candidateOccurrenceAncestors(
             recordedGenuine: recordedIndexes !== undefined && !recordedIndexes.has(index),
             chain,
             nestedTrie: childTrie,
-            ...(originParentNode !== undefined && originParentRank !== undefined
-              ? { originTie: originDescentToken(originParentNode, originParentRank, index) }
+            ...(originParentNode !== undefined &&
+            originParentRank !== undefined &&
+            childSlot !== undefined
+              ? {
+                  originTie: originDescentToken(
+                    originParentNode,
+                    originParentRank,
+                    childSlot.matchingRank,
+                    childSlot.canonical,
+                  ),
+                }
               : {}),
           });
         }
@@ -5213,6 +5289,80 @@ function sinkCyclicCandidateIndexes(
   return sink;
 }
 
+// Candidate decisions through a dependency queue, never by
+// rescanning every candidate per settled decision: a chain
+// where each copy's original survives only beneath the next
+// copy settles one candidate per forward scan, which is
+// quadratic synchronous work in grading for provenance
+// bookkeeping alone. Each candidate counts its supporting
+// occurrences not yet blocked by a skipped ancestor and, per
+// occurrence, the ancestors not yet settled genuine; a
+// decision notifies only the candidates depending on it.
+function candidateDecisionQueue(occurrences: number[][][]): {
+  skipped: (boolean | undefined)[];
+  decide: (index: number, value: boolean) => void;
+  propagate: () => void;
+} {
+  const skipped: (boolean | undefined)[] = occurrences.map(() => undefined);
+  const liveOccurrences = occurrences.map((supporting) => supporting.length);
+  const undecidedAncestors = occurrences.map((supporting) =>
+    supporting.map((ancestors) => new Set(ancestors).size),
+  );
+  const blockedOccurrences = occurrences.map((supporting) => supporting.map(() => false));
+  const dependents: { candidate: number; occurrence: number }[][] = occurrences.map(() => []);
+  occurrences.forEach((supporting, index) => {
+    supporting.forEach((ancestors, occurrence) => {
+      for (const ancestor of new Set(ancestors)) {
+        dependents[ancestor].push({ candidate: index, occurrence });
+      }
+    });
+  });
+  const notified = occurrences.map(() => false);
+  const decisionQueue: number[] = [];
+  const decide = (index: number, value: boolean): void => {
+    if (skipped[index] === undefined) {
+      skipped[index] = value;
+      decisionQueue.push(index);
+    }
+  };
+  occurrences.forEach((_supporting, index) => {
+    if (liveOccurrences[index] === 0) {
+      decide(index, false);
+    } else if (undecidedAncestors[index].some((count) => count === 0)) {
+      decide(index, true);
+    }
+  });
+  function propagate(): void {
+    while (decisionQueue.length > 0) {
+      const index = decisionQueue.pop()!;
+      if (notified[index]) {
+        continue;
+      }
+      notified[index] = true;
+      for (const { candidate, occurrence } of dependents[index]) {
+        if (skipped[candidate] !== undefined) {
+          continue;
+        }
+        if (skipped[index] === true) {
+          if (!blockedOccurrences[candidate][occurrence]) {
+            blockedOccurrences[candidate][occurrence] = true;
+            liveOccurrences[candidate]--;
+            if (liveOccurrences[candidate] === 0) {
+              decide(candidate, false);
+            }
+          }
+        } else if (!blockedOccurrences[candidate][occurrence]) {
+          undecidedAncestors[candidate][occurrence]--;
+          if (undecidedAncestors[candidate][occurrence] === 0) {
+            decide(candidate, true);
+          }
+        }
+      }
+    }
+  }
+  return { skipped, decide, propagate };
+}
+
 function resolveNestedCopyCandidates(
   scoringComponents: GradingResult[],
   rootCopyEntryIndexes: number[] | undefined,
@@ -5250,30 +5400,7 @@ function resolveNestedCopyCandidates(
   // settles at least one candidate, so resolution terminates where
   // rescanning for a stable resolved set oscillated between the
   // empty set and the mutually dependent pair.
-  const skipped: (boolean | undefined)[] = candidates.map(() => undefined);
-  function propagate(): void {
-    let changed = true;
-    while (changed) {
-      changed = false;
-      candidates.forEach((_candidate, index) => {
-        if (skipped[index] !== undefined) {
-          return;
-        }
-        const supporting = occurrences[index];
-        if (
-          supporting.some((ancestors) => ancestors.every((ancestor) => skipped[ancestor] === false))
-        ) {
-          skipped[index] = true;
-          changed = true;
-        } else if (
-          supporting.every((ancestors) => ancestors.some((ancestor) => skipped[ancestor] === true))
-        ) {
-          skipped[index] = false;
-          changed = true;
-        }
-      });
-    }
-  }
+  const { skipped, decide, propagate } = candidateDecisionQueue(occurrences);
   propagate();
   for (;;) {
     const undecided = candidates.flatMap((_candidate, index) =>
@@ -5302,7 +5429,7 @@ function resolveNestedCopyCandidates(
     // candidate, so a cycle exists; settling every undecided
     // candidate as genuine is the terminating fallback regardless.
     for (const index of cyclic.length > 0 ? cyclic : undecided) {
-      skipped[index] = false;
+      decide(index, false);
     }
     propagate();
   }
@@ -7185,13 +7312,37 @@ function stampComponentProvenance(
       // they sit in the returned tree: a clone the scorer prepended
       // ahead of the retained list must not consume the claim and
       // leave both entries marked as copies. Whole-list repeats
-      // resolve next, past the allowance. Only the allowance left
-      // over goes to the remaining clones, in returned order.
+      // resolve next, past the allowance, spending only the
+      // surplus: an exempt repeat claim that consumed the
+      // finite child allowances a retained owner sharing those
+      // children still needs would leave that owner unresolved
+      // and its emitted copy counted again, so descendant
+      // allowances stay reserved for the remaining clones,
+      // which claim last in returned order. A repeat with no
+      // clone demand against its allowance spends as before,
+      // so genuine roles inside a repeated owner keep the
+      // reading they had.
       // Clones beneath a flattened copy claim after clones
       // elsewhere in both clone phases, whole-list repeats
       // included: the list beneath a copy can match a received
       // list, and resolving it past the allowance there would
       // still spend the claim the root original needs.
+      // Clone-phase demand per stamp id, counted before any
+      // exempt claim spends: the reserve an exempt repeat
+      // must leave standing for retained owners. Only
+      // original entries reserve: a genuine additional copy
+      // inside a repeated owner keeps the reading it had,
+      // where the repeat claims spend its allowance first.
+      const cloneDemand = new Map<string, number>();
+      for (const node of claimOrder) {
+        if (stamped.has(node) || wholeListRepeatEntries.has(node) || isCopyNode(node)) {
+          continue;
+        }
+        const id = provenanceId(node);
+        if (id !== undefined) {
+          cloneDemand.set(id, (cloneDemand.get(id) ?? 0) + 1);
+        }
+      }
       const claim = (node: GradingResult, pastAllowance: boolean): void => {
         if (node === verdictRoot && !verdictAlsoComponent) {
           return;
@@ -7201,7 +7352,20 @@ function stampComponentProvenance(
           return;
         }
         const claims = claimed.get(id) ?? 0;
-        if (pastAllowance || claims < (occurrences.get(issued.get(id)!) ?? 1)) {
+        const allowance = occurrences.get(issued.get(id)!) ?? 1;
+        if (pastAllowance) {
+          if (claims + (cloneDemand.get(id) ?? 0) < allowance) {
+            claimed.set(id, claims + 1);
+          }
+          if (!stamped.has(node)) {
+            clones.set(node, issued.get(id)!);
+          }
+          return;
+        }
+        if (!stamped.has(node) && !wholeListRepeatEntries.has(node) && !isCopyNode(node)) {
+          cloneDemand.set(id, Math.max(0, (cloneDemand.get(id) ?? 0) - 1));
+        }
+        if (claims < allowance) {
           claimed.set(id, claims + 1);
           if (!stamped.has(node)) {
             clones.set(node, issued.get(id)!);

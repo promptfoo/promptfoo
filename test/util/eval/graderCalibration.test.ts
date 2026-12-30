@@ -9382,5 +9382,141 @@ describe('calculateGraderCalibration', () => {
       const large = Math.min(run(6000), run(6000));
       expect(large / Math.max(small, 1)).toBeLessThan(8);
     }, 90000);
+
+    it('5093941374 uses consistent source-slot identities for nested copy support', async () => {
+      // Two groups each hold the same correct and incorrect
+      // classifier children. A scorer retains the first group
+      // and wraps its two emitted copies: two observations at
+      // 1 / 2. The emitted child index is a rank among matching
+      // child objects, so both copies record child index 0;
+      // support descending into the retained group must key
+      // each slot by the child identity as well, or the second
+      // child cannot support its own copy and three
+      // observations at 1 / 3 remain, before and after
+      // persistence.
+      const correct = classifier('cat');
+      const incorrect = classifier('dog');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [correct, incorrect],
+      });
+      const wrap = (entry: GradingResult): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: [entry],
+      });
+      const result = await aggregate([group(), group()], async (_scores, context) => {
+        const received = context!.componentResults!;
+        // Received order: first group, its correct copy, its
+        // incorrect copy, second group, its copies.
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [received[0], wrap(received[1]), wrap(received[2])],
+        };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5093941385 reserves descendant allowances for retained owners', async () => {
+      // Two groups each hold the same correct and incorrect
+      // classifier children. A serialized scorer repeats the
+      // second group, keeps the first group's emitted correct
+      // copy, and retains the first group: six observations at
+      // 1 / 2, as the identical in-process return reads. The
+      // exempt whole-list repeat claims must not spend the
+      // child allowances the retained first group's children
+      // need, or its emitted copy counts again and seven
+      // observations at 4 / 7 remain, including after a JSON
+      // reload.
+      const correct = classifier('cat');
+      const incorrect = classifier('dog');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [correct, incorrect],
+      });
+      const result = await aggregate([group(), group()], async (_scores, context) => {
+        const received = JSON.parse(JSON.stringify(context!.componentResults!)) as GradingResult[];
+        const clone = (entry: GradingResult): GradingResult =>
+          JSON.parse(JSON.stringify(entry)) as GradingResult;
+        // Received order: first group, its correct copy, its
+        // incorrect copy, second group, its copies.
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            clone(received[3]),
+            clone(received[3]),
+            clone(received[1]),
+            clone(received[0]),
+          ],
+        };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(6);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5093941391 propagates nested-copy decisions through a dependency queue', async () => {
+      // Each group holds its own child entry. A
+      // scorer wraps every emitted copy and moves each group
+      // beneath the next copy, removing the last group, so a
+      // copy's supporting original survives only beneath the
+      // next copy and decisions settle from the last copy
+      // backward. Rescanning every candidate per settled
+      // decision is quadratic: quadrupling the chain must not
+      // multiply the aggregation time by more than six.
+      const run = async (count: number): Promise<number> => {
+        const groups: GradingResult[] = Array.from({ length: count }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [harmless()],
+        }));
+        const started = performance.now();
+        const result = await aggregate(groups, async (_scores, context) => {
+          const received = context!.componentResults!;
+          // Received order alternates group and its emitted
+          // copy. Wrap each copy; every copy after the first
+          // also holds the previous group beneath it.
+          const wrappers: GradingResult[] = [];
+          for (let index = 0; index < count; index++) {
+            const copy = received[2 * index + 1];
+            if (index > 0) {
+              copy.componentResults = [received[2 * (index - 1)]];
+            }
+            wrappers.push({
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [copy],
+            });
+          }
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: wrappers };
+        });
+        const elapsed = performance.now() - started;
+        expect(result.pass).toBe(true);
+        return elapsed;
+      };
+      await run(250);
+      const small = Math.min(await run(8000), await run(8000));
+      const large = Math.min(await run(32000), await run(32000));
+      expect(large / Math.max(small, 1)).toBeLessThan(6);
+    }, 90000);
   });
 });
