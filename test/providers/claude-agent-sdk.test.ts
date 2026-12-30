@@ -162,12 +162,13 @@ type StreamFrame =
 
 function assistant(
   content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-  fields: Partial<SDKAssistantMessage> = {},
+  { messageId, ...fields }: Partial<SDKAssistantMessage> & { messageId?: string } = {},
 ): Partial<SDKAssistantMessage> {
   return {
     type: 'assistant',
     parent_tool_use_id: null,
     message: {
+      id: messageId,
       role: 'assistant',
       content,
       model: 'claude-sonnet-4-20250514',
@@ -3091,6 +3092,39 @@ describe('ClaudeCodeSDKProvider', () => {
             source: 'tool',
           },
         ]);
+      });
+
+      it('counts assistant frames that share a message ID as one turn', async () => {
+        const spans = installTracerSpy();
+        // Frame order recorded from a live run: both responses are split, and
+        // tool results and the other agent's frames arrive between the pieces.
+        const main = { messageId: 'msg_1' };
+        const child = { messageId: 'msg_2', parent_tool_use_id: 'task' };
+        await callWithMessages([
+          assistant([{ type: 'text', text: 'Checking files' }], main),
+          assistant([toolUse('task', 'Task', { prompt: 'Find tests' })], main),
+          assistant([toolUse('glob', 'Glob', { pattern: '*.test.ts' })], child),
+          assistant([toolUse('read', 'Read', { file_path: 'src.ts' })], main),
+          user([toolResult('glob', 'tests.ts')], { parent_tool_use_id: 'task' }),
+          assistant([toolUse('grep', 'Grep', { pattern: 'describe' })], child),
+          user([toolResult('grep', 'tests.ts:1')], { parent_tool_use_id: 'task' }),
+          user([toolResult('read', 'source'), toolResult('task', 'found')]),
+          assistant([{ type: 'text', text: 'Done' }], { messageId: 'msg_3' }),
+          success('Done'),
+        ]);
+
+        const turns = spans.filter((span) => span.name.startsWith('gen_ai.turn '));
+        expect(turns.map((span) => span.attributes['gen_ai.turn.index'])).toEqual([1, 2, 3]);
+        expect(turns[1].attributes['gen_ai.turn.parent_tool_use_id']).toBe('task');
+        const tools = spans.filter((span) => span.attributes['gen_ai.tool.call.id']);
+        expect(
+          Object.fromEntries(
+            tools.map(({ attributes }) => [
+              attributes['gen_ai.tool.call.id'],
+              attributes['gen_ai.turn.index'],
+            ]),
+          ),
+        ).toEqual({ task: 1, glob: 2, read: 1, grep: 2 });
       });
 
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {

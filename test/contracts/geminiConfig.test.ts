@@ -112,6 +112,8 @@ describe('portable Gemini configuration', () => {
       ['google:gemini-4-live', 'palm:chat:gemini-4-live-translate'],
       ['vertex:gemini-4-live-translate', 'vertex:chat:gemini-4-live'],
       ['google:interactions:gemini-4-hydrogen'],
+      ['google:gemini-live-1', 'google:gemini-live-duplex-1'],
+      ['google:gemini-decision-2', 'vertex:gemini-decision-2'],
       ['google:gemini-decision-1', 'palm:gemini-decision-1'],
       ['vertex:gemini-decision-1', 'vertex:chat:gemini-decision-1'],
       ['google:embedding:gemini-embedding-001', 'vertex:video:veo', 'vertex:claude-sonnet'],
