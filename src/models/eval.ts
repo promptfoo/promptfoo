@@ -45,6 +45,7 @@ import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
 import invariant from '../util/invariant';
 import {
+  projectReplayRestriction,
   sanitizeConfigForOutput,
   sanitizeRuntimeOptions,
   sanitizeTracingConfigForPersistence,
@@ -1639,6 +1640,7 @@ export default class Eval {
       ),
       ...(this.vars.length > 0 && { vars: [...this.vars] }),
       datasetId: this.datasetId || null,
+      ...projectReplayRestriction(this.runtimeOptions),
       ...(traces.length > 0 && { traces: projectTracesForOutput(traces, stripFlags) }),
     };
 

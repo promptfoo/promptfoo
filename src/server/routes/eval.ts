@@ -19,6 +19,7 @@ import {
 import invariant from '../../util/invariant';
 import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
 import {
+  projectReplayRestriction,
   redactAzureBlobSasTokens,
   restoreAzureBlobSasTokens,
   sanitizeObject,
@@ -839,6 +840,7 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
         createdAt: incEval.createdAt === undefined ? undefined : new Date(incEval.createdAt),
         results: incEval.results,
         vars: incEval.vars,
+        ...projectReplayRestriction(incEval.runtimeOptions),
       });
       if (incEval.prompts) {
         await eval_.addPrompts(incEval.prompts);

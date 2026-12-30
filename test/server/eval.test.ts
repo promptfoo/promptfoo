@@ -130,6 +130,29 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
 });
 
+it.each([{ filterMetadata: '[REDACTED]' }, { unreplayableTestSelection: true }])(
+  'keeps the replay restriction on a shared evaluation (%j)',
+  async (selection) => {
+    const runtimeOptions = { ...selection, filterPattern: 'private' };
+    const { body } = await api
+      .post('/api/eval')
+      .send({ config: {}, results: [], runtimeOptions })
+      .expect(200);
+    const restriction = { unreplayableTestSelection: true };
+    expect((await Eval.findById(body.id))?.runtimeOptions).toEqual(restriction);
+    const result = await api.get('/api/results/' + body.id).expect(200);
+    expect(result.body.data.runtimeOptions).toEqual(restriction);
+  },
+);
+
+it('exports only a retry restriction for a local metadata selection', async () => {
+  const record = await Eval.create({}, [], {
+    runtimeOptions: { filterMetadata: 'owner=private', filterPattern: 'private' },
+  });
+  const { body } = await api.get('/api/results/' + record.id).expect(200);
+  expect(body.data.runtimeOptions).toEqual({ unreplayableTestSelection: true });
+});
+
 it('keeps v4 trace links and answers across the initial save and two appended chunks', async () => {
   const initial = {
     testIdx: 0,

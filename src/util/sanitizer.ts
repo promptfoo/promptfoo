@@ -330,6 +330,13 @@ export function isSecretEnvVarName(name: string): boolean {
   );
 }
 
+/** Preserve the retry guard without sharing selectors or trusting uploaded runtime settings. */
+export function projectReplayRestriction(options?: EvalRuntimeOptions) {
+  return options?.filterMetadata !== undefined || options?.unreplayableTestSelection === true
+    ? { runtimeOptions: { unreplayableTestSelection: true } }
+    : {};
+}
+
 /**
  * Sanitizes runtime options to ensure only JSON-serializable data is persisted or exported.
  * Removes non-serializable fields like AbortSignal, functions, and symbols.

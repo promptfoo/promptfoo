@@ -193,7 +193,6 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   let tests = testSuite.tests || [];
   let metadataFilter: TestFilterFn | undefined;
 
-  logger.debug(`Starting filterTests with options: ${JSON.stringify(options)}`);
   logger.debug(`Initial test count: ${tests.length}`);
 
   if (Object.keys(options).length === 0) {
@@ -216,19 +215,15 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
       // Values within each filter use OR; separate filters use AND below.
       const values = splitMetadataFilterValue(value);
       if (values.includes('')) {
-        throw new Error(`--filter-metadata has an empty value in "${filter}"`);
+        throw new Error('--filter-metadata has an empty value');
       }
       parsedFilters.push({ key, values });
     }
 
-    logger.debug(
-      `Filtering for metadata conditions (AND across filters, OR within each filter): ${metadataFilters.join('; ')}`,
-    );
     logger.debug(`Before metadata filter: ${tests.length} tests`);
 
     metadataFilter = (test) => {
       if (!test.metadata) {
-        logger.debug(`Test has no metadata: ${test.description || 'unnamed test'}`);
         return false;
       }
 
@@ -244,9 +239,6 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
         );
 
         if (!matches) {
-          logger.debug(
-            `Test "${test.description || 'unnamed test'}" metadata doesn't match. Expected ${key} to include one of [${values.join(', ')}], got ${JSON.stringify(test.metadata)}`,
-          );
           return false;
         }
       }
@@ -380,7 +372,7 @@ export async function restoreTestFilters(
 ) {
   if (unreplayableTestSelection) {
     throw new Error(
-      'Cannot retry or resume an evaluation that combined metadata filtering with sampling or result filters. Start a new evaluation to avoid running different tests.',
+      'Cannot retry or resume a shared or partial metadata selection. Start a new evaluation to avoid running different tests.',
     );
   }
   if (pattern === undefined && metadata === undefined) {

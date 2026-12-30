@@ -332,7 +332,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   filterFirstN?: number;
   /** @internal Metadata selection applied before assigning test indices. */
   filterMetadata?: string | string[];
-  /** @internal The original metadata and sample/result filters cannot be replayed together. */
+  /** @internal A shared or combined metadata selection cannot be reconstructed safely. */
   unreplayableTestSelection?: boolean;
   /** @internal Test description pattern applied before the range and limit. */
   filterPattern?: string;
@@ -1546,6 +1546,7 @@ export interface ResultsFile {
   config: Partial<UnifiedConfig>;
   author: string | null;
   prompts?: CompletedPrompt[];
+  runtimeOptions?: Pick<EvalRuntimeOptions, 'unreplayableTestSelection'>;
   /** Persisted display order for table variable columns. */
   vars?: string[];
   // Included by readResult() in util.

@@ -13,6 +13,14 @@ it('keeps the configured order by default and handles an absent tests list', asy
 });
 
 describe('metadata filters', () => {
+  it('keeps selectors and excluded metadata out of debug logs', async () => {
+    const debug = vi.spyOn(logger, 'debug');
+    onTestFinished(() => debug.mockRestore());
+    const tests = [{ metadata: { owner: 'private-owner' } }];
+    await filterTests({ ...suite, tests }, { metadata: 'owner=private-selector' });
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+  });
+
   it('matches only an own constructor key', async () => {
     const selected = { metadata: { constructor: 'ObjectWorks' } };
     const tests = [{ metadata: { team: 'qa' } }, selected, { metadata: { constructor: 'Acme' } }];
@@ -101,7 +109,7 @@ describe('metadata filters', () => {
     'rejects an empty alternative in %s even without tests',
     async (metadata) => {
       await expect(filterTests({ ...suite, tests: [] }, { metadata })).rejects.toThrow(
-        '--filter-metadata has an empty value in "' + metadata + '"',
+        /^--filter-metadata has an empty value$/,
       );
     },
   );
