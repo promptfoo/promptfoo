@@ -538,8 +538,7 @@ export function calculateBedrockCost(
 
   const normalizedModelId = modelId.toLowerCase();
   const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
-  if (gptProfile && (gptProfile.model.startsWith('gpt-6') || gptProfile.scope === 'us-gov')) {
-    const { scope: profile, model, region: sourceRegion } = gptProfile;
+  if (gptProfile?.scope === 'us-gov' || gptProfile?.model.startsWith('gpt-6')) {
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
@@ -552,7 +551,7 @@ export function calculateBedrockCost(
     // Converse reports uncached input separately. The shared AWS Runtime billing path
     // expects total input, with the cache meters identified inside that total.
     return calculateOpenAIUsageCost(
-      model,
+      gptProfile.model,
       {},
       {
         input_tokens: inputTokens,
@@ -564,8 +563,8 @@ export function calculateBedrockCost(
       },
       {
         provider: 'bedrock',
-        region: sourceRegion,
-        bedrockProfile: profile,
+        region: gptProfile.region,
+        bedrockProfile: gptProfile.scope,
         serviceTier: serviceTier?.type,
       },
     );

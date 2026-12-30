@@ -1021,19 +1021,19 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       (data as { service_tier?: string | null }).service_tier ?? config.service_tier;
     const modelName = this.getBillingModelName(config);
     const unprefixedModelName = normalizeOpenAiBillingModelName(modelName);
-    const endpoint = this.getBedrockEndpoint();
-    const isBedrock = this.getGenAISystem() === 'bedrock' || endpoint !== null;
+    const bedrockEndpoint = this.getBedrockEndpoint();
+    const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
     const runtimeProfile =
-      endpoint?.service === 'runtime'
-        ? getBedrockGptInferenceProfile(unprefixedModelName, endpoint.region)
+      bedrockEndpoint?.service === 'runtime'
+        ? getBedrockGptInferenceProfile(unprefixedModelName, bedrockEndpoint.region)
         : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && endpoint?.service !== 'runtime'
+      (isBedrock && bedrockEndpoint?.service !== 'runtime'
         ? unprefixedModelName.replace(/^openai\./, '')
         : unprefixedModelName);
     const regionalProcessing =
-      endpoint?.service === 'runtime'
+      bedrockEndpoint?.service === 'runtime'
         ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
         : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
@@ -1078,11 +1078,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   }
 
   private getBedrockEndpoint() {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname);
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname) ?? undefined;
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
-    return this.getGenAISystem() !== 'bedrock' && this.getBedrockEndpoint() === null;
+    return this.getGenAISystem() !== 'bedrock' && this.getBedrockEndpoint() === undefined;
   }
 
   private getPolicyResponse(
