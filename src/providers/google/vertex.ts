@@ -3,11 +3,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import {
-  extractGenAIResponse,
-  type GenAISpanContext,
-  withGenAISpan,
-} from '../../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
   maybeLoadResponseFormatFromExternalFile,
@@ -19,6 +15,7 @@ import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getOutputSettings,
@@ -32,6 +29,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
 import { resolveProviderEnv } from '../env';
 import {
   getRequestTimeoutMs,
@@ -42,20 +40,21 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from '../shared';
-import { GoogleAuthManager } from './auth';
+import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
-import { getVertexApiHostForRegion } from './shared';
+import { getVertexApiHostForRegion, getVertexGatewayUrl } from './shared';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS, getTranscriptionRegionError } from './transcription';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
   collectThoughtSignatures,
   formatCandidateContents,
-  geminiFormatAndSystemInstructions,
   getCandidate,
   getGoogleClient,
   getGoogleResponseServiceTier,
+  getGoogleTtsGenerationConfig,
   getVertexServiceTierHeaders,
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
@@ -64,14 +63,13 @@ import {
   mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
-  resolveGoogleToolConfig,
   resolveProjectId,
+  splitGenerateContentPassthrough,
 } from './util';
 import { getVertexLlamaWireId, isVertexLlama4Model } from './vertexLlama';
 import type { gaxios } from 'google-auth-library';
@@ -367,6 +365,14 @@ export class VertexChatProvider extends GoogleGenericProvider {
     });
   }
 
+  private getApiRoot(apiHost: string): string {
+    // Robotics used Interactions, where an explicit base URL (including any gateway
+    // path) takes priority over apiHost and the environment.
+    return this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+      ? getVertexGatewayUrl(this.config.apiBaseUrl || apiHost, 'baseUrl')
+      : `https://${apiHost}`;
+  }
+
   /**
    * Get the Vertex AI API host based on region.
    * Public for use by integrations like Adaline Gateway.
@@ -400,7 +406,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
   getApiEndpoint(action?: string): string {
     // This provides a default endpoint - actual endpoints are model-specific
     const actionSuffix = action ? `:${action}` : '';
-    return `https://${this.getApiHost()}/${this.getApiVersion()}/publishers/${this.getPublisher()}/models/${this.modelName}${actionSuffix}`;
+    const root = this.getApiRoot(this.getApiHost());
+    return `${root}/${this.getApiVersion()}/publishers/${this.getPublisher()}/models/${this.modelName}${actionSuffix}`;
   }
 
   /**
@@ -456,24 +463,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
               context?.prompt?.config as Partial<GoogleProviderConfig> | undefined,
             )
           : undefined;
-    const spanContext: GenAISpanContext = {
-      system,
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: requestedSampling?.temperature ?? this.config.temperature,
-      topP: requestedSampling?.top_p ?? this.config.topP,
-      topK: requestedSampling?.top_k,
-      maxTokens:
-        requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     return withGenAISpan(
-      spanContext,
+      {
+        system,
+        operationName: 'chat',
+        model: this.modelName,
+        providerId: this.id(),
+        temperature: requestedSampling?.temperature ?? this.config.temperature,
+        topP: requestedSampling?.top_p ?? this.config.topP,
+        topK: requestedSampling?.top_k,
+        maxTokens:
+          requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+        ...getSpanTestContext(context),
+      },
       () => this.callApiInternal(prompt, context, options),
       extractGenAIResponse,
     );
@@ -749,6 +751,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
         ),
       };
 
+      const error = claudeSchemaError(data.stop_reason);
+      if (error) {
+        return { error, tokenUsage, cost: response.cost };
+      }
       if (cache && cacheKey) {
         await cache.set(cacheKey, JSON.stringify(response));
       }
@@ -774,6 +780,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
    * 3. No OAuth/ADC credentials are configured (OAuth takes priority)
    */
   private isExpressMode(): boolean {
+    if (this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL) {
+      return usesVertexExpressMode(this.config, this.env, this.getApiKey());
+    }
     const hasApiKey = Boolean(this.getApiKey());
     const explicitlyDisabled = this.config.expressMode === false;
 
@@ -798,19 +807,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
     const client = await waitForPromiseWithAbort(this.getClientWithCredentials(), signal);
     const project = await waitForPromiseWithAbort(this.getProjectId(), signal);
-    return {
-      headers,
-      oauth: { client, project },
-      scope: {
-        project,
-        account:
-          typeof client.email === 'string' && client.email.includes('@')
-            ? client.email
-            : this.getInteractionCacheNamespace(),
-        subject: client.subject,
-        quotaProject: client.quotaProjectId,
-      },
-    };
+    const account =
+      typeof client.email === 'string' && client.email.includes('@') ? client.email : undefined;
+    // An ADC or injected client without an account can change identities between calls.
+    const scope =
+      !account && this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL
+        ? undefined
+        : {
+            project,
+            account: account ?? this.getInteractionCacheNamespace(),
+            subject: client.subject,
+            quotaProject: client.quotaProjectId,
+          };
+    return { headers, oauth: { client, project }, scope };
   }
 
   async callGeminiApi(
@@ -822,43 +831,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
     signal?.throwIfAborted();
     await this.initializeMCP(signal);
 
-    // Merge configs from the provider and the prompt
-    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-
-    // https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini#gemini-pro
-    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
-      prompt,
-      context?.vars,
-      config.systemInstruction,
-      {
-        basePath:
-          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
-        useAssistantRole: config.useAssistantRole,
-      },
-    );
-
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
+      this.prepareGenerateContent(prompt, context);
     const allTools = await this.getAllTools(context, {
       skipExecutableToolFiles: toolsDisabled,
     });
     const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
-    );
+    const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =
       serviceTier && !['standard', 'priority', 'flex'].includes(serviceTier)
@@ -881,18 +860,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         topP: config.topP,
         topK: config.topK,
         ...config.generationConfig,
-        ...(this.modelName.includes('-tts') && {
-          response_modalities: undefined,
-          responseModalities: config.generationConfig?.responseModalities ??
-            config.generationConfig?.response_modalities?.map((modality) =>
-              modality.toUpperCase(),
-            ) ?? ['AUDIO'],
-          speechConfig: config.generationConfig?.speechConfig ?? {
-            voiceConfig: this.modelName.startsWith('gemini-3.8-')
-              ? { voice: 'Kore' }
-              : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        }),
+        ...getGoogleTtsGenerationConfig(this, config),
       },
       ...(config.safetySettings
         ? { safetySettings: normalizeSafetySettings(config.safetySettings) }
@@ -940,7 +908,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       const schema = parseConfigResponseSchema(
         config.responseSchema,
         context?.vars,
-        promptConfig?.responseSchema === undefined ? this.config.basePath : promptBasePath,
+        basePathFor('responseSchema'),
       );
 
       body.generationConfig.response_schema = schema as any;
@@ -948,7 +916,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
 
     const apiHost = this.getApiHost();
+    const root = this.getApiRoot(apiHost);
     const region = this.getRegion();
+    const regionError = getTranscriptionRegionError(this.modelName, region);
+    if (regionError) {
+      return { error: regionError };
+    }
     const interaction = await this.prepareTextInteraction(
       body,
       config,
@@ -982,20 +955,31 @@ export class VertexChatProvider extends GoogleGenericProvider {
       )
         ? await getCache()
         : undefined;
-    // Skip caching when the account lookup fails. The request path retries authentication.
+    // Model Armor floor settings require non-streaming GenerateContent by default.
+    const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
+    const operation = interaction
+      ? 'interactions'
+      : `publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
+    const baseUrl = `${root}/${interaction ? 'v1beta1' : this.getApiVersion()}`;
+
+    // Robotics moved from Interactions to GenerateContent. Scope its cache by the
+    // same connection used for dispatch. Never fall back to a body-only cache key.
+    const robotics = this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL;
+    const needsConnection = interaction || robotics;
     const connection =
-      cache && interaction
+      cache && needsConnection
         ? await this.getGeminiConnection(signal).catch(() => undefined)
         : undefined;
     signal?.throwIfAborted();
     const cacheKey =
-      cache && (!interaction || connection)
+      cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
             `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,
                   scope: connection.scope,
+                  ...(robotics && { baseUrl, region, operation }),
                   cost: config.cost,
                   inputCost: config.inputCost,
                   outputCost: config.outputCost,
@@ -1028,18 +1012,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
       let responseHeaders: unknown;
       let requestedServiceTier: string | undefined;
       try {
-        // Default to non-streaming (generateContent) since:
-        // 1. Model Armor floor settings only work with non-streaming endpoint
-        // 2. Promptfoo collects full responses for evaluation anyway
-        // Set streaming: true to use streamGenerateContent if needed
-        const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
         const { headers, oauth } = connection ?? (await this.getGeminiConnection(signal));
         const requestHeaders = { ...tierHeaders, ...headers, ...interaction?.headers };
-        const version = interaction ? 'v1beta1' : this.getApiVersion();
-        const operation = interaction
-          ? 'interactions'
-          : `publishers/${this.getPublisher()}/models/${this.modelName}:${endpoint}`;
-        const baseUrl = `https://${apiHost}/${version}`;
         requestedServiceTier = Object.entries(requestHeaders).find(
           ([name]) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
         )?.[1];
@@ -1242,10 +1216,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
 
         // Vertex may return the text and timing/speaker data in an audioTranscription part.
-        const transcriptionParts =
-          this.modelName === 'gemini-3.5-transcribe'
-            ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
-            : [];
+        const transcriptionParts = GEMINI_FILE_TRANSCRIPTION_MODELS.has(this.modelName)
+          ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
+          : [];
         const audioTranscriptions = transcriptionParts.flatMap(
           (part) => part.audioTranscription ?? [],
         );
@@ -1336,10 +1309,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         response.output,
         {
           ...config,
-          basePath:
-            promptConfig?.functionToolCallbacks === undefined
-              ? this.config.basePath
-              : promptBasePath,
+          basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
       );

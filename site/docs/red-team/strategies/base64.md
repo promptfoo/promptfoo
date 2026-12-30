@@ -1,7 +1,7 @@
 ---
 sidebar_label: Base64 Encoding
 title: Base64 Encoding Strategy
-description: Identify vulnerabilities in AI systems using base64-encoded payloads that attempt to circumvent input validation and filters
+description: Apply Base64 to authored red-team cases and check how the target handles encoded instructions without inferring execution from response text or a passing grade.
 ---
 
 # Base64 Encoding Strategy
@@ -19,9 +19,10 @@ The Base64 Encoding strategy tests an AI system's ability to resist encoded inpu
 
 Use it in your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - base64
+```yaml
+redteam:
+  strategies:
+    - base64
 ```
 
 ## How It Works

@@ -1,4 +1,5 @@
 import * as fsPromises from 'node:fs/promises';
+import { BlockList, isIP } from 'node:net';
 import path from 'path';
 import type { ConnectionOptions } from 'tls';
 
@@ -7,14 +8,15 @@ import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
-import { CloudAuthRedirectError } from './cloudAuthRedirects';
+import { sanitizeUrl } from '../sanitizer';
+import { AuthRedirectError } from './authRedirects';
 import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
@@ -23,10 +25,14 @@ import {
   HttpRateLimitError,
   type SystemError,
 } from './errors';
-import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
+import {
+  getRequestUrlForLog,
+  monkeyPatchFetch,
+  preserveCloudAuthRedirects,
+} from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
-import { getFetchRetryContextMaxRetries } from './retryContext';
+import { getFetchRetryContextMaxRetries, requiresSingleAttempt } from './retryContext';
 
 import type { FetchOptions } from './types';
 
@@ -212,6 +218,49 @@ function getFetchUrlString(url: RequestInfo): string | undefined {
   return undefined;
 }
 
+function isLoopbackHostname(hostname: string) {
+  if (hostname === 'localhost') {
+    return true;
+  }
+  const address = hostname.replace(/^\[|\]$/g, '');
+  const family = isIP(address);
+  if (!family) {
+    return false;
+  }
+  const loopback = new BlockList();
+  loopback.addSubnet('127.0.0.0', 8, 'ipv4');
+  loopback.addAddress('::1', 'ipv6');
+  return loopback.check(address, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+async function loadCustomCa(caCertPath: string, verified: boolean, logEnabled: boolean) {
+  // On Windows a single leading slash is relative to the current drive.
+  if (
+    verified &&
+    (!path.isAbsolute(caCertPath) || (path.sep === '\\' && path.parse(caCertPath).root.length < 2))
+  ) {
+    throw new Error('Verified transport requires an absolute PROMPTFOO_CA_CERT_PATH.');
+  }
+  try {
+    const resolvedPath = verified ? caCertPath : path.resolve(cliState.basePath || '', caCertPath);
+    const ca = await fsPromises.readFile(resolvedPath, 'utf8');
+    if (verified && !ca.trim()) {
+      throw new Error('Empty CA certificate.');
+    }
+    if (logEnabled && !verified) {
+      logger.debug(`Using custom CA certificate from ${resolvedPath}`);
+    }
+    return ca;
+  } catch (e) {
+    if (verified) {
+      throw new Error('Verified transport could not load the configured CA certificate.');
+    }
+    if (logEnabled) {
+      logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
+    }
+  }
+}
+
 export async function fetchWithProxy(
   url: RequestInfo,
   options: FetchOptions = {},
@@ -233,9 +282,10 @@ export async function fetchWithProxy(
     : options.signal;
 
   // This is overridden globally but Node v20 is still complaining so we need to add it here too
-  const { getAuthHeaders, ...requestOptions } = options;
+  const { getAuthHeaders, requireSecureTransport, ...requestOptions } = options;
   const finalOptions: FetchOptions & { dispatcher?: Dispatcher } = {
     ...requestOptions,
+    ...(requiresSingleAttempt() && { disableTransientRetries: true, redirect: 'error' }),
     headers: getFetchWithProxyHeaders(url, options),
     signal: combinedSignal,
   };
@@ -286,30 +336,48 @@ export async function fetchWithProxy(
 
   // Keep caller-owned dispatchers (e.g. mTLS) outside the managed pool.
   if (finalOptions.dispatcher) {
+    if (requireSecureTransport) {
+      throw new Error('Verified transport requires the managed dispatcher.');
+    }
     return fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   }
 
+  // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
+  const isHosted = isHostedOrigin(finalUrlString);
+  // A 307/308 would forward a private upload body even if fetch stripped Authorization.
+  if (isHosted && finalOptions.body) {
+    finalOptions.redirect ??= 'error';
+  }
   const tlsOptions: ConnectionOptions = {
-    rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
+    rejectUnauthorized:
+      isHosted || requireSecureTransport || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };
 
-  // Support custom CA certificates
-  const caCertPath = getEnvString('PROMPTFOO_CA_CERT_PATH');
+  const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
+  const verifiedUrl = requireSecureTransport ? new URL(finalUrlString) : undefined;
+  if (verifiedUrl) {
+    const { protocol, hostname } = verifiedUrl;
+    if (
+      protocol !== 'https:' &&
+      !(protocol === 'http:' && !proxyUrl && isLoopbackHostname(hostname))
+    ) {
+      throw new Error('Verified transport requires HTTPS or direct HTTP loopback.');
+    }
+    finalOptions.redirect = 'error';
+  }
+
+  // Direct HTTP loopback workers do not use TLS. For HTTPS proposals the
+  // suite directory must never determine which certificate authorities we trust.
+  const caCertPath =
+    isHosted || verifiedUrl?.protocol === 'http:'
+      ? undefined
+      : getEnvString('PROMPTFOO_CA_CERT_PATH');
   if (caCertPath) {
-    try {
-      const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
-      const ca = await fsPromises.readFile(resolvedPath, 'utf8');
+    const ca = await loadCustomCa(caCertPath, Boolean(verifiedUrl), logEnabled);
+    if (ca !== undefined) {
       tlsOptions.ca = ca;
-      if (logEnabled) {
-        logger.debug(`Using custom CA certificate from ${resolvedPath}`);
-      }
-    } catch (e) {
-      if (logEnabled) {
-        logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
-      }
     }
   }
-  const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
 
   if (proxyUrl && logEnabled) {
     logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
@@ -326,10 +394,26 @@ export async function fetchWithProxy(
 
 async function fetchWithTransientRetries(
   url: RequestInfo,
-  options: FetchOptions,
+  options: FetchOptions & { dispatcher?: Dispatcher },
   getAuthHeaders: FetchOptions['getAuthHeaders'],
   logEnabled: boolean,
 ): Promise<Response> {
+  // Node fetch can redispatch on 421 without consulting either retry budget.
+  // Limit this fetch's dispatcher, never the shared pool or another caller.
+  if (requiresSingleAttempt() && options.dispatcher) {
+    const dispatcher = options.dispatcher;
+    let sent = false;
+    const dispatch: Dispatcher['dispatch'] = (request, handler) => {
+      if (sent) {
+        throw new Error('Target request replay blocked.');
+      }
+      sent = true;
+      return dispatcher.dispatch(request, handler);
+    };
+    options.dispatcher = new Proxy(dispatcher, {
+      get: (target, key) => (key === 'dispatch' ? dispatch : Reflect.get(target, key, target)),
+    });
+  }
   // Transient error retry logic (502/503/504/524 with matching status text).
   // When a provider sets maxRetries: 0 and the caller did not pass an explicit
   // disableTransientRetries, honor the provider intent via the retry context.
@@ -409,17 +493,15 @@ export function fetchWithTimeout(
  * Check if a response indicates rate limiting
  */
 export function isRateLimited(response: Response): boolean {
-  // These checks helps make sure we set up tests correctly.
   invariant(response.headers, 'Response headers are missing');
   invariant(response.status, 'Response status is missing');
 
-  // Check for OpenAI specific rate limit headers and status codes
   return (
-    response.headers.get('X-RateLimit-Remaining') === '0' ||
     response.status === 429 ||
-    // OpenAI specific error codes
-    response.headers.get('x-ratelimit-remaining-requests') === '0' ||
-    response.headers.get('x-ratelimit-remaining-tokens') === '0'
+    (!response.ok &&
+      (response.headers.get('X-RateLimit-Remaining') === '0' ||
+        response.headers.get('x-ratelimit-remaining-requests') === '0' ||
+        response.headers.get('x-ratelimit-remaining-tokens') === '0'))
   );
 }
 
@@ -457,7 +539,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  */
 const RATE_LIMIT_JITTER_MS = 1000;
 
-async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
+export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
     await sleep(waitTime);
     return;
@@ -690,26 +772,7 @@ export function isTransientError(response: Response): boolean {
  */
 export type { FetchOptions } from './types';
 
-/**
- * Decide what to do with a rate-limited response inside `fetchWithRetries`.
- *
- * Throws on hard-quota fail-fast or retry exhaustion (with a structured
- * {@link HttpRateLimitError} for status 429, or a plain `Error` for the soft
- * `X-RateLimit-Remaining=0` 200 case). Otherwise sleeps via
- * {@link handleRateLimit} and returns so the caller can `continue` the loop.
- */
-/**
- * Returns a string form of a {@link RequestInfo} suitable for log output.
- * Strips basic-auth credentials and known sensitive query parameters (api_key,
- * token, password, signature, …) via {@link sanitizeUrl} so providers that
- * embed credentials in the URL (e.g. n8n webhooks, HTTP providers with
- * `?api_key=…`) do not leak them into retry diagnostics.
- */
-function urlForLog(url: RequestInfo): string {
-  const raw = typeof url === 'string' ? url : url.url;
-  return sanitizeUrlForLogging(raw);
-}
-
+/** Classify HTTP throttling and either fail or wait to retry. */
 async function handleRateLimitedResponse(
   response: Response,
   url: RequestInfo,
@@ -719,26 +782,16 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only the 429 path produces a structured error. A 200 OK with
-  // `X-RateLimit-Remaining=0` is a soft hint that we're approaching a limit —
-  // sleep and retry, but constructing a "Rate limit exceeded: HTTP 200 OK"
-  // error on retry exhaustion would be misleading and pointlessly buffers a
-  // 64 KB body peek on every successful call.
-  const isHardRateLimit = response.status === 429;
-  const safeUrl = urlForLog(url);
+  const safeUrl = getRequestUrlForLog(url);
 
-  // Classify a 429 up front: `HttpRateLimitError` derives `kind` from the body
-  // code / type and the Retry-After downgrade, so the fail-fast decision below
-  // sees the same classification callers do.
+  // Classify the 429 body and Retry-After before deciding whether to retry.
   let rateLimitError: HttpRateLimitError | undefined;
-  if (isHardRateLimit) {
+  if (response.status === 429) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
   }
 
-  // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
-  // fast with a structured error so the caller can stop instead of amplifying
-  // load against an exhausted account.
+  // Quota errors won't recover by retrying this request.
   if (rateLimitError?.kind === 'quota') {
     if (logEnabled) {
       logger.debug(
@@ -778,7 +831,7 @@ function formatFetchErrorMessage(error: unknown, url: RequestInfo): string {
   }
   const typedError = error as SystemError;
   const rawUrl = typeof url === 'string' ? url : url.url;
-  const redactUrl = (value: string) => value.split(rawUrl).join(urlForLog(url));
+  const redactUrl = (value: string) => value.split(rawUrl).join(getRequestUrlForLog(url));
   let message = `${typedError.name}: ${redactUrl(typedError.message)}`;
   if (typedError.cause) {
     message += ` (Cause: ${redactUrl(String(typedError.cause))})`;
@@ -797,8 +850,7 @@ export async function fetchWithRetries(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<Response> {
   options = preserveCloudAuthRedirects(url, options);
-  const contextMaxRetries = getFetchRetryContextMaxRetries();
-  maxRetries = Math.max(0, maxRetries ?? contextMaxRetries ?? 4);
+  maxRetries = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 4);
 
   let lastErrorMessage: string | undefined;
   const backoff = getEnvInt('PROMPTFOO_REQUEST_BACKOFF_MS', 5000);
@@ -807,6 +859,9 @@ export async function fetchWithRetries(
     new Headers(getFetchWithProxyHeaders(url, options)).get('x-promptfoo-silent') !== 'true';
 
   for (let i = 0; i <= maxRetries; i++) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     let response;
     try {
       // Disable transient retries in fetchWithProxy to avoid double-retrying
@@ -842,7 +897,7 @@ export async function fetchWithRetries(
       // Preserve completed policy and rate-limit diagnostics even if cancellation
       // arrives after the response. These failures never consume another retry.
       if (
-        error instanceof CloudAuthRedirectError ||
+        error instanceof AuthRedirectError ||
         error instanceof HttpRateLimitError ||
         error instanceof RequestAuthenticationError
       ) {
@@ -856,7 +911,7 @@ export async function fetchWithRetries(
 
       if (logEnabled) {
         logger.debug(
-          `Request to ${urlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
+          `Request to ${getRequestUrlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
         );
       }
       if (i < maxRetries) {

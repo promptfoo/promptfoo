@@ -1,8 +1,20 @@
+import { writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
+import path from 'node:path';
 
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
-import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -10,7 +22,7 @@ import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
 } from '../../../src/providers/bedrock/index';
-import { mockProcessEnv } from '../../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
 import type { BedrockOptions } from '../../../src/providers/bedrock/base';
 
@@ -122,6 +134,209 @@ async function request(model: string, config: Record<string, unknown> = {}, prom
   expect(result.error).toBeUndefined();
   return body();
 }
+
+describe('Bedrock Runtime settings', () => {
+  const endpoint = 'https://gateway.example';
+  const policy = { guardrailIdentifier: 'policy', guardrailVersion: 1 };
+
+  it.each(['AWS_ENDPOINT_URL_BEDROCK_RUNTIME', 'AWS_ENDPOINT_URL'])(
+    'requires an explicit HTTP destination when %s would otherwise be ignored',
+    async (key) => {
+      mockProcessEnv({ [key]: endpoint });
+      for (const model of [
+        'anthropic.claude-haiku-4-5',
+        'openai.gpt-oss-20b',
+        'openai.gpt-oss-120b',
+        'google.gemma-4-31b',
+      ]) {
+        await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+          'configured AWS Runtime endpoint',
+        );
+        const api = model.startsWith('anthropic.') ? 'messages' : 'responses';
+        await expect(loadApiProvider(`bedrock:${api}:${model}`)).resolves.toBeDefined();
+      }
+      const options = { config: { apiBaseUrl: 'https://proxy.example/anthropic' } };
+      await expect(
+        loadApiProvider('bedrock:anthropic.claude-haiku-4-5', { options }),
+      ).resolves.toBeDefined();
+      mockProcessEnv({ AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true' });
+      await expect(loadApiProvider('bedrock:anthropic.claude-haiku-4-5')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires the optional SDK only when automatic routing needs to check a shared profile', async () => {
+    const home = createTempDir('bedrock-home-');
+    onTestFinished(() => removeTempDir(home));
+    mockProcessEnv({
+      HOME: home,
+      AWS_CONFIG_FILE: undefined,
+      AWS_SHARED_CREDENTIALS_FILE: undefined,
+    });
+    const importSdk = vi.fn(() => {
+      throw new Error('SDK not installed');
+    });
+    vi.doMock('@aws-sdk/client-bedrock-runtime', importSdk);
+    onTestFinished(() => {
+      vi.doUnmock('@aws-sdk/client-bedrock-runtime');
+    });
+    const model = 'anthropic.claude-haiku-4-5';
+    await expect(loadApiProvider(`bedrock:${model}`)).resolves.toBeDefined();
+    expect(importSdk).not.toHaveBeenCalled();
+    await writeFile(path.join(home, 'credentials'), `[default]\nendpoint_url = ${endpoint}`);
+    mockProcessEnv({ AWS_SHARED_CREDENTIALS_FILE: '~/credentials' });
+    await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
+      'Cannot verify the AWS Runtime endpoint',
+    );
+    await expect(loadApiProvider(`bedrock:messages:${model}`)).resolves.toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  async function selectProfile(contents: string, profile?: string) {
+    const directory = createTempDir('bedrock-endpoints-');
+    onTestFinished(() => removeTempDir(directory));
+    const file = path.join(directory, 'config');
+    await writeFile(file, contents);
+    mockProcessEnv({ AWS_CONFIG_FILE: file, AWS_PROFILE: profile });
+  }
+
+  it.each([
+    [undefined, `[default]\nendpoint_url = ${endpoint}`],
+    [
+      'tenant',
+      `[profile tenant]\nservices = private\n[services private]\nbedrock_runtime =\n  endpoint_url = ${endpoint}`,
+    ],
+  ] as const)(
+    'preserves a Runtime gateway from the shared AWS profile %s',
+    async (profile, contents) => {
+      await selectProfile(contents, profile);
+      const model = 'anthropic.claude-haiku-4-5';
+      const options = { config: { ...credentials } };
+      const runtime = await loadApiProvider(`bedrock:completion:${model}`, { options });
+      await runtime.callApi('Hi');
+      expect(send.mock.lastCall![0].hostname).toBe('gateway.example');
+      await expect(loadApiProvider(`bedrock:${model}`, { options })).rejects.toThrow(
+        'configured AWS Runtime endpoint',
+      );
+      await expect(
+        loadApiProvider(`bedrock:messages:${model}`, { options }),
+      ).resolves.toBeDefined();
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    `[default]\nendpoint_url = ${endpoint}\nignore_configured_endpoint_urls = true`,
+    `[default]\nservices = private\n[services private]\ns3 =\n  endpoint_url = ${endpoint}`,
+    `[profile other]\nendpoint_url = ${endpoint}`,
+  ])(
+    'allows automatic Mantle routing when the SDK ignores the profile endpoint %s',
+    async (contents) => {
+      await selectProfile(contents);
+      await expect(loadApiProvider('bedrock:openai.gpt-oss-20b')).resolves.toBeDefined();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'anthropic.claude-haiku-4-5',
+    'openai.gpt-oss-20b',
+    'openai.gpt-oss-120b',
+    'completion:openai.gpt-5.5',
+    'converse:xai.grok-4.3',
+    'messages:anthropic.claude-haiku-4-5',
+    'responses:openai.gpt-oss-120b',
+    'mantle:openai.gpt-oss-20b',
+  ])(
+    'rejects unsupported SDK settings before sending %s to a different destination',
+    async (model) => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected request'));
+      const load = (config: Record<string, unknown>) =>
+        loadApiProvider(`bedrock:${model}`, {
+          options: { config: { apiKey: 'fixture', ...config } },
+        });
+      await expect(load({ endpoint, ...policy })).rejects.toThrow(
+        'endpoint, guardrailIdentifier, guardrailVersion',
+      );
+      await expect(load({ endpoint })).rejects.toThrow('endpoint');
+      await expect(load({ endpoint, apiBaseUrl: 'https://other.example' })).rejects.toThrow(
+        'endpoint',
+      );
+      await expect(load(policy)).rejects.toThrow('guardrailIdentifier');
+      await expect(load({ guardrailVersion: 0 })).rejects.toThrow('guardrailVersion');
+      await expect(load({ trace: 'ENABLED' })).rejects.toThrow('trace');
+
+      const client = await load({});
+      await expect(client.callApi('Hi', context(policy))).rejects.toThrow('guardrailIdentifier');
+      await expect(client.callApi('Hi', context({ endpoint }))).rejects.toThrow('endpoint');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'completion:anthropic.claude-haiku-4-5',
+    'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'openai.gpt-oss-20b-1:0',
+  ])('keeps the proxy, both guardrail headers and intervention verdict for %s', async (model) => {
+    send.mockResolvedValueOnce(
+      reply({
+        content: [{ type: 'text', text: 'blocked' }],
+        ...chatResponse('blocked'),
+        'amazon-bedrock-guardrailAction': 'INTERVENED',
+      }),
+    );
+    const client = await loadApiProvider(`bedrock:${model}`, {
+      options: { config: { endpoint, ...policy, apiKey: 'fixture' } },
+    });
+    const providerResponse = await client.callApi('Hi');
+    expect(send.mock.lastCall![0]).toMatchObject({
+      hostname: 'gateway.example',
+      headers: {
+        'x-amzn-bedrock-guardrailidentifier': 'policy',
+        'x-amzn-bedrock-guardrailversion': '1',
+      },
+    });
+    expect(providerResponse.guardrails).toEqual({ flagged: true });
+    expect(
+      await runAssertion({ assertion: { type: 'guardrails' }, test: {}, providerResponse }),
+    ).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it.each([undefined, 'UNKNOWN'])(
+    'rejects a required InvokeModel check with action %s without caching it',
+    async (action) => {
+      useCache();
+      const client = provider();
+      const payload = {
+        content: [{ type: 'text', text: 'answer' }],
+        usage: { input_tokens: 2, output_tokens: 3 },
+      };
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': action }));
+      const providerResponse = await client.callApi('Hi', context(policy));
+      expect(providerResponse.error).toContain('amazon-bedrock-guardrailAction');
+      expect(providerResponse.output).toBeUndefined();
+      expect(providerResponse.tokenUsage).toMatchObject({ prompt: 2, completion: 3 });
+      for (const type of ['guardrails', 'not-guardrails'] as const) {
+        expect(
+          await runAssertion({ assertion: { type }, test: {}, providerResponse }),
+        ).toMatchObject({
+          pass: false,
+          score: 0,
+          reason: expect.stringContaining('required guardrail result'),
+        });
+      }
+      send.mockResolvedValueOnce(reply({ ...payload, 'amazon-bedrock-guardrailAction': 'NONE' }));
+      expect(await client.callApi('Hi', context(policy))).toMatchObject({
+        guardrails: { flagged: false },
+        output: 'answer',
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+});
 
 describe('Bedrock InvokeModel', () => {
   it('uses the ambient chain and adaptive retries at the regional endpoint for incomplete credentials', async () => {
@@ -278,6 +493,24 @@ describe('Bedrock InvokeModel', () => {
       output: 'Thinking: Plan\n\nAnswer',
     });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
@@ -583,13 +816,32 @@ describe('Bedrock InvokeModel', () => {
       const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
       it.each([
         ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        ['system: Be brief\nUse French\nuser: Hello', [{ text: 'Be brief\nUse French' }]],
         [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+        [
+          JSON.stringify([
+            ...system.map(({ text }) => ({ role: 'system', content: text })),
+            ...messages,
+          ]),
+          system,
+        ],
       ] as const)('sends flat blocks for %s', async (prompt, expected) => {
         const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
         expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
         expect(send).toHaveBeenCalledOnce();
         expect(body()).toMatchObject({ system: expected, messages });
       });
+    });
+
+    it('keeps a thinking line as ordinary Nova message text', async () => {
+      const prompt = 'Hello\nthinking: {"type":"disabled"}\nworld';
+      await invoke(
+        nova,
+        { output: { message: { content: [{ text: 'ok' }] } } },
+        {},
+        'user: ' + prompt,
+      );
+      expect(body().messages).toEqual([{ role: 'user', content: [{ text: prompt }] }]);
     });
 
     it('separates Nova system text from image blocks and subsequent turns', async () => {
@@ -710,6 +962,75 @@ describe('Bedrock InvokeModel', () => {
         });
       },
     );
+
+    it('prices standard Mistral Large 3 calls only with verified usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const response = { ...chatResponse('Hi'), usage };
+      const config = { region: 'us-east-1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const native = { ...response, usage: { inputTokens: 2, outputTokens: 3 } };
+      expect((await invoke(model, native, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
+      for (const counters of [cached, { usage: cached }]) {
+        const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
+        expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1);
+        expect(result.cost).toBeUndefined();
+      }
+      for (const overrides of [
+        { service_tier: 'priority' },
+        { cached_tokens: 1 },
+        {
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: {} },
+        },
+        { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        {
+          usage: {
+            ...usage,
+            prompt_tokens_details: {},
+            input_tokens_details: { cached_tokens: 1 },
+          },
+        },
+        { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
+        { usage: { ...usage, cache_write_input_tokens: 1 } },
+        { usage: { completion_tokens: 3 } },
+        { usage: { ...usage, prompt_tokens: ' ' } },
+      ]) {
+        expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('preserves cache meters split between the response and nested usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const result = await invoke(
+        model,
+        {
+          ...chatResponse('Hi'),
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 1 } },
+        },
+        { region: 'us-east-1' },
+      );
+      expect(result.tokenUsage?.completionDetails).toMatchObject({
+        cacheReadInputTokens: 1,
+        cacheCreationInputTokens: 1,
+      });
+      expect(result.cost).toBeUndefined();
+    });
+
+    it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {
+      const model = 'meta.llama3-8b-instruct-v1:0';
+      const config = { region: 'us-east-1' };
+      const response = { generation: 'Hi', prompt_token_count: '2', generation_token_count: '1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(1.2e-6, 12);
+      for (const counters of [
+        { cached_tokens: 1 },
+        { cache_write_input_tokens: 1 },
+        { prompt_token_count: '' },
+      ]) {
+        expect((await invoke(model, { ...response, ...counters }, config)).cost).toBeUndefined();
+      }
+    });
 
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
@@ -855,6 +1176,7 @@ describe('Bedrock InvokeModel', () => {
       ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
       [cohere, { text: 'Hi', ...units }, computed],
       [gptOss, { ...chat, usage }, reported],
+      [nova, { usage: { inputTokens: 2, outputTokens: 3 } }, computed],
     ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
       const result = await invoke(model, payload);
       expect(result.tokenUsage).toEqual(expected);
@@ -918,6 +1240,38 @@ describe('Bedrock InvokeModel', () => {
         });
       },
     );
+  });
+
+  it('keeps an answer without pricing impossible GLM cache counts', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      openaiResponse({
+        prompt_tokens: 1000,
+        completion_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 700, cache_write_tokens: 400 },
+      }),
+    );
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices GLM 5.4 InvokeModel cache usage at the served tier', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      {
+        ...openaiResponse({
+          prompt_tokens: 1000,
+          completion_tokens: 1000,
+          prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+        }),
+        service_tier: 'flex',
+      },
+      { service_tier: 'priority', reasoning_effort: 'max' },
+    );
+    expect(send.mock.calls[0][0].headers['x-amzn-bedrock-service-tier']).toBe('priority');
+    expect(body()).toMatchObject({ reasoning_effort: 'max' });
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeCloseTo(0.0028035, 12);
   });
 
   const grok = 'us.xai.grok-4.7';
@@ -1055,6 +1409,8 @@ describe('Bedrock InvokeModel', () => {
     ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
     ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-opus-5-6', cachedClaude(1000), 1300, 0.01454],
+    ['us.anthropic.claude-sonnet-5-6', cachedClaude(1000), 1300, 0.007997],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
     ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
@@ -1307,6 +1663,8 @@ describe('Claude InvokeModel parameters', () => {
     [sonnet55, disabled, betweenTools, 1024],
     [sonnet55, betweenTools, betweenTools, 1024],
     ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['us.anthropic.claude-opus-5-6', disabled, undefined, 2048],
+    ['global.anthropic.claude-sonnet-5-6', betweenTools, undefined, 2048],
     ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
     ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
   ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {
@@ -1573,9 +1931,9 @@ describe('native model selectors', () => {
         ...profiles('anthropic.claude-3-haiku-20240307-v1:0', 'apac', 'eu', 'us-gov', 'us'),
         'us.anthropic.claude-fable-5',
         ...profiles('anthropic.claude-fable-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-fable-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-fable-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-mythos-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-opus-4-1-20250805-v1:0', 'apac', 'eu', 'us'),
         ...profiles('anthropic.claude-opus-4-7', '', 'au', 'eu', 'global', 'jp', 'us'),
         ...profiles('anthropic.claude-opus-4-8', '', 'au', 'eu', 'global', 'jp'),
@@ -1725,7 +2083,6 @@ describe('native model selectors', () => {
     'writer.palmyra-x5-v1:0',
     'writer.palmyra-x4-v1:0',
     'zai.glm-4.6',
-    'google.gemma-4-31b',
   ])('rejects unknown or retired %s before dispatch', async (id) => {
     await expect(
       provider({}, id).callApi('Hi', context({ inferenceModelType: 'claude' })),

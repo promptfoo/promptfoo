@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
@@ -41,21 +41,28 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
   ] as const) {
     expect(field(label)).toHaveValue(initial[key]);
     await replace(field(label), String(value));
-    expect(saved().config[key]).toBe(value);
+    expect(liveTargetConfig()[key]).toBe(value);
   }
   await user.clear(field('API Base URL'));
   for (const label of ['Temperature', 'Top P']) {
     await user.clear(field(label));
   }
-  expect(saved().config).toEqual({ apiKey: 'new-key', max_tokens: 2048 });
+  expect(liveTargetConfig()).toEqual({ apiKey: 'new-key', max_tokens: 2048 });
   for (const label of ['Temperature', 'Top P']) {
     await user.type(field(label), '0');
   }
-  expect(saved().config).toEqual({ temperature: 0, top_p: 0, max_tokens: 2048, apiKey: 'new-key' });
+  expect(liveTargetConfig().apiKey).toBe('new-key');
+  expect(saved().config).toEqual({
+    temperature: 0,
+    top_p: 0,
+    max_tokens: 2048,
+    apiKey: '[Re-enter credential]',
+  });
 });
 
 it.each([
-  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.2-astra'],
+  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.3-astra'],
+  ['anthropic', 'anthropic:messages:claude-opus-5-6, anthropic:messages:claude-sonnet-5-6'],
   ['azure', 'azure:responses:your-deployment-name'],
   ['openrouter', 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5'],
   ['google', 'google:gemini-3.8-flash, google:gemini-3.5-flash-lite'],
@@ -64,7 +71,9 @@ it.each([
   renderTarget(type, { id: type + ':private-model', config: {} });
   expect(model()).toHaveAttribute('placeholder', example);
   expect(
-    screen.getByRole('link', { name: /^(OpenAI|Google|Azure|OpenRouter).* documentation$/i }),
+    screen.getByRole('link', {
+      name: /^(Anthropic|OpenAI|Google|Azure|OpenRouter).* documentation$/i,
+    }),
   ).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/providers/' + type);
 });
 
@@ -98,6 +107,7 @@ it.each([
   [native, 'invoke', /InvokeModel API on Bedrock Runtime/],
   ['bedrock:converse:us.xai.grok-4.6', 'converse', /Converse API on Bedrock Runtime/],
   ['bedrock:completion:xai.grok-4.3', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
+  ['bedrock:google.gemma-4-31b', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
   ['bedrock:mantle:zai.glm-4.6', 'chat', /Chat Completions API.*defaults to the Bedrock Mantle/],
   [
     'bedrock:mantle:openai.gpt-6.1-sol',
@@ -420,6 +430,112 @@ it.each(['bedrock:openai.gpt-oss-120b-1:0', 'bedrock:runtime:chat:us.openai.gpt-
     expect(saved().config).toEqual({ max_completion_tokens: 256 });
   },
 );
+
+it.each(['vertex:gemini-2.5-flash', 'vertex:gpt-6.2-sol'])(
+  'saves the active route’s endpoint after editing the provider ID to %s',
+  async (id) => {
+    const { user, replace } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config: { apiHost: 'original.example' },
+    });
+    await user.click(button(/Advanced Configuration/));
+    await replace(model(), id);
+    expect(field('API Host')).toHaveValue('original.example');
+    await replace(field('API Host'), 'https://next.example/');
+    expect(saved().config).toMatchObject({ apiHost: 'next.example' });
+    expect(saved().config).not.toHaveProperty('apiBaseUrl');
+
+    await replace(model(), 'google:gemini-2.5-flash');
+    expect(field('API Base URL')).toHaveValue('https://next.example');
+    await replace(field('API Base URL'), 'https://last.example/proxy');
+    expect(saved().config).toMatchObject({ apiBaseUrl: 'https://last.example/proxy' });
+    expect(saved().config).not.toHaveProperty('apiHost');
+  },
+);
+
+it('keeps the Vertex Responses host focused while replacing it and allows removing it', async () => {
+  const { user, replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiHost: 'original.example' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  await replace(model(), 'vertex:gpt-6.2-sol');
+  const host = field('API Host');
+  await user.clear(host);
+  expect(host).toHaveFocus();
+  await user.keyboard('https://next.example/');
+  await user.tab();
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+
+  await user.clear(host);
+  await user.tab();
+  expect(saved().config).toEqual({});
+  expect(field('API Base URL')).toHaveValue('');
+});
+
+it.each([
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:video:veo-3.1-generate-001', { apiBaseUrl: 'https://proxy.example' }],
+  ['vertex:live:gemini-live-2.5-flash-native-audio', { apiHost: 'proxy.example' }],
+] as const)(
+  'requires explicit removal before using the fixed endpoint for %s with %j',
+  async (id, endpoint) => {
+    const config = { ...endpoint, projectId: 'my-project' };
+    const { user, replace, onNext } = renderTarget('google', {
+      id: 'google:gemini-2.5-flash',
+      config,
+    });
+    await replace(model(), id);
+    expect(saved().config).toEqual(config);
+    await user.click(button(/Next/));
+    expect(onNext).not.toHaveBeenCalled();
+    expect(screen.getByText(/does not support custom endpoints/)).toBeVisible();
+
+    await user.click(button(/Advanced Configuration/));
+    expect(screen.queryByLabelText('API Host')).toBeNull();
+    expect(screen.queryByLabelText('API Base URL')).toBeNull();
+    await user.click(button(/Remove custom endpoint/));
+    expect(saved().config).toEqual({ projectId: 'my-project' });
+    await user.click(button(/Next/));
+    expect(onNext).toHaveBeenCalledOnce();
+  },
+);
+
+it('keeps a gateway origin when switching from Google to native Vertex', async () => {
+  const { replace } = renderTarget('google', {
+    id: 'google:gemini-2.5-flash',
+    config: { apiBaseUrl: 'https://next.example:8443/' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  expect(saved().config).toEqual({ apiHost: 'next.example:8443' });
+});
+
+it('requires a destination when a gateway path cannot move to the native Vertex host field', async () => {
+  const { user, replace, onNext } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiBaseUrl: 'https://proxy.example/tenant' },
+  });
+  await replace(model(), 'vertex:gemini-2.5-flash');
+  await user.click(button(/Next/));
+  expect(onNext).not.toHaveBeenCalled();
+  expect(screen.getByText(/requires an API Host/)).toBeVisible();
+  await user.click(button(/Advanced Configuration/));
+  await replace(field('API Host'), 'next.example');
+  expect(saved().config).toEqual({ apiHost: 'next.example' });
+  await user.click(button(/Next/));
+  expect(onNext).toHaveBeenCalledOnce();
+});
+
+it('preserves the configured Robotics gateway path when editing a Vertex URL', async () => {
+  const { user, replace } = renderTarget('vertex', {
+    id: 'vertex:gemini-robotics-er-2-preview',
+    config: { apiHost: 'unused.example', apiBaseUrl: 'https://proxy.example/project' },
+  });
+  await user.click(button(/Advanced Configuration/));
+  expect(field('API Base URL')).toHaveValue('https://proxy.example/project');
+  await replace(field('API Base URL'), 'https://proxy.example/other');
+  expect(saved().config).toEqual({ apiBaseUrl: 'https://proxy.example/other' });
+});
 
 it('refreshes the guide and model examples when a different provider is loaded', () => {
   renderTarget('openai', { id: 'openai:gpt-6.2-sol', config: {} });

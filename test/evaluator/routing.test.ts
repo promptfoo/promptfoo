@@ -32,6 +32,77 @@ afterEach(() => {
 });
 
 describe('evaluator prompt and provider routing', () => {
+  const model = 'openai:chat:gpt-4o';
+  const renamed = { [model]: { id: 'external-vendor', label: 'secondary' } };
+
+  async function savedRouting(
+    providers: TestSuite['providers'],
+    prompts: TestSuite['prompts'],
+    legacy: boolean,
+  ) {
+    const record = await Eval.create({}, prompts, {
+      id: randomUUID(),
+      completedPrompts: providers.map((provider) => ({
+        ...prompts[0],
+        id: generateIdFromPrompt(prompts[0]),
+        provider: provider.label!,
+      })),
+      runtimeOptions: legacy ? undefined : { providerSelectorMode: 'runtime-first' },
+    });
+    cliState.resume = true;
+    return (await Eval.findById(record.id))!;
+  }
+
+  it.each(['fresh', 'resume', 'legacy resume'])(
+    'keeps a shared adapter path from expanding the recipients of a %s run',
+    async (mode) => {
+      const providers = await loadApiProviders([{ id: model, label: 'primary' }, renamed]);
+      const [primary, secondary] = providers.map((provider) =>
+        vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'ok' }),
+      );
+      const prompts = [toPrompt('{{input}}')];
+      const tests = [model, 'openai:*', 'openai', 'primary', 'external-vendor'].map((ref) => ({
+        providers: [ref],
+        vars: { input: ref },
+      }));
+      const record =
+        mode === 'fresh'
+          ? new Eval({})
+          : await savedRouting(providers, prompts, mode === 'legacy resume');
+      await evaluate({ providers, prompts, tests }, record, {
+        maxConcurrency: 1,
+        restorePromptColumns: true,
+      });
+      expect(primary.mock.calls.map(([input]) => input)).toEqual([
+        model,
+        'openai:*',
+        'openai',
+        'primary',
+      ]);
+      expect(secondary.mock.calls.map(([input]) => input)).toEqual(['external-vendor']);
+    },
+  );
+
+  it.each([true, false])(
+    'requires evidence of alias support before resuming a declared path (legacy: %s)',
+    async (legacy) => {
+      const providers = await loadApiProviders([renamed]);
+      const send = vi.spyOn(providers[0], 'callApi').mockResolvedValue({ output: 'ok' });
+      const prompts = [toPrompt('hello')];
+      const record = await savedRouting(providers, prompts, legacy);
+      const result = evaluate({ providers, prompts, tests: [{ providers: [model] }] }, record, {
+        restorePromptColumns: true,
+      });
+      if (legacy) {
+        await expect(result).rejects.toThrow('only matches a declared alias');
+        expect(send).not.toHaveBeenCalled();
+      } else {
+        await result;
+        expect(send).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   const ids = ['portkey:gpt-4o', 'meta:muse-spark-1.3', 'litellm:chat:gpt-5.4'];
   it.each([
     { form: 'string', declarations: ids },

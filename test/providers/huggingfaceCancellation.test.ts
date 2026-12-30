@@ -118,7 +118,7 @@ describe('Hugging Face generation cancellation', () => {
   it('keeps successful inference output unchanged', async () => {
     vi.mocked(fetchWithCache).mockResolvedValue(successfulResponse());
     const provider = new HuggingfaceTextGenerationProvider('fixture/model');
-    expect(await provider.callApi('hello')).toEqual({ output: 'answer' });
+    expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: false });
   });
 
   it('retains ordinary transport errors as provider errors', async () => {
