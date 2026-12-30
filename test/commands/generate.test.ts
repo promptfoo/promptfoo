@@ -86,9 +86,14 @@ it.each(['file://defaults.yaml', { $ref: '#/templates/defaults' }])(
     });
     writeFileSync(file, original);
     writeFileSync(path.join(directory, 'defaults.yaml'), dump(config.defaultTest));
-    await expect(run('assertions', '-c', file, '--write')).rejects.toThrow(
-      'referenced defaultTest',
-    );
+    const previousExitCode = process.exitCode;
+    try {
+      process.exitCode = undefined;
+      await run('assertions', '-c', file, '--write');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
     expect(readFileSync(file, 'utf8')).toBe(original);
     expect(readYaml(path.join(directory, 'defaults.yaml'))).toEqual(config.defaultTest);
   },

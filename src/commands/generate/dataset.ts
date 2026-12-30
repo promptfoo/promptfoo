@@ -89,7 +89,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
 
   printBorder();
   if (options.write && configPath) {
-    await updateConfig(configPath, (config) => {
+    await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
       const tests = config.tests ?? [];
       config.tests = [...(Array.isArray(tests) ? tests : [tests]), ...configAddition.tests];
     });
