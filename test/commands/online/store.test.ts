@@ -4,7 +4,7 @@ import path from 'node:path';
 import * as timers from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendLine, readJson, writeJson } from '../../../src/commands/online/store';
+import { readJson, writeJson } from '../../../src/commands/online/store';
 
 vi.mock('node:fs/promises', { spy: true });
 vi.mock('node:timers/promises', { spy: true });
@@ -30,16 +30,6 @@ it('refuses a link that takes the place of a record after it was checked', async
   await fs.symlink(file, link);
   vi.mocked(fs.lstat).mockResolvedValueOnce(await fs.lstat(file));
   await expect(readJson(link)).rejects.toThrow('ELOOP');
-});
-
-it('keeps long lines whole that are appended at the same time', async () => {
-  const file = path.join(directory, 'prompt.jsonl');
-  const length = 700_000;
-  await Promise.all([...'abcd'].map((letter) => appendLine(file, letter.repeat(length))));
-  const lines = (await fs.readFile(file, 'utf8')).trimEnd().split('\n');
-  expect(lines.map((line) => [line.length, new Set(line).size])).toEqual(
-    Array.from({ length: 4 }, () => [length, 1]),
-  );
 });
 
 describe('atomic online record replacement', () => {

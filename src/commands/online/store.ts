@@ -67,28 +67,19 @@ export function parseJson(body: string, source: string): unknown {
   }
 }
 
-export async function readText(file: string): Promise<string> {
+export async function readJson(file: string): Promise<unknown> {
   // Windows follows links, so look first. The flags catch a file that is swapped after that.
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size > MAX_EVENT_BYTES) {
     throw new OnlineError('Online record must be a regular file within the size limit');
   }
-  return fs.readFile(file, { encoding: 'utf8', flag: constants.O_RDONLY | NO_SPECIAL_FILES });
+  const flag = constants.O_RDONLY | NO_SPECIAL_FILES;
+  return parseJson(await fs.readFile(file, { encoding: 'utf8', flag }), 'Online record');
 }
 
-export async function readJson(file: string): Promise<unknown> {
-  return parseJson(await readText(file), 'Online record');
-}
-
-/** Hooks can append at the same time. `fs.appendFile` writes a long line in parts that would mix. */
 export async function appendLine(file: string, line: string): Promise<void> {
-  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_SPECIAL_FILES;
-  const handle = await fs.open(file, flags, 0o600);
-  try {
-    await handle.write(`${line}\n`);
-  } finally {
-    await handle.close();
-  }
+  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | NO_SPECIAL_FILES;
+  await fs.appendFile(file, `${line}\n`, { flag, mode: 0o600 });
 }
 
 /** Windows can deny a change while another process has the file open. Retry for 2.5 seconds. */

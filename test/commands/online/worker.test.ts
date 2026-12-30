@@ -316,8 +316,8 @@ describe('online worker', () => {
     // A turn waits for a worker as long as it takes.
     await fs.utimes(path.join(directory, 'events', `${await queue('a')}.json`), old, old);
     for (const [name, mtime] of [
-      ['prompts/stale.jsonl', old],
-      ['prompts/waiting.jsonl', new Date()],
+      ['prompts/stale.json', old],
+      ['prompts/waiting.json', new Date()],
       ['events/stale.json.tmp', old],
       ['events/fresh.json.tmp', new Date()],
     ] as const) {
@@ -327,7 +327,7 @@ describe('online worker', () => {
     }
     await runOnlineWorker(options());
     expect((await rows()).map((row) => row.vars.input)).toEqual(['task a']);
-    expect(await folder('prompts')).toEqual(['waiting.jsonl']);
+    expect(await folder('prompts')).toEqual(['waiting.json']);
     expect(await folder('events')).toEqual(['fresh.json.tmp']);
   });
 

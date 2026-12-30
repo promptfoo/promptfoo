@@ -1,5 +1,6 @@
 // Keep capture independent of the evaluator, logger, database, dotenv and project config.
 // Agent hooks must only persist data, never execute code from the agent's working directory.
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -14,8 +15,9 @@ import {
   onlineDirectory,
   parseJson,
   queueFolder,
-  readText,
+  readJson,
   turnKey,
+  writeJson,
 } from './store';
 
 import type { Agent, CapturedTurn } from './store';
@@ -33,15 +35,18 @@ const HookSchema = z.object({
 });
 
 /** What was sent during a turn: its prompt, and every message that arrived while it ran. */
-async function readMessages(file: string): Promise<string> {
-  try {
-    const lines = (await readText(file)).trimEnd().split('\n');
-    // A hook that is installed twice stores every message twice.
-    return [...new Set(lines)].map((line) => parseJson(line, 'Stored prompt')).join('\n\n');
-  } catch (error) {
-    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    throw missing ? new OnlineError('No prompt was captured for this reply') : error;
+async function readMessages(prompts: string, key: string): Promise<string> {
+  const files = (await fs.readdir(prompts)).filter(
+    (file) => file.startsWith(key) && file.endsWith('.json'),
+  );
+  if (files.length === 0) {
+    throw new OnlineError('No prompt was captured for this reply');
   }
+  const messages = await Promise.all(
+    files.sort().map((file) => readJson(path.join(prompts, file))),
+  );
+  // A hook that is installed twice stores every message twice.
+  return [...new Set(messages)].join('\n\n');
 }
 
 /** Remember what the user sent, and queue the turn once its reply arrives. */
@@ -65,11 +70,15 @@ export async function captureEvent(
     );
   }
   const turn = { agent, sessionId: event.session_id, turnId };
-  const promptFile = path.join(await queueFolder(directory, 'prompts'), `${turnKey(turn)}.jsonl`);
+  const prompts = await queueFolder(directory, 'prompts');
+  const key = turnKey(turn);
   if (event.hook_event_name === 'UserPromptSubmit') {
     // A message that is only an image has no text.
     if (event.prompt) {
-      await appendLine(promptFile, JSON.stringify(event.prompt));
+      // Hooks can run at the same time, so each message has its own file. The names sort by time,
+      // to the microsecond.
+      const time = (performance.timeOrigin + performance.now()).toFixed(3);
+      await writeJson(path.join(prompts, `${key}-${time}-${randomUUID()}.json`), event.prompt);
     }
     return;
   }
@@ -77,7 +86,7 @@ export async function captureEvent(
   if (output == null) {
     return; // No text reply: Codex sends null and Claude Code omits the field.
   }
-  const input = await readMessages(promptFile);
+  const input = await readMessages(prompts, key);
   await enqueue(directory, { ...turn, input, output, version: 1, capturedAt });
 }
 

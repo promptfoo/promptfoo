@@ -106,6 +106,9 @@ describe('agent hook capture', () => {
     for (const prompt of messages) {
       await captureEvent(directory, 'claude-code', submit({ prompt }));
     }
+    const prompts = path.join(directory, 'prompts');
+    const [file] = await fs.readdir(prompts);
+    await fs.writeFile(path.join(prompts, `${file}.tmp`), 'Ref'); // A hook was killed.
     await captureEvent(directory, 'claude-code', stop());
     expect(await events()).toEqual([
       expect.objectContaining({
@@ -123,6 +126,14 @@ describe('agent hook capture', () => {
     await captureEvent(directory, 'claude-code', stop());
     const [{ input }] = (await events()) as { input: string }[];
     expect(input.split('\n\n').sort()).toEqual(messages);
+  });
+
+  it('queues the longest prompt, also when the hook is installed twice', async () => {
+    const event = submit({ prompt: '\u6f22'.repeat(250_000) });
+    await Promise.all([1, 2].map(() => captureEvent(directory, 'claude-code', event)));
+    await captureEvent(directory, 'claude-code', stop());
+    const [{ input }] = (await events()) as { input: string }[];
+    expect(input === event.prompt).toBe(true);
   });
 
   it('does not grade a turn against a part of what was sent', async () => {
