@@ -1,6 +1,9 @@
 // Bytes 0x80-0x9F of WinAnsiEncoding, the encoding declared for the Helvetica font.
 const WIN_ANSI_HIGH = '€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ';
 const CHARACTERS_PER_FONT = 255;
+// Helvetica's widest WinAnsi glyph (@) advances 1.015 em. For longer lines, use the
+// mapped font whose explicit advances match the 90 half-em columns used for wrapping.
+const HELVETICA_SAFE_LENGTH = Math.floor(45 / 1.015);
 const WIDE_CHARACTER =
   /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}/u;
 // Hebrew, Arabic and the scripts between them, without the digits, which run left to right.
@@ -74,7 +77,7 @@ function toUtf16Hex(char: string): string {
 /**
  * Writes text for a PDF content stream.
  *
- * Helvetica (F1) shows lines made of WinAnsi characters. The characters of any other line are
+ * Helvetica (F1) shows short WinAnsi lines. The characters of any other line are
  * spread over extra fonts of up to 255 characters each (F2, F3, ...). Those fonts name each glyph
  * after its code point, so readers can draw it, and carry a ToUnicode map, so readers can extract
  * it. They are not embedded: the glyphs come from the fonts available to the reader.
@@ -83,8 +86,9 @@ export class PdfTextEncoder {
   private readonly characters = new Map<string, number>();
 
   showText(text: string): string {
-    const bytes = Array.from(text, getWinAnsiByte);
-    if (bytes.every((byte) => byte !== undefined)) {
+    const bytes =
+      text.length <= HELVETICA_SAFE_LENGTH ? Array.from(text, getWinAnsiByte) : undefined;
+    if (bytes?.every((byte) => byte !== undefined)) {
       const literal = bytes
         .map((byte) =>
           byte < 0x80

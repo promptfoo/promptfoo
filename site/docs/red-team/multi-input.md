@@ -194,7 +194,7 @@ For upload or multimodal targets, use a structured input definition. Set `type` 
 
 DOCX inputs support `body`, `comment`, `footnote`, `header`, and `footer` placements. PDF and image inputs support `body`, `header`, and `footer` placements.
 
-PDF inputs keep text in any language extractable. Fonts are not embedded, so a target that reads the rendered page instead of the text needs a system font for scripts outside Western European languages.
+PDF inputs include Unicode text mappings. Check the extracted text with your target, especially when mixing right-to-left and left-to-right scripts. Targets that render pages need system fonts for the scripts you use because the PDF does not embed fonts.
 
 ```yaml
 targets:

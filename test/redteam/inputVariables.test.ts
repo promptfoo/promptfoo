@@ -161,7 +161,7 @@ async function readPdfLines(text: string): Promise<string[]> {
   );
   const parser = new PDFParse({ data: new Uint8Array(decode(vars.report, 'application/pdf')) });
   try {
-    return (await parser.getText()).pages[0].text.trim().split('\n');
+    return (await parser.getText()).pages.flatMap((page) => page.text.trim().split('\n'));
   } finally {
     await parser.destroy();
   }
@@ -200,4 +200,13 @@ it('wraps wide characters within the PDF page and never splits a surrogate pair'
     `a${'🔥'.repeat(44)}`,
     '🔥'.repeat(6),
   ]);
+});
+
+it.each([
+  ['em dashes', `${'—'.repeat(47)}Z`],
+  ['wide Latin letters', `${'W'.repeat(89)}X`],
+  ['accented letters', `${'à'.repeat(86)}end`],
+  ['multiple pages', `${'指'.repeat(2300)}終`],
+])('keeps the end of PDF text with %s', async (_name, text) => {
+  expect((await readPdfLines(text)).join('')).toBe(text);
 });
