@@ -31,14 +31,9 @@ Uses `functionToolCallbacks` to run an `addNumbers` function locally when the mo
 
 Compare answers to the same math problems at different reasoning effort levels.
 
-### GPT-5.1 (`promptfooconfig.gpt-5.1.yaml`)
+### Reasoning effort and verbosity (`promptfooconfig.verbosity.yaml`)
 
-Example demonstrating GPT-5.1's key features including:
-
-- **`none` reasoning mode**: No reasoning tokens for fastest responses
-- **Verbosity control**: Adjustable output length (`low`, `medium`, `high`)
-- **Reasoning effort levels**: Compare `none`, `medium`, and `high` reasoning modes
-- **Coding tasks**: Optimized for coding and problem-solving workflows
+Compare GPT-6.1 Terra's responses to coding tasks with three combinations of reasoning effort and verbosity. Terra accepts `none` effort.
 
 ### GPT-5.2 (`promptfooconfig.gpt-5.2.yaml`)
 
@@ -73,9 +68,9 @@ Example showing web search capabilities.
 Example combining `prompt_cache_key`, `prompt_cache_options`, and included
 `web_search_call.results` payloads in a Responses request.
 
-### Codex Models (`promptfooconfig.codex.yaml`)
+### Code generation (`promptfooconfig.codex.yaml`)
 
-Example using Codex models for code generation tasks.
+Generate Python code with GPT-6.2 Sol, [OpenAI’s replacement](https://developers.openai.com/api/docs/deprecations) for GPT-5.3 Codex on the Responses API.
 
 ### MCP (Model Context Protocol) (`promptfooconfig.mcp.yaml`)
 
@@ -110,8 +105,8 @@ npx promptfoo@latest eval -c promptfooconfig.function-callback.yaml --no-cache
 # Reasoning models example
 npx promptfoo@latest eval -c promptfooconfig.reasoning.yaml --no-cache
 
-# GPT-5.1 example
-npx promptfoo@latest eval -c promptfooconfig.gpt-5.1.yaml --no-cache
+# Reasoning effort and verbosity
+npx promptfoo@latest eval -c promptfooconfig.verbosity.yaml --no-cache
 
 # GPT-5.2 example
 npx promptfoo@latest eval -c promptfooconfig.gpt-5.2.yaml --no-cache

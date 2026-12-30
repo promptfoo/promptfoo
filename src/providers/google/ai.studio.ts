@@ -1,10 +1,10 @@
 import { createHash } from 'crypto';
 
-import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
 import { usesGenerateContentApi } from '../constants';
 import { resolveProviderEnv } from '../env';
+import { fetchProviderApi } from '../fetch';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -198,14 +198,14 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       const baseUrl = this.getApiBaseUrl();
       const headers = await this.getAuthHeaders();
       const authDiscriminator = createAuthCacheDiscriminator(headers);
-      ({ data, cached } = (await fetchWithCache(
+      ({ data, cached } = (await fetchProviderApi(
         `${baseUrl}/v1beta3/models/${this.modelName}:generateMessage`,
         {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
@@ -415,7 +415,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
                 .digest('hex'),
             }
           : bust;
-      const response = await fetchWithCache(
+      const response = await fetchProviderApi(
         endpoint,
         {
           method: 'POST',
@@ -423,7 +423,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           signal,
           body: requestBody,
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
         cacheOptions,
@@ -669,7 +669,7 @@ export class AIStudioEmbeddingProvider
       const endpoint = this.getApiEndpoint('embedContent');
       const headers = await this.getAuthHeaders();
       const authDiscriminator = createAuthCacheDiscriminator(headers);
-      ({ data, cached } = (await fetchWithCache(
+      ({ data, cached } = (await fetchProviderApi(
         endpoint,
         {
           method: 'POST',
@@ -677,7 +677,7 @@ export class AIStudioEmbeddingProvider
           body: JSON.stringify(body),
           ...(options?.abortSignal && { signal: options.abortSignal }),
           ...(authDiscriminator && { _authHash: authDiscriminator }),
-        } as RequestInit,
+        },
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
