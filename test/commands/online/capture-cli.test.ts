@@ -1,7 +1,10 @@
+import { execFileSync } from 'node:child_process';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCapture } from '../../../src/commands/online/capture';
@@ -162,6 +165,21 @@ describe('capture hook protocol', () => {
     expect(await failures()).toEqual([
       logged('generic', 'Online data directory must have mode 0700'),
     ]);
+  });
+
+  it('does not wait for a reader when a pipe stands where the error log goes', async () => {
+    if (process.platform === 'win32') {
+      return; // A Windows folder cannot hold a named pipe.
+    }
+    const log = path.join(directory, 'capture-errors.log');
+    execFileSync('mkfifo', [log]);
+    const capture = runCapture([...args(), '{']).then(() => 'finished');
+    const outcome = await Promise.race([capture, sleep(1000, 'waiting', { ref: false })]);
+    // A capture that did wait is released here, so it cannot outlive the test.
+    const reader = await fs.open(log, constants.O_RDONLY | constants.O_NONBLOCK);
+    await capture.finally(() => reader.close());
+    expect(outcome).toBe('finished');
+    expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
   });
 
   it('ignores the turns of a judge that `online watch` started', async () => {

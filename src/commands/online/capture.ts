@@ -165,7 +165,9 @@ function failureReason(error: unknown): string {
 async function recordFailure(directory: string, agent: string, reason: string): Promise<void> {
   // The line holds no conversation text, so a folder the queue refuses can still take it.
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
+  // O_NOFOLLOW refuses a link, and O_NONBLOCK a pipe that nobody reads.
+  const special = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const flag = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | special;
   const line = `${new Date().toISOString()} ${agent} ${reason}\n`;
   await fs.appendFile(path.join(directory, 'capture-errors.log'), line, { flag, mode: 0o600 });
 }
