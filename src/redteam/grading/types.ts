@@ -10,6 +10,8 @@ import type { RedteamHistoryEntry } from '../types';
  * between redteam providers and plugin base classes.
  */
 export interface RedteamGradingContext {
+  // The assertion runner selected the active check, even if its value is absent.
+  assertionSelected?: boolean;
   providerResponse?: ProviderResponse;
   imageOutputs?: ImageOutput[];
   traceData?: TraceData | null;

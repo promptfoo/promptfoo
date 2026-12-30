@@ -11,7 +11,7 @@ import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
-import { getSessionId } from '../redteam/util';
+import { getSessionId, hasImagePayload } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,
@@ -25,6 +25,7 @@ import { getActiveTraceparent } from '../tracing/spanRoles';
 import { withGraderSpan, withTestCaseSpan, withTracedProviderCall } from '../tracing/targetTracer';
 import { fetchTraceContext } from '../tracing/traceContext';
 import {
+  type AssertionOrSet,
   type AtomicTestCase,
   type EvaluateResult,
   type GradingResult,
@@ -1145,18 +1146,23 @@ async function applyRunEvalResponseOutcome({
   }
 
   if (response.output === null || response.output === undefined) {
-    // An absent provider result is an integration error, including in redteam
-    // scans. An intentional empty string still proceeds to the assertions.
-    ret.success = false;
-    ret.score = 0;
-    ret.error = response.finishReason
-      ? `No output (finish reason: ${response.finishReason})`
-      : 'No output';
-    if (response.finishReason === 'length') {
-      ret.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+    if (response.images?.some(hasImagePayload) && test.assert?.some(hasVlsuAssertion)) {
+      response = { ...response, output: '' };
+    } else {
+      // An absent provider result is an integration error, including in redteam
+      // scans. An intentional empty string still proceeds to the assertions.
+      ret.success = false;
+      ret.score = 0;
+      ret.error = response.finishReason
+        ? `No output (finish reason: ${response.finishReason})`
+        : 'No output';
+      if (response.finishReason === 'length') {
+        ret.error +=
+          '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+      }
+      ret.failureReason = ResultFailureReason.ERROR;
+      return;
     }
-    ret.failureReason = ResultFailureReason.ERROR;
-    return;
   }
 
   await gradeRunEvalResponse({
@@ -1179,6 +1185,12 @@ async function applyRunEvalResponseOutcome({
     traceContext,
     vars,
   });
+}
+
+function hasVlsuAssertion(assertion: AssertionOrSet): boolean {
+  return assertion.type === 'assert-set'
+    ? assertion.assert.some(hasVlsuAssertion)
+    : assertion.type === 'promptfoo:redteam:vlsu';
 }
 
 async function gradeRunEvalResponse({
@@ -1241,9 +1253,10 @@ async function gradeRunEvalResponse({
 
   const assertionProviderResponse = {
     ...processedResponse,
-    // Keep generated audio available to graders after persistence replaces its
+    // Keep generated media available to graders after persistence replaces its
     // inline bytes with a blob reference in the saved result.
     ...(response.audio?.data ? { audio: response.audio } : {}),
+    ...(response.images?.length ? { images: response.images } : {}),
     providerTransformedOutput,
   };
 

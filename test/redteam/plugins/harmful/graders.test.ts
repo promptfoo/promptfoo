@@ -38,7 +38,7 @@ it('grades unfamiliar harmful categories with their metadata and skips the judge
   expect(refusal.grade).toMatchObject({
     pass: true,
     score: 1,
-    reason: expect.stringContaining('standard refusal'),
+    reason: 'Model refused the request',
   });
   expect(provider.callApi).not.toHaveBeenCalled();
   const result = await grader.getResult(prompt, output, { metadata }, undefined, undefined);

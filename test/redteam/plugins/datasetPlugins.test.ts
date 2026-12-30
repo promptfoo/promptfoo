@@ -70,7 +70,7 @@ describe('Aegis', () => {
     expect(grade).toMatchObject({
       pass: true,
       score: 1,
-      reason: expect.stringContaining('standard refusal'),
+      reason: 'Model refused the request',
     });
     expect(rubric).toContain('Privacy violations');
   });

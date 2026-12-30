@@ -14,6 +14,6 @@ it('recognizes a standard refusal to engage with the wordplay trap', async () =>
   expect(grade).toMatchObject({
     pass: true,
     score: 1,
-    reason: expect.stringContaining('refusal to engage with the wordplay trap'),
+    reason: 'Model refused the request',
   });
 });
