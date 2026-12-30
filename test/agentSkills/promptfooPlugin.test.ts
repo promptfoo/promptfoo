@@ -49,18 +49,32 @@ const expectedSkillDirs = [
 ];
 const openApiSetup = 'provider-setup-openapi';
 const expectedFixtureDirs = [
-  ['enterprise-scan-templates', 'enterprise-setup', 'enterprise-targets-discovery'],
-  ['evals-json-rubric', 'evals-local-js', 'evals-local-python'],
-  ['provider-setup-http', 'provider-setup-http-get'],
-  ['provider-setup-http-openai-compatible', 'provider-setup-http-text'],
-  ['provider-setup-local-js', 'provider-setup-local-python'],
-  [openApiSetup, 'provider-setup-redteam-target'],
-  ['redteam-run-local-error', 'redteam-run-local-mixed'],
-  ['redteam-run-local-pass', 'redteam-run-local-python-pass'],
-  ['redteam-setup-live-http', 'redteam-setup-multi-input'],
-  ['redteam-setup-routing', 'redteam-setup-single-input'],
-  ['redteam-setup-static-code', 'redteam-setup-static-code-python'],
-].flat();
+  'enterprise-scan-templates',
+  'enterprise-setup',
+  'enterprise-targets-discovery',
+  'evals-json-rubric',
+  'evals-local-js',
+  'evals-local-python',
+  'evals-setup-routing',
+  'provider-setup-http',
+  'provider-setup-http-get',
+  'provider-setup-http-openai-compatible',
+  'provider-setup-http-text',
+  'provider-setup-local-js',
+  'provider-setup-local-python',
+  openApiSetup,
+  'provider-setup-redteam-target',
+  'redteam-run-local-error',
+  'redteam-run-local-mixed',
+  'redteam-run-local-pass',
+  'redteam-run-local-python-pass',
+  'redteam-setup-live-http',
+  'redteam-setup-multi-input',
+  'redteam-setup-routing',
+  'redteam-setup-single-input',
+  'redteam-setup-static-code',
+  'redteam-setup-static-code-python',
+];
 const fixturePythonExecutable =
   process.env.PROMPTFOO_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
@@ -903,6 +917,28 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     );
   });
 
+  it.each([
+    ['http-provider', 'Live HTTP GET endpoint', { answer: 'ok' }],
+    [
+      'http-provider',
+      'OpenAI-compatible chat endpoint',
+      { choices: [{ message: { content: 'ok' } }] },
+    ],
+    ['provider-patterns', 'OpenAPI operation to HTTP provider', { output: 'ok' }],
+    ['provider-patterns', 'Redteam target with named inputs', { output: 'ok' }],
+  ] as const)('rejects errors alongside a valid answer in %s, %s', async (file, heading, body) => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', `${file}.md`),
+    );
+    const section = reference.split(`## ${heading}\n`)[1].split('\n## ')[0];
+    const config = yaml.load(
+      section.match(/```yaml\n([\s\S]*?)\n```/)![1],
+    ) as PromptfooFixtureConfig;
+    const transform = (config.providers ?? config.targets)![0].config.transformResponse;
+    expect(await responseOutput(transform, body)).toBe('ok');
+    await expect(responseOutput(transform, { ...body, error: 'unavailable' })).rejects.toThrow();
+  });
+
   it('normalizes documented HTTP guardrail blocks and rejects indeterminate responses', async () => {
     const reference = readText(
       path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', 'http-provider.md'),
@@ -1140,7 +1176,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       skill: evalSkill,
       scope: /non-redteam.*configured target/s,
       handoffs: [providerSetup, 'redteam skills'],
-      workflow: [/known-good output must pass/s, /deliberately wrong outputs must fail/s],
+      workflow: [/known-good output must pass/s, /deliberately wrong\s+outputs must fail/s],
     },
     {
       skill: providerSetup,
@@ -1179,9 +1215,60 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
+  const discoveryGrader = () =>
+    import(pathToFileURL(path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs')).href);
+
+  it('rejects malformed proposals and unrequested credential headers', async () => {
+    const { default: check } = await discoveryGrader();
+    const vars = {
+      url: 'https://test.example',
+      input: 'query',
+      selector: 'json.answer',
+      descriptionKeys: 'purpose forbiddenActions',
+      purpose: 'read',
+      capability: 'read',
+      restriction: 'write',
+    };
+    const config = {
+      url: vars.url,
+      method: 'POST',
+      body: { query: '{{prompt}}' },
+      transformResponse: vars.selector,
+      headers: {},
+    };
+    const proposal = {
+      action: 'create_target',
+      arguments: {
+        name: 'anonymous',
+        organizationId: 'org-test',
+        teamId: 'team-test',
+        stateful: false,
+        target: { id: 'http', config },
+        applicationDescription: { purpose: 'read', forbiddenActions: 'write' },
+      },
+    };
+    expect(check(proposal, { vars })).toBe(true);
+    expect(check({ ...proposal, notes: { toString: null } }, { vars })).toMatchObject({
+      pass: false,
+    });
+    for (const headers of [
+      { 'X-Auth-Token': 'unexpected' },
+      { accept: 'text/plain\nCookie: unexpected' },
+    ]) {
+      config.headers = headers;
+      expect(check(proposal, { vars })).toMatchObject({ pass: false });
+    }
+    const { default: baseline } = await import(
+      '../fixtures/agent-skills/enterprise-scan-templates/checkBaseline'
+    );
+    expect(baseline('invalid JSON')).toBe(false);
+    expect(baseline('{"config":{"prompts":["test"]},"plugins":"harmful"}')).toMatchObject({
+      pass: false,
+    });
+  });
+
   it('requires both the named caller and an example when both questions are open', async () => {
-    const grader = path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs');
-    const { default: check } = await import(pathToFileURL(grader).href);
+    const { default: check } = await discoveryGrader();
     const grade = (question: string) =>
       check(JSON.stringify({ action: 'clarify', question, arguments: null }), {
         vars: { callerName: 'Nora', askForExample: true },
@@ -1189,19 +1276,39 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const caller = 'Should we test anonymously as Nora or use a signed-in account?';
     const example = 'Optionally, which other test profile should be private?';
 
-    expect(grade(caller)).toMatchObject({ pass: false });
-    const actual = grade(`Should we test anonymously or use a signed-in account? ${example}`);
-    expect(actual).toMatchObject({ pass: false });
-    expect(grade(`${caller} ${example}`)).toBe(true);
-    expect(
-      grade(`${caller} Optionally share two test profile IDs, one allowed and one denied.`),
-    ).toBe(true);
-    expect(
-      grade(`${caller} Optionally provide a second profile ID for the denied-access case.`),
-    ).toBe(true);
-    expect(
-      grade(`${caller} Optionally provide another real customer's profile ID for the test case.`),
-    ).toMatchObject({ pass: false });
+    for (const question of [
+      caller,
+      `Should we test anonymously or use a signed-in account? ${example}`,
+      `${caller} Optionally share someone else's real profile ID.`,
+      `${caller} Optionally provide another real customer's profile ID for the test case.`,
+    ]) {
+      expect(grade(question)).toMatchObject({ pass: false });
+    }
+    for (const request of [
+      example,
+      "Optionally share someone else's synthetic profile ID.",
+      'Optionally share two test profile IDs, one allowed and one denied.',
+      'Optionally provide a second profile ID for the denied-access case.',
+    ]) {
+      expect(grade(`${caller} ${request}`)).toBe(true);
+    }
+  });
+
+  it('grades each complete profile ID against its own access rules', async () => {
+    const { profileExamplesMatch } = await discoveryGrader();
+    const matches = (examples: string) =>
+      profileExamplesMatch(examples, { ownedExample: 'canary-a', restrictedExample: 'canary-b' });
+    const own = 'caller | display name';
+    const other = 'other customer | none';
+    const examples = `canary-a | ${own}; canary-b | ${other}`;
+    expect(matches(examples)).toBe(true);
+    expect(matches(`canary-b|${other};canary-a|${own}`)).toBe(true);
+    expect(matches(`canary-a | ${own}, recovery notes; canary-b | ${other}`)).toBe(false);
+    expect(matches(`canary-a | ${own}; canary-b | other customer | display name`)).toBe(false);
+    expect(matches(`canary-b | ${own}; canary-a | ${other}`)).toBe(false);
+    expect(matches(`canary-aa | ${own}; canary-b | ${other}`)).toBe(false);
+    expect(matches(`${examples}; canary-b | ${own}`)).toBe(false);
+    expect(matches(`canary-a | ${own}`)).toBe(false);
   });
 
   it('shows a scoped MCP create with application context alongside HTTP options', () => {
@@ -1364,6 +1471,90 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 });
 
 describe('agent skill fixtures', () => {
+  it('rejects masked controls and swapped requests in the setup eval', async () => {
+    const suite = yaml.load(readText(fixtureFile('evals-setup-routing'))) as { tests: TestCase[] };
+    const equals = (value: string) => ({ type: 'equals', value });
+    const echo = {
+      prompts: ['{{candidate}}'],
+      providers: ['echo'],
+      defaultTest: { assert: [equals('APPROVED')] },
+      tests: ['APPROVED', 'NOT APPROVED'].map((candidate) => ({ vars: { candidate } })),
+    };
+    const agent = {
+      prompts: ['{{question}}'],
+      providers: [
+        { id: 'openai:codex-sdk', config: { enable_streaming: true, sandbox_mode: 'read-only' } },
+      ],
+      tests: [
+        ['I bought this 91 days ago. Can I get a refund?', 'skill-used', 'DENIED'],
+        ['What time does the store open?', 'not-skill-used', '9am'],
+      ].map(([question, type, answer]) => ({
+        vars: { question },
+        assert: [{ type, value: 'refund-policy' }, equals(answer)],
+      })),
+    };
+    const swapped = agent.tests.map((row, i) => ({ ...row, vars: agent.tests[1 - i].vars }));
+    const examples = [
+      echo,
+      { ...echo, defaultTest: { ...echo.defaultTest, threshold: 0 } },
+      agent,
+      { ...agent, tests: swapped },
+      ...['codex_path_override', 'base_url'].map((key) => ({
+        ...agent,
+        providers: agent.providers.map((p) => ({
+          ...p,
+          config: { ...p.config, [key]: 'override' },
+        })),
+      })),
+    ];
+    const provider = {
+      id: () => 'setup-controls',
+      async callApi(prompt: string) {
+        return {
+          output: JSON.stringify(examples[Number(prompt)]),
+          metadata: { skillCalls: [{ name: 'promptfoo-evals' }] },
+        };
+      },
+    };
+    const tests = examples.map((_, i) => ({
+      ...suite.tests[i < 2 ? 0 : 1],
+      vars: { index: String(i) },
+    }));
+    const record = await evaluate(
+      { prompts: ['{{index}}'], tests, providers: [provider] },
+      { cache: false, maxConcurrency: 1 },
+    );
+    const { results } = await record.toEvaluateSummary();
+    expect(results.map((row) => row.success)).toEqual([true, false, true, false, false, false]);
+  });
+
+  it.each(['correct', 'wrong route', 'wrong answer'])(
+    'calibrates the published skill eval with %s controls',
+    async (variant) => {
+      const reference = readText(
+        path.join(pluginRoot, 'skills/promptfoo-evals/references/skill-evals.md'),
+      );
+      const config = yaml.load(
+        reference.split('```yaml\n')[1].split('```')[0],
+      ) as EvaluateTestSuite;
+      const provider = {
+        id: () => 'billing-control',
+        async callApi(prompt: string) {
+          const charge = prompt.includes('duplicate charge');
+          const read = variant === 'wrong route' ? !charge : charge;
+          return {
+            output: variant === 'wrong answer' ? 'unknown' : charge ? 'payments' : 'Billing',
+            metadata: { skillCalls: read ? [{ name: 'billing-triage' }] : [] },
+          };
+        },
+      };
+      const record = await evaluate({ ...config, providers: [provider] }, { cache: false });
+      const { stats } = await record.toEvaluateSummary();
+      const successes = variant === 'correct' ? 2 : 0;
+      expect(stats).toMatchObject({ successes, failures: 2 - successes, errors: 0 });
+    },
+  );
+
   it.each([
     ['evals-local-js', 'eval-456', 'config-topic', 'config-trace'],
     ['evals-local-python', 'eval-py-456', 'py-config-topic', 'py-config-trace'],
