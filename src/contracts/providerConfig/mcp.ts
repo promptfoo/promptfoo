@@ -29,7 +29,7 @@ export const McpServerFieldsSchema = z.looseObject({
     .boolean()
     .optional()
     .describe(
-      "Claude Agent SDK adapter: true puts this server's tools in the first-turn prompt instead of deferring them behind tool search; with SDK versions that support it, false always defers them; ignored by the shared client",
+      "Claude Agent SDK only: true keeps this server's tools in the prompt instead of deferring them behind tool search; false always defers them",
     ),
 });
 

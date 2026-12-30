@@ -408,13 +408,12 @@ headers and environment variables on the command line, where other users may see
 With SDK 0.3.347, a custom `spawn_claude_code_process` must write a newline after every output
 record, including the final result. The SDK discards an unterminated last line.
 
-When tool search is enabled, the SDK defers MCP tool definitions until the model searches for them.
-Tool search runs only when `ToolSearch` is among the available tools, for example when it is listed
-in `tools` or `append_allowed_tools`. Set `alwaysLoad: true` on a server to put its tools in the
-prompt from the first turn, for example when an eval measures tool choice without a search step.
-With tool search on and an SDK version that supports it, `alwaysLoad: false` defers all of the
-server's tools; omit it to keep the SDK default.
-The option applies to `url`, `command`, and `path` servers; other providers' MCP clients ignore it.
+When `ToolSearch` is among the available tools (for example, listed in `tools` or
+`append_allowed_tools`), the SDK defers MCP tool definitions until the model searches for them. Set
+`alwaysLoad: true` on a server to put its tools in the prompt from the first turn, for example when
+an eval measures tool choice without a search step. `alwaysLoad: false` defers all of the server's
+tools, and omitting it keeps the SDK default. The option applies to `url`, `command`, and `path`
+servers; other providers' MCP clients ignore it.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
