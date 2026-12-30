@@ -5,7 +5,7 @@ import {
   releaseResponse,
   validateTraceProviderEndpoint,
 } from './fetch';
-import { TraceProviderError } from './types';
+import { IncompleteTraceError, TraceProviderError } from './types';
 
 import type { SpanData } from '../store';
 import type {
@@ -35,13 +35,21 @@ interface TempoSpan {
   endTimeUnixNano?: string;
   attributes?: Array<{ key: string; value: TempoAttributeValue }>;
   status?: { code?: number | string; message?: string };
+  droppedAttributesCount?: unknown;
+  droppedEventsCount?: unknown;
+  droppedLinksCount?: unknown;
+  events?: Array<{ droppedAttributesCount?: unknown }>;
+  links?: Array<{ droppedAttributesCount?: unknown }>;
 }
 
 interface TempoTraceResponse {
-  batches?: Array<{
-    resource?: { attributes?: Array<{ key: string; value: TempoAttributeValue }> };
+  batches: Array<{
+    resource?: {
+      attributes?: Array<{ key: string; value: TempoAttributeValue }>;
+      droppedAttributesCount?: unknown;
+    };
     scopeSpans?: Array<{
-      scope?: { name?: string; version?: string };
+      scope?: { name?: string; version?: string; droppedAttributesCount?: unknown };
       spans?: TempoSpan[];
     }>;
   }>;
@@ -95,13 +103,24 @@ function attributesToRecord(
   );
 }
 
+function assertNoDroppedTelemetry(...counts: unknown[]): void {
+  const zero = /^[ \t\r\n]*-?0(?:\.0+)?(?:[eE][+-]?\d+)?[ \t\r\n]*$/;
+  if (
+    counts.some(
+      (count) => count != null && count !== 0 && !(typeof count === 'string' && zero.test(count)),
+    )
+  ) {
+    throw new IncompleteTraceError('Tempo returned incomplete trace data: dropped telemetry');
+  }
+}
+
 function decodeId(
   id: string | undefined,
   hexPattern: RegExp,
   base64Pattern: RegExp,
   byteLength: number,
 ): string | undefined {
-  if (!id) {
+  if (typeof id !== 'string' || !id) {
     return undefined;
   }
 
@@ -151,23 +170,37 @@ function normalizeStatusCode(code: number | string | undefined): number | undefi
   }
 }
 
+function assertCompleteSpan(span: TempoSpan) {
+  if (!span) {
+    return;
+  }
+  assertNoDroppedTelemetry(
+    span.droppedAttributesCount,
+    span.droppedEventsCount,
+    span.droppedLinksCount,
+  );
+  for (const records of [span.events, span.links]) {
+    if (records == null) {
+      continue;
+    }
+    if (!Array.isArray(records)) {
+      throw new IncompleteTraceError('Tempo span events and links must be arrays');
+    }
+    for (const record of records) {
+      if (!record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new IncompleteTraceError('Tempo span events and links must be arrays of records');
+      }
+      assertNoDroppedTelemetry(record.droppedAttributesCount);
+    }
+  }
+}
+
 function transformSpan(
   span: TempoSpan,
-  traceId: string,
+  spanId: string,
   resourceAttributes: Record<string, unknown>,
   scopeName: string | undefined,
-): SpanData | null {
-  if (
-    decodeId(span.traceId, TRACE_ID_PATTERN, BASE64_TRACE_ID_PATTERN, 16) !== traceId.toLowerCase()
-  ) {
-    throw new Error('Span trace ID must match the requested trace');
-  }
-
-  const spanId = decodeId(span.spanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
-  if (!spanId) {
-    throw new Error('Span ID must be a valid nonzero eight-byte identifier');
-  }
-
+): SpanData {
   const parentSpanId = decodeId(span.parentSpanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
   if (span.parentSpanId && !parentSpanId) {
     throw new Error('Parent span ID must be a valid nonzero eight-byte identifier');
@@ -208,6 +241,24 @@ function transformSpan(
     statusCode: normalizeStatusCode(span.status?.code),
     statusMessage: span.status?.message,
   };
+}
+
+function parseTrace(body: string): TempoTraceResponse {
+  try {
+    // JSON numbers like 1e-400 round to zero. Preserve the token for the same
+    // exact zero check as quoted OTLP counters, after selecting the requested trace.
+    const data = JSON.parse(body, (key, value, context?: { source: string }) =>
+      value === 0 && /^dropped(Attributes|Events|Links)Count$/.test(key)
+        ? (context?.source ?? value)
+        : value,
+    ) as TempoTraceResponse;
+    if (Array.isArray(data?.batches)) {
+      return data;
+    }
+  } catch {
+    // JSON parser errors can include response excerpts. Report only the incomplete snapshot.
+  }
+  throw new IncompleteTraceError('Tempo returned an invalid trace response');
 }
 
 export class TempoProvider implements TraceProvider {
@@ -256,40 +307,72 @@ export class TempoProvider implements TraceProvider {
   }
 
   private transformSpans(data: TempoTraceResponse, traceId: string): SpanData[] {
-    const spans: SpanData[] = [];
-    const seenSpanIds = new Set<string>();
+    const spans = new Map<string, SpanData | null>();
+    const requestedId = traceId.toLowerCase();
     let malformedSpans = 0;
 
-    for (const batch of data.batches ?? []) {
-      if (!batch || !Array.isArray(batch.scopeSpans)) {
+    function record(
+      span: TempoSpan,
+      id: string,
+      resource: Record<string, unknown>,
+      scope?: string,
+    ) {
+      if (spans.get(id)) {
+        return;
+      }
+      if (!spans.has(id) && spans.size >= MAX_SPANS) {
+        throw new IncompleteTraceError('Tempo trace exceeds the maximum span count');
+      }
+      try {
+        spans.set(id, transformSpan(span, id, resource, scope));
+      } catch {
+        // Count the ID against the cap, but let a valid duplicate supply its data.
+        spans.set(id, null);
+        malformedSpans++;
+      }
+    }
+
+    for (const batch of data.batches) {
+      let resourceCount = batch?.resource?.droppedAttributesCount;
+      if (!Array.isArray(batch?.scopeSpans) || batch.scopeSpans.length === 0) {
+        // Without children we cannot establish that the lost telemetry belongs elsewhere.
+        assertNoDroppedTelemetry(resourceCount);
         malformedSpans++;
         continue;
       }
-      const resourceAttributes = attributesToRecord(batch.resource?.attributes);
+      let resourceAttributes: Record<string, unknown> | undefined;
       for (const scopeSpan of batch.scopeSpans) {
-        if (!scopeSpan || !Array.isArray(scopeSpan.spans)) {
+        let scopeCount = scopeSpan?.scope?.droppedAttributesCount;
+        if (!Array.isArray(scopeSpan?.spans) || scopeSpan.spans.length === 0) {
+          assertNoDroppedTelemetry(resourceCount, scopeCount);
+          resourceCount = undefined;
           malformedSpans++;
           continue;
         }
         for (const span of scopeSpan.spans) {
-          if (spans.length >= MAX_SPANS) {
-            return spans;
-          }
-
-          try {
-            const normalizedSpan = transformSpan(
-              span,
-              traceId,
-              resourceAttributes,
-              scopeSpan.scope?.name,
-            );
-            if (normalizedSpan && !seenSpanIds.has(normalizedSpan.spanId)) {
-              seenSpanIds.add(normalizedSpan.spanId);
-              spans.push(normalizedSpan);
-            }
-          } catch {
+          const spanTraceId = decodeId(
+            span?.traceId,
+            TRACE_ID_PATTERN,
+            BASE64_TRACE_ID_PATTERN,
+            16,
+          );
+          if (spanTraceId && spanTraceId !== requestedId) {
             malformedSpans++;
+            continue;
           }
+          // An invalid ID cannot establish that reported losses belong to another trace.
+          assertNoDroppedTelemetry(resourceCount, scopeCount);
+          resourceCount = undefined;
+          scopeCount = undefined;
+          assertCompleteSpan(span);
+          const id =
+            spanTraceId && decodeId(span.spanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
+          if (!id) {
+            malformedSpans++;
+            continue;
+          }
+          resourceAttributes ??= attributesToRecord(batch.resource?.attributes);
+          record(span, id, resourceAttributes, scopeSpan.scope?.name);
         }
       }
     }
@@ -298,7 +381,7 @@ export class TempoProvider implements TraceProvider {
       logger.warn(`[TempoProvider] Skipped ${malformedSpans} malformed spans`);
     }
 
-    return spans;
+    return [...spans.values()].filter((span) => span !== null);
   }
 
   async fetchTrace(traceId: string, options?: FetchTraceOptions): Promise<FetchTraceResult | null> {
@@ -323,14 +406,8 @@ export class TempoProvider implements TraceProvider {
       return null;
     }
     const body = await readLimitedResponse(response, 'Tempo');
-    const data = JSON.parse(body) as TempoTraceResponse;
-    if (!Array.isArray(data.batches)) {
-      throw new TraceProviderError('Tempo returned an invalid trace response');
-    }
-
-    const spans = this.transformSpans(data, traceId);
     return {
-      spans,
+      spans: this.transformSpans(parseTrace(body), traceId),
       fetchedAt: Date.now(),
     };
   }

@@ -1,5 +1,10 @@
 import { LRUCache } from 'lru-cache';
-import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
+import {
+  assertionRequiresTrace,
+  hasTraceAwareAssertions,
+  MissingTraceError,
+  runAssertions,
+} from '../assertions/index';
 import { extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
@@ -14,6 +19,7 @@ import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLeng
 import { getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
+  getProviderCallTracingContext,
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
 } from '../scheduler/providerCallExecutionContext';
@@ -219,7 +225,10 @@ export function applyGradingError(
     });
     row.error = `${ABORTED_GRADING_PREFIX}${shortMessage}`;
   } else {
-    const fullMessage = errorAsError ? (errorAsError.stack ?? errorAsError.message) : String(error);
+    const fullMessage =
+      error instanceof MissingTraceError
+        ? error.message
+        : (errorAsError?.stack ?? errorAsError?.message ?? String(error));
     logger.error('Assertion grading failed during eval', {
       error: fullMessage,
       promptIdx: row.promptIdx,
@@ -253,8 +262,8 @@ interface RenderedRunEvalPrompt {
 
 interface ProviderCallResult {
   latencyMs: number;
+  externalTraceCollected: boolean;
   response: ProviderResponse;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
 }
 
 function mergeProviderPromptConfig(
@@ -593,18 +602,13 @@ async function callProviderForRunEval({
 }): Promise<ProviderCallResult> {
   const startTime = performance.now();
   let response: ProviderResponse | undefined;
+  let latencyMs: number;
+  let externalTraceCollected = false;
   let providerInvoked = false;
   let providerFailed = false;
 
   try {
-    if (test.providerOutput) {
-      response = {
-        output: test.providerOutput,
-        tokenUsage: createEmptyTokenUsage(),
-        cost: 0,
-        cached: false,
-      };
-    } else {
+    if (test.providerOutput == null) {
       response = await callActiveProvider({
         abortSignal,
         pauseSignal,
@@ -626,24 +630,26 @@ async function callProviderForRunEval({
         traceContext,
         vars,
       });
+    } else {
+      response = {
+        output: test.providerOutput,
+        tokenUsage: createEmptyTokenUsage(),
+        cost: 0,
+        cached: false,
+      };
     }
 
     sanitizeResponseMetadata(response);
 
-    return {
-      // Results store whole milliseconds. Shared results land in integer columns, and
-      // servers reject fractional values.
-      latencyMs: Math.round(performance.now() - startTime),
-      response,
-      traceContext,
-    };
+    // Store whole milliseconds and exclude external trace collection from provider latency.
+    latencyMs = Math.round(performance.now() - startTime);
   } catch (error) {
     providerFailed = true;
     throw error;
   } finally {
     if (providerInvoked && isExternalTraceProvider(testSuite?.tracing?.provider)) {
       try {
-        await collectExternalTraceAfterProviderCall({
+        externalTraceCollected = await collectExternalTraceAfterProviderCall({
           abortSignal,
           providerFailed,
           response,
@@ -664,6 +670,7 @@ async function callProviderForRunEval({
       }
     }
   }
+  return { latencyMs, externalTraceCollected, response };
 }
 
 async function collectExternalTraceAfterProviderCall({
@@ -680,17 +687,17 @@ async function collectExternalTraceAfterProviderCall({
   test: AtomicTestCase;
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-}): Promise<void> {
+}): Promise<boolean> {
   const traceId = getTraceId(traceContext);
   if (!traceId || abortSignal?.aborted) {
-    return;
+    return false;
   }
 
   if (response?.cached) {
     logger.debug(
       `[Evaluator] Skipping external trace fetch for cached response traceId=${traceId}`,
     );
-    return;
+    return false;
   }
 
   const tracingConfig = testSuite?.tracing;
@@ -723,14 +730,16 @@ async function collectExternalTraceAfterProviderCall({
     } else {
       logger.debug(`[Evaluator] No external traces found for traceId=${traceId}`);
     }
+    return Boolean(trace);
   } catch (error) {
     if (abortSignal?.aborted) {
       if (!providerFailed) {
         throw error;
       }
-      return;
+      return false;
     }
     logger.warn(`[Evaluator] Failed to fetch external traces: ${error}`);
+    return false;
   }
 }
 
@@ -1098,45 +1107,8 @@ function trackProviderUsage(provider: ApiProvider, response: ProviderResponse) {
   TokenUsageTracker.getInstance().trackResponseUsage(trackingId, response);
 }
 
-async function applyRunEvalResponseOutcome({
-  abortSignal,
-  deferGrading,
-  deferredGradingAbortSignal,
-  evalId,
-  latencyMs,
-  prompt,
-  promptIdx,
-  provider,
-  providerCallQueue,
-  rateLimitRegistry,
-  renderedPrompt,
-  response,
-  ret,
-  test,
-  testIdx,
-  testSuite,
-  traceContext,
-  vars,
-}: {
-  abortSignal?: AbortSignal;
-  deferGrading?: boolean;
-  deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  provider: ApiProvider;
-  providerCallQueue?: ProviderCallQueue;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  renderedPrompt: string;
-  response: ProviderResponse;
-  ret: EvaluateResult;
-  test: AtomicTestCase;
-  testIdx: number;
-  testSuite?: TestSuite;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}) {
+async function applyRunEvalResponseOutcome(options: Parameters<typeof gradeRunEvalResponse>[0]) {
+  const { response, ret } = options;
   if (response.error) {
     ret.error = response.error;
     ret.failureReason = ResultFailureReason.ERROR;
@@ -1159,26 +1131,7 @@ async function applyRunEvalResponseOutcome({
     return;
   }
 
-  await gradeRunEvalResponse({
-    abortSignal,
-    deferGrading,
-    deferredGradingAbortSignal,
-    evalId,
-    latencyMs,
-    prompt,
-    promptIdx,
-    provider,
-    providerCallQueue,
-    rateLimitRegistry,
-    renderedPrompt,
-    response,
-    ret,
-    test,
-    testIdx,
-    testSuite,
-    traceContext,
-    vars,
-  });
+  await gradeRunEvalResponse(options);
 }
 
 async function gradeRunEvalResponse({
@@ -1186,6 +1139,7 @@ async function gradeRunEvalResponse({
   deferGrading,
   deferredGradingAbortSignal,
   evalId,
+  externalTraceCollected,
   latencyMs,
   prompt,
   promptIdx,
@@ -1205,6 +1159,7 @@ async function gradeRunEvalResponse({
   deferGrading?: boolean;
   deferredGradingAbortSignal?: AbortSignal;
   evalId?: string;
+  externalTraceCollected: boolean;
   latencyMs: number;
   prompt: Prompt;
   promptIdx: number;
@@ -1230,12 +1185,26 @@ async function gradeRunEvalResponse({
     testIdx,
     vars,
   });
-  const traceId = getTraceId(traceContext);
+  ret.response = processedResponse;
+  const usesExternalTrace = isExternalTraceProvider(testSuite?.tracing?.provider);
+  const rejected = Boolean(traceContext && getProviderCallTracingContext()?.externalTraceRejected);
   if (
-    traceId &&
-    hasTraceAwareAssertions(test.assert) &&
-    !isExternalTraceProvider(testSuite?.tracing?.provider)
+    usesExternalTrace &&
+    (!externalTraceCollected || rejected) &&
+    test.assert?.some((assertion) => assertionRequiresTrace(assertion, rejected))
   ) {
+    // Local spans alone would make missing external evidence look like an empty trace.
+    applyGradingError(
+      ret,
+      test.providerOutput == null
+        ? 'Required external trace is unavailable. Check the trace provider and retry without caching.'
+        : 'Required external trace is unavailable. Remove providerOutput and retry without caching.',
+    );
+    return;
+  }
+  // Preserve the trace linkage for inspection, but keep rejected evidence out of graders.
+  const traceId = rejected ? undefined : getTraceId(traceContext);
+  if (traceId && !usesExternalTrace && hasTraceAwareAssertions(test.assert)) {
     await flushOtel();
   }
 
@@ -1247,52 +1216,37 @@ async function gradeRunEvalResponse({
     providerTransformedOutput,
   };
 
+  const grade = async () => {
+    const result = await runAssertions({
+      prompt: renderedPrompt,
+      provider,
+      providerResponse: assertionProviderResponse,
+      test,
+      vars,
+      latencyMs: response.latencyMs ?? latencyMs,
+      assertScoringFunction: test.assertScoringFunction as ScoringFunction,
+      traceId,
+    });
+    applyGradingResult(ret, result);
+  };
   if (deferGrading) {
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
-    ret.response = processedResponse;
     const gradingPromise = withProviderCallExecutionContext(
       { abortSignal: deferredGradingAbortSignal, providerCallQueue, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }).then((checkResult) => applyGradingResult(ret, checkResult)),
-    ).catch((error) => {
-      applyGradingError(ret, error, deferredGradingAbortSignal);
-    });
+      grade,
+    ).catch((error) => applyGradingError(ret, error, deferredGradingAbortSignal));
     deferredGradingPromises.set(ret, gradingPromise);
     return;
   }
 
   try {
-    const checkResult = await withProviderCallExecutionContext(
-      { abortSignal, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }),
-    );
-    applyGradingResult(ret, checkResult);
+    await withProviderCallExecutionContext({ abortSignal, rateLimitRegistry }, grade);
   } catch (error) {
-    if (!isGradingAbort(error, abortSignal)) {
+    if (!(error instanceof MissingTraceError) && !isGradingAbort(error, abortSignal)) {
       throw error;
     }
     applyGradingError(ret, error, abortSignal);
   }
-  ret.response = processedResponse;
 }
 
 async function transformRunEvalResponse({
@@ -1492,7 +1446,8 @@ export async function runEvalInternal(
       vars: state.vars,
     });
     setup = rendered.setup;
-    if (!test.providerOutput) {
+    const hasProviderOutput = test.providerOutput != null;
+    if (!hasProviderOutput) {
       const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
       workspace = await createAgentWorkspaceForConfig(
         { ...activeProvider.config, ...rendered.setup.prompt.config },
@@ -1502,7 +1457,7 @@ export async function runEvalInternal(
     }
     const stepWorkspace = workspace;
 
-    traceContext = test.providerOutput
+    traceContext = hasProviderOutput
       ? null
       : await generateTraceContextIfNeeded(
           test,
@@ -1625,6 +1580,7 @@ export async function runEvalInternal(
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
             deferGrading,
             evalId,
+            externalTraceCollected: providerCall.externalTraceCollected,
             latencyMs,
             prompt,
             promptIdx: promptIndex,

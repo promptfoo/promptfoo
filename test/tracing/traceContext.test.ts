@@ -3,6 +3,10 @@ import { getDb } from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import {
+  type ProviderCallTracingContext,
+  withProviderCallTracingContext,
+} from '../../src/scheduler/providerCallExecutionContext';
 import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
 import { extractTraceIdFromTraceparent, fetchTraceContext } from '../../src/tracing/traceContext';
@@ -256,3 +260,31 @@ it('normalizes traceparent IDs and rejects unsafe or zero IDs', () => {
     expect(extractTraceIdFromTraceparent(invalid)).toBeNull();
   }
 });
+
+it.each(['1', '2'])(
+  'marks every subscriber when a shared response exceeds its size limit (header %s)',
+  async (length) => {
+    const response = new Response('{}', { headers: { 'content-length': length } });
+    const http = vi.spyOn(transport, 'fetchWithProxy').mockImplementation(async () => {
+      await transport.readLimitedResponse(response, 'Tempo', 1);
+      return response;
+    });
+    const contexts: ProviderCallTracingContext[] = Array.from({ length: 2 }, () => ({
+      getActiveTraceparent: () => undefined,
+      withGraderSpan: vi.fn(),
+      withProviderSpan: vi.fn(),
+    }));
+    const options = {
+      providerConfig: { id: 'tempo' as const, endpoint: providerConfig.endpoint },
+      maxRetries: 2,
+    };
+    const results = await Promise.all(
+      contexts.map((context) => withProviderCallTracingContext(context, () => query(options))),
+    );
+    expect(http).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+    expect(results).toEqual([null, null]);
+    expect(contexts.every((context) => context.externalTraceRejected)).toBe(true);
+    expect(await persisted()).toEqual([]);
+  },
+);

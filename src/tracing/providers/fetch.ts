@@ -1,6 +1,6 @@
 import { hasTraceCredentialPath } from '../../contracts/traceProviderEndpoint';
 import logger from '../../logger';
-import { TraceProviderError } from './types';
+import { IncompleteTraceError, TraceProviderError } from './types';
 
 export { fetchWithProxy } from '../../util/fetch/index';
 
@@ -52,7 +52,7 @@ export async function readLimitedResponse(
 
   if (Number(response.headers.get('content-length')) > maxResponseBytes) {
     await releaseResponse(response, providerName);
-    throw new TraceProviderError(`${providerName} trace exceeds the maximum response size`);
+    throw new IncompleteTraceError(`${providerName} trace exceeds the maximum response size`);
   }
 
   const reader = response.body?.getReader();
@@ -64,17 +64,22 @@ export async function readLimitedResponse(
   let byteLength = 0;
   let body = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return body + decoder.decode();
-    }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return body + decoder.decode();
+      }
 
-    byteLength += value.byteLength;
-    if (byteLength > maxResponseBytes) {
-      await reader.cancel();
-      throw new TraceProviderError(`${providerName} trace exceeds the maximum response size`);
+      byteLength += value.byteLength;
+      if (byteLength > maxResponseBytes) {
+        break;
+      }
+      body += decoder.decode(value, { stream: true });
     }
-    body += decoder.decode(value, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
+  await releaseResponse(response, providerName);
+  throw new IncompleteTraceError(`${providerName} trace exceeds the maximum response size`);
 }

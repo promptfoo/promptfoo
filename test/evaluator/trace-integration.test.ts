@@ -7,6 +7,7 @@ import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
+import * as agentWorkspace from '../../src/providers/agentWorkspace';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import * as receiver from '../../src/tracing/evaluatorTracing';
@@ -15,6 +16,7 @@ import { stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
 import * as traces from '../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../src/types/index';
 import * as time from '../../src/util/time';
 import { createMockProvider } from '../factories/provider';
 import { reservePort } from '../tracing/receiverPort';
@@ -570,7 +572,7 @@ describe('cancellation during trace collection', () => {
     return { caller, pause, run };
   }
 
-  it.each(['success', 'completed error'])(
+  it.each(['success', 'completed error', 'missing trace'])(
     'keeps completed %s and accounting when CLI pause interrupts the default query delay',
     async (outcome) => {
       const { pause, run } = cancellable();
@@ -594,6 +596,7 @@ describe('cancellation during trace collection', () => {
       const record = await run({
         ...suite(target),
         tracing: { ...tracing, queryDelay: undefined },
+        tests: [{ assert: outcome === 'success' ? [] : [{ type: 'trace-error-spans' }] }],
       });
       expect(collection).toHaveBeenCalledOnce();
       expect(http).not.toHaveBeenCalled();
@@ -602,7 +605,10 @@ describe('cancellation during trace collection', () => {
       expect(rows).toMatchObject([{ response, cost: 0.125, success: outcome === 'success' }]);
       if (outcome === 'completed error') {
         expect(rows[0].error).toContain('tool diagnostic');
+      } else if (outcome === 'missing trace') {
+        expect(rows[0].error).toContain('Required external trace');
       }
+      expect(rows[0].tokenUsage?.total).toBe(7);
     },
   );
 
@@ -659,4 +665,166 @@ describe('cancellation during trace collection', () => {
       { success: kind === 'direct pause' },
     ]);
   });
+});
+
+describe('required trace evidence', () => {
+  const output = { type: 'equals', value: 'ok' } as const;
+  const traceCheck = { type: 'trace-error-spans', value: { max: 0 } } as const;
+
+  it.each([true, false])(
+    'requires missing local evidence even with a passing threshold (short circuit %s)',
+    async (shortCircuit) => {
+      mockProcessEnv({ PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: String(shortCircuit) });
+      const provider = createMockProvider({ response: { output: 'ok' } });
+      const sibling = vi.fn(() => true);
+      const check = (weight: number) =>
+        run(provider, {
+          testSuite: { ...suite(provider), tracing: undefined },
+          test: {
+            threshold: 0.5,
+            assert: [
+              { type: 'javascript', value: sibling },
+              { type: 'assert-set', weight, assert: [traceCheck] },
+            ],
+          },
+        });
+      expect(await check(1)).toMatchObject({
+        success: false,
+        score: 0,
+        response: { output: 'ok' },
+        failureReason: ResultFailureReason.ERROR,
+        error: expect.stringContaining('No trace data'),
+      });
+      expect(sibling).not.toHaveBeenCalled();
+      expect(await check(0)).toMatchObject({ success: true, score: 1 });
+    },
+  );
+
+  it.each(['missing', 'rejected', 'cached'])(
+    'keeps %s evidence failures local to each turn',
+    async (state) => {
+      const response = {
+        output: 'ok',
+        cost: 0.01,
+        tokenUsage: { total: 3 },
+        cached: state === 'cached',
+      };
+      const provider = createMockProvider({ callApi: async () => response });
+      const fetch = vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+      if (state === 'rejected') {
+        fetch.mockRejectedValueOnce(new Error('rejected'));
+      }
+      const missing = await run(provider, {
+        test: {
+          assert: [
+            { type: 'assert-set', assert: [{ type: 'not-trajectory:tool-used', value: 'lookup' }] },
+          ],
+        },
+      });
+      expect(missing).toMatchObject({
+        success: false,
+        response: { output: 'ok' },
+        failureReason: ResultFailureReason.ERROR,
+      });
+      expect(missing.error).toContain('Required external trace is unavailable');
+      if (!response.cached) {
+        expect(missing).toMatchObject({ cost: 0.01, tokenUsage: { total: 3 } });
+      }
+      expect(response).not.toHaveProperty('error');
+      const next = await run(provider, {
+        test: { assert: [output, { type: 'javascript', value: "output === 'ok'" }] },
+      });
+      expect(next.success).toBe(true);
+    },
+  );
+
+  it('stores the transformed output and conversation even when grading lacks evidence', async () => {
+    vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
+    const provider = createMockProvider({
+      response: { output: { answer: 'Blue' }, conversationOutput: 'Previous answer' },
+      transform: 'output.answer',
+    });
+    const options = {
+      prompt: toPrompt('Prior: {{ _conversation[0].output }}'),
+      conversations: {},
+      registers: {},
+    };
+    const missing = await run(provider, {
+      ...options,
+      test: {
+        options: { transform: 'output.toUpperCase()', storeOutputAs: 'answer' },
+        assert: [traceCheck],
+      },
+    });
+    expect(missing.response?.output).toBe('BLUE');
+    expect(missing.error).toContain('Required external trace');
+    expect(options.registers).toMatchObject({ answer: 'BLUE' });
+    const next = await run(provider, { ...options, testIdx: 8 });
+    expect(next.prompt.raw).toBe('Prior: Previous answer');
+    expect(next.success).toBe(true);
+  });
+
+  it.each(['trace', 'script', 'optional', 'output'] as const)(
+    'keeps earlier rejections for %s grading',
+    async (mode) => {
+      network().mockResolvedValueOnce(
+        Response.json({ batches: [{ resource: { droppedAttributesCount: 1 } }] }),
+      );
+      const provider = createMockProvider({
+        callApi: async (_, ctx) => {
+          const id = ctx!.traceparent!.split('-')[1];
+          expect(
+            await traces.fetchTraceContext(id, { providerConfig: tracing.provider, queryDelay: 0 }),
+          ).toBeNull();
+          return { output: 'ok', cost: 0.01, tokenUsage: { total: 3 } };
+        },
+      });
+      const assert = {
+        trace: [traceCheck],
+        script: [assertSpan],
+        optional: [output, { ...traceCheck, metric: 'trace', weight: 0 }],
+        output: [output],
+      }[mode];
+      const result = await run(provider, { test: { metadata: { evaluationId: evalId }, assert } });
+      expect(result.success).toBe(mode === 'output' || mode === 'optional');
+      expect(result).toMatchObject({
+        response: { output: 'ok' },
+        cost: 0.01,
+        tokenUsage: { total: 3 },
+      });
+      if (mode === 'optional') {
+        expect(result.namedScores.trace).toBe(0);
+      }
+    },
+  );
+
+  it.each(['ok', ''])(
+    'skips target setup but still requires external evidence for %j',
+    async (providerOutput) => {
+      const setup = vi.spyOn(agentWorkspace, 'createAgentWorkspaceForConfig');
+      const fetch = vi.spyOn(traces, 'fetchTraceContext');
+      const init = vi.spyOn(receiver, 'generateTraceContextIfNeeded');
+      const provider = createMockProvider();
+      const test = {
+        providerOutput,
+        threshold: 0.5,
+        assert: [{ ...output, value: providerOutput }, traceCheck],
+      };
+      const required = await run(provider, { test });
+      expect(required).toMatchObject({
+        success: false,
+        score: 0,
+        response: { output: providerOutput },
+        failureReason: ResultFailureReason.ERROR,
+      });
+      expect(required.error).toContain('Remove providerOutput');
+      const optional = await run(provider, {
+        test: { ...test, assert: [test.assert[0], { ...traceCheck, weight: 0 }] },
+      });
+      expect(optional.success).toBe(true);
+      for (const fn of [setup, fetch, init, provider.callApi]) {
+        expect(fn).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

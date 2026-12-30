@@ -138,44 +138,68 @@ export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:goal-success',
 ]);
 
-const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
-  'javascript',
-  'python',
-  'ruby',
-  'trace-error-spans',
-  'trace-span-count',
-  'trace-span-duration',
-  'trajectory:goal-success',
-  'trajectory:step-count',
-  'trajectory:tool-args-match',
-  'trajectory:tool-sequence',
-  'trajectory:tool-used',
-]);
+const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
+
+export class MissingTraceError extends Error {}
+
+function needsLocalTrace(type: string): boolean {
+  return type.startsWith('trace-') || type.startsWith('trajectory:');
+}
+
+function checkMissingTrace(type: string, weight?: number): string | undefined {
+  if (!needsLocalTrace(type)) {
+    return;
+  }
+  const reason = `No trace data available for ${type} assertion`;
+  if (weight !== 0) {
+    throw new MissingTraceError(reason);
+  }
+  return reason;
+}
+
+function isTraceAssertionType(type: string): boolean {
+  return needsLocalTrace(type) || type.startsWith('promptfoo:redteam:coding-agent:');
+}
+
+export function assertionRequiresTrace(assertion: AssertionOrSet, rejected = false): boolean {
+  if (assertion.weight === 0) {
+    return false;
+  }
+  if (assertion.type === 'assert-set') {
+    return assertion.assert.some((child) => assertionRequiresTrace(child, rejected));
+  }
+  // Scripts can access the trace dynamically. Once a snapshot is rejected,
+  // even a script that appears to grade output cannot trust remaining spans.
+  return rejected
+    ? assertionMayNeedTraceContext(assertion)
+    : isTraceAssertionType(getAssertionBaseType(assertion));
+}
 
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
     return assertion.assert.some(assertionUsesTrace);
   }
-
-  return TRACE_AWARE_ASSERTION_TYPES.has(getAssertionBaseType(assertion));
+  const type = getAssertionBaseType(assertion);
+  return SCRIPT_RESULT_ASSERTIONS.has(type) || isTraceAssertionType(type);
 }
 
 function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
+  if (assertion.type === 'assert-set') {
+    return assertion.assert.some(assertionMayNeedTraceContext);
+  }
   if (assertionUsesTrace(assertion)) {
     return true;
   }
 
-  if (assertion.type === 'assert-set') {
-    return assertion.assert.some(assertionMayNeedTraceContext);
+  const { value } = assertion;
+  if (typeof value !== 'string') {
+    return false;
   }
-
-  if (assertion.type.startsWith('promptfoo:redteam:coding-agent:')) {
-    return true;
+  if (!value.startsWith('file://')) {
+    return isPackagePath(value);
   }
-
-  return typeof assertion.value === 'string'
-    ? assertion.value.startsWith('file://') || isPackagePath(assertion.value)
-    : false;
+  const { filePath } = resolveAssertionFileUrl(value);
+  return isJavascriptFile(filePath) || filePath.endsWith('.py') || filePath.endsWith('.rb');
 }
 
 export function hasTraceAwareAssertions(assertions?: AssertionOrSet[]): boolean {
@@ -409,6 +433,7 @@ async function runAssertionInternal({
   traceId,
   traceData,
   claimStoredGradingUsage,
+  setWeight,
 }: {
   prompt?: string;
   provider?: ApiProvider;
@@ -421,6 +446,7 @@ async function runAssertionInternal({
   traceId?: string;
   traceData?: TraceData | null;
   claimStoredGradingUsage?: () => boolean;
+  setWeight?: number;
 }): Promise<GradingResult> {
   // Use resolved vars if provided, otherwise fall back to test.vars
   const resolvedVars = vars || test.vars || {};
@@ -478,8 +504,15 @@ async function runAssertionInternal({
       MODEL_GRADED_ASSERTION_TYPES.has(baseType) || baseType === 'g-eval' || baseType === 'pi';
     return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
   };
-  const scriptFailure = (reason: string): GradingResult =>
-    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
+  // A zero-weight set makes trace measurements optional. Its other checks and
+  // explicitly configured threshold still apply.
+  const weight = setWeight === 0 && isTraceAssertionType(baseType) ? 0 : assertion.weight;
+  const failure = (reason: string): GradingResult =>
+    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, weight);
+  const missingTrace = !context.trace && checkMissingTrace(baseType, weight);
+  if (missingTrace) {
+    return failure(missingTrace);
+  }
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
@@ -490,7 +523,7 @@ async function runAssertionInternal({
         try {
           valueFromScript = await assertionFunction(output, context);
         } catch (error) {
-          return scriptFailure(
+          return failure(
             `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
           );
         }
@@ -507,7 +540,7 @@ async function runAssertionInternal({
           );
           logger.debug(`Script ${filePath} output: ${valueFromScript}`);
         } catch (error) {
-          return scriptFailure((error as Error).message);
+          return failure((error as Error).message);
         }
       } else {
         renderedValue = loadValue(renderedValue);
@@ -524,7 +557,7 @@ async function runAssertionInternal({
       try {
         valueFromScript = await Promise.resolve(requiredModule(output, context));
       } catch (error) {
-        return scriptFailure(
+        return failure(
           `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
         );
       }
@@ -548,7 +581,6 @@ async function runAssertionInternal({
   // Centralized script output resolution
   // Script assertion types (javascript, python, ruby) interpret renderedValue as code to execute
   // All other types should use the script output as the comparison value
-  const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
 
   if (valueFromScript !== undefined && !SCRIPT_RESULT_ASSERTIONS.has(baseType)) {
     // Validate the script result type - only javascript/python/ruby can return functions
@@ -653,7 +685,7 @@ async function runAssertionInternal({
       result.metadata.renderedAssertionValue = renderedValue;
     }
 
-    return applyAssertionWeight(result, assertion.weight);
+    return applyAssertionWeight(result, weight);
   }
 
   throw new Error(`Unknown assertion type: ${assertion.type}`);
@@ -801,6 +833,15 @@ export async function runAssertions({
     }
   }
 
+  // Check prerequisites before dispatching sibling graders that could incur charges.
+  if (!preloadedTraceData) {
+    for (const { assertion, assertResult } of asserts) {
+      if (assertResult.parentAssertionSet?.assertionSet.weight !== 0) {
+        checkMissingTrace(getAssertionBaseType(assertion), assertion.weight);
+      }
+    }
+  }
+
   // Serialize when the grouping queue is active: concurrent dispatch can
   // reorder provider enqueues and split same-judge groups.
   // Read at call time: --env-file and the config's `env:` block are applied after this module is imported.
@@ -844,6 +885,7 @@ export async function runAssertions({
       assertIndex: index,
       traceId,
       traceData: preloadedTraceData,
+      setWeight: assertResult.parentAssertionSet?.assertionSet.weight,
       claimStoredGradingUsage,
     });
 

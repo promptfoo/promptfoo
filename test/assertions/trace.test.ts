@@ -1,7 +1,7 @@
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { assertionRequiresTrace, runAssertion, runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -246,4 +246,15 @@ it.each([
 ] as const)('includes multiline names for %s', async (type, value) => {
   const spans = createTrace([{ name: 'exec\nls', startTime: 1000, endTime: 1500, statusCode: 2 }]);
   expect(await runTraceAssertion({ type, value }, spans)).toMatchObject({ pass: false });
+});
+
+it.each([
+  ['is-json', 'file://schema.json', false],
+  ['equals', 'file://expected_output.txt', false],
+  ['equals', 'file://expected.cjs:getValue', true],
+  ['equals', 'file://expected.py:get_value', true],
+  ['equals', 'file://expected.rb:Values::Expected.get', true],
+  ['equals', 'package:expected:getValue', true],
+] as const)('checks rejected evidence for %s with %s', (type, value, required) => {
+  expect(assertionRequiresTrace({ type, value }, true)).toBe(required);
 });
