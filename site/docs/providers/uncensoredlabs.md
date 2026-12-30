@@ -1,6 +1,7 @@
 ---
 title: UncensoredLabs
 sidebar_label: UncensoredLabs
+sidebar_position: 60
 description: Evaluate standard and abliterated models with the UncensoredLabs API in Promptfoo. Configure Chat Completions, the Responses API, and a dedicated API key.
 ---
 
