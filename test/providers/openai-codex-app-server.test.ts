@@ -22,7 +22,9 @@ function createProvider(config: CodexAppServerConfig = {}) {
   return new OpenAICodexAppServerProvider({ config });
 }
 
-function promptContext(config: CodexAppServerConfig): CallApiContextParams {
+function promptContext(
+  config: Record<string, unknown> | CodexAppServerConfig,
+): CallApiContextParams {
   return { prompt: { raw: '{{input}}', label: 'Request', config }, vars: {} };
 }
 
@@ -133,6 +135,649 @@ describe('OpenAICodexAppServerProvider', () => {
     vi.clearAllMocks();
     restoreEnv();
   });
+
+  it.each([undefined, 'thr_receipt'])(
+    'disables environment access for every turn on thread %s',
+    async (threadId) => {
+      const server = enqueueServer({
+        autoReplyThread: 'thr_receipt',
+        threadEnvironments: [],
+      });
+      const provider = createProvider({ environment_access: false, thread_id: threadId });
+
+      expect((await provider.callApi('Read the receipt')).error).toBeUndefined();
+      const [threadRequest] = server.requests(threadId ? 'thread/resume' : 'thread/start');
+      if (threadId) {
+        expect(threadRequest.params).not.toHaveProperty('environments');
+      } else {
+        expect(threadRequest.params.environments).toEqual([]);
+      }
+      expect(server.requests('turn/start')[0].params.environments).toEqual([]);
+    },
+  );
+
+  it.each([
+    { threadEnvironments: undefined },
+    { threadEnvironments: null },
+    { threadEnvironments: [{ environmentId: 'local' }] },
+  ])(
+    'refuses to run a turn if the server reports $threadEnvironments for disabled environment access',
+    async ({ threadEnvironments }) => {
+      const server = enqueueServer({ autoReplyThread: 'thr_receipt', threadEnvironments });
+      const provider = createProvider({ environment_access: false });
+      expect((await provider.callApi('Read the receipt')).error).toContain(
+        'did not confirm an empty thread environment list',
+      );
+      expect(server.requests('turn/start')).toHaveLength(0);
+    },
+  );
+
+  it('reuses the automatic thread when a row spells out default environment access', async () => {
+    const server = enqueueServer({
+      autoReplyThread: 'thr_default',
+      threadStartIds: ['thr_default', 'thr_restricted'],
+      threadEnvironments: [],
+    });
+    const provider = createProvider({ persist_threads: true });
+    const prompt = 'Continue the conversation';
+    for (const environment_access of [undefined, true, undefined, false]) {
+      const result = await provider.callApi(prompt, promptContext({ environment_access }));
+      expect(result.metadata?.codexAppServer.threadId).toBe(
+        environment_access === false ? 'thr_restricted' : 'thr_default',
+      );
+    }
+    const starts = server.requests('thread/start');
+    expect(starts).toHaveLength(2);
+    expect(starts[0].params).not.toHaveProperty('environments');
+    expect(starts[1].params.environments).toEqual([]);
+  });
+
+  it.each([undefined, () => undefined])(
+    'inherits provider restrictions when a composed prompt config supplies %s',
+    async (unset) => {
+      const server = enqueueServer({
+        autoReplyThread: 'thr_programmatic',
+        threadEnvironments: [],
+      });
+      const sandboxPolicy = {
+        type: 'readOnly',
+        access: { type: 'restricted', readableRoots: ['/workspace/{{folder}}'] },
+        networkAccess: false,
+      };
+      const provider = createProvider({ environment_access: false, sandbox_policy: sandboxPolicy });
+      const call = (prompt: string, config: Record<string, unknown>) =>
+        provider.callApi(prompt, {
+          prompt: { raw: prompt, label: 'composed', config },
+          vars: { folder: 'receipts' },
+        });
+      const overrides = { environment_access: unset, sandbox_policy: unset };
+      const image = JSON.stringify([{ type: 'localImage', path: 'receipt.png' }]);
+      expect((await call(image, overrides)).error).toContain('environment_access: false');
+      expect(spawn).not.toHaveBeenCalled();
+      expect((await call('Read the receipt', overrides)).error).toBeUndefined();
+      const messages = server.messages();
+      expect(messages.find((msg) => msg.method === 'thread/start')?.params.environments).toEqual(
+        [],
+      );
+      expect(messages.find((msg) => msg.method === 'turn/start')?.params).toMatchObject({
+        environments: [],
+        sandboxPolicy: {
+          ...sandboxPolicy,
+          access: { type: 'restricted', readableRoots: ['/workspace/receipts'] },
+        },
+      });
+    },
+  );
+
+  it.each([null, 'false'])(
+    'rejects a supplied non-boolean environment access value %s',
+    async (value) => {
+      const provider = createProvider({ environment_access: false });
+      const result = await provider.callApi(
+        'Read the receipt',
+        promptContext({ environment_access: value }),
+      );
+      expect(result.error).toContain('Invalid OpenAI Codex app-server config: environment_access');
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not send a turn if Codex resumes an unexpected thread ID', async () => {
+    const server = enqueueServer();
+    const pending = createProvider({ thread_id: 'expected' }).callApi('Hello');
+    await reply(server, 'initialize');
+    await reply(server, 'thread/resume', { thread: { id: 'other' } });
+    expect((await pending).error).toContain('different thread');
+    expect(server.requests('turn/start')).toHaveLength(0);
+  });
+
+  it('requires the experimental protocol to disable environment access', () => {
+    expect(() => createProvider({ environment_access: false, experimental_api: false })).toThrow(
+      /requires the experimental/,
+    );
+  });
+
+  it.each([undefined, 'thr_receipt'])(
+    'releases a rejected persistent thread and verifies it again on retry (thread_id: %s)',
+    async (threadId) => {
+      const threadEnvironments = [{ environmentId: 'local' }];
+      const server = enqueueServer({ autoReplyThread: 'thr_receipt', threadEnvironments });
+      const provider = createProvider({
+        environment_access: false,
+        persist_threads: true,
+        thread_id: threadId,
+        thread_cleanup: threadId ? 'archive' : 'none',
+      });
+      const prompt = 'Read the receipt';
+      expect((await provider.callApi(prompt)).error).toContain(
+        'did not confirm an empty thread environment list',
+      );
+      const requests = () => server.messages().map((message) => message.method);
+      expect(requests()).toContain('thread/unsubscribe');
+      expect(requests()).not.toContain('thread/archive');
+      expect(requests()).not.toContain('turn/start');
+
+      threadEnvironments.length = 0;
+      expect((await provider.callApi(prompt)).error).toBeUndefined();
+      const acquire = threadId ? 'thread/resume' : 'thread/start';
+      expect(requests().filter((method) => method === acquire)).toHaveLength(2);
+      expect(requests().filter((method) => method === 'turn/start')).toHaveLength(1);
+    },
+  );
+
+  it.each([{ reject: true }, { reject: false }])(
+    'restores an explicit subscription after a nonpersistent resume (rejected: $reject)',
+    async ({ reject }) => {
+      const threadId = 'thr_shared';
+      const server = enqueueServer({
+        autoReplyThread: threadId,
+        threadEnvironments: [{ environmentId: 'local' }],
+      });
+      const provider = createProvider({
+        persist_threads: true,
+        thread_id: threadId,
+        developer_instructions: 'original instructions',
+      });
+      const prompt = 'Read the receipt';
+      expect((await provider.callApi(prompt)).error).toBeUndefined();
+      const oneOff = await provider.callApi(
+        prompt,
+        promptContext({
+          thread_id: threadId,
+          persist_threads: false,
+          environment_access: !reject,
+          developer_instructions: 'one-off instructions',
+        }),
+      );
+      if (reject) {
+        expect(oneOff.error).toContain('did not confirm an empty thread environment list');
+      } else {
+        expect(oneOff.error).toBeUndefined();
+      }
+
+      // The one-off resume changed the active instructions, even if it never started a turn.
+      const beforeRetry = server.messages().length;
+      expect((await provider.callApi(prompt)).error).toBeUndefined();
+      const retry = server.messages().slice(beforeRetry);
+      const reacquired = retry.find((msg) =>
+        ['thread/start', 'thread/resume'].includes(msg.method),
+      );
+      expect(reacquired?.params.developerInstructions).toBe('original instructions');
+      expect(retry.findIndex((msg) => msg.method === 'turn/start')).toBeGreaterThan(
+        retry.indexOf(reacquired),
+      );
+    },
+  );
+
+  it.each([
+    { ephemeral: true, overrides: {}, allowed: true },
+    { ephemeral: true, overrides: { environment_access: false }, allowed: false },
+    { ephemeral: false, overrides: {}, allowed: true },
+    { ephemeral: false, overrides: { developer_instructions: 'Different' }, allowed: false },
+    { ephemeral: true, overrides: { model_reasoning_effort: 'high' }, allowed: false },
+    { ephemeral: true, overrides: { reasoning_summary: 'detailed' }, allowed: false },
+    { ephemeral: true, overrides: { network_access_enabled: true }, allowed: false },
+    {
+      ephemeral: true,
+      overrides: {
+        collaboration_mode: {
+          mode: 'plan',
+          settings: { model: 'gpt-5.4', reasoning_effort: 'low', developer_instructions: null },
+        },
+      },
+      allowed: false,
+    },
+    { ephemeral: true, overrides: { output_schema: { type: 'string' } }, allowed: true },
+  ])(
+    'preserves the automatic conversation ID with $overrides (ephemeral: $ephemeral)',
+    async ({ ephemeral, overrides, allowed }) => {
+      const originalId = 'thr_original';
+      const server = enqueueServer({
+        autoReplyThread: originalId,
+        threadStartIds: [originalId, 'thr_replacement'],
+        threadEnvironments: [{ environmentId: 'local' }],
+      });
+      const provider = createProvider({ persist_threads: true, ephemeral });
+      const prompt = 'Continue the conversation';
+      const first = await provider.callApi(prompt);
+      expect(first.metadata?.codexAppServer.threadId).toBe(originalId);
+      const explicit = await provider.callApi(
+        prompt,
+        promptContext({
+          thread_id: first.metadata?.codexAppServer.threadId,
+          persist_threads: false,
+          ...overrides,
+        }),
+      );
+      if (allowed) {
+        expect(explicit.metadata?.codexAppServer.threadId).toBe(originalId);
+      } else {
+        expect(explicit.error).toContain('Cannot change resume settings');
+      }
+      const next = await provider.callApi(prompt);
+      expect(next.metadata?.codexAppServer.threadId).toBe(originalId);
+      const methods = server.messages().map((msg) => msg.method);
+      expect(methods.filter((method) => method === 'thread/start')).toHaveLength(1);
+      expect(methods).not.toContain('thread/resume');
+      expect(methods).not.toContain('thread/unsubscribe');
+      const turns = server.requests('turn/start');
+      expect(turns).toHaveLength(allowed ? 3 : 2);
+      if ('output_schema' in overrides) {
+        expect(turns[1].params.outputSchema).toEqual(overrides.output_schema);
+        expect(turns[2].params).not.toHaveProperty('outputSchema');
+      }
+    },
+  );
+
+  it('compares nested settings by value when borrowing an automatic subscription', async () => {
+    const threadId = 'thr_canonical_settings';
+    const server = enqueueServer({
+      autoReplyThread: threadId,
+    });
+    const provider = createProvider({
+      persist_threads: true,
+      sandbox_policy: { type: 'readOnly', networkAccess: false },
+    });
+    const prompt = 'Read the receipt';
+    expect((await provider.callApi(prompt)).metadata?.codexAppServer.threadId).toBe(threadId);
+
+    const borrower = await provider.callApi(
+      prompt,
+      promptContext({
+        thread_id: threadId,
+        persist_threads: false,
+        sandbox_policy: { networkAccess: false, type: 'readOnly' },
+      }),
+    );
+    expect(borrower.error).toBeUndefined();
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(server.requests('thread/start')).toHaveLength(1);
+    expect(server.requests('thread/resume')).toHaveLength(0);
+    expect(server.requests('turn/start')).toHaveLength(2);
+  });
+
+  it.each([
+    {
+      name: 'dotted and nested settings',
+      firstConfig: { 'history.max_bytes': 1000, history: { max_bytes: 2000 } },
+      secondConfig: { history: { max_bytes: 2000 }, 'history.max_bytes': 1000 },
+      firstFlags: ['history.max_bytes=1000', 'history.max_bytes=2000'],
+    },
+    {
+      name: 'legacy and canonical flag names',
+      firstConfig: { use_legacy_landlock: false, 'features.use_legacy_landlock': true },
+      secondConfig: { 'features.use_legacy_landlock': true, use_legacy_landlock: false },
+      firstFlags: ['use_legacy_landlock=false', 'features.use_legacy_landlock=true'],
+    },
+    {
+      name: 'whitespace around keys',
+      firstConfig: { 'history.max_bytes': 1000, ' history.max_bytes ': 2000 },
+      secondConfig: { ' history.max_bytes ': 2000, 'history.max_bytes': 1000 },
+      firstFlags: ['history.max_bytes=1000', ' history.max_bytes =2000'],
+    },
+  ])(
+    'keeps processes separate when changing the order of $name',
+    async ({ firstConfig, secondConfig, firstFlags }) => {
+      const threadId = 'thr_cli_order';
+      enqueueServer({ autoReplyThread: threadId });
+      enqueueServer({ autoReplyThread: threadId });
+      const provider = createProvider();
+      const prompt = 'Read the receipt';
+      const call = (cli_config: Record<string, unknown>) =>
+        provider.callApi(prompt, promptContext({ cli_config }));
+      expect((await call(firstConfig)).error).toBeUndefined();
+      expect((await call(secondConfig)).error).toBeUndefined();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      const flags = spawn.mock.calls.map(([, args]) =>
+        (args as string[]).filter((arg) => firstFlags.includes(arg)),
+      );
+      expect(flags).toEqual([firstFlags, [...firstFlags].reverse()]);
+    },
+  );
+
+  it('checks a transient caller against the latest sticky settings of an explicit owner', async () => {
+    const threadId = 'thr_explicit_settings';
+    const server = enqueueServer({ autoReplyThread: threadId });
+    const provider = createProvider({ thread_id: threadId, persist_threads: true });
+    const prompt = 'Read the receipt';
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi(prompt, promptContext(config));
+    expect((await call({})).error).toBeUndefined();
+
+    for (const overrides of [
+      { model_reasoning_effort: 'high' },
+      { sandbox_policy: { type: 'dangerFullAccess' } },
+      { developer_instructions: 'One-off profile', model_reasoning_effort: 'high' },
+    ]) {
+      expect((await call({ persist_threads: false, ...overrides })).error).toBeDefined();
+    }
+    expect((await call({})).error).toBeUndefined();
+    expect((await call({ model_reasoning_effort: 'high' })).error).toBeUndefined();
+    expect((await call({})).error).toBeUndefined();
+    expect((await call({ persist_threads: false })).error).toContain('Cannot change turn settings');
+    expect(
+      (await call({ persist_threads: false, model_reasoning_effort: 'high' })).error,
+    ).toBeUndefined();
+
+    const turns = server.requests('turn/start');
+    expect(turns.map((msg) => msg.params.effort)).toEqual([
+      undefined,
+      undefined,
+      'high',
+      undefined,
+      'high',
+    ]);
+    expect(turns.every((msg) => msg.params.sandboxPolicy.type === 'readOnly')).toBe(true);
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    expect(server.requests('thread/unsubscribe')).toHaveLength(0);
+  });
+
+  it('tracks model and effort inside the active collaboration mode when lending an explicit thread', async () => {
+    const threadId = 'thr_plan_settings';
+    const server = enqueueServer({ autoReplyThread: threadId });
+    const provider = createProvider({
+      thread_id: threadId,
+      persist_threads: true,
+      model: 'base-model',
+    });
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi('Continue', promptContext(config));
+    const plan = (model: string, effort: string) => ({
+      collaboration_mode: {
+        mode: 'plan',
+        settings: { model, reasoning_effort: effort, developer_instructions: 'Keep the plan.' },
+      },
+    });
+    // The preset wins over the same request's standalone model and effort.
+    expect(
+      (await call({ ...plan('plan-model', 'high'), model_reasoning_effort: 'low' })).error,
+    ).toBeUndefined();
+    expect(
+      (await call({ persist_threads: false, ...plan('plan-model', 'high') })).error,
+    ).toBeUndefined();
+    // The configured model alone now replaces the preset's model, while retaining high effort.
+    expect((await call({})).error).toBeUndefined();
+    expect((await call({ persist_threads: false, ...plan('plan-model', 'high') })).error).toContain(
+      'Cannot change turn settings',
+    );
+    expect(
+      (await call({ persist_threads: false, ...plan('base-model', 'high') })).error,
+    ).toBeUndefined();
+    expect((await call({ model_reasoning_effort: 'low' })).error).toBeUndefined();
+    expect((await call({ persist_threads: false, ...plan('base-model', 'high') })).error).toContain(
+      'Cannot change turn settings',
+    );
+    expect(
+      (await call({ persist_threads: false, ...plan('base-model', 'low') })).error,
+    ).toBeUndefined();
+    expect(server.requests('thread/resume')).toHaveLength(1);
+    expect(server.requests('turn/start')).toHaveLength(6);
+  });
+
+  it('requires an owner to reestablish fields whose changes were not acknowledged', async () => {
+    const threadId = 'thr_unknown_settings';
+    const server = enqueueServer({ autoReplyThread: threadId });
+    const provider = createProvider({ thread_id: threadId, persist_threads: true });
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi('Continue', promptContext(config));
+    expect((await call({})).error).toBeUndefined();
+    vi.spyOn(server.proc.stdin, 'write').mockImplementationOnce((chunk: unknown) => {
+      const request = JSON.parse(String(chunk));
+      expect(request.method).toBe('turn/start');
+      queueMicrotask(() =>
+        server.send({ id: request.id, error: { code: -32000, message: 'unconfirmed' } }),
+      );
+      return true;
+    });
+    expect((await call({ model_reasoning_effort: 'high' })).error).toContain('unconfirmed');
+    expect((await call({ reasoning_summary: 'concise' })).error).toBeUndefined();
+    const borrower = { persist_threads: false, reasoning_summary: 'concise' };
+    expect((await call(borrower)).error).toContain('Cannot change turn settings');
+    expect((await call({ ...borrower, model_reasoning_effort: 'high' })).error).toContain(
+      'Cannot change turn settings',
+    );
+    expect((await call({ model_reasoning_effort: 'low' })).error).toBeUndefined();
+    expect((await call({ ...borrower, model_reasoning_effort: 'low' })).error).toBeUndefined();
+  });
+
+  it('keeps a cached explicit subscription when a one-off caller requests the same settings', async () => {
+    const threadId = 'thr_borrowed';
+    const server = enqueueServer({ autoReplyThread: threadId, threadEnvironments: [] });
+    const provider = createProvider({
+      thread_id: threadId,
+      persist_threads: true,
+      environment_access: false,
+    });
+    const prompt = 'Read the receipt';
+    expect((await provider.callApi(prompt)).error).toBeUndefined();
+    expect(
+      (await provider.callApi(prompt, promptContext({ persist_threads: false }))).error,
+    ).toBeUndefined();
+    expect((await provider.callApi(prompt)).error).toBeUndefined();
+    const methods = server.messages().map((msg) => msg.method);
+    expect(methods.filter((method) => method === 'thread/resume')).toHaveLength(1);
+    expect(methods.filter((method) => method === 'turn/start')).toHaveLength(3);
+    expect(methods).not.toContain('thread/unsubscribe');
+  });
+
+  it('preserves a restricted explicit thread across persistence and process options', async () => {
+    const threadId = '01a24031-1353-7d01-bceb-2d4e4fe8b21e';
+    const server = enqueueServer({ autoReplyThread: threadId, threadEnvironments: [] });
+    const other = enqueueServer({ autoReplyThread: threadId });
+    const fresh = enqueueServer({ autoReplyThread: threadId });
+    const provider = createProvider({ thread_id: threadId, persist_threads: true });
+    const prompt = 'Read the receipt';
+    const call = (config: Record<string, unknown>) =>
+      provider.callApi(prompt, promptContext(config));
+
+    expect((await call({ environment_access: false })).error).toBeUndefined();
+    for (const persist_threads of [false, true]) {
+      for (const overrides of [
+        { environment_access: true },
+        { environment_access: false, developer_instructions: 'Different instructions' },
+        {},
+      ]) {
+        expect((await call({ persist_threads, ...overrides })).error).toContain(
+          'environment_access: false',
+        );
+      }
+    }
+    expect(
+      (await call({ persist_threads: false, cli_env: { RECEIPT_PROFILE: 'other' } })).error,
+    ).toContain('environment_access: false');
+    expect((await call({ reuse_server: false })).error).toContain('environment_access: false');
+    for (const alias of [
+      threadId.toUpperCase(),
+      threadId.replaceAll('-', ''),
+      `{${threadId}}`,
+      `urn:uuid:${threadId}`,
+    ]) {
+      expect((await call({ thread_id: alias })).error).toContain('environment_access: false');
+    }
+    expect(
+      (
+        await call({
+          thread_id: threadId.toUpperCase(),
+          persist_threads: false,
+          environment_access: false,
+        })
+      ).error,
+    ).toBeUndefined();
+    expect((await call({ environment_access: false })).error).toBeUndefined();
+    const messages = server.messages();
+    expect(other.requests('thread/resume')).toHaveLength(0);
+    expect(fresh.requests('thread/resume')).toHaveLength(0);
+    expect(messages.filter((msg) => msg.method === 'thread/resume')).toHaveLength(1);
+    expect(messages.some((msg) => msg.method === 'thread/unsubscribe')).toBe(false);
+    expect(
+      messages.filter((msg) => msg.method === 'turn/start').map((msg) => msg.params.environments),
+    ).toEqual([[], [], []]);
+  });
+
+  it('honors a later restriction even for the original automatic subscription', async () => {
+    const thread_id = 'thr_shared';
+    const first = enqueueServer({ autoReplyThread: thread_id });
+    const other = enqueueServer({ autoReplyThread: thread_id, threadEnvironments: [] });
+    const provider = createProvider({
+      persist_threads: true,
+      ephemeral: false,
+      thread_pool_size: 4,
+    });
+    const call = (config: CodexAppServerConfig, prompt = 'Hello') =>
+      provider.callApi(prompt, promptContext(config));
+    const restricted = { thread_id, cli_env: { PROFILE: 'restricted' }, environment_access: false };
+    expect((await call({})).error).toBeUndefined();
+    expect((await call(restricted)).error).toBeUndefined();
+    for (const config of [{ thread_id }, {}]) {
+      const result = await call(
+        config,
+        JSON.stringify([{ type: 'localImage', path: '/private.png' }]),
+      );
+      expect(result.error).toContain('environment_access: false');
+    }
+    expect(first.requests('turn/start')).toHaveLength(1);
+    expect((await call(restricted)).error).toBeUndefined();
+    expect(other.requests('thread/resume')).toHaveLength(1);
+  });
+
+  it('leaves a cached subscription on another process intact during a one-off resume', async () => {
+    const threadId = 'thr_two_processes';
+    const original = enqueueServer({ autoReplyThread: threadId });
+    const other = enqueueServer({ autoReplyThread: threadId });
+    const provider = createProvider({ thread_id: threadId, persist_threads: true });
+    const prompt = 'Read the receipt';
+    expect((await provider.callApi(prompt)).error).toBeUndefined();
+    const result = await provider.callApi(
+      prompt,
+      promptContext({ persist_threads: false, cli_env: { RECEIPT_PROFILE: 'other' } }),
+    );
+    expect(result.error).toBeUndefined();
+    expect((await provider.callApi(prompt)).error).toBeUndefined();
+    expect(original.requests('thread/resume')).toHaveLength(1);
+    expect(original.requests('thread/unsubscribe')).toHaveLength(0);
+    expect(other.requests('thread/unsubscribe')).toHaveLength(1);
+  });
+
+  it('queues a matching explicit caller behind an active automatic turn', async () => {
+    const turn = await startMockTurn({ persist_threads: true });
+    const { threadId } = turn.ids;
+    const resume = (config: CodexAppServerConfig) =>
+      turn.provider.callApi('Continue', promptContext({ thread_id: threadId, ...config }));
+    const conflicting = await resume({
+      persist_threads: false,
+      developer_instructions: 'Different',
+    });
+    expect(conflicting.error).toContain('another turn is using it');
+    const matching = resume({});
+    await flushRequests();
+    expect(turn.server.requests('turn/start')).toHaveLength(1);
+    expect((await turn.complete()).error).toBeUndefined();
+    await turn.server.next('turn/start');
+    completeTurn(turn.server, threadId, turn.ids.turnId);
+    expect((await matching).error).toBeUndefined();
+    expect(turn.server.requests('thread/resume')).toHaveLength(0);
+    expect(turn.server.requests('thread/unsubscribe')).toHaveLength(0);
+  });
+
+  it.each([
+    { type: 'localImage', path: '/private/screenshot.png' },
+    { type: 'local_image', path: '../screenshot.png' },
+    { type: 'image', url: 'https://example.com/screenshot.png' },
+    { type: 'image', url: 'http://example.com/screenshot.png' },
+    { type: 'image', url: 'data:image/png' },
+    { type: 'image', url: 'file:///private/screenshot.png' },
+    { type: 'image', url: '/private/screenshot.png' },
+    { type: 'image', url: '../screenshot.png' },
+    { type: 'skill', name: 'skill', path: '/private/SKILL.md' },
+    { type: 'mention', name: 'file', path: 'file:///private/screenshot.png' },
+    { type: 'mention', name: 'file', path: '/private/screenshot.png' },
+  ])(
+    'rejects an unsupported attachment ($type) before starting Codex with environment access disabled',
+    async (attachment) => {
+      const provider = createProvider({ environment_access: false });
+      const prompt = JSON.stringify([
+        { type: 'text', text: 'Describe the attachment' },
+        attachment,
+      ]);
+      expect((await provider.callApi(prompt)).error).toContain('environment_access: false');
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('forwards inline images and configured mentions with environment access disabled', async () => {
+    const server = enqueueServer({ autoReplyThread: 'thr_safe', threadEnvironments: [] });
+    const provider = createProvider({ environment_access: false });
+    const attachments = [
+      {
+        type: 'image',
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4Ky/IcsKcYY9cD6/MOQAgWQSO2gWoggAAAABJRU5ErkJggg==',
+      },
+      { type: 'mention', name: 'connector', path: 'app://connector/resource' },
+      { type: 'mention', name: 'reader', path: 'mcp://receipt' },
+      { type: 'mention', name: 'plugin', path: 'plugin://my-plugin' },
+    ];
+    const text = { type: 'text', text: 'Review these inputs' };
+    const spans = installTracerSpy();
+    const prompt = JSON.stringify([text, ...attachments]);
+    expect(
+      (await provider.callApi(prompt, { vars: {}, prompt: { raw: prompt, label: prompt } })).error,
+    ).toBeUndefined();
+    const recorded = JSON.stringify(spans.map((s) => s.attributes));
+    expect(recorded).toContain(text.text);
+    expect(recorded).not.toContain('iVBORw0');
+    expect(recorded).not.toContain('mcp://receipt');
+    expect(server.requests('turn/start')[0].params.input).toEqual([
+      { ...text, text_elements: [] },
+      ...attachments,
+    ]);
+  });
+
+  it.each([
+    { status: 'completed', error: null, spanStatus: { code: SpanStatusCode.OK } },
+    {
+      status: 'failed',
+      error: { message: 'Lookup failed' },
+      spanStatus: { code: SpanStatusCode.ERROR, message: 'Lookup failed' },
+    },
+  ])(
+    'records the span status for a $status MCP tool call',
+    async ({ status, error, spanStatus }) => {
+      const spans = installTracerSpy();
+      const turn = await startMockTurn();
+      turn.item({
+        type: 'mcpToolCall',
+        id: 'call',
+        server: 'inventory',
+        tool: 'lookup_order',
+        status,
+        error,
+      });
+      await turn.complete();
+      expect(spans.find((s) => s.name === 'mcp inventory/lookup_order')?.status).toEqual(
+        spanStatus,
+      );
+    },
+  );
 
   it('identifies MCP and dynamic tools on their execution spans', async () => {
     const spans = installTracerSpy();

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { type ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -20,6 +21,7 @@ import {
   openTurnSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { parseDataUrl } from '../../util/dataUrl';
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
@@ -247,6 +249,7 @@ export interface CodexAppServerConfig {
   service_tier?: CodexAppServerServiceTier;
   sandbox_mode?: CodexAppServerSandboxMode;
   sandbox_policy?: Record<string, unknown>;
+  environment_access?: boolean;
   network_access_enabled?: boolean;
   approval_policy?: CodexAppServerApprovalPolicy;
   approvals_reviewer?: 'user' | 'auto_review' | 'guardian_subagent';
@@ -378,7 +381,10 @@ interface ThreadHandle {
   threadId: string;
   response: any;
   cacheKey?: string;
-  persistent: boolean;
+  autoResumeKey?: string;
+  environmentAccess: boolean;
+  // Fingerprints of acknowledged fields. Null means a change was sent without an acknowledgement.
+  stickyTurnSettings: Record<string, string | null>;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -522,6 +528,7 @@ const CodexAppServerConfigShape = {
   service_tier: z.enum(['fast', 'flex']).optional(),
   sandbox_mode: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
   sandbox_policy: z.record(z.string(), z.unknown()).optional(),
+  environment_access: z.boolean().optional(),
   network_access_enabled: z.boolean().optional(),
   approval_policy: CodexAppServerApprovalPolicySchema.optional(),
   approvals_reviewer: z.enum(['user', 'auto_review', 'guardian_subagent']).optional(),
@@ -574,7 +581,11 @@ function parseCodexAppServerConfig(
     : CodexAppServerConfigSchema;
 
   try {
-    return schema.parse(config ?? {});
+    const parsed = schema.parse(config ?? {});
+    if (parsed.environment_access === false && parsed.experimental_api === false) {
+      throw new Error('environment_access: false requires the experimental Codex app-server API');
+    }
+    return parsed;
   } catch (error) {
     if (error instanceof z.ZodError) {
       const issues = error.issues
@@ -654,6 +665,41 @@ function mergeCodexAppServerConfig(
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hashSettings(settings: Record<string, unknown>): string {
+  const json = JSON.stringify(settings, (_key, value: unknown) =>
+    isPlainObject(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        )
+      : value,
+  );
+  return crypto.createHash('sha256').update(json).digest('hex');
+}
+
+export function isVirtualMentionPath(path: string): boolean {
+  return /^(?:app|mcp|plugin):\/\//.test(path);
+}
+
+function checkBorrowedTurn(handle: ThreadHandle, stickyTurnSettings: Record<string, string>): void {
+  if (!isDeepStrictEqual(handle.stickyTurnSettings, stickyTurnSettings)) {
+    throw new Error('Cannot change turn settings when borrowing a persistent Codex thread');
+  }
+}
+
+function normalizeThreadId(threadId: string): string {
+  // Codex parses thread IDs as UUIDs, so alternate spellings must share the same policy and queue.
+  const unwrapped = threadId.replace(/^urn:uuid:(.*)$|^\{(.*)\}$/, '$1$2');
+  const hyphenated = unwrapped.replace(
+    /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i,
+    '$1-$2-$3-$4-$5',
+  );
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(hyphenated)
+    ? hyphenated.toLowerCase()
+    : threadId;
 }
 
 function flattenConfig(
@@ -1375,18 +1421,27 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     // but runtime variable rendering must not recurse into provider methods.
     delete mergedConfig.provider;
     const config = renderVarsInObject(mergedConfig, context?.vars) as CodexAppServerConfig;
+    // A programmatic row can leave a restriction unset, including after template rendering.
+    if (config.environment_access === undefined) {
+      config.environment_access = this.config.environment_access;
+    }
+    if (config.sandbox_policy === undefined && this.config.sandbox_policy) {
+      config.sandbox_policy = renderVarsInObject(this.config.sandbox_policy, context?.vars);
+    }
     const requestedModel =
       typeof config.model === 'string' && config.model ? config.model : undefined;
 
+    const promptInput = this.parsePromptInput(prompt);
+    const cacheBasis = context?.prompt?.raw ?? prompt;
     return withGenAISpan(
-      this.buildSpanContext(prompt, context, requestedModel),
-      () => this.callApiInternal(prompt, context, callOptions, config, cleanupGeneration),
+      this.buildSpanContext(promptInput, context, requestedModel),
+      () => this.callApiInternal(promptInput, cacheBasis, callOptions, config, cleanupGeneration),
       (response) => this.extractSpanResult(response, requestedModel),
     );
   }
 
   private buildSpanContext(
-    prompt: string,
+    input: CodexAppServerUserInput[],
     context: CallApiContextParams | undefined,
     requestedModel: string | undefined,
   ): GenAISpanContext {
@@ -1401,9 +1456,12 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         typeof context?.test?.vars?.__testIdx === 'number'
           ? context.test.vars.__testIdx
           : undefined,
-      promptLabel: context?.prompt?.label,
+      // Auto-generated labels may contain the full prompt, including attachment data.
+      promptLabel: input.every((item) => item.type === 'text') ? context?.prompt?.label : undefined,
       traceparent: context?.traceparent,
-      requestBody: prompt,
+      requestBody: input
+        .map((item) => (item.type === 'text' ? item.text : `[${item.type}]`))
+        .join('\n'),
     };
   }
 
@@ -1440,8 +1498,8 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private async callApiInternal(
-    prompt: string,
-    context: CallApiContextParams | undefined,
+    promptInput: CodexAppServerUserInput[],
+    promptCacheBasis: string,
     callOptions: CallApiOptionsParams | undefined,
     rawConfig: CodexAppServerConfig,
     cleanupGeneration: number,
@@ -1468,6 +1526,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       thread_cleanup: 'unsubscribe',
       reuse_server: true,
       ...config,
+      ...(config.thread_id && { thread_id: normalizeThreadId(config.thread_id) }),
       working_dir: workingDirectory,
       additional_directories: this.resolveAdditionalDirectories(config),
     };
@@ -1475,7 +1534,14 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     const currentTraceparent = getTraceparent();
     const apiKey = this.getApiKey(resolvedConfig);
     const env = this.prepareEnvironment(resolvedConfig, currentTraceparent, apiKey);
-    const promptInput = this.parsePromptInput(prompt);
+    if (resolvedConfig.environment_access === false) {
+      const unsupported = promptInput.find((item) => !this.canSendWithoutEnvironment(item));
+      if (unsupported) {
+        return {
+          error: `OpenAI Codex app-server cannot send this ${unsupported.type} input with environment_access: false. Use text, an inline base64 image data URL, or an app://, mcp://, or plugin:// mention.`,
+        };
+      }
+    }
     const connectionKey = this.generateConnectionKey(env, resolvedConfig);
     const useReusableConnection =
       resolvedConfig.reuse_server !== false && !resolvedConfig.deep_tracing;
@@ -1495,7 +1561,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         localConnection = connection;
       }
 
-      const promptCacheBasis = context?.prompt?.raw ?? prompt;
       const explicitThreadQueueKey = resolvedConfig.thread_id
         ? `thread_id:${resolvedConfig.thread_id}`
         : undefined;
@@ -1527,17 +1592,26 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
             callOptions,
           );
         }
+        if (threadHandle.cacheKey && this.threads.get(threadHandle.cacheKey) !== threadHandle) {
+          throw new Error(
+            'Codex thread subscription changed before the turn could start. Retry the call.',
+          );
+        }
         this.protectThread(threadHandle.threadId);
         let turnStarted = false;
         try {
-          const queueKey = explicitThreadQueueKey
-            ? undefined
-            : this.getThreadRunQueueKey(resolvedConfig, threadHandle);
-
+          // An explicit caller borrowing an auto-started thread shares the automatic caller's queue.
+          const queueKey = threadHandle.autoResumeKey ? threadHandle.cacheKey : undefined;
           return await this.runSerializedThreadTurn(
             queueKey,
             callOptions?.abortSignal,
             async () => {
+              // A cached explicit or automatic subscription can cross an async boundary
+              // after the first access check. Check again immediately before turn/start.
+              const resumeKey = threadHandle.autoResumeKey ?? threadHandle.cacheKey;
+              if (resumeKey) {
+                this.checkThreadAccess(threadHandle.threadId, resumeKey);
+              }
               turnStarted = true;
               const state = this.createTurnState(
                 connection,
@@ -1550,6 +1624,21 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
               );
               this.registerTurnState(state);
               try {
+                const ownerOverrides =
+                  threadHandle.cacheKey &&
+                  !threadHandle.autoResumeKey &&
+                  resolvedConfig.persist_threads
+                    ? this.getStickyTurnSettings(resolvedConfig)
+                    : undefined;
+                if (ownerOverrides) {
+                  const settings = threadHandle.stickyTurnSettings;
+                  for (const [key, value] of Object.entries(ownerOverrides)) {
+                    if (settings[key] !== value) {
+                      // A cancelled request may still have changed this field on the server.
+                      settings[key] = null;
+                    }
+                  }
+                }
                 const turnResponse = await connection.request(
                   'turn/start',
                   this.buildTurnStartParams(threadHandle.threadId, promptInput, resolvedConfig),
@@ -1557,6 +1646,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
                     abortSignal: callOptions?.abortSignal,
                     timeoutMs: this.getRequestTimeoutMs(resolvedConfig),
                     onResponse: (response) => {
+                      if (ownerOverrides) {
+                        // Omitted overrides retain their previous value, including unknown ones.
+                        Object.assign(threadHandle.stickyTurnSettings, ownerOverrides);
+                      }
                       const turnId = (response as any)?.turn?.id;
                       if (typeof turnId === 'string') {
                         this.updateTurnStateId(state, turnId);
@@ -1970,10 +2063,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     const keyData = {
       env: stableEnv,
       codex_path_override: config.codex_path_override,
-      cli_config: this.getResolvedCliConfig(config, env),
+      // Codex applies CLI overrides in order, including aliases for the same setting.
+      args: this.buildAppServerArgs(config, env),
       experimental_api: config.experimental_api,
     };
-    const hash = crypto.createHash('sha256').update(JSON.stringify(keyData)).digest('hex');
+    const hash = hashSettings(keyData);
     return `openai:codex-app-server:connection:${hash}`;
   }
 
@@ -1985,29 +2079,12 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     const keyData = {
       connectionKey,
       prompt: promptCacheBasis,
-      working_dir: config.working_dir,
-      additional_directories: config.additional_directories,
-      model: config.model,
-      model_provider: config.model_provider,
-      service_tier: config.service_tier,
-      sandbox_mode: config.sandbox_mode,
-      sandbox_policy: config.sandbox_policy,
-      network_access_enabled: config.network_access_enabled,
-      approval_policy: config.approval_policy,
-      approvals_reviewer: config.approvals_reviewer,
-      model_reasoning_effort: config.model_reasoning_effort,
-      reasoning_summary: config.reasoning_summary,
-      personality: config.personality,
-      base_instructions: config.base_instructions,
-      developer_instructions: config.developer_instructions,
-      collaboration_mode: config.collaboration_mode,
+      start: this.buildThreadStartParams(config),
+      turn: this.buildStickyTurnParams(config),
       output_schema: config.output_schema,
-      base_url: config.base_url,
-      ephemeral: config.ephemeral,
-      experimental_raw_events: config.experimental_raw_events,
-      persist_extended_history: config.persist_extended_history,
+      additional_directories: config.additional_directories,
     };
-    const hash = crypto.createHash('sha256').update(JSON.stringify(keyData)).digest('hex');
+    const hash = hashSettings(keyData);
     return `openai:codex-app-server:thread:${hash}`;
   }
 
@@ -2017,59 +2094,85 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private generateExplicitThreadCacheKey(
-    connectionKey: string,
+    connectionInstanceId: string,
     threadId: string,
     config: CodexAppServerConfig,
   ): string {
-    const resumeHash = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify({
-          connectionKey,
-          resume: this.buildThreadResumeParams(threadId, config),
-        }),
-      )
-      .digest('hex');
+    const resumeHash = hashSettings({
+      connectionInstanceId,
+      resume: this.buildThreadParams(config),
+      environment_access: config.environment_access ?? true,
+    });
     return `${this.generateExplicitThreadCachePrefix(threadId)}${resumeHash}`;
   }
 
-  private async discardOtherExplicitThreadVariants(
-    prefix: string,
+  // A saved thread can have subscriptions on several processes. Check every restriction
+  // before selecting or discarding one, including when an automatic caller reuses its cache.
+  private checkThreadAccess(threadId: string, resumeKey: string): void {
+    for (const handle of this.threads.values()) {
+      if (
+        !handle.environmentAccess &&
+        handle.threadId === threadId &&
+        (handle.autoResumeKey ?? handle.cacheKey) !== resumeKey
+      ) {
+        throw new Error(
+          'Cannot change resume settings for a cached Codex thread with environment_access: false',
+        );
+      }
+    }
+  }
+
+  private async prepareExplicitThread(
     keepKey: string,
+    stickyTurnSettings: Record<string, string>,
     connection: CodexAppServerConnection,
-    connectionKey: string,
-    timeoutMs: number,
-  ): Promise<void> {
-    const staleKeys = Array.from(this.threads.keys()).filter(
-      (key) => key.startsWith(prefix) && key !== keepKey,
-    );
-    for (const key of staleKeys) {
-      const stale = this.threads.get(key);
-      this.threads.delete(key);
-      if (!stale) {
+    canPersistThread: boolean,
+    config: CodexAppServerConfig,
+  ): Promise<ThreadHandle | undefined> {
+    for (const [key, stale] of this.threads) {
+      if (key === keepKey || stale.threadId !== config.thread_id) {
         continue;
       }
-      const staleConnection =
-        this.connections.get(stale.connectionKey) ??
-        (stale.connectionKey === connectionKey ? connection : undefined);
-      if (staleConnection) {
-        try {
-          await staleConnection.request(
-            'thread/unsubscribe',
-            { threadId: stale.threadId },
-            { timeoutMs },
-          );
-        } catch (error) {
-          logger.warn('[CodexAppServer] Failed to unsubscribe stale explicit thread variant', {
-            error,
-            threadId: stale.threadId,
-          });
-          if (staleConnection === connection && connection.isClosed()) {
-            throw new StaleExplicitThreadConnectionClosedError();
-          }
+      if (
+        stale.autoResumeKey === keepKey &&
+        isDeepStrictEqual(stale.stickyTurnSettings, stickyTurnSettings)
+      ) {
+        return stale;
+      }
+      const staleConnection = this.connections.get(stale.connectionKey);
+      if (staleConnection !== connection && (!canPersistThread || stale.autoResumeKey)) {
+        continue;
+      }
+      if (this.isThreadProtected(stale.threadId)) {
+        throw new Error('Cannot resume the Codex thread while another turn is using it');
+      }
+      if (stale.autoResumeKey) {
+        // Unsubscribing would unload the conversation; ephemeral threads cannot be resumed from disk.
+        throw new Error(
+          'Cannot change resume settings for an auto-started persistent Codex thread',
+        );
+      }
+      if (!canPersistThread) {
+        checkBorrowedTurn(stale, stickyTurnSettings);
+      }
+      this.threads.delete(key);
+      try {
+        await staleConnection?.request(
+          'thread/unsubscribe',
+          { threadId: stale.threadId },
+          { timeoutMs: this.getRequestTimeoutMs(config) },
+        );
+      } catch (error) {
+        logger.warn('[CodexAppServer] Failed to unsubscribe stale explicit thread variant', {
+          error,
+          threadId: stale.threadId,
+        });
+        if (staleConnection === connection && connection.isClosed()) {
+          throw new StaleExplicitThreadConnectionClosedError();
         }
       }
     }
+    return undefined;
   }
 
   private async settleOtherExplicitThreadVariants(
@@ -2102,116 +2205,134 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   ): Promise<ThreadHandle> {
     const canPersistThread = allowThreadPersistence && config.persist_threads === true;
 
-    if (config.thread_id) {
-      const variantKey = this.generateExplicitThreadCacheKey(
-        connectionKey,
-        config.thread_id,
+    const signal = callOptions?.abortSignal;
+    const variantKey = config.thread_id
+      ? this.generateExplicitThreadCacheKey(connection.instanceId, config.thread_id, config)
+      : undefined;
+    const cacheKey = canPersistThread
+      ? (variantKey ?? this.generateThreadCacheKey(connectionKey, promptCacheBasis, config))
+      : undefined;
+    if (variantKey && config.thread_id) {
+      const prefix = this.generateExplicitThreadCachePrefix(config.thread_id);
+      const stickyTurnSettings = this.getStickyTurnSettings(config);
+      await this.settleOtherExplicitThreadVariants(prefix, variantKey, signal);
+      this.checkThreadAccess(config.thread_id, variantKey);
+      const autoThread = await this.prepareExplicitThread(
+        variantKey,
+        stickyTurnSettings,
+        connection,
+        canPersistThread,
         config,
       );
-      const cacheKey = canPersistThread ? variantKey : undefined;
-      await this.settleOtherExplicitThreadVariants(
-        this.generateExplicitThreadCachePrefix(config.thread_id),
-        variantKey,
-        callOptions?.abortSignal,
-      );
-      if (cacheKey) {
-        await this.discardOtherExplicitThreadVariants(
-          this.generateExplicitThreadCachePrefix(config.thread_id),
-          cacheKey,
-          connection,
-          connectionKey,
-          this.getRequestTimeoutMs(config),
-        );
+      if (autoThread) {
+        return autoThread;
       }
-      const cachedOrPending =
-        (cacheKey ? this.threads.get(cacheKey) : undefined) ??
-        this.threadPromises.get(variantKey)?.promise;
+      // A reusable process has one subscription per thread. A transient caller may use an
+      // existing matching subscription, but must not take ownership of its cleanup.
+      const cachedOrPending = this.getCachedOrPendingThread(variantKey);
       if (cachedOrPending !== undefined) {
-        return this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
-      }
-
-      this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-      const threadPromise = this.cacheThreadPromise(variantKey, connection.instanceId, async () => {
-        const response = await connection.request(
-          'thread/resume',
-          this.buildThreadResumeParams(config.thread_id as string, config),
-          { timeoutMs: this.getRequestTimeoutMs(config) },
-        );
-        const handle = {
-          connectionKey,
-          threadId: response?.thread?.id ?? config.thread_id,
-          response,
-          cacheKey,
-          persistent: canPersistThread,
-        };
-        if (cacheKey) {
-          this.threads.set(cacheKey, handle);
+        const handle = await this.waitForThreadHandle(cachedOrPending, signal);
+        if (handle.cacheKey && !canPersistThread) {
+          checkBorrowedTurn(handle, stickyTurnSettings);
         }
         return handle;
+      }
+    } else {
+      const cachedOrPending = this.getCachedOrPendingThread(cacheKey);
+      if (cachedOrPending !== undefined) {
+        return this.waitForThreadHandle(cachedOrPending, signal);
+      }
+    }
+
+    this.throwIfThreadWaitAborted(signal);
+    const threadPromise = this.cacheThreadPromise(
+      variantKey ?? cacheKey,
+      connection.instanceId,
+      async () => {
+        const poolSize = config.thread_pool_size ?? 1;
+        if (!variantKey && cacheKey && this.threads.size >= poolSize) {
+          await this.evictOldestInactiveCachedThread(
+            connection,
+            connectionKey,
+            this.getRequestTimeoutMs(config),
+          );
+        }
+
+        const timeout = { timeoutMs: this.getRequestTimeoutMs(config) };
+        const response = config.thread_id
+          ? await connection.request(
+              'thread/resume',
+              { threadId: config.thread_id, ...this.buildThreadParams(config) },
+              timeout,
+            )
+          : await connection.request('thread/start', this.buildThreadStartParams(config), timeout);
+        return this.acceptThread(connection, connectionKey, cacheKey, response, config);
+      },
+    );
+    return this.waitForThreadHandle(
+      threadPromise,
+      signal,
+      cacheKey
+        ? undefined
+        : {
+            onAbortResolvedThread: (handle) =>
+              this.cleanupThreadAfterTurn(connection, handle, config, { skipIfProtected: true }),
+            onAbortCleanupScheduled: variantKey
+              ? (cleanup) => this.trackExplicitThreadAbortCleanup(variantKey, cleanup)
+              : undefined,
+          },
+    );
+  }
+
+  private async acceptThread(
+    connection: CodexAppServerConnection,
+    connectionKey: string,
+    cacheKey: string | undefined,
+    response: ThreadHandle['response'],
+    config: CodexAppServerConfig,
+  ): Promise<ThreadHandle> {
+    const id = response?.thread?.id ?? config.thread_id;
+    if (typeof id !== 'string' || !id) {
+      throw new Error('codex app-server did not return a thread id');
+    }
+
+    const threadId = normalizeThreadId(id);
+    if (config.thread_id && threadId !== config.thread_id) {
+      throw new Error('Codex resumed a different thread than requested');
+    }
+    const handle: ThreadHandle = {
+      connectionKey,
+      threadId,
+      response,
+      stickyTurnSettings: {},
+      environmentAccess: config.environment_access ?? true,
+    };
+    const environments = response?.thread?.environments;
+    if (!handle.environmentAccess && (!Array.isArray(environments) || environments.length)) {
+      // Older servers can silently ignore the experimental environments field. Release the
+      // subscription before publishing the handle to other callers, preserving caller-owned threads.
+      await this.cleanupThreadAfterTurn(connection, handle, {
+        ...config,
+        thread_cleanup:
+          !config.thread_id && config.thread_cleanup === 'archive' ? 'archive' : 'unsubscribe',
       });
-      return cacheKey
-        ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-        : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-            onAbortResolvedThread: (threadHandle) =>
-              this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-                skipIfProtected: true,
-              }),
-            onAbortCleanupScheduled: (cleanup) =>
-              this.trackExplicitThreadAbortCleanup(variantKey, cleanup),
-          });
-    }
-
-    const cacheKey = canPersistThread
-      ? this.generateThreadCacheKey(connectionKey, promptCacheBasis, config)
-      : undefined;
-    const cachedOrPending = this.getCachedOrPendingThread(cacheKey);
-    if (cachedOrPending !== undefined) {
-      return this.waitForThreadHandle(cachedOrPending, callOptions?.abortSignal);
-    }
-
-    this.throwIfThreadWaitAborted(callOptions?.abortSignal);
-    const threadPromise = this.cacheThreadPromise(cacheKey, connection.instanceId, async () => {
-      const poolSize = config.thread_pool_size ?? 1;
-      if (cacheKey && this.threads.size >= poolSize) {
-        await this.evictOldestInactiveCachedThread(
-          connection,
-          connectionKey,
-          this.getRequestTimeoutMs(config),
-        );
-      }
-
-      const response = await connection.request(
-        'thread/start',
-        this.buildThreadStartParams(config),
-        {
-          timeoutMs: this.getRequestTimeoutMs(config),
-        },
+      throw new Error(
+        'Codex did not confirm an empty thread environment list. Update Codex or start a new thread with environment_access: false.',
       );
-      const threadId = response?.thread?.id;
-      if (typeof threadId !== 'string' || !threadId) {
-        throw new Error('codex app-server did not return a thread id');
+    }
+    if (cacheKey) {
+      handle.cacheKey = cacheKey;
+      if (!config.thread_id) {
+        handle.autoResumeKey = this.generateExplicitThreadCacheKey(
+          connection.instanceId,
+          threadId,
+          config,
+        );
+        handle.stickyTurnSettings = this.getStickyTurnSettings(config);
       }
-
-      const handle = {
-        connectionKey,
-        threadId,
-        response,
-        cacheKey,
-        persistent: canPersistThread,
-      };
-      if (cacheKey) {
-        this.threads.set(cacheKey, handle);
-      }
-      return handle;
-    });
-    return cacheKey
-      ? this.waitForThreadHandle(threadPromise, callOptions?.abortSignal)
-      : this.waitForThreadHandle(threadPromise, callOptions?.abortSignal, {
-          onAbortResolvedThread: (threadHandle) =>
-            this.cleanupThreadAfterTurn(connection, threadHandle, config, {
-              skipIfProtected: true,
-            }),
-        });
+      this.threads.set(cacheKey, handle);
+    }
+    return handle;
   }
 
   private getCachedOrPendingThread(
@@ -2403,35 +2524,16 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
 
   private buildThreadStartParams(config: CodexAppServerConfig): Record<string, unknown> {
     return {
-      ...(config.model ? { model: config.model } : {}),
-      ...(config.model_provider ? { modelProvider: config.model_provider } : {}),
-      ...(config.service_tier ? { serviceTier: config.service_tier } : {}),
-      ...(config.working_dir ? { cwd: config.working_dir } : {}),
-      approvalPolicy: config.approval_policy ?? 'never',
-      ...(config.approvals_reviewer ? { approvalsReviewer: config.approvals_reviewer } : {}),
-      sandbox: config.sandbox_mode ?? 'read-only',
-      ...(Object.keys(config.cli_config ?? {}).length > 0 ? { config: config.cli_config } : {}),
+      ...this.buildThreadParams(config),
+      ...(config.environment_access === false ? { environments: [] } : {}),
       serviceName: 'promptfoo',
-      ...(config.base_instructions ? { baseInstructions: config.base_instructions } : {}),
-      ...(config.developer_instructions
-        ? { developerInstructions: config.developer_instructions }
-        : {}),
-      ...(config.personality ? { personality: config.personality } : {}),
-      ...(config.base_url
-        ? { config: { ...(config.cli_config ?? {}), openai_base_url: config.base_url } }
-        : {}),
       ephemeral: config.ephemeral ?? true,
       experimentalRawEvents: config.experimental_raw_events ?? false,
-      persistExtendedHistory: config.persist_extended_history ?? false,
     };
   }
 
-  private buildThreadResumeParams(
-    threadId: string,
-    config: CodexAppServerConfig,
-  ): Record<string, unknown> {
+  private buildThreadParams(config: CodexAppServerConfig): Record<string, unknown> {
     return {
-      threadId,
       ...(config.model ? { model: config.model } : {}),
       ...(config.model_provider ? { modelProvider: config.model_provider } : {}),
       ...(config.service_tier ? { serviceTier: config.service_tier } : {}),
@@ -2460,6 +2562,33 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return {
       threadId,
       input,
+      // The resume key and server response separately enforce the environment selection.
+      ...(config.environment_access === false ? { environments: [] } : {}),
+      ...this.buildStickyTurnParams(config),
+      ...(config.output_schema ? { outputSchema: config.output_schema } : {}),
+    };
+  }
+
+  private getStickyTurnSettings(config: CodexAppServerConfig): Record<string, string> {
+    const settings = this.buildStickyTurnParams(config);
+    if (config.collaboration_mode) {
+      // A collaboration preset sets the same model and effort that a later turn can override.
+      const preset = config.collaboration_mode;
+      settings.model = preset.settings.model;
+      settings.effort = preset.settings.reasoning_effort;
+      settings.collaborationMode = {
+        mode: preset.mode,
+        developerInstructions: preset.settings.developer_instructions,
+      };
+    }
+    return Object.fromEntries(
+      Object.entries(settings).map(([key, value]) => [key, hashSettings({ value })]),
+    );
+  }
+
+  // Codex applies these overrides to this turn and subsequent turns on the thread.
+  private buildStickyTurnParams(config: CodexAppServerConfig): Record<string, unknown> {
+    return {
       ...(config.working_dir ? { cwd: config.working_dir } : {}),
       approvalPolicy: config.approval_policy ?? 'never',
       ...(config.approvals_reviewer ? { approvalsReviewer: config.approvals_reviewer } : {}),
@@ -2472,7 +2601,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       ...(config.reasoning_summary ? { summary: config.reasoning_summary } : {}),
       ...(config.personality ? { personality: config.personality } : {}),
       ...(config.collaboration_mode ? { collaborationMode: config.collaboration_mode } : {}),
-      ...(config.output_schema ? { outputSchema: config.output_schema } : {}),
     };
   }
 
@@ -2571,23 +2699,18 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     }
   }
 
-  private formatPromptInputForTrace(input: CodexAppServerUserInput[]): string {
-    return input
-      .map((item) => {
-        switch (item.type) {
-          case 'text':
-            return item.text;
-          case 'image':
-            return `[image: ${item.url}]`;
-          case 'localImage':
-            return `[local_image: ${item.path}]`;
-          case 'skill':
-            return `[skill: ${item.name} ${item.path}]`;
-          case 'mention':
-            return `[mention: ${item.name} ${item.path}]`;
-        }
-      })
-      .join('\n');
+  private canSendWithoutEnvironment(item: CodexAppServerUserInput): boolean {
+    // Codex resolves local attachments before it applies the turn's environment restrictions.
+    switch (item.type) {
+      case 'text':
+        return true;
+      case 'image':
+        return parseDataUrl(item.url)?.mimeType.toLowerCase().startsWith('image/') ?? false;
+      case 'mention':
+        return isVirtualMentionPath(item.path);
+      default:
+        return false;
+    }
   }
 
   private createTurnState(
@@ -3133,7 +3256,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     config: CodexAppServerConfig,
     options: { skipIfActiveTurn?: boolean; skipIfProtected?: boolean } = {},
   ): Promise<void> {
-    if (threadHandle.persistent || config.thread_cleanup === 'none') {
+    if (threadHandle.cacheKey || config.thread_cleanup === 'none') {
       return;
     }
     if (options.skipIfProtected && this.isThreadProtected(threadHandle.threadId)) {
@@ -3169,22 +3292,6 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
         error,
       });
     }
-  }
-
-  private getThreadRunQueueKey(
-    config: CodexAppServerConfig,
-    threadHandle: ThreadHandle,
-  ): string | undefined {
-    if (config.thread_id) {
-      return `thread_id:${threadHandle.threadId}`;
-    }
-    if (config.deep_tracing) {
-      return undefined;
-    }
-    if (threadHandle.persistent && threadHandle.cacheKey) {
-      return threadHandle.cacheKey;
-    }
-    return undefined;
   }
 
   private async runSerializedThreadTurn<T>(
@@ -3767,7 +3874,7 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return (
       item?.status === 'failed' ||
       item?.status === 'declined' ||
-      item?.error !== undefined ||
+      item?.error != null ||
       (item?.type === 'commandExecution' &&
         typeof item.exitCode === 'number' &&
         item.exitCode !== 0)

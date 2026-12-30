@@ -27,6 +27,8 @@ export function createMockAppServer(
     configReadResult?: unknown;
     configReadError?: unknown;
     autoReplyThread?: string;
+    threadEnvironments?: unknown;
+    threadStartIds?: string[];
     autoReplyTurn?: string;
     autoReplyText?: string;
     holdTurn?: boolean;
@@ -68,7 +70,10 @@ export function createMockAppServer(
       });
     } else if (options.autoReplyThread && message.method && message.id !== undefined) {
       queueMicrotask(() => {
-        const threadId = options.autoReplyThread;
+        const threadId =
+          message.params?.threadId ??
+          (message.method === 'thread/start' ? options.threadStartIds?.shift() : undefined) ??
+          options.autoReplyThread;
         const turn = {
           id: options.autoReplyTurn ?? 'turn_mock',
           status: 'completed',
@@ -79,7 +84,7 @@ export function createMockAppServer(
           message.method === 'turn/start'
             ? { turn: { ...turn, status: 'inProgress' } }
             : ['thread/start', 'thread/resume'].includes(message.method)
-              ? { thread: { id: threadId } }
+              ? { thread: { id: threadId, environments: options.threadEnvironments } }
               : {};
         send({ id: message.id, result });
         if (message.method === 'turn/start' && !options.holdTurn) {
