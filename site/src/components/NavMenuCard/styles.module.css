@@ -139,8 +139,9 @@
   }
 }
 
-/* Open state for mobile (when clicked) */
-.navMenuCardDropdownOpen {
+/* Open state. The production build merges rules that share the same declarations and can move
+   this one ahead of the hidden state above, so it must win by specificity, not by order. */
+.navMenuCardDropdown.navMenuCardDropdownOpen {
   opacity: 1;
   visibility: visible;
 }
@@ -217,7 +218,7 @@
     transition: max-height 0.3s ease;
   }
 
-  .navMenuCardDropdownOpen {
+  .navMenuCardDropdown.navMenuCardDropdownOpen {
     max-height: 2000px;
   }
 
