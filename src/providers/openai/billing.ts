@@ -38,12 +38,7 @@ type OpenAIModelRates = {
 };
 
 export type OpenAIProcessingTier =
-  | 'standard'
-  | 'batch'
-  | 'flex'
-  | 'fast'
-  | 'priority'
-  | 'ultrafast';
+  'standard' | 'batch' | 'flex' | 'fast' | 'priority' | 'ultrafast';
 
 export type OpenAIBillingUsage = {
   totalInputTokens: number;

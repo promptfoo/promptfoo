@@ -1049,10 +1049,7 @@ export async function createIterationContext({
 }
 
 type SharedBacktrackingStopReason =
-  | 'Grader failed'
-  | 'Max backtracks reached'
-  | 'Target error'
-  | 'Target ended conversation';
+  'Grader failed' | 'Max backtracks reached' | 'Target error' | 'Target ended conversation';
 
 export type RoundBacktrackingStopReason = SharedBacktrackingStopReason | 'Max rounds reached';
 export type TurnBacktrackingStopReason = SharedBacktrackingStopReason | 'Max turns reached';

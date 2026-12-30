@@ -307,6 +307,8 @@ describe('Azure deployment capabilities', () => {
     ['writer', { isClaudeOpus47OrLater: true }, 'auto', 'auto'],
     ['claude-fable-5-2', {}, 'required', undefined],
     ['claude-mythos-5-2', {}, 'required', undefined],
+    ['claude-opus-5-6', {}, 'required', undefined],
+    ['writer', { modelName: 'claude-sonnet-5-6' }, 'required', undefined],
     ['claude-sonnet-5-5', {}, 'required', undefined],
     ['claude-opus-5-5', {}, 'required', undefined],
     [

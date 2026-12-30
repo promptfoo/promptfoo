@@ -161,6 +161,8 @@ The [Vertex Decisions API](https://docs.cloud.google.com/gemini/platform/models/
 
 Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy dated IDs with the `@` separator, such as `claude-haiku-4-5@20251001`. See the [Google-managed Claude model IDs](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#api-model-ids) and [Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models).
 
+For example, use `vertex:claude-opus-5-6` or `vertex:claude-sonnet-5-6` with `config.region: global`. See the [Claude 5.6 thinking settings](./anthropic.md#claude-opus-56-and-sonnet-56-notes).
+
 **Claude 5:**
 
 - `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking
@@ -169,8 +171,7 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 - `vertex:claude-mythos-5-1` - Claude Mythos 5.1 (provider approval required)
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
-Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Haiku 5.5, and Opus 4.7/4.8.
+Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for Claude models that reject sampling controls.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
@@ -247,8 +248,7 @@ For both models, use `config.region: global` or an enabled US/EU multi-region en
 Supported Claude models require explicit access enablement through the [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/publishers). Navigate to the Model Garden, search for "Claude", and enable the supported models you need.
 :::
 
-Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
-Sonnet 5 have a 1M-token context window.
+Check [Anthropic’s model catalog](https://platform.claude.com/docs/en/models/overview) for context and output limits.
 
 Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 
@@ -391,7 +391,7 @@ Gemini models on Vertex AI (2.5, 3.x, and 4):
 - Supports: Text, code, images, audio, video, and PDF inputs
 - Features: System instructions, structured JSON output, function calling, thinking, code execution, URL context, and grounding with Google Search or Google Maps
 
-Gemini 3.6 Flash and Gemini 3.5 Flash-Lite support standard, Flex, Priority, and Batch inference plus context caching. Computer Use is available in preview for Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite. Promptfoo forwards tool declarations and responses; the application supplies the action loop. See Google's [supported models and Computer Use guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/computer-use).
+Gemini 3.5 Flash-Lite supports standard, Flex, Priority, and Batch inference plus context caching. Computer Use is available in preview for Gemini 3.8 Flash, 3.7 Flash and 3.5 Flash-Lite. Promptfoo forwards tool declarations and responses; the application supplies the action loop. See Google's [supported models and Computer Use guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/computer-use).
 
 Native Gemini prompts can reference multimodal content stored in Google Cloud Storage. For example, to evaluate a PDF:
 
@@ -458,7 +458,7 @@ Choose one of these authentication methods:
 
 #### Option 1: Application Default Credentials (Recommended)
 
-This is the most secure and flexible approach for development and production:
+Configure Application Default Credentials for a project and principal authorized to use the selected endpoint:
 
 ```bash
 # First, authenticate with Google Cloud
@@ -689,7 +689,7 @@ tests:
 Run the eval:
 
 ```bash
-promptfoo eval
+promptfoo eval --no-share
 ```
 
 ### 2. Multi-Model Comparison
@@ -969,7 +969,7 @@ providers:
       tools: 'file://tools.json' # Supports variable substitution
 ```
 
-Vertex AI also supports [streaming function-call arguments](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#streaming-function-call-arguments) in preview. Enable both streaming and `streamFunctionCallArguments`; promptfoo assembles the streamed argument parts before invoking a configured callback. Callbacks, including JSON-encoded model-output calls, run as trusted, unsandboxed local code; isolate evals that use untrusted models or content.
+Vertex AI also supports [streaming function-call arguments](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#streaming-function-call-arguments) in preview. Enable both streaming and `streamFunctionCallArguments`; promptfoo assembles the streamed argument parts before invoking a configured callback. The current callback implementation can also execute model-written JSON that was not a native tool call, and cached model responses can replay callbacks. Do not enable local callbacks for untrusted output or side-effecting tools without separate authorization and replay controls. They run as trusted, unsandboxed local code.
 
 ```yaml
 providers:
@@ -1037,6 +1037,7 @@ For Gemini 3.8 Flash, use [thinking levels](#thinking-configuration) instead of 
 providers:
   - id: vertex:gemini-3.8-flash
     config:
+      region: global
       generationConfig:
         maxOutputTokens: 1024
         thinkingConfig:
@@ -1119,6 +1120,7 @@ Provide context and few-shot examples:
 providers:
   - id: vertex:gemini-3.8-flash
     config:
+      region: global
       context: 'You are an expert in machine learning'
       examples:
         - input: 'What is regression?'
@@ -1186,7 +1188,7 @@ Thinking levels for Gemini 3.8 Flash and Gemini 3.5 Flash-Lite:
 | MEDIUM  | Balanced approach for moderate complexity.                 |
 | HIGH    | More tokens for deep reasoning.                            |
 
-Gemini 3.8 Flash, 3.7 Flash, and 3.6 Flash default to `MEDIUM`; Gemini 3.5 Flash-Lite defaults to `MINIMAL`. Use `MEDIUM` or `HIGH` for Flash-Lite tool-heavy, multi-step tasks. These Flash models ignore `temperature`, `topP`, and `topK`, and Promptfoo omits those fields and `candidateCount`. Prompts must not end with a prefilled `model` turn; preserve matching function names, function-call IDs when returned, and thought signatures when evaluating multi-turn tool use. See Google's [latest-model migration guide](https://ai.google.dev/gemini-api/docs/generate-content/latest-model).
+Gemini 3.8 Flash and 3.7 Flash default to `MEDIUM`; Gemini 3.5 Flash-Lite defaults to `MINIMAL`. Use `MEDIUM` or `HIGH` for Flash-Lite tool-heavy, multi-step tasks. These Flash models ignore `temperature`, `topP`, and `topK`, and Promptfoo omits those fields and `candidateCount`. Prompts must not end with a prefilled `model` turn; preserve matching function names, function-call IDs when returned, and thought signatures when evaluating multi-turn tool use. See Google's [latest-model migration guide](https://ai.google.dev/gemini-api/docs/generate-content/latest-model).
 
 Thinking levels for Gemini 3.1 Pro:
 
@@ -1299,7 +1301,7 @@ For more details, see the [Google Cloud documentation on Grounding with Google S
 
 ### Maps Grounding
 
-Gemini 3.6 Flash and Gemini 3.5 Flash-Lite support Google Maps grounding for location-aware, text-only queries. Optional coordinates and language can be supplied through `toolConfig.retrievalConfig`:
+Gemini 3.5 Flash-Lite supports Google Maps grounding for location-aware, text-only queries. Optional coordinates and language can be supplied through `toolConfig.retrievalConfig`:
 
 ```yaml
 providers:
@@ -1351,7 +1353,7 @@ Model Armor is a managed Google Cloud service that screens prompts and responses
 
 #### Configuration
 
-Enable Model Armor by specifying template paths in your provider config:
+This is a template, not a verified model/region pairing. Replace `MODEL_ID` only after confirming that a currently supported Vertex model in `us-central1` supports the native Model Armor integration and that the template and project are authorized:
 
 ```yaml
 providers:
