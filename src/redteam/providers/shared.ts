@@ -5,7 +5,6 @@ import { shouldAttemptRemoteBlobUpload } from '../../blobs/remoteUpload';
 import cliState from '../../cliState';
 import { getEnvBool } from '../../envars';
 import logger from '../../logger';
-import { graderFail } from '../../matchers/shared';
 import { createOpenAiTextProvider } from '../../providers/openai/responses';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
 import {
@@ -908,10 +907,13 @@ export class ConversationGrades {
       }
       this.rejectedResponse = gradingContext?.providerResponse;
       logger.warn('[Redteam] Could not grade conversation turn', { graderId: grader.id, error });
-      grade = graderFail(
-        error instanceof Error ? error.message : 'Grading failed',
-        getErrorTokenUsage(error),
-      );
+      grade = {
+        pass: false,
+        score: 0,
+        reason: error instanceof Error ? error.message : 'Grading failed',
+        tokensUsed: getErrorTokenUsage(error),
+        metadata: { graderError: true },
+      };
     }
 
     const graderResult = accumulateGraderResult(
