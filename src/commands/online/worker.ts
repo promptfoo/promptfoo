@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
+import { DrizzleQueryError } from 'drizzle-orm';
 import logger from '../../logger';
 import { gradeTurns, loadOnlineConfig } from './evaluate';
 import { prepareDirectory, readJson, TurnSchema } from './store';
@@ -92,7 +93,9 @@ export async function runOnlineWorker(options: {
       return result.ungraded;
     } catch (error) {
       if (!options.signal?.aborted) {
-        logger.error(`Online grading failed: ${error instanceof Error ? error.message : error}`);
+        // The message of a failed query lists its parameters, and those hold the captured text.
+        const reason = error instanceof DrizzleQueryError ? error.cause : error;
+        logger.error(`Online grading failed: ${reason instanceof Error ? reason.message : reason}`);
       }
       return turns.keys();
     }
@@ -101,6 +104,9 @@ export async function runOnlineWorker(options: {
   /** Grade everything queued. Returns how many turns could not be graded. */
   async function gradeQueued(): Promise<number> {
     const claimed = await claim(events, processing);
+    if (options.once && claimed.length === 0) {
+      logger.info('No turns are queued.');
+    }
     const turns = new Map<string, CapturedTurn>();
     const ungraded = new Set<string>();
     for (const id of claimed) {

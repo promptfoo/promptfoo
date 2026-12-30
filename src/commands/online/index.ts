@@ -9,9 +9,7 @@ export function onlineCommand(program: Command) {
   const online = program.command('online').description('Evaluate captured live agent turns');
   // The shipped and local entrypoints dispatch capture before loading the main CLI.
   // Register it here as well so help and direct main.js invocations remain consistent.
-  configureCapture(online.command('capture')).action(async (payload, options) => {
-    await runCapture({ agent: options.agent, dir: options.dir, payload });
-  });
+  configureCapture(online.command('capture')).action((options) => runCapture(options));
   online
     .command('watch')
     .description('Grade queued turns with the assertions in defaultTest and save them as evals')

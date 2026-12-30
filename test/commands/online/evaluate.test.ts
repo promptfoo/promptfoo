@@ -39,7 +39,7 @@ const row = (onlineEventId: string, result: Partial<EvaluateResult> = {}) =>
 function evaluated(results: EvaluateResult[]) {
   vi.mocked(evaluateWithSource).mockResolvedValue({
     id: 'eval-test',
-    toEvaluateSummary: async () => ({ results }),
+    getResults: async () => results,
   } as Awaited<ReturnType<typeof evaluateWithSource>>);
 }
 
@@ -102,26 +102,34 @@ describe('online grading', () => {
     ['later', turn('b', '', '2026-01-01T00:00:02.000Z')],
     ['earlier', turn('a', 'first reply', '2026-01-01T00:00:01.000Z')],
   ]);
-  async function grade() {
+  async function grade(signal?: AbortSignal) {
     vi.mocked(readConfig).mockResolvedValue({
+      description: 'Checks',
+      env: { JUDGE_URL: 'http://localhost' },
       providers: ['exec: must-not-run'],
       prompts: ['unrelated'],
       tests: [{ vars: { input: 'wrong' } }],
       defaultTest: {
         assert: [{ type: 'contains', value: 'ok' }],
+        options: { provider: 'judge' },
+        threshold: 0.5,
         vars: { input: 'wrong', rubric: 'reference' },
         metadata: { onlineEventId: 'wrong', __promptfoo: { literalVars: [] } },
       },
     });
-    return gradeTurns(turns, await loadOnlineConfig('/trusted/grading.yaml'));
+    return gradeTurns(turns, await loadOnlineConfig('/trusted/grading.yaml'), signal);
   }
 
   it('grades the batch as one private eval, oldest turn first, without calling an agent', async () => {
     evaluated([row('earlier'), row('later')]);
-    await grade();
+    const { signal } = new AbortController();
+    await grade(signal);
     expect(evaluateWithSource).toHaveBeenCalledOnce();
     const [suite, options] = vi.mocked(evaluateWithSource).mock.calls[0];
+    expect(options?.abortSignal).toBe(signal);
     expect(suite).toMatchObject({
+      description: 'Checks',
+      env: { JUDGE_URL: 'http://localhost' },
       sharing: false,
       writeLatestResults: true,
       metadata: { online: true },
@@ -136,6 +144,8 @@ describe('online grading', () => {
         const { agent, sessionId, turnId, capturedAt, input } = turns.get(onlineEventId)!;
         return {
           assert: [{ type: 'contains', value: 'ok' }],
+          options: { provider: 'judge' },
+          threshold: 0.5,
           vars: { input, rubric: 'reference' },
           metadata: {
             online: true,

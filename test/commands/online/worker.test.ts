@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as timers from 'node:timers/promises';
 
+import { DrizzleQueryError } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gradeTurns } from '../../../src/commands/online/evaluate';
-import { digest, enqueue } from '../../../src/commands/online/store';
+import { enqueue, turnFile } from '../../../src/commands/online/store';
 import { runOnlineWorker } from '../../../src/commands/online/worker';
 import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
@@ -19,6 +20,7 @@ import type { EvaluateResult } from '../../../src/types/index';
 // in the test that needs to interrupt a batch.
 vi.mock('../../../src/commands/online/evaluate', { spy: true });
 vi.mock('../../../src/logger');
+vi.mock('node:fs/promises', { spy: true });
 vi.mock('node:timers/promises', { spy: true });
 
 let root: string;
@@ -32,10 +34,12 @@ const options = (config = 'contains.json') => ({
   retryErrors: false,
   interval: 100,
 });
-function queue(turnId: string, output = 'reply', second = 0) {
+/** Queue a turn and return the event id the worker gives it. */
+async function queue(turnId: string, output = 'reply', second = 0) {
   const capturedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
-  const turn = { sessionId: 's', turnId, input: `task ${turnId}`, output, capturedAt };
-  return enqueue(directory, { ...turn, version: 1, agent: 'generic' });
+  const ids = { agent: 'generic', sessionId: 's', turnId } as const;
+  await enqueue(directory, { ...ids, input: `task ${turnId}`, output, capturedAt, version: 1 });
+  return path.basename(turnFile(ids), '.json');
 }
 // The worker reads only `defaultTest`; configuration validation asks for a provider.
 function writeConfig(name: string, defaultTest: object) {
@@ -77,6 +81,7 @@ export default class Judge {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -96,10 +101,28 @@ describe('online worker', () => {
     for (const name of ['events', 'processing', 'failed']) {
       expect(await folder(name)).toEqual([]);
     }
+    expect(logged('info')).not.toContain('No turns are queued');
     expect(await runOnlineWorker(options())).toBe(0);
+    expect(logged('info')).toContain('No turns are queued');
     expect(await Eval.getMany()).toHaveLength(1);
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  it.each(['PROMPTFOO_STRIP_METADATA', 'PROMPTFOO_STRIP_GRADING_RESULT'])(
+    'reaches the same verdicts when %s keeps details out of the results',
+    async (setting) => {
+      vi.stubEnv(setting, 'true');
+      await queue('a');
+      await queue('b', 'other');
+      expect(await runOnlineWorker(options())).toBe(0);
+      expect(logged('info')).toContain('1 passed, 1 failed, 0 not graded');
+      await queue('c');
+      await fs.writeFile(path.join(root, 'outage'), '');
+      expect(await runOnlineWorker(options('rubric.json'))).toBe(1);
+      expect(logged('info')).toContain('0 passed, 0 failed, 1 not graded');
+      expect(await folder('failed')).toHaveLength(1);
+    },
+  );
 
   it('keeps turns for a retry when the judge is unavailable', async () => {
     const ids = [await queue('a'), await queue('b', 'reply', 1)];
@@ -152,10 +175,32 @@ describe('online worker', () => {
     expect(logged('error')).toContain('Online grading failed: ');
   });
 
+  it('keeps the turns, and their text out of the log, when the database fails', async () => {
+    const id = await queue('a');
+    const cause = new Error('SQLITE_FULL: database or disk is full');
+    vi.mocked(gradeTurns).mockRejectedValueOnce(
+      new DrizzleQueryError('insert into "prompts" values (?)', ['task a'], cause),
+    );
+    expect(await runOnlineWorker(options())).toBe(1);
+    expect(await folder('failed')).toEqual([`${id}.json`]);
+    expect(logged('error')).toContain(`Online grading failed: ${cause.message}`);
+    expect(logged('error')).not.toContain('task a');
+  });
+
+  it('leaves a turn that another worker claims first to that worker', async () => {
+    await queue('a');
+    vi.mocked(fs.rename).mockRejectedValueOnce(
+      Object.assign(new Error('gone'), { code: 'ENOENT' }),
+    );
+    expect(await runOnlineWorker(options())).toBe(0);
+    expect(gradeTurns).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it('sets an unreadable record aside by name and grades the rest', async () => {
     const id = await queue('a');
-    const empty = digest('empty');
-    const invalid = digest('invalid');
+    const empty = 'a'.repeat(64);
+    const invalid = 'b'.repeat(64);
     await fs.writeFile(path.join(directory, 'events', `${empty}.json`), '');
     await fs.writeFile(path.join(directory, 'events', `${invalid}.json`), '{"version":2}');
     await fs.writeFile(path.join(directory, 'events', 'unpublished.tmp'), 'partial');
@@ -219,8 +264,9 @@ describe('online worker', () => {
     await queue('first');
     const controller = new AbortController();
     let polls = 0;
-    vi.mocked(timers.setTimeout).mockImplementation(async (delay) => {
+    vi.mocked(timers.setTimeout).mockImplementation(async (delay, _value, wait) => {
       expect(delay).toBe(250);
+      expect(wait?.signal).toBe(controller.signal);
       polls++;
       if (polls === 1) {
         await queue('second');
@@ -239,7 +285,8 @@ describe('online worker', () => {
 
   it('removes prompts and temporary files that were abandoned a week ago', async () => {
     const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
-    await queue('a');
+    // A turn waits for a worker as long as it takes.
+    await fs.utimes(path.join(directory, 'events', `${await queue('a')}.json`), old, old);
     for (const [name, mtime] of [
       ['prompts/stale.json', old],
       ['prompts/stale.json.tmp', old],
@@ -252,6 +299,7 @@ describe('online worker', () => {
       await fs.utimes(path.join(directory, name), mtime, mtime);
     }
     await runOnlineWorker(options());
+    expect((await rows()).map((row) => row.vars.input)).toEqual(['task a']);
     expect(await folder('prompts')).toEqual(['waiting.json']);
     expect(await folder('events')).toEqual(['fresh.json.tmp']);
   });

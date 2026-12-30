@@ -94,9 +94,10 @@ export async function gradeTurns(
     },
     { eventSource: 'online', cache: false, maxConcurrency: 1, abortSignal: signal, silent: true },
   );
-  // A turn has one row unless the grading configuration repeats or expands it.
+  // A turn has one row unless the grading configuration repeats or expands it. Read the stored
+  // rows: PROMPTFOO_STRIP_* settings remove the metadata and grading from an exported summary.
   const verdicts = new Map<string, boolean | 'ungraded'>();
-  for (const row of (await result.toEvaluateSummary()).results) {
+  for (const row of await result.getResults()) {
     const id = row.metadata?.onlineEventId;
     const ungraded =
       row.failureReason === ResultFailureReason.ERROR || graderFailed(row.gradingResult);

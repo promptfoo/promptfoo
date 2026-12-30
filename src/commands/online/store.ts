@@ -29,8 +29,12 @@ export function onlineDirectory(): string {
   return path.join(getConfigDirectoryPath(), 'online');
 }
 
-export function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+type TurnIds = Pick<CapturedTurn, 'agent' | 'sessionId' | 'turnId'>;
+
+/** The file name of a turn. Its ids are hashed, so none of them can become a path. */
+export function turnFile({ agent, sessionId, turnId }: TurnIds): string {
+  const ids = JSON.stringify([agent, sessionId, turnId]);
+  return `${createHash('sha256').update(ids).digest('hex')}.json`;
 }
 
 export async function prepareDirectory(directory: string): Promise<void> {
@@ -102,12 +106,10 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
 }
 
 /** One record per turn: a later reply replaces an earlier one that has not been graded yet. */
-export async function enqueue(directory: string, turn: CapturedTurn): Promise<string> {
+export async function enqueue(directory: string, turn: CapturedTurn): Promise<void> {
   const parsed = TurnSchema.parse(turn);
   const events = path.join(directory, 'events');
   await prepareDirectory(directory);
   await prepareDirectory(events);
-  const id = digest([parsed.agent, parsed.sessionId, parsed.turnId]);
-  await writeJson(path.join(events, `${id}.json`), parsed);
-  return id;
+  await writeJson(path.join(events, turnFile(parsed)), parsed);
 }

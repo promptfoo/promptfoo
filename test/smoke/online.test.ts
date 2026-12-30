@@ -64,12 +64,17 @@ describe('online CLI', () => {
       write('.env', 'PROMPTFOO_CONFIG_DIR=/must-not-use\n');
       const submit = capture(
         'claude-code',
-        { hook_event_name: 'UserPromptSubmit', session_id: 's', prompt: 'task' },
+        { hook_event_name: 'UserPromptSubmit', session_id: 's', prompt_id: 't', prompt: 'task' },
         commonOptions,
       );
       const stop = capture(
         'claude-code',
-        { hook_event_name: 'Stop', session_id: 's', last_assistant_message: 'reply' },
+        {
+          hook_event_name: 'Stop',
+          session_id: 's',
+          prompt_id: 't',
+          last_assistant_message: 'reply',
+        },
         commonOptions,
       );
       expect(submit.status, submit.stderr).toBe(0);
@@ -95,24 +100,7 @@ describe('online CLI', () => {
     const inputs = ['file://*.json', 'package:absent-fixture:grader', '{{marker}}', 'say OK'];
     // Every reply repeats its prompt, except the last one, which is empty.
     const reply = (input: string) => (input === 'say OK' ? '' : input);
-    const notification = {
-      type: 'agent-turn-complete',
-      'thread-id': 's',
-      'turn-id': 't',
-      'input-messages': [inputs[0]],
-      'last-assistant-message': reply(inputs[0]),
-    };
-    const notified = run([
-      'online',
-      'capture',
-      '--agent',
-      'codex',
-      '--dir',
-      queue,
-      JSON.stringify(notification),
-    ]);
-    expect(notified.status, notified.stderr).toBe(0);
-    for (const input of inputs.slice(1)) {
+    for (const input of inputs) {
       const turn = { sessionId: 's', turnId: input, input, output: reply(input) };
       expect(capture('generic', turn).status).toBe(0);
     }
@@ -155,6 +143,7 @@ describe('online CLI', () => {
     expect(fs.readdirSync(queue).sort()).toEqual(['events', 'failed', 'processing', 'prompts']);
     const again = watch(config);
     expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout).toContain('No turns are queued');
     expect(again.stdout).not.toContain('Online eval');
   });
 });

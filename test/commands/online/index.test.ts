@@ -34,14 +34,10 @@ async function run(args: string[]) {
 }
 
 describe('online commands', () => {
-  it.each([undefined, '{"type":"agent-turn-complete"}'])(
-    'forwards capture arguments %s',
-    async (payload) => {
-      const args = ['capture', '--agent', 'codex', '--dir', '/private/queue'];
-      await run([...args, ...(payload === undefined ? [] : [payload])]);
-      expect(runCapture).toHaveBeenCalledWith({ agent: 'codex', dir: '/private/queue', payload });
-    },
-  );
+  it('forwards capture options', async () => {
+    await run(['capture', '--agent', 'codex', '--dir', '/private/queue']);
+    expect(runCapture).toHaveBeenCalledExactlyOnceWith({ agent: 'codex', dir: '/private/queue' });
+  });
 
   it('forwards watch options, marks its judges and removes signal listeners after shutdown', async () => {
     const before = process.listeners('SIGINT');

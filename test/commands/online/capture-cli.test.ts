@@ -9,13 +9,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCapture } from '../../../src/commands/online/capture';
 import { MAX_EVENT_BYTES, readJson } from '../../../src/commands/online/store';
-import { setConfigDirectoryPath } from '../../../src/util/config/manage';
+import { getConfigDirectoryPath, setConfigDirectoryPath } from '../../../src/util/config/manage';
 
+vi.mock('../../../src/util/config/manage', { spy: true });
 let directory: string;
 const payload = JSON.stringify({ sessionId: 's', turnId: 't', input: 'task', output: 'reply' });
 const args = (agent = 'generic') => ['--agent', agent, '--dir', directory];
-const stdin = (...chunks: (string | Buffer)[]) =>
-  vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from(chunks) as typeof process.stdin);
+const stdin = (chunk: string | Buffer) =>
+  vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([chunk]) as typeof process.stdin);
+/** Run the hook command with an event on stdin. */
+function capture(event: string | Buffer, argv = args()) {
+  stdin(event);
+  return runCapture(argv);
+}
 const stderr = () => vi.mocked(process.stderr.write).mock.calls.flat().join('');
 const failures = async (folder = directory) =>
   (await fs.readFile(path.join(folder, 'capture-errors.log'), 'utf8')).split('\n').slice(0, -1);
@@ -38,11 +44,8 @@ afterEach(async () => {
 });
 
 describe('capture hook protocol', () => {
-  it.each(['argument', 'buffer stdin', 'string stdin'])('captures JSON from %s', async (source) => {
-    if (source !== 'argument') {
-      stdin(source === 'buffer stdin' ? Buffer.from(payload) : payload);
-    }
-    await runCapture([...args(), ...(source === 'argument' ? [payload] : [])]);
+  it.each([Buffer.from(payload), payload])('captures the event on stdin', async (event) => {
+    await capture(event);
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(process.stderr.write).not.toHaveBeenCalled();
     expect(await fs.readdir(directory)).toEqual(['events']);
@@ -55,31 +58,28 @@ describe('capture hook protocol', () => {
   });
 
   it('stays quiet for a hook event that holds nothing to grade', async () => {
-    stdin(
-      JSON.stringify({ hook_event_name: 'Stop', session_id: 's', last_assistant_message: null }),
-    );
-    await runCapture(args('codex'));
+    const event = { hook_event_name: 'Stop', session_id: 's', turn_id: 't' };
+    await capture(JSON.stringify({ ...event, last_assistant_message: null }), args('codex'));
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(process.stderr.write).not.toHaveBeenCalled();
     expect(await fs.readdir(directory)).toEqual(['prompts']);
   });
 
   it.each([
-    ['malformed JSON', ['{"private-secret'], 'Hook input is not valid JSON'],
-    ['an oversized argument', ['x'.repeat(MAX_EVENT_BYTES + 1)], 'Hook input exceeds size limit'],
-    ['oversized stdin', Buffer.alloc(MAX_EVENT_BYTES + 1), 'Hook input exceeds size limit'],
-    ['a terminal', 'tty', 'Expected a JSON hook event on stdin'],
-    ['an unknown option', ['--private-secret'], 'Unexpected capture arguments.*'],
-    ['two payloads', [payload, '{"private-secret":1}'], 'Unexpected capture arguments.*'],
-  ] as const)('fails open and records the reason for %s', async (_name, input, reason) => {
-    if (input === 'tty') {
+    ['malformed JSON', '{"private-secret', [], 'Hook input is not valid JSON'],
+    ['oversized input', Buffer.alloc(MAX_EVENT_BYTES + 1), [], 'Hook input exceeds size limit'],
+    ['a terminal', undefined, [], 'Expected a JSON hook event on stdin'],
+    ['an unknown option', payload, ['--private-secret'], 'Unexpected capture arguments.*'],
+    ['an argument', payload, ['{"private-secret":1}'], 'Unexpected capture arguments.*'],
+  ] as const)('fails open and records the reason for %s', async (_name, event, extra, reason) => {
+    if (event === undefined) {
       const terminal = Readable.from([]) as typeof process.stdin;
       Object.defineProperty(terminal, 'isTTY', { value: true });
       vi.spyOn(process, 'stdin', 'get').mockReturnValue(terminal);
-    } else if (Buffer.isBuffer(input)) {
-      stdin(input);
+    } else {
+      stdin(event);
     }
-    await runCapture([...args(), ...(Array.isArray(input) ? input : [])]);
+    await runCapture([...args(), ...extra]);
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(stderr()).toMatch(new RegExp(`^Promptfoo online capture failed: ${reason}\n$`));
     expect(await fs.readdir(directory)).toEqual(['capture-errors.log']);
@@ -94,23 +94,28 @@ describe('capture hook protocol', () => {
   it.each([
     [
       'claude-code',
-      { hook_event_name: 'Stop', session_id: 's', last_assistant_message: 'private-secret' },
+      {
+        hook_event_name: 'Stop',
+        session_id: 's',
+        prompt_id: 'private-secret',
+        last_assistant_message: 'private-secret',
+      },
       'No prompt was captured for this reply',
     ],
     [
       'claude-code',
-      { hook_event_name: 'private-secret', session_id: 'private-secret'.repeat(40) },
-      'Invalid hook data: hook_event_name \\(invalid_value\\), session_id \\(too_big\\)',
+      { hook_event_name: 'private-secret', session_id: ['private-secret'] },
+      'Invalid hook data: hook_event_name \\(invalid_value\\), session_id \\(invalid_type\\)',
     ],
     [
       'claude-code',
       { hook_event_name: 'UserPromptSubmit', session_id: 's', prompt: { text: 'private-secret' } },
-      'Invalid hook data: input \\(invalid_type\\)',
+      'Invalid hook data: prompt \\(invalid_type\\)',
     ],
     [
       'codex',
-      { type: 'agent-turn-complete', 'thread-id': 1, 'input-messages': ['private-secret', 2] },
-      'Invalid hook data: thread-id \\(invalid_type\\), turn-id \\(invalid_type\\), input-messages.1 \\(invalid_type\\)',
+      { hook_event_name: 'Stop', session_id: 's', last_assistant_message: 'private-secret' },
+      'The hook event has no turn id.*',
     ],
     [
       'generic',
@@ -120,7 +125,7 @@ describe('capture hook protocol', () => {
   ] as const)(
     'never writes hook text to stderr or the error log: %s %j',
     async (agent, event, reason) => {
-      await runCapture([...args(agent), JSON.stringify(event)]);
+      await capture(JSON.stringify(event), args(agent));
       expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
       expect(await failures()).toEqual([logged(agent, reason)]);
       expect(stderr() + (await failures())).not.toContain('private-secret');
@@ -129,8 +134,8 @@ describe('capture hook protocol', () => {
 
   it('rejects an unusable agent before reading stdin, with one log line per failure', async () => {
     const input = vi.spyOn(process, 'stdin', 'get');
-    await runCapture([...args('private-secret'), payload]);
-    await runCapture(['--agnet', 'generic', '--dir', directory, payload]);
+    await runCapture(args('private-secret'));
+    await runCapture(['--agnet', 'generic', '--dir', directory]);
     await runCapture(['--dir', directory]);
     expect(input).not.toHaveBeenCalled();
     expect(await failures()).toEqual(
@@ -140,12 +145,29 @@ describe('capture hook protocol', () => {
     expect(process.stdout.write).toHaveBeenCalledTimes(3);
   });
 
-  it('records a failure in the default queue when the arguments do not name one', async () => {
+  it.each([
+    [[], 'unknown', 'commander.optionMissingArgument'],
+    // A hook runs in the agent's project, where a relative folder would end up.
+    [['queue'], 'generic', '--dir must be an absolute path'],
+    [['.'], 'generic', '--dir must be an absolute path'],
+    [[''], 'generic', '--dir must be an absolute path'],
+  ] as const)('records an unusable --dir %j in the default queue', async (dir, agent, reason) => {
     setConfigDirectoryPath(directory);
-    await runCapture(['--agent', 'generic', '--dir']);
-    expect(await failures(path.join(directory, 'online'))).toEqual([
-      logged('unknown', 'commander.optionMissingArgument'),
-    ]);
+    await runCapture(['--agent', 'generic', '--dir', ...dir]);
+    const queue = path.join(directory, 'online');
+    expect(await failures(queue)).toEqual([logged(agent, reason)]);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(queue)).mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it('fails open when there is no home directory to put the queue in', async () => {
+    vi.mocked(getConfigDirectoryPath).mockImplementation(() => {
+      throw Object.assign(new Error('private-secret'), { code: 'ERR_SYSTEM_ERROR' });
+    });
+    await runCapture(args());
+    expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
+    expect(stderr()).toBe('Promptfoo online capture failed: ERR_SYSTEM_ERROR\n');
   });
 
   it('writes no error log through a link, and records a queue that is not private', async () => {
@@ -154,11 +176,11 @@ describe('capture hook protocol', () => {
     }
     const log = path.join(directory, 'capture-errors.log');
     await fs.symlink(path.join(directory, 'elsewhere'), log);
-    await runCapture([...args(), '{']);
+    await capture('{');
     expect(await fs.readdir(directory)).toEqual(['capture-errors.log']);
     await fs.rm(log);
     await fs.chmod(directory, 0o755);
-    await runCapture([...args(), payload]);
+    await capture(payload);
     expect(vi.mocked(process.stdout.write).mock.calls).toEqual([['{}\n'], ['{}\n']]);
     // The turn is refused, and the reason is still where the user will look for it.
     expect(await fs.readdir(directory)).toEqual(['capture-errors.log']);
@@ -173,18 +195,18 @@ describe('capture hook protocol', () => {
     }
     const log = path.join(directory, 'capture-errors.log');
     execFileSync('mkfifo', [log]);
-    const capture = runCapture([...args(), '{']).then(() => 'finished');
-    const outcome = await Promise.race([capture, sleep(1000, 'waiting', { ref: false })]);
+    const finished = capture('{').then(() => 'finished');
+    const outcome = await Promise.race([finished, sleep(1000, 'waiting', { ref: false })]);
     // A capture that did wait is released here, so it cannot outlive the test.
     const reader = await fs.open(log, constants.O_RDONLY | constants.O_NONBLOCK);
-    await capture.finally(() => reader.close());
+    await finished.finally(() => reader.close());
     expect(outcome).toBe('finished');
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
   });
 
   it('ignores the turns of a judge that `online watch` started', async () => {
     vi.stubEnv('PROMPTFOO_ONLINE_GRADING', 'true');
-    await runCapture([...args(), payload]);
+    await capture(payload);
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(await fs.readdir(directory)).toEqual([]);
   });
@@ -193,9 +215,9 @@ describe('capture hook protocol', () => {
     vi.useFakeTimers();
     const input = new PassThrough();
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
-    const capture = runCapture(args());
+    const finished = runCapture(args());
     await vi.advanceTimersByTimeAsync(5000);
-    await capture;
+    await finished;
     expect(input.destroyed).toBe(true);
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(await failures()).toEqual([logged('generic', 'Hook input timed out')]);

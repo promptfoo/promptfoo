@@ -1,6 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { captureEvent } from '../../../src/commands/online/capture';
@@ -25,21 +28,15 @@ afterEach(async () => {
 const submit = (extra: object = {}) => ({
   hook_event_name: 'UserPromptSubmit',
   session_id: 'session',
+  prompt_id: 'turn',
   prompt: 'What is 2+2?',
   ...extra,
 });
 const stop = (extra: object = {}) => ({
   hook_event_name: 'Stop',
   session_id: 'session',
+  prompt_id: 'turn',
   last_assistant_message: '4',
-  ...extra,
-});
-const notify = (extra: object = {}) => ({
-  type: 'agent-turn-complete',
-  'thread-id': 'thread',
-  'turn-id': 'turn',
-  'input-messages': ['First', 'Second'],
-  'last-assistant-message': 'Done',
   ...extra,
 });
 
@@ -61,6 +58,7 @@ describe('agent hook capture', () => {
       expect.objectContaining({
         agent: 'claude-code',
         sessionId: 'session',
+        turnId: 'turn',
         input: 'What is 2+2?',
         output: '4',
       }),
@@ -84,7 +82,7 @@ describe('agent hook capture', () => {
       captureEvent(directory, agent, stop({ [field]: 'two', last_assistant_message: 'Summary' })),
     ).rejects.toThrow('No prompt was captured');
     expect(await events()).toEqual([]);
-    // A second prompt arrives while the first turn is still running: each reply finds its own.
+    // Each reply finds its own prompt, in any order.
     await captureEvent(directory, agent, submit({ [field]: 'two', prompt: 'Summarise the log' }));
     await captureEvent(directory, agent, stop({ [field]: 'one', last_assistant_message: 'Gone' }));
     await captureEvent(directory, agent, stop({ [field]: 'two', last_assistant_message: 'Done' }));
@@ -93,6 +91,33 @@ describe('agent hook capture', () => {
       expect.objectContaining({ turnId: 'one', input: 'Delete staging', output: 'Gone' }),
       expect.objectContaining({ turnId: 'two', input: 'Summarise the log', output: 'Done' }),
     ]);
+  });
+
+  it('refuses an event without a turn id, which it could pair with the wrong prompt', async () => {
+    for (const event of [submit({ prompt_id: undefined }), stop({ prompt_id: undefined })]) {
+      await expect(captureEvent(directory, 'claude-code', event)).rejects.toThrow('no turn id');
+    }
+    expect(await fs.readdir(directory)).toEqual([]);
+  });
+
+  it('pairs a reply with every message that was sent while its turn ran', async () => {
+    // An image without text arrives as an empty prompt, and a hook can run twice for a message.
+    const messages = ['', 'Refactor billing', 'Keep the API', '', 'Keep the API', 'API'];
+    for (const prompt of messages) {
+      await captureEvent(directory, 'claude-code', submit({ prompt }));
+    }
+    await captureEvent(directory, 'claude-code', stop());
+    expect(await events()).toEqual([
+      expect.objectContaining({ input: 'Refactor billing\n\nKeep the API\n\nAPI', output: '4' }),
+    ]);
+  });
+
+  it('does not grade a turn against a part of what was sent', async () => {
+    for (const prompt of ['a'.repeat(200_000), 'b'.repeat(50_000)]) {
+      await captureEvent(directory, 'claude-code', submit({ prompt }));
+    }
+    await expect(captureEvent(directory, 'claude-code', stop())).rejects.toThrow('too_big');
+    expect(await events()).toEqual([]);
   });
 
   it('ignores the events of a subagent, which carry the session and turn that started it', async () => {
@@ -112,47 +137,40 @@ describe('agent hook capture', () => {
     ]);
   });
 
-  it.each([
-    ['claude-code', {}],
-    ['claude-code', { prompt_id: 'prompt' }],
-    ['codex', { turn_id: 'turn' }],
-  ] as const)(
-    'keeps only the last reply of a %s turn that stops several times: %j',
-    async (agent, id) => {
-      await captureEvent(directory, agent, submit(id));
-      const replies = ['Draft done, tests not run.', 'Two tests failing.', 'All tests pass.'];
-      const ids = [];
-      for (const [index, last_assistant_message] of replies.entries()) {
-        const event = stop({ ...id, last_assistant_message, stop_hook_active: index > 0 });
-        ids.push(await captureEvent(directory, agent, event));
-      }
-      expect(new Set(ids).size).toBe(1);
-      expect(await events()).toEqual([expect.objectContaining({ output: 'All tests pass.' })]);
-      expect(await fs.readdir(path.join(directory, 'events'))).toEqual([`${ids[0]}.json`]);
-    },
-  );
+  it('keeps only the last reply of a turn that stops several times', async () => {
+    await captureEvent(directory, 'claude-code', submit());
+    const replies = ['Draft done, tests not run.', 'Two tests failing.', 'All tests pass.'];
+    for (const [index, last_assistant_message] of replies.entries()) {
+      const event = stop({ last_assistant_message, stop_hook_active: index > 0 });
+      await captureEvent(directory, 'claude-code', event);
+    }
+    expect(await events()).toEqual([expect.objectContaining({ output: 'All tests pass.' })]);
+  });
 
   it('keeps one event for concurrent deliveries and one per turn', async () => {
     await captureEvent(directory, 'claude-code', submit());
-    const ids = await Promise.all(
+    await Promise.all(
       Array.from({ length: 8 }, () => captureEvent(directory, 'claude-code', stop())),
     );
-    expect(new Set(ids).size).toBe(1);
     expect(await events()).toHaveLength(1);
-    await captureEvent(directory, 'claude-code', submit());
-    await captureEvent(directory, 'claude-code', stop());
+    await captureEvent(directory, 'claude-code', submit({ prompt_id: 'next' }));
+    await captureEvent(directory, 'claude-code', stop({ prompt_id: 'next' }));
     expect(await events()).toHaveLength(2); // Identical replies in distinct turns are not duplicates.
   });
 
-  it('keeps agents and sessions apart and one prompt per session', async () => {
-    await captureEvent(directory, 'codex', submit({ turn_id: 'one', prompt: 'Codex' }));
-    await captureEvent(directory, 'claude-code', submit({ prompt: 'Claude' }));
-    await captureEvent(directory, 'claude-code', submit({ session_id: 'other', prompt: 'Other' }));
-    await captureEvent(directory, 'claude-code', stop({ session_id: 'other' }));
-    await captureEvent(directory, 'claude-code', stop());
-    await captureEvent(directory, 'codex', stop({ turn_id: 'one' }));
-    // The same ids from another agent are another turn.
-    const generic = { sessionId: 'session', turnId: 'one', input: 'Generic', output: 'y' };
+  it('keeps the turns of different agents and sessions apart, whatever their ids', async () => {
+    const turns = [
+      ['codex', { prompt: 'Codex' }],
+      ['claude-code', { prompt: 'Claude' }],
+      ['claude-code', { prompt: 'Other', session_id: 'other' }],
+    ] as const;
+    for (const [agent, extra] of turns) {
+      await captureEvent(directory, agent, submit(extra));
+    }
+    for (const [agent, extra] of turns) {
+      await captureEvent(directory, agent, stop(extra));
+    }
+    const generic = { sessionId: 'session', turnId: 'turn', input: 'Generic', output: 'y' };
     await captureEvent(directory, 'generic', generic);
     expect((await events()).map((event) => (event as { input: string }).input).sort()).toEqual([
       'Claude',
@@ -160,34 +178,18 @@ describe('agent hook capture', () => {
       'Generic',
       'Other',
     ]);
-    expect(await fs.readdir(path.join(directory, 'prompts'))).toHaveLength(3);
-  });
-
-  it('supports the Codex notify JSON contract without a stored prompt', async () => {
-    await captureEvent(directory, 'codex', notify({ cwd: '/project', client: 'codex-tui' }));
-    expect(await events()).toEqual([
-      expect.objectContaining({ input: 'First\n\nSecond', output: 'Done', turnId: 'turn' }),
-    ]);
   });
 
   it.each([
-    ['a Codex notify without a reply', 'codex', notify({ 'last-assistant-message': null })],
-    ['a Codex notify without input', 'codex', notify({ 'input-messages': [] })],
-    [
-      'a Codex notify whose messages were omitted',
-      'codex',
-      notify({ 'input-messages': [], 'last-assistant-message': null, 'messages-omitted': true }),
-    ],
-    [
-      'a Codex Stop with a null reply',
-      'codex',
-      stop({ turn_id: 't', last_assistant_message: null }),
-    ],
-    ['a Claude Stop without a reply', 'claude-code', stop({ last_assistant_message: undefined })],
-  ] as const)('treats %s as nothing to grade, not as an error', async (_name, agent, event) => {
-    await expect(captureEvent(directory, agent, event)).resolves.toBeUndefined();
-    expect(await events()).toEqual([]);
-  });
+    ['Codex', 'codex', stop({ last_assistant_message: null })],
+    ['Claude Code', 'claude-code', stop({ last_assistant_message: undefined })],
+  ] as const)(
+    'skips a %s Stop without a reply and reports no error',
+    async (_name, agent, event) => {
+      await expect(captureEvent(directory, agent, event)).resolves.toBeUndefined();
+      expect(await events()).toEqual([]);
+    },
+  );
 
   it('requires a captured prompt, and keeps an empty reply for grading', async () => {
     await expect(captureEvent(directory, 'claude-code', stop())).rejects.toThrow(
@@ -196,18 +198,9 @@ describe('agent hook capture', () => {
     await captureEvent(directory, 'claude-code', submit());
     await captureEvent(directory, 'claude-code', stop({ last_assistant_message: '' }));
     expect(await events()).toEqual([expect.objectContaining({ output: '' })]);
-    await expect(
-      captureEvent(directory, 'claude-code', stop({ session_id: 'another' })),
-    ).rejects.toThrow('No prompt was captured');
-  });
-
-  it('does not pair a reply with the previous prompt when the new prompt is invalid', async () => {
-    await captureEvent(directory, 'claude-code', submit());
-    await expect(captureEvent(directory, 'claude-code', submit({ prompt: '' }))).rejects.toThrow();
-    await expect(captureEvent(directory, 'claude-code', stop())).rejects.toThrow(
-      'No prompt was captured',
-    );
-    expect(await events()).toEqual([]);
+    const [prompt] = await fs.readdir(path.join(directory, 'prompts'));
+    await fs.writeFile(path.join(directory, 'prompts', prompt), 'damaged');
+    await expect(captureEvent(directory, 'claude-code', stop())).rejects.toThrow('not valid JSON');
   });
 
   it('does not interpret session identifiers or extra fields as paths or configuration', async () => {
@@ -269,11 +262,28 @@ describe('private queue storage', () => {
     await fs.symlink(target, link);
     await expect(readJson(link)).rejects.toThrow();
     await fs.mkdir(path.join(directory, 'other'), { mode: 0o700 });
-    await fs.symlink(path.join(directory, 'other'), path.join(directory, 'events'));
+    for (const name of ['events', 'prompts']) {
+      await fs.symlink(path.join(directory, 'other'), path.join(directory, name));
+    }
     await expect(enqueue(directory, turn)).rejects.toThrow('real directory');
+    await expect(captureEvent(directory, 'codex', submit())).rejects.toThrow('real directory');
     await fs.writeFile(target, 'a'.repeat(MAX_EVENT_BYTES + 1));
     await expect(readJson(target)).rejects.toThrow('size limit');
     await expect(readJson(directory)).rejects.toThrow();
+  });
+
+  it('refuses a pipe that stands where a record should be, without waiting for a writer', async () => {
+    if (process.platform === 'win32') {
+      return; // A Windows folder cannot hold a named pipe.
+    }
+    const pipe = path.join(directory, 'pipe.json');
+    execFileSync('mkfifo', [pipe]);
+    const read = readJson(pipe).catch((error: Error) => error.message);
+    const outcome = await Promise.race([read, sleep(1000, 'waiting', { ref: false })]);
+    // A read that did wait is released here, so it cannot outlive the test.
+    const writer = await fs.open(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+    await writer.close();
+    expect(outcome).toBe('Online record must be a regular file within the size limit');
   });
 
   it('refuses a queue that other users can read or that another user owns', async () => {
@@ -285,6 +295,7 @@ describe('private queue storage', () => {
     await fs.mkdir(shared);
     await fs.chmod(shared, 0o755);
     await expect(enqueue(shared, turn)).rejects.toThrow('mode 0700');
+    await expect(captureEvent(shared, 'codex', submit())).rejects.toThrow('mode 0700');
     vi.spyOn(process, 'getuid').mockReturnValue(process.getuid() + 1);
     await expect(prepareDirectory(directory)).rejects.toThrow('belong to the current user');
   });
