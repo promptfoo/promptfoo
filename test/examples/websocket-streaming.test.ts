@@ -5,9 +5,14 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { listen, receiveHttp } from '../providers/http/receiver';
 
-it('serves local WebSocket clients but rejects browser upgrades before spending the API key', async () => {
-  const model = await receiveHttp((_, res) => {
+it('rejects browser upgrades, serves local clients and reports stream failures once', async () => {
+  const model = await receiveHttp(({ body }, res) => {
     res.setHeader('Content-Type', 'application/json');
+    if (JSON.parse(body.toString()).stream) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: { message: 'Stream rejected' } }));
+      return;
+    }
     res.end(
       JSON.stringify({
         object: 'response',
@@ -39,4 +44,15 @@ it('serves local WebSocket clients but rejects browser upgrades before spending 
   expect(model.requests).toHaveLength(1);
   client.close();
   await once(client, 'close');
+
+  const stream = new WebSocket(`${url}/ws-stream`);
+  const [ready] = await once(stream, 'message');
+  expect(JSON.parse(ready.toString()).type).toBe('ready');
+  const replies: unknown[] = [];
+  stream.on('message', (data) => replies.push(JSON.parse(data.toString())));
+  stream.send(JSON.stringify({ input: 'test' }));
+  await once(stream, 'message');
+  stream.close();
+  await once(stream, 'close');
+  expect(replies).toEqual([{ type: 'error', message: expect.stringContaining('Stream rejected') }]);
 });
