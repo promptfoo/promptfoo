@@ -6,7 +6,7 @@ export class CIProgressReporter {
   private completedTests: number = 0;
   private updateIntervalMs: number;
   private intervalId: NodeJS.Timeout | null = null;
-  private remainingMilestones = new Set([25, 50, 75]);
+  private lastReportedQuarter = 0;
   private highestPercentageSeen: number = 0;
   private lastErrorTime: number = 0;
   private readonly ERROR_THROTTLE_MS = 5000; // 5 seconds
@@ -40,11 +40,10 @@ export class CIProgressReporter {
     if (percentage > this.highestPercentageSeen) {
       this.highestPercentageSeen = percentage;
 
-      // Small or concurrent evals can step over an exact milestone, so log once for any
-      // milestones crossed since the last update. finish() reports 100%.
-      const crossed = [...this.remainingMilestones].filter((milestone) => milestone <= percentage);
-      if (crossed.length > 0 && percentage < 100) {
-        crossed.forEach((milestone) => this.remainingMilestones.delete(milestone));
+      // A batch can cross several quarters at once. Only finish() reports 100%.
+      const quarter = Math.floor(percentage / 25);
+      if (quarter > this.lastReportedQuarter && percentage < 100) {
+        this.lastReportedQuarter = quarter;
         this.logMilestone(percentage);
       }
     }

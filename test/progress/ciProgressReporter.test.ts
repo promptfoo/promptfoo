@@ -76,6 +76,7 @@ it('reports one milestone when concurrent tests finish together and none at 100%
   const { workflow } = capture(true);
   const reporter = new CIProgressReporter(100);
   reporter.update(60);
+  reporter.update(61);
   reporter.update(100);
   expect(workflow.mock.calls.map(([s]) => s)).toEqual(['::notice::Evaluation 60% complete']);
 });
