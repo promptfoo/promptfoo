@@ -85,9 +85,9 @@ command (`/absolute/path/to/node /absolute/path/to/promptfoo online capture ...`
 that option itself and stops when the file is missing. To see the reason, run the hook command
 in a terminal with an event on stdin.
 
-Some events are skipped on purpose: events from inside a subagent, a `Stop` without a text
-reply, and a Codex `notify` without messages. An interrupted turn has no `Stop` and is not
-graded.
+Some events are skipped on purpose: events from inside a subagent or a Claude Code in-process
+teammate, a `Stop` without a text reply, and a Codex `notify` without messages. An interrupted
+turn has no `Stop` and is not graded.
 
 ## Where the text goes
 
@@ -158,7 +158,7 @@ worker its judge credentials through the environment or `--env-file`.
   [evaluating coding agents](https://www.promptfoo.dev/docs/guides/evaluate-coding-agents/).
   Claude Code also fires the prompt hook for scheduled tasks, `/loop` iterations, background
   subagent reports and messages from other sessions; those turns are graded like typed prompts.
-  What a subagent is asked and answers inside a turn is not graded.
+  What a subagent or an in-process teammate is asked and answers is not graded.
 - **Several replies in one turn:** an agent can stop more than once for one prompt, for example
   when a Stop hook tells it to continue. A newer reply replaces an older one that has not been
   graded yet; a reply that arrives after grading is graded too. The worker polls every second,
