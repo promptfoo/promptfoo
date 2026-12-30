@@ -90,11 +90,12 @@ The example configuration includes:
 
 ```yaml
 providers:
-  - id: helicone:openai/gpt-4o-mini
+  - id: helicone:openai/gpt-6-luna
     label: 'OpenAI via Helicone Gateway'
     config:
+      reasoning_effort: none
       temperature: 0.7
-      max_tokens: 500
+      max_completion_tokens: 500
 ```
 
 ### Key Features Demonstrated
@@ -117,8 +118,9 @@ You can modify the configuration to:
 
 ```yaml
 providers:
-  - id: helicone:openai/gpt-4o
+  - id: helicone:openai/gpt-6.1-terra
     config:
+      reasoning_effort: none
       baseUrl: http://my-gateway.company.com:8080
       router: production
       temperature: 0.5
@@ -132,11 +134,11 @@ Route to different environments using routers:
 
 ```yaml
 providers:
-  - id: helicone:openai/gpt-4o
+  - id: helicone:openai/gpt-6.1-terra
     config:
       router: production
 
-  - id: helicone:openai/gpt-4o-mini
+  - id: helicone:openai/gpt-6-luna
     config:
       router: development
 ```
