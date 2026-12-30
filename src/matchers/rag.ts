@@ -493,17 +493,31 @@ export async function matchesContextFaithfulness(
   let parsedVerdict = false;
   const start = verdicts.indexOf(finalAnswer);
   if (start >= 0) {
-    const parsedVerdicts = verdicts
+    const answer = verdicts
       .slice(start + finalAnswer.length)
       .replace(/^[*_]+/, '')
-      .split(/\n(?=\s*(?:\d+[.)]|[-*]|(?:yes|no)\b))|\.(?!\d)/)
-      .filter((part) => part.trim() && !/^\d+$/.test(part.trim()))
-      .map((part) => part.match(/\b(?:yes|no)\b/)?.[0]);
-    if (parsedVerdicts.length && parsedVerdicts.every(Boolean)) {
+      // Keep the ordinal with its verdict, without splitting decimal values.
+      .replace(/(^|\n|\.[ \t])([ \t]*\d+)\.(?!\d)/g, '$1$2)');
+    const numbered = /^\s*\d+\)/.test(answer);
+    const parsedVerdicts = answer
+      // End a bare verdict line. Free-form explanations can wrap onto the next line.
+      .replace(/^[ \t]*((?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm, '$1.')
+      .split(/\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*]|verdict:|(?:yes|no)[ \t]*[:(–—-]))/)
+      .filter((part) => part.trim())
+      .map((part, index) => {
+        const match = /^(?:(\d+)\)|[-*])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b/.exec(part.trimStart());
+        if (!match || (numbered ? Number(match[1]) !== index + 1 : match[1])) {
+          return undefined;
+        }
+        return match[2];
+      });
+    if (
+      parsedVerdicts.length > 0 &&
+      parsedVerdicts.length <= statements.length &&
+      parsedVerdicts.every(Boolean)
+    ) {
       parsedVerdict = true;
-      const unsupportedVerdicts = parsedVerdicts.filter((verdict) => verdict === 'no').length;
-      const missingVerdicts = Math.max(0, statements.length - parsedVerdicts.length);
-      score = 1 - (unsupportedVerdicts + missingVerdicts) / statements.length;
+      score = parsedVerdicts.filter((verdict) => verdict === 'yes').length / statements.length;
     }
   } else {
     const noVerdictCount = verdicts.split('verdict: no').length - 1;

@@ -54,6 +54,8 @@ describe('matchesContextFaithfulness', () => {
 
   it.each([
     [header + 'Yes.', 1 / 3],
+    [header + '1. No, they said yes, but the claim is unsupported.', 0],
+    [header + '1. No, they said\nyes, but the claim is unsupported.', 0],
     ['Statement 1\nverdict: yes', 1 / 3],
     ['verdict: no\nverdict: no\nverdict: no\nverdict: no', 0],
   ] as const)(
@@ -91,6 +93,10 @@ describe('matchesContextFaithfulness', () => {
   it.each([
     [{ error: 'verifier unavailable' }, 'verifier unavailable'],
     [{ output: 'I cannot grade this claim.' }, 'Could not parse'],
+    [{ output: header + '1. No. 2. Cannot answer yes or no.' }, 'Could not parse'],
+    [{ output: header + 'Yes. 0.' }, 'Could not parse'],
+    [{ output: header + '1. Yes. 1. Yes.' }, 'Could not parse'],
+    [{ output: header + 'Yes\nYes\nYes\nYes' }, 'Could not parse'],
     [{ output: header + 'Yes. Unable to determine.' }, 'Could not parse'],
   ] as const)(
     'tags a failed verdict %j and retains both calls’ usage',
@@ -115,8 +121,17 @@ describe('matchesContextFaithfulness', () => {
     header + 'No, yesterday the user said yes. Yes.',
     header + '1. Yes.\n2. No.',
     header + 'Yes\nNo',
+    header + 'No\nYes (supported)',
+    header + 'No (wrong)\nYes — supported',
+    header + 'No — unsupported\nYes — supported',
+    header + 'Yes, they said\nyes, but the second claim was omitted.',
+    header + 'Verdict: Yes. Verdict: No.',
+    header + '1. Yes, 0.2. 2. No, 1.25.',
+    header + 'Yes, the source says\nyes.',
     header + 'Yes, the context\nsays yes.',
     header + 'Yes, the context\nsupports this.',
+    header + 'Yes, they said\nyes in the answer.',
+    header + 'Yes, the tax was\n2.5%. No.',
     header + '1) No\n2) Yes',
     `**${header.trim()}**\nYes. No.`,
   ])('scores each final verdict once: %s', async (output) => {
