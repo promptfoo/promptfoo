@@ -676,8 +676,8 @@ export function getTraceparent(): string | undefined {
   return `00-${ctx.traceId}-${ctx.spanId}-${traceFlags}`;
 }
 
-// Link provider spans to their evaluation using the W3C parent and test metadata.
-export function testSpanFields(context?: CallApiContextParams) {
+/** Link a provider request to its evaluation trace, including legacy test variables. */
+export function getSpanTestContext(context?: CallApiContextParams) {
   return {
     testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
     promptLabel: context?.prompt?.label,
@@ -707,7 +707,7 @@ export function buildChatSpanContext(args: {
     model,
     providerId,
     evalId: context?.evaluationId || (context?.test?.metadata?.evaluationId as string | undefined),
-    ...testSpanFields(context),
+    ...getSpanTestContext(context),
     requestBody: prompt,
     ...request,
   };

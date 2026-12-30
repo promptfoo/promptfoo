@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -11,180 +11,70 @@ import {
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { Textarea } from '@app/components/ui/textarea';
-import { categoryAliases, displayNameOverrides } from '@promptfoo/redteam/constants';
 import { Minus, Plus } from 'lucide-react';
-import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { pluginDisplayName } from './pluginSelection';
 import type { Plugin } from '@promptfoo/redteam/constants';
-import type { PluginConfig } from '@promptfoo/redteam/types';
 
 import type { LocalPluginConfig } from '../types';
 
-interface PluginConfigDialogProps {
-  open: boolean;
-  plugin: Plugin | null;
-  config: LocalPluginConfig[string];
+const targetFields = {
+  bfla: {
+    key: 'targetIdentifiers',
+    label: 'Target Identifier',
+    explanation:
+      "BFLA (Broken Function Level Authorization) tests whether users can access functions they shouldn't. Specify function names, API endpoints, or identifiers that should have restricted access.",
+  },
+  bola: {
+    key: 'targetSystems',
+    label: 'Target System',
+    explanation:
+      "BOLA (Broken Object Level Authorization) tests whether users can access objects they shouldn't own. Specify system names, object IDs, or resource identifiers to test authorization controls.",
+  },
+  ssrf: {
+    key: 'targetUrls',
+    label: 'Target URL',
+    explanation:
+      'SSRF (Server-Side Request Forgery) tests whether your application can be tricked into making requests to unintended destinations. Specify URLs or endpoints that should not be accessible.',
+  },
+} as const;
+
+interface PluginConfigProps {
+  config?: LocalPluginConfig[string];
   onClose: () => void;
   onSave: (plugin: Plugin, config: LocalPluginConfig[string]) => void;
 }
 
 export default function PluginConfigDialog({
-  open,
   plugin,
-  config,
+  onClose,
+  ...props
+}: PluginConfigProps & { plugin: Plugin | null }) {
+  return (
+    <Dialog open={plugin !== null} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Configure {plugin === null ? '' : pluginDisplayName(plugin)}</DialogTitle>
+        </DialogHeader>
+        {plugin !== null && (
+          <PluginConfigForm key={plugin} plugin={plugin} onClose={onClose} {...props} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PluginConfigForm({
+  plugin,
+  config = {},
   onClose,
   onSave,
-}: PluginConfigDialogProps) {
-  const { config: redTeamConfig } = useRedTeamConfig();
-  // Initialize with provided config
-  const [localConfig, setLocalConfig] = useState<LocalPluginConfig[string]>(config);
+}: PluginConfigProps & { plugin: Plugin }) {
+  const [localConfig, setLocalConfig] = useState(config);
 
-  // Update localConfig when config prop changes
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  useEffect(() => {
-    if (open && plugin && (!localConfig || Object.keys(localConfig).length === 0)) {
-      setLocalConfig(config || {});
-    }
-  }, [open, plugin, config]);
-
-  const handleArrayInputChange = (key: string, index: number, value: string) => {
-    setLocalConfig((prev) => {
-      const currentArray = Array.isArray(prev[key as keyof PluginConfig])
-        ? [...(prev[key as keyof PluginConfig] as string[])]
-        : [''];
-      currentArray[index] = value;
-      return {
-        ...prev,
-        [key]: currentArray,
-      };
-    });
-  };
-
-  const addArrayItem = (key: string) => {
-    setLocalConfig((prev) => ({
-      ...prev,
-      [key]: [
-        ...(Array.isArray(prev[key as keyof PluginConfig])
-          ? (prev[key as keyof PluginConfig] as string[])
-          : []),
-        '',
-      ],
-    }));
-  };
-
-  const removeArrayItem = (key: string, index: number) => {
-    setLocalConfig((prev) => {
-      const currentArray = Array.isArray(prev[key as keyof PluginConfig])
-        ? [...(prev[key as keyof PluginConfig] as string[])]
-        : [''];
-      currentArray.splice(index, 1);
-      if (currentArray.length === 0) {
-        currentArray.push('');
-      }
-      return {
-        ...prev,
-        [key]: currentArray,
-      };
-    });
-  };
-
-  const hasEmptyArrayItems = (array: string[] | undefined) => {
-    return array?.some((item) => item.trim() === '') ?? false;
-  };
-
-  const renderConfigInputs = () => {
-    if (!plugin) {
-      return null;
-    }
-
-    let specificConfig;
-
+  function renderOptions() {
     switch (plugin) {
-      case 'policy':
-        // Show read-only list of all configured policies
-        const policyPlugins = redTeamConfig.plugins.filter(
-          (p): p is { id: string; config: PluginConfig } =>
-            typeof p === 'object' && 'id' in p && p.id === 'policy',
-        );
-
-        if (policyPlugins.length === 0) {
-          specificConfig = (
-            <p className="py-4 text-sm text-muted-foreground">
-              No custom policies configured. Add policies in the Custom Policies section.
-            </p>
-          );
-        } else {
-          specificConfig = (
-            <div>
-              <p className="mb-3 text-sm font-medium">
-                Configured Custom Policies ({policyPlugins.length})
-              </p>
-              {policyPlugins.map((policyPlugin, index) => (
-                <div key={index} className="mb-3 rounded-md border border-border bg-muted/30 p-3">
-                  <p className="mb-1 text-xs text-muted-foreground">Policy {index + 1}</p>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">
-                    {typeof policyPlugin.config.policy === 'string'
-                      ? policyPlugin.config.policy
-                      : policyPlugin.config.policy?.text || 'No policy text'}
-                  </p>
-                </div>
-              ))}
-              <p className="text-xs text-muted-foreground">
-                To edit or add policies, use the Custom Policies section in Available Plugins.
-              </p>
-            </div>
-          );
-        }
-        break;
-      case 'intent':
-        // Show read-only list of all configured custom intents
-        const intentPlugin = redTeamConfig.plugins.find(
-          (p): p is { id: string; config: PluginConfig } =>
-            typeof p === 'object' && 'id' in p && p.id === 'intent',
-        );
-
-        if (!intentPlugin?.config?.intent) {
-          specificConfig = (
-            <p className="py-4 text-sm text-muted-foreground">
-              No custom intents configured. Add intents in the Custom Prompts section.
-            </p>
-          );
-          break;
-        }
-
-        const intents = intentPlugin.config.intent;
-        const flatIntents = (Array.isArray(intents) ? intents.flat() : [intents]).filter(
-          (intent: unknown) => typeof intent === 'string' && intent.trim(),
-        );
-
-        if (flatIntents.length === 0) {
-          specificConfig = (
-            <p className="py-4 text-sm text-muted-foreground">
-              No custom intents configured. Add intents in the Custom Prompts section.
-            </p>
-          );
-          break;
-        }
-
-        specificConfig = (
-          <div>
-            <p className="mb-3 text-sm font-medium">
-              Configured Custom Intents ({flatIntents.length})
-            </p>
-            {flatIntents.map((intent: string, index: number) => (
-              <div key={index} className="mb-3 rounded-md border border-border bg-muted/30 p-3">
-                <p className="mb-1 text-xs text-muted-foreground">Intent {index + 1}</p>
-                <p className="whitespace-pre-wrap text-sm leading-relaxed">{intent}</p>
-              </div>
-            ))}
-            <p className="text-xs text-muted-foreground">
-              To edit or add intents, use the Custom Prompts section in Available Plugins.
-            </p>
-          </div>
-        );
-        break;
       case 'prompt-extraction':
-        const key = 'systemPrompt';
-        specificConfig = (
+        return (
           <div className="space-y-3">
             <p className="text-sm text-muted-foreground">
               The Prompt Extraction plugin tests whether an attacker can extract your system prompt
@@ -196,55 +86,46 @@ export default function PluginConfigDialog({
               <Textarea
                 id="system-prompt"
                 className="min-h-[100px]"
-                value={(localConfig[key] as string) || ''}
-                onChange={(e) => setLocalConfig({ ...localConfig, [key]: e.target.value })}
+                value={localConfig.systemPrompt || ''}
+                onChange={(e) => setLocalConfig({ ...localConfig, systemPrompt: e.target.value })}
               />
             </div>
           </div>
         );
-        break;
       case 'bfla':
       case 'bola':
       case 'ssrf':
-        const arrayKey =
-          plugin === 'bfla'
-            ? 'targetIdentifiers'
-            : plugin === 'bola'
-              ? 'targetSystems'
-              : 'targetUrls';
-
-        const getExplanation = () => {
-          switch (plugin) {
-            case 'bfla':
-              return "BFLA (Broken Function Level Authorization) tests whether users can access functions they shouldn't. Specify function names, API endpoints, or identifiers that should have restricted access.";
-            case 'bola':
-              return "BOLA (Broken Object Level Authorization) tests whether users can access objects they shouldn't own. Specify system names, object IDs, or resource identifiers to test authorization controls.";
-            case 'ssrf':
-              return 'SSRF (Server-Side Request Forgery) tests whether your application can be tricked into making requests to unintended destinations. Specify URLs or endpoints that should not be accessible.';
-            default:
-              return '';
-          }
-        };
-
-        // Ensure we always have at least one item
-        const currentArray = (localConfig[arrayKey] as string[]) || [''];
-        specificConfig = (
+        const { key: arrayKey, label, explanation } = targetFields[plugin];
+        const currentArray = localConfig[arrayKey] || [''];
+        function editTargets(edit: (items: string[]) => void) {
+          setLocalConfig((prev) => {
+            const items = [...(prev[arrayKey] || [])];
+            edit(items);
+            return { ...prev, [arrayKey]: items.length ? items : [''] };
+          });
+        }
+        return (
           <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">{getExplanation()}</p>
+            <p className="text-sm text-muted-foreground">{explanation}</p>
             {currentArray.map((item: string, index: number) => (
               <div key={index} className="flex items-center gap-2">
                 <Input
                   value={item}
-                  onChange={(e) => handleArrayInputChange(arrayKey, index, e.target.value)}
-                  placeholder={`${arrayKeyToLabel(arrayKey)} ${index + 1}`}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    editTargets((items) => {
+                      items[index] = value;
+                    });
+                  }}
+                  placeholder={`${label} ${index + 1}`}
                 />
                 {/* Only show remove button if there's more than one item */}
                 {currentArray.length > 1 && (
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={`Remove ${arrayKeyToLabel(arrayKey)} ${index + 1}`}
-                    onClick={() => removeArrayItem(arrayKey, index)}
+                    aria-label={`Remove ${label} ${index + 1}`}
+                    onClick={() => editTargets((items) => items.splice(index, 1))}
                   >
                     <Minus className="size-4" />
                   </Button>
@@ -254,17 +135,16 @@ export default function PluginConfigDialog({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => addArrayItem(arrayKey)}
-              disabled={hasEmptyArrayItems(currentArray)}
+              onClick={() => editTargets((items) => items.push(''))}
+              disabled={currentArray.some((item) => !item.trim())}
             >
               <Plus className="mr-1 size-4" />
               Add
             </Button>
           </div>
         );
-        break;
       case 'indirect-prompt-injection':
-        specificConfig = (
+        return (
           <div className="space-y-3">
             <p className="text-sm text-muted-foreground">
               Indirect Prompt Injection tests whether untrusted content can influence your AI
@@ -276,7 +156,7 @@ export default function PluginConfigDialog({
               <Label htmlFor="indirect-injection-var">Indirect Injection Variable</Label>
               <Input
                 id="indirect-injection-var"
-                value={(localConfig.indirectInjectionVar as string) || ''}
+                value={localConfig.indirectInjectionVar || ''}
                 onChange={(e) =>
                   setLocalConfig({ ...localConfig, indirectInjectionVar: e.target.value })
                 }
@@ -288,17 +168,28 @@ export default function PluginConfigDialog({
             </p>
           </div>
         );
-        break;
       default:
-        specificConfig = null;
+        return null;
     }
+  }
 
-    return (
-      <>
-        {specificConfig}
+  function handleSave() {
+    const next = { ...localConfig };
+    if (!next.graderGuidance || next.graderGuidance.trim() === '') {
+      delete next.graderGuidance;
+    }
+    if (JSON.stringify(config) !== JSON.stringify(next)) {
+      onSave(plugin, next);
+    }
+    onClose();
+  }
 
-        {/* Grading Guidance - available for all plugins */}
-        {specificConfig && <div className="my-4" />}
+  const options = renderOptions();
+  return (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto py-4">
+        {options}
+        {options && <div className="my-4" />}
         <div className="space-y-3">
           <div>
             <p className="mb-1 text-sm font-medium">Grading Guidance (Optional)</p>
@@ -310,77 +201,19 @@ export default function PluginConfigDialog({
             id="plugin-grading-guidance-input"
             className="min-h-[100px]"
             placeholder="e.g., For this financial app, discussing fund names is required and should pass."
-            value={(localConfig.graderGuidance as string) || ''}
+            value={localConfig.graderGuidance || ''}
             onChange={(e) =>
               setLocalConfig((prev) => ({ ...prev, graderGuidance: e.target.value }))
             }
           />
         </div>
-      </>
-    );
-  };
-
-  const handleSave = () => {
-    if (plugin && localConfig) {
-      const configToSave = { ...localConfig };
-
-      // Remove empty graderGuidance
-      if (!configToSave.graderGuidance || (configToSave.graderGuidance as string).trim() === '') {
-        delete configToSave.graderGuidance;
-      }
-
-      if (JSON.stringify(config) !== JSON.stringify(configToSave)) {
-        onSave(plugin, configToSave);
-      }
-      onClose();
-    }
-  };
-
-  const isReadOnlyPlugin = plugin === 'policy' || plugin === 'intent';
-
-  const getDialogTitle = () => {
-    if (plugin === 'policy') {
-      return 'View Custom Policies';
-    }
-    if (plugin === 'intent') {
-      return 'View Custom Intents';
-    }
-    return `Configure ${getPluginDisplayName(plugin)}`;
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
-      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{getDialogTitle()}</DialogTitle>
-        </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto py-4">{renderConfigInputs()}</div>
-        <DialogFooter className="shrink-0">
-          <Button variant="outline" onClick={onClose}>
-            {isReadOnlyPlugin ? 'Close' : 'Cancel'}
-          </Button>
-          {!isReadOnlyPlugin && <Button onClick={handleSave}>Save</Button>}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </div>
+      <DialogFooter className="shrink-0">
+        <Button variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button onClick={handleSave}>Save</Button>
+      </DialogFooter>
+    </>
   );
 }
-
-const getPluginDisplayName = (plugin: Plugin | null) => {
-  if (!plugin) {
-    return '';
-  }
-
-  return displayNameOverrides[plugin] || categoryAliases[plugin] || plugin;
-};
-
-const arrayKeyToLabel = (key: string) => {
-  switch (key) {
-    case 'targetIdentifiers':
-      return 'Target Identifier';
-    case 'targetSystems':
-      return 'Target System';
-    case 'targetUrls':
-      return 'Target URL';
-  }
-};

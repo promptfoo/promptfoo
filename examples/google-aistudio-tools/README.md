@@ -42,7 +42,6 @@ The search grounding configuration (`promptfooconfig.search.yaml`) demonstrates:
 
 - Using Gemini 3.8 Flash with Google Search as a tool
 - Using Gemini 3.5 Flash-Lite with thinking capabilities and Search grounding
-- Comparing a stable Gemini 2.5 model with the new models
 - Testing queries that benefit from real-time web information
 - Verifying responses include relevant information
 

@@ -22,7 +22,7 @@ export {
   GenAIAttributes,
   type GenAISpanContext,
   getGenAITracer,
-  testSpanFields,
+  getSpanTestContext,
   withGenAISpan,
   withGenAIToolSpan,
 } from '../tracing/genaiTracer';

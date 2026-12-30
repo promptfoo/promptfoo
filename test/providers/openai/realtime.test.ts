@@ -2,8 +2,10 @@ import { once } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
+import { providerRegistry } from '../../../src/providers/providerRegistry';
 import * as util from '../../../src/util/index';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { websocketPeer } from '../websocketPeer';
@@ -95,7 +97,7 @@ async function turn(p: OpenAiRealtimeProvider, ctx?: CallApiContextParams) {
 async function expectFreshTurn(p: OpenAiRealtimeProvider, ws: Socket) {
   const later = p.callApi('next', conversation);
   const next = await connect();
-  expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+  expect(next.events('conversation.item.create')[0]).not.toHaveProperty('previous_item_id');
   // A stale listener would start a response on the replacement connection.
   await acknowledge(ws, 'late');
   expect(next.events('response.create')).toHaveLength(0);
@@ -325,6 +327,7 @@ describe('Realtime session and response payloads', () => {
     ['direct', 'failed', { error: { message: 'The model failed.' } }, 'The model failed.'],
     ['client-secret', 'cancelled', { reason: 'client_cancelled' }, 'client_cancelled'],
     ['persistent', 'incomplete', { reason: 'max_output_tokens' }, 'max_output_tokens'],
+    ['persistent', 'in_progress', { reason: 'unfinished' }, 'unfinished'],
   ] as const)(
     'reports %s turn status %s and its charges before invoking a tool',
     async (mode, status, details, reason) => {
@@ -376,6 +379,7 @@ describe('Realtime session and response payloads', () => {
       'session.update',
       'conversation.item.create',
     ]);
+    await acknowledge(ws);
     done(ws);
     await pending;
   });
@@ -442,6 +446,49 @@ describe('Realtime session and response payloads', () => {
     },
   );
 
+  it('uses fallback text without logging prompts, response content or socket credentials', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const pending = provider().webSocketRequest('private-secret', 'private-prompt');
+    const ws = await connect();
+    ws.receive('session.created');
+    await acknowledge(ws);
+    ws.receive('response.output_audio.delta', { delta: '!' });
+    ws.receive('response.done', {
+      response: { content: [{ type: 'text', text: 'private-answer' }] },
+    });
+    const result = await pending;
+    expect(result.output).toBe('private-answer');
+    expect(result.metadata).not.toHaveProperty('audio');
+    const logs = JSON.stringify(debug.mock.calls);
+    expect(logs).toContain('response.done');
+    expect(logs).not.toContain('private-');
+  });
+
+  it.each(modes)('uses the final %s transcript without logging it', async (mode) => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), mode);
+    ws.receive('response.audio_transcript.delta', { delta: 'private-partial' });
+    ws.receive('response.output_audio_transcript.done', { transcript: 'private-final' });
+    done(ws);
+    expect((await pending).output).toBe('private-final');
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+    expect(() => ws.emit('error', new Error('late socket error'))).not.toThrow();
+  });
+
+  it('keeps 403 details in the returned error and logs only the guidance', async () => {
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => logger);
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), 'direct');
+    ws.receive('response.audio_transcript.delta', { delta: 'private-transcript' });
+    ws.disconnect(1000, '403 private-reason');
+    expect((await pending).error).toContain('403 private-reason');
+    expect(JSON.stringify(error.mock.calls)).toContain('403 Forbidden');
+    expect(JSON.stringify([error.mock.calls, debug.mock.calls])).not.toContain('private-');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe.each(modes)('%s audio', (mode) => {
   it.each([
     ['pcm16', 'wav'],
     ['g711_ulaw', 'g711_ulaw'],
@@ -449,16 +496,19 @@ describe('Realtime session and response payloads', () => {
   ] as const)(
     'returns %s samples as %s with their transcript',
     async (output_audio_format, format) => {
-      const { pending, ws } = await startResponse(provider({ output_audio_format }), 'persistent');
+      const { pending, ws } = await startResponse(provider({ output_audio_format }), mode);
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AQI=' });
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AwQ=' });
-      ws.receive('response.audio.done', { item_id: 'audio' });
+      ws.receive('response.audio.done', { item_id: 'audio', format: 'other' });
       ws.receive('response.text.done', { text: 'Hello' });
       ws.receive('response.done', { response: { status: 'completed' } });
       const result = await pending;
       const audio = result.metadata?.audio;
       expect(audio).toMatchObject({ format, transcript: 'Hello' });
-      expect(result).toMatchObject({ output: 'Hello', audio });
+      expect(result.output).toBe('Hello');
+      if (mode !== 'client-secret') {
+        expect(result.audio).toEqual(audio);
+      }
       const data = Buffer.from(audio.data, 'base64');
       if (format === 'wav') {
         expect(data.subarray(0, 4).toString()).toBe('RIFF');
@@ -473,7 +523,7 @@ describe('Realtime session and response payloads', () => {
 });
 
 describe('persistent turns', () => {
-  it('serializes conversation zero, retaining the assistant link until cleanup', async () => {
+  it('appends serialized conversation zero turns after all previous items', async () => {
     const p = provider();
     const first = p.callApi('first', context(0));
     const second = p.callApi('second', context(0));
@@ -498,10 +548,10 @@ describe('persistent turns', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
-    expect(ws.events('conversation.item.create')).toMatchObject([
-      { previous_item_id: null },
-      { previous_item_id: 'assistant-1', item: { content: [{ text: 'second' }] } },
-    ]);
+    const items = ws.events('conversation.item.create');
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ item: { content: [{ text: 'second' }] } });
+    expect(items[1]).not.toHaveProperty('previous_item_id');
     await acknowledge(ws, 'u2');
     expect(ws.events('response.create')).toHaveLength(2);
     finish(ws, 'two');
@@ -509,12 +559,105 @@ describe('persistent turns', () => {
     p.cleanup();
     expect(ws.readyState).not.toBe(Socket.OPEN);
     const next = await turn(p, context(0));
-    expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    expect(next.events('conversation.item.create')[0]).not.toHaveProperty('previous_item_id');
   });
 
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);
+  });
+
+  it('isolates interleaved conversations and columns until the eval ends', async () => {
+    const p = provider();
+    await providerRegistry.withEvaluation(async () => {
+      await turn(p);
+      const first = await turn(p, context(0));
+      await turn(p, context('0'));
+      await turn(p, { ...context(0), promptIdx: 1 });
+      expect(sockets).toHaveLength(4);
+      const next = p.callApi('follow-up', context(0));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.events('conversation.item.create')).toHaveLength(2);
+      await acknowledge(first, 'second');
+      finish(first);
+      expect((await next).output).toBe('ok');
+    });
+    expect(sockets.every((ws) => ws.readyState !== Socket.OPEN)).toBe(true);
+  });
+
+  it('ignores early or unrelated response events on a reused socket', async () => {
+    const handler = vi.fn().mockResolvedValue('unexpected');
+    const p = provider({ functionCallHandler: handler });
+    const { ws, pending: first } = await startResponse(p, 'persistent');
+    ws.receive('response.created', { response: { id: 'old' } });
+    finish(ws);
+    await first;
+    const middle = p.callApi('middle', conversation);
+    await vi.advanceTimersByTimeAsync(0);
+    await acknowledge(ws);
+    ws.receive('response.created', { response: { id: 'middle' } });
+    finish(ws);
+    await middle;
+    const pending = p.callApi('next', conversation);
+    await vi.advanceTimersByTimeAsync(0);
+    const stale = {
+      response: { id: 'old', output: [{ type: 'function_call', name: 'lookup', call_id: 'old' }] },
+    };
+    ws.receive('response.done', stale);
+    expect(handler).not.toHaveBeenCalled();
+    await acknowledge(ws);
+    ws.receive('response.done', stale);
+    ws.receive('response.created', { response: { id: 'new' } });
+    ws.receive('response.output_text.delta', { response_id: 'old', delta: 'wrong' });
+    ws.receive('response.done', stale);
+    ws.receive('response.output_text.delta', { response_id: 'new', delta: 'current' });
+    done(ws);
+    expect(handler).not.toHaveBeenCalled();
+    expect(await pending).toMatchObject({ output: 'current', metadata: { responseId: 'new' } });
+    p.cleanup();
+  });
+
+  it('uses all completed content even if only part of it streamed', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    ws.receive('response.output_text.delta', { delta: 'partial' });
+    ws.receive('response.done', {
+      response: {
+        output: [
+          { type: 'message', content: [{ type: 'text', text: 'final ' }] },
+          { type: 'message', content: [{ type: 'audio', transcript: 'answer' }] },
+        ],
+      },
+    });
+    expect((await pending).output).toBe('final answer');
+    p.cleanup();
+  });
+
+  it('cancels a queued turn without sending it or interrupting the active turn', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    const controller = new AbortController();
+    const queued = p.callApi('skip', conversation, { abortSignal: controller.signal });
+    const outcome = queued.catch((error) => error);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, 'waiting'])).toMatchObject({ name: 'AbortError' });
+    finish(ws);
+    expect((await pending).output).toBe('ok');
+    expect(await turn(p, conversation)).toBe(ws);
+    expect(ws.events('conversation.item.create')).toHaveLength(2);
+    p.cleanup();
+  });
+
+  it('closes the active connection on caller cancellation', async () => {
+    const p = provider();
+    const controller = new AbortController();
+    const pending = p.callApi('hi', conversation, { abortSignal: controller.signal });
+    const ws = await connect();
+    controller.abort();
+    expect(ws.readyState).not.toBe(Socket.OPEN);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expectFreshTurn(p, ws);
   });
 
   it('handles an idle socket error and reconnects', async () => {
@@ -633,8 +776,7 @@ describe('tool rounds', () => {
       ws.receive('response.text.done');
       done(ws);
       const result = await pending;
-      expect(result.output).toContain('On the way');
-      expect(result.output).not.toContain('Checking...');
+      expect(result.output).toBe('On the way');
       expect(result.error).toBeUndefined();
       expect(result.metadata).toMatchObject({
         functionCallOccurred: true,
@@ -663,6 +805,8 @@ describe('tool rounds', () => {
     }
     const result = await pending;
     expect(result.error).toMatch(/maxToolIterations=2/);
+    expect(result.tokenUsage).toMatchObject({ numRequests: 3, total: 24 });
+    expect(result.cost).toBeCloseTo(0.000204, 10);
     expect(result.metadata).toMatchObject({
       functionCallOccurred: true,
       functionCallResults: ['first', 'second'],
@@ -670,6 +814,33 @@ describe('tool rounds', () => {
     expect(handler).toHaveBeenCalledTimes(2);
     expect(ws.readyState).not.toBe(Socket.OPEN);
     await expectFreshTurn(p, ws);
+  });
+
+  it('executes the final tool calls once with their completed arguments', async () => {
+    const handler = vi.fn().mockResolvedValue('shipped');
+    const { pending, ws } = await startResponse(
+      provider({ functionCallHandler: handler }),
+      'direct',
+    );
+    const item = { type: 'function_call', call_id: 'one', name: 'lookup' };
+    ws.receive('response.output_item.added', { item });
+    ws.receive('response.done', {
+      response: {
+        output: [
+          { ...item, arguments: '{"order":"A"}' },
+          { ...item, call_id: 'two', arguments: '{"order":"B"}' },
+        ],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler.mock.calls).toEqual([
+      ['lookup', '{"order":"A"}'],
+      ['lookup', '{"order":"B"}'],
+    ]);
+    finish(ws);
+    const result = await pending;
+    expect(result.tokenUsage).toMatchObject({ total: usage.total_tokens, numRequests: 2 });
+    expect(result.cost).toBeUndefined();
   });
 
   it.each(modes)('times out if the %s follow-up never arrives', async (mode) => {
@@ -727,8 +898,8 @@ describe('tool rounds', () => {
       const billed = { ...usage, input_token_details: { text_tokens: 7, cached_tokens: 2 } };
       done(ws, billed);
       const result = await pending;
+      expect(result.tokenUsage).toMatchObject({ cached: 2, total: 19, numRequests: 2 });
       if (mode !== 'client-secret') {
-        expect(result.tokenUsage?.cached).toBe(2);
         // Ten fresh text inputs, two cached at $0.40/M and seven text outputs.
         expect(result.cost).toBeCloseTo(0.0001528, 10);
       }
@@ -741,6 +912,47 @@ describe('tool rounds', () => {
       });
     },
   );
+
+  it('does not send a pending tool result to a replacement connection', async () => {
+    const held = createDeferred<string>();
+    const handler = vi.fn(() => held.promise);
+    const p = provider({ functionCallHandler: handler });
+    const first = await startResponse(p, 'persistent');
+    callLookup(first.ws, [
+      ['call-1', 'A'],
+      ['call-2', 'B'],
+    ]);
+    first.ws.disconnect(1006, 'interrupted');
+    expect((await first.pending).error).toContain('1006');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const next = await startResponse(p, 'persistent');
+    held.resolve('previous result');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolOutputs(next.ws)).toEqual([]);
+    expect(handler).toHaveBeenCalledOnce();
+    finish(next.ws);
+    expect((await next.pending).output).toBe('ok');
+    p.cleanup();
+  });
+
+  it('scopes a prompt handler to its own concurrent turn', async () => {
+    const p = provider({ functionCallHandler: async () => 'default' });
+    const override = p.callApi(
+      'first',
+      context(undefined, { functionCallHandler: async () => 'first' }),
+    );
+    const ordinary = p.callApi('second');
+    for (const [index, ws] of sockets.entries()) {
+      await connect(ws);
+      await acknowledge(ws);
+      callLookup(ws);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(toolOutputs(ws)).toMatchObject([{ output: index === 0 ? 'first' : 'default' }]);
+      finish(ws);
+    }
+    await Promise.all([override, ordinary]);
+  });
 
   it('fails a direct turn if the connection closes during the follow-up', async () => {
     const { pending, ws } = await startResponse(
