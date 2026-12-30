@@ -257,7 +257,7 @@ Replace the example ID with your model's ID. The example base model retires Janu
 
 A plain text prompt becomes a user message. For system instructions, conversation history, or multimodal inputs, use a JSON message array in a prompt file. See [chat threads](/docs/configuration/chat).
 
-By default, Chat Completions sends a rendered prompt such as `42`, `null`, or `{"qty": 2}` verbatim as the content of a single user message.
+By default, Chat Completions sends JSON such as `42`, `null`, `{"qty": 2}`, or `[1, 2]` verbatim as a single user message. It treats a JSON array as a conversation when every entry has a string `role`. Setting `PROMPTFOO_REQUIRE_JSON_PROMPTS=true` preserves the parsed JSON value for provider validation.
 
 Chat Completions and Responses use different multimodal content blocks. Use the formats in [image inputs](#sending-images-in-prompts) and [audio inputs](#using-audio-inputs) for your endpoint.
 
