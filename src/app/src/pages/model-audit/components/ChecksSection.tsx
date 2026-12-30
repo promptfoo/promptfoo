@@ -187,7 +187,7 @@ export default function ChecksSection({
   );
 
   // Only show if we have check data
-  if (totalChecks !== undefined && checks.length === 0 && totalChecks === 0) {
+  if (checks.length === 0 && totalChecks === 0 && !failedChecks) {
     return null;
   }
 
@@ -198,9 +198,9 @@ export default function ChecksSection({
         <h3 className="text-lg font-semibold">Security Checks</h3>
 
         {/* Summary badges */}
-        {totalChecks !== undefined && (
+        {(totalChecks !== undefined || !!failedChecks) && (
           <div className="flex items-center gap-2">
-            <Badge variant="outline">Total: {totalChecks}</Badge>
+            {!!totalChecks && <Badge variant="outline">Total: {totalChecks}</Badge>}
             {passedChecks !== undefined && (
               <Badge
                 variant="success"

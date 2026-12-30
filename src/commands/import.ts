@@ -4,7 +4,7 @@ import fs from 'fs/promises';
 import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob } from '../blobs';
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
-import { parseImportFile } from '../importers/parse';
+import { findExistingImport, parseImportFile } from '../importers/parse';
 import logger from '../logger';
 import Eval, { insertEval } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
@@ -437,7 +437,7 @@ export function importCommand(program: Command) {
         const evalData: any = parsed.evalData;
         const source = parsed.source;
 
-        const importId = extractEvalId(evalData);
+        let importId = extractEvalId(evalData);
         const importCreatedAt = extractCreatedAt(evalData);
         const importAuthor = extractAuthor(evalData);
         let existingEval: Eval | undefined;
@@ -464,8 +464,9 @@ export function importCommand(program: Command) {
         }
 
         if (importId && !cmdObj.newId) {
-          const existing = await Eval.findById(importId);
+          const existing = await findExistingImport(parsed, importId, Eval.findById);
           if (existing) {
+            importId = existing.id;
             if (cmdObj.force) {
               existingEval = existing;
             } else {

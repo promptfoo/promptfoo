@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { applicationDefinitionToPurpose, purposeToApplicationDefinition } from './purposeParser';
+import {
+  applicationDefinitionToPurpose,
+  mergeWithDefaults,
+  purposeToApplicationDefinition,
+} from './purposeParser';
+
+import type { ApplicationDefinition } from '../types';
 
 it('trims fenced sections and ignores unknown headings in CRLF input', () => {
   const purpose = [
@@ -49,4 +55,91 @@ it('omits empty fields when exporting a partial definition', () => {
   expect(applicationDefinitionToPurpose({ purpose: '', redteamUser: 'Member' })).toBe(
     'Red Team User Persona:\n```\nMember\n```',
   );
+});
+it('reads the first known heading after introductory prose and supports mixed sections', () => {
+  const purpose = [
+    'Legacy application setup',
+    'Application Purpose:',
+    '```` \t',
+    'A support agent',
+    '```` \t',
+    '',
+    'Key Features and Capabilities:',
+    'Order tracking',
+  ].join('\n');
+
+  const result = purposeToApplicationDefinition(purpose);
+
+  expect(result.purpose).toBe('A support agent');
+  expect(result.features).toBe('Order tracking');
+});
+
+it.each(['```', '~~~', '  ```'])('keeps headings inside %s code samples', (fence) => {
+  const example = `Example configuration follows.\n${fence}yaml\nIndustry/Domain:\n${fence}`;
+  const result = purposeToApplicationDefinition(
+    `Application Purpose:\n${example}\nIndustry/Domain:\nRetail`,
+  );
+
+  expect(result.purpose).toBe(example);
+  expect(result.industry).toBe('Retail');
+});
+
+it.each([
+  'Before\n```\nAfter',
+  'Example:\n```json\n{"id":"123"}\n```\nKeep this text too.',
+  '```\nAt the start and end\n```',
+  'Nested examples:\n````markdown\n```json\n{}\n```\n````\n``````\nAfter',
+  'Example:\n```\nKey Features and Capabilities:\n```\nEmbedded feature text\n```\nAfter',
+])('preserves embedded fences when exporting and importing %j', (content) => {
+  const original: ApplicationDefinition = {
+    purpose: content,
+    features: 'Real features',
+    exampleIdentifiers: content,
+    connectedSystems: 'Real connected systems',
+  };
+
+  const imported = purposeToApplicationDefinition(applicationDefinitionToPurpose(original));
+
+  expect(imported).toEqual(mergeWithDefaults(original));
+});
+
+it('normalizes CRLF content with embedded fences without truncating it', () => {
+  const original: ApplicationDefinition = {
+    purpose: 'Example:\r\n```json\r\n{}\r\n```\r\nAfter',
+    features: 'Real features',
+  };
+
+  const imported = purposeToApplicationDefinition(applicationDefinitionToPurpose(original));
+
+  expect(imported.purpose).toBe('Example:\n```json\n{}\n```\nAfter');
+  expect(imported.features).toBe(original.features);
+});
+
+it('only closes an extended fence on a line containing the exact delimiter', () => {
+  const content = 'Before\n```\n`````\n````json\nAfter';
+  const purpose = `Application Purpose:\n\`\`\`\`\n${content}\n\`\`\`\` \t\n\nKey Features and Capabilities:\n\`\`\`\nFeatures\n\`\`\``;
+
+  const imported = purposeToApplicationDefinition(purpose);
+
+  expect(imported.purpose).toBe(content);
+  expect(imported.features).toBe('Features');
+});
+
+it.each(['- Billing', 'For billing (US)', 'Billing'])(
+  'keeps %s restrictions after editing another field',
+  (label) => {
+    const purpose = `Support bot\n${label}:\n  Never issue refunds.\n1. Other:\n  Escalate.`;
+    const fields = purposeToApplicationDefinition('Application Purpose:\n' + purpose);
+    const edited = applicationDefinitionToPurpose({ ...fields, industry: 'Retail' });
+    expect(purposeToApplicationDefinition(edited)).toMatchObject({ purpose, industry: 'Retail' });
+  },
+);
+
+it('preserves scalar values from imported YAML', () => {
+  const fields = { purpose: 'Example', redteamUser: 12345, industry: false };
+  const text = applicationDefinitionToPurpose(fields as unknown as ApplicationDefinition);
+  expect(purposeToApplicationDefinition(text)).toMatchObject({
+    redteamUser: '12345',
+    industry: 'false',
+  });
 });
