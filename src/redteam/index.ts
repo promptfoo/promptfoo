@@ -41,7 +41,7 @@ import { extractEntities } from './extraction/entities';
 import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
 import { CustomPlugin } from './plugins/custom';
-import { Plugins } from './plugins/index';
+import { Plugins, shouldChunkRemoteMisinformationRequests } from './plugins/index';
 import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/utils';
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
@@ -1342,7 +1342,8 @@ async function synthesizeTestCases({
 
   logger.debug(`System purpose: ${purpose}`);
 
-  const pluginResults: Record<string, { requested: number; generated: number }> = {};
+  const pluginResults: Record<string, { requested: number; generated: number; chunked?: boolean }> =
+    {};
   const testCases: TestCaseWithPlugin[] = [];
   await async.forEachLimit(plugins, maxConcurrency, async (plugin) => {
     // Check for abort signal before generating tests
@@ -1509,6 +1510,11 @@ async function synthesizeTestCases({
 
       // Get the display ID for this plugin (also serves as the unique key)
       const baseDisplayId = getPluginDisplayId(plugin);
+      const chunked = shouldChunkRemoteMisinformationRequests(
+        plugin.id,
+        plugin.numTests,
+        hasMultipleInputs ? { ...plugin.config, inputs } : plugin.config,
+      );
 
       if (definedLanguages.length > 1) {
         // Multiple languages - create separate entries for each
@@ -1518,7 +1524,7 @@ async function synthesizeTestCases({
           const displayId = langKey === 'en' ? baseDisplayId : `(${langKey}) ${baseDisplayId}`;
           // For intent plugin, requested should equal generated (same as single-language behavior)
           const requested = plugin.id === 'intent' ? result.generated : result.requested;
-          pluginResults[displayId] = { requested, generated: result.generated };
+          pluginResults[displayId] = { requested, generated: result.generated, chunked };
         }
       } else {
         // Single language or no language - use aggregated result
@@ -1527,7 +1533,7 @@ async function synthesizeTestCases({
             ? allPluginTests.length
             : getExpectedPluginTestCount(plugin, language);
         const generated = allPluginTests.length;
-        pluginResults[baseDisplayId] = { requested, generated };
+        pluginResults[baseDisplayId] = { requested, generated, chunked };
       }
     } else if (plugin.id.startsWith('file://')) {
       try {
@@ -1736,10 +1742,14 @@ async function synthesizeTestCases({
 
   logger.info(generateReport(pluginResults, strategyResults));
 
-  // Calculate failed plugins (those that generated 0 tests when they should have generated some)
-  const failedPlugins: FailedPluginInfo[] = Object.entries(pluginResults)
-    .filter(([_, { requested, generated }]) => requested > 0 && generated === 0)
-    .map(([pluginId, { requested }]) => ({ pluginId, requested }));
+  const failedPlugins: FailedPluginInfo[] = [];
+  for (const [pluginId, { requested, generated, chunked }] of Object.entries(pluginResults)) {
+    if (chunked && generated < requested) {
+      failedPlugins.push({ pluginId, requested, generated });
+    } else if (requested > 0 && generated === 0) {
+      failedPlugins.push({ pluginId, requested });
+    }
+  }
 
   return {
     purpose,

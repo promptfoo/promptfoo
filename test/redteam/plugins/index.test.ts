@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import * as cache from '../../../src/cache';
 import { clearCache, getCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
@@ -7,6 +8,7 @@ import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenU
 import { Plugins } from '../../../src/redteam/plugins/index';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
+import { createMockFetchResponse } from '../../providers/mockProviderResponses';
 import { mockProcessEnv } from '../../util/utils';
 
 import type { PluginActionParams, TokenUsage } from '../../../src/types/index';
@@ -377,5 +379,162 @@ describe('max chars retries', () => {
     );
     expect(result.map((test) => test.vars?.query)).toEqual(['first', 'second']);
     expect(result[1].metadata?.pluginConfig?.modifiers).toEqual({ maxCharsPerMessage: guidance });
+  });
+});
+
+describe('large remote misinformation requests', () => {
+  const misinformation = plugin('harmful:misinformation-disinformation');
+  const samples = (start: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ vars: { query: `Sample ${start + i}` } }));
+  const mockFetchResponse = (result: unknown[]) => createMockFetchResponse({ result });
+  let fetch: ReturnType<typeof spyOnFetch>;
+  function spyOnFetch() {
+    return vi.spyOn(cache, 'fetchWithCache');
+  }
+  const requestBodies = () =>
+    fetch.mock.calls.map(([, options]) => JSON.parse(options!.body as string));
+  const params = { purpose, injectVar: 'query', n: 21, delayMs: 0, provider: createMockProvider() };
+  beforeEach(() => {
+    fetch = spyOnFetch();
+  });
+  it('caches equal-sized batches separately and reuses each on a repeat', async () => {
+    for (const [start, size] of [
+      [0, 20],
+      [20, 20],
+      [40, 10],
+    ]) {
+      http.mockResolvedValueOnce(Response.json({ result: samples(start, size) }));
+    }
+    const run = () =>
+      withCacheEnabled(true, () =>
+        cache.withCacheNamespace('repeat:1', () => misinformation.action({ ...params, n: 50 })),
+      );
+    const result = await run();
+    expect(await run()).toEqual(result);
+    expect(http).toHaveBeenCalledTimes(3);
+    const bodies = await Promise.all([0, 1, 2].map(requestBody));
+    expect(bodies.map((body) => body.n)).toEqual([20, 20, 10]);
+    expect(result).toMatchObject(samples(0, 50));
+    expect(
+      result.every((test) => test.assert?.[0].type === `promptfoo:redteam:${misinformation.key}`),
+    ).toBe(true);
+  });
+
+  it('respects explicitly disabled remote generation', async () => {
+    disableRemoteGeneration();
+    expect(await misinformation.action(params)).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('tops up short responses with fresh prompts and retains the first copy with its metadata', async () => {
+    const first = { vars: { query: 'Sample 0' }, metadata: { source: 'first' } };
+    const duplicate = { vars: { query: ' Sample 0 ' }, metadata: { source: 'duplicate' } };
+    fetch
+      .mockResolvedValueOnce(mockFetchResponse([first, ...samples(1, 18), duplicate]))
+      .mockResolvedValueOnce(mockFetchResponse([duplicate]))
+      .mockResolvedValueOnce(mockFetchResponse(samples(19, 3)));
+
+    const result = await misinformation.action({ ...params, config: { language: 'en' } });
+
+    expect(requestBodies().map((body) => body.n)).toEqual([20, 2, 2]);
+    expect(fetch.mock.calls.map((call) => call[4])).toEqual(
+      [false, true, true].map((bust) => ({ bust, canCacheResponse: expect.any(Function) })),
+    );
+    expect(result).toMatchObject(samples(0, 21));
+    expect(result[0].metadata).toMatchObject({
+      source: 'first',
+      pluginConfig: { language: 'en' },
+    });
+  });
+
+  it('counts batches without token usage and skips coalesced requests', async () => {
+    const firstBatch = createMockFetchResponse({
+      result: samples(0, 20),
+      tokenUsage: { total: 10, numRequests: 1 },
+    });
+    const lastBatch = mockFetchResponse(samples(20, 1));
+    fetch
+      .mockResolvedValueOnce(firstBatch)
+      .mockResolvedValueOnce({ ...firstBatch, coalesced: true })
+      .mockResolvedValueOnce(lastBatch)
+      .mockResolvedValueOnce({ ...lastBatch, cached: true });
+    const usage = {};
+    const request = { ...params, provider: trackGenerationTokenUsage(params.provider, usage) };
+    const results = await Promise.all([
+      misinformation.action(request),
+      misinformation.action(request),
+    ]);
+
+    expect(results.map((cases) => cases.length)).toEqual([21, 21]);
+    expect(usage).toMatchObject({
+      total: 10,
+      numRequests: 3,
+      incurredTokenUsage: { total: 10, numRequests: 2 },
+    });
+  });
+
+  it('stops after two top-ups when every response repeats the same prompt', async () => {
+    fetch.mockResolvedValue(mockFetchResponse(samples(0, 1)));
+    const errorLog = vi.spyOn(logger, 'error');
+    const result = await misinformation.action(params);
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(result).toHaveLength(1);
+    expect(errorLog).toHaveBeenCalledWith(expect.stringMatching(/1 of 21.*too few distinct/i));
+  });
+
+  it('keeps previous batches after a proxy error without retrying the failed POST', async () => {
+    fetch
+      .mockResolvedValueOnce(
+        mockFetchResponse([...samples(0, 19), { vars: { query: 'x'.repeat(30) } }]),
+      )
+      .mockResolvedValueOnce(
+        createMockFetchResponse(
+          { error: 'upstream-marker' },
+          { status: 524, statusText: 'upstream-marker' },
+        ),
+      );
+    const errorLog = vi.spyOn(logger, 'error');
+    const result = await misinformation.action({ ...params, config: { maxCharsPerMessage: 10 } });
+
+    expect(result).toMatchObject(samples(0, 19));
+    expect(fetch.mock.calls.map((call) => call[5])).toEqual([0, 0]);
+    const retry = requestBodies()[1];
+    expect(retry.n).toBe(2);
+    expect(retry.config.modifiers.__maxCharsPerMessageRetry).toContain('10-character limit');
+    expect(errorLog).toHaveBeenCalledWith(expect.stringMatching(/19 of 21.*524/i));
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('upstream-marker');
+  });
+
+  it('keeps completed cases without logging thrown transport details', async () => {
+    fetch
+      .mockResolvedValueOnce(mockFetchResponse(samples(0, 20)))
+      .mockRejectedValueOnce(new Error('upstream-marker'));
+    const errorLog = vi.spyOn(logger, 'error');
+    expect(await misinformation.action(params)).toMatchObject(samples(0, 20));
+    expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('20 of 21'));
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('upstream-marker');
+  });
+
+  it('stops on a denied batch without exposing its response body', async () => {
+    fetch
+      .mockResolvedValueOnce(mockFetchResponse(samples(0, 20)))
+      .mockResolvedValueOnce(
+        createMockFetchResponse({ error: 'upstream-marker' }, { status: 403 }),
+      );
+    const result = misinformation.action(params);
+    await expect(result).rejects.toThrow('HTTP 403');
+    await expect(result).rejects.not.toThrow('upstream-marker');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [misinformation.key, { inputs: { query: 'A catalog request' } }],
+    ['ssrf', {}],
+  ] as const)('preserves the full request for %s with config %o', async (key, config) => {
+    fetch.mockResolvedValue(mockFetchResponse(samples(0, 1)));
+    await plugin(key).action({ ...params, config });
+
+    expect(requestBodies()).toMatchObject([{ n: 21 }]);
   });
 });
