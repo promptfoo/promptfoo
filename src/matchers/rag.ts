@@ -507,11 +507,19 @@ export async function matchesContextFaithfulness(
         '$&.',
       )
       // End bare votes without splitting wrapped prose that quotes “yes” or “no”.
-      .replace(/^[ \t]*((?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm, '$1.')
-      .split(/\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*][ \t]|verdict:|(?:yes|no)[ \t]*[:(–—-]))/)
+      .replace(
+        /^[ \t]*((?:(?:\d+\)|[-*+])[ \t]*)?(?:verdict:[ \t]*)?(?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm,
+        '$1.',
+      )
+      // Keep wrapped arithmetic such as “+ 2” inside the explanation.
+      .split(
+        /\.(?!\d)|\n(?=[ \t]*(?:\d+\)|[-*+][ \t](?![ \t]*\d)|verdict:|(?:yes|no)[ \t]*(?:[:(–—]|-[ \t])))/,
+      )
       .filter((part) => part.trim())
       .map((part, index) => {
-        const match = /^(?:(\d+)\)|[-*])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b/.exec(part.trimStart());
+        const match = /^(?:(\d+)\)|[-*+])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b(?!-\S)/.exec(
+          part.trimStart(),
+        );
         if (!match || (numbered ? Number(match[1]) !== index + 1 : match[1])) {
           return undefined;
         }
