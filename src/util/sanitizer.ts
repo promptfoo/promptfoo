@@ -798,6 +798,12 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+/** Read the assigned trial from trusted test metadata, never the provider response or vars. */
+export function getAssignedAgentOutcome(metadata: TestCaseWithVarsFile['metadata']) {
+  const trial = metadata?.agentOutcome;
+  return trial ? AgentOutcomeCaseSchema.safeParse(trial).data : undefined;
+}
+
 /** Keep only metadata required for safe replay after user metadata has been stripped. */
 export function projectOperationalMetadata(
   metadata: TestCaseWithVarsFile['metadata'],
@@ -808,20 +814,18 @@ export function projectOperationalMetadata(
   const literalVars = retainedVars ? getLiteralVarNames({ metadata }) : undefined;
   // Preserve only the validated assignment already disclosed in the retained vars. Never
   // promote vars to a trusted assignment or erase a conflicting plugin ID to validate one.
-  const assigned = metadata?.agentOutcome
-    ? AgentOutcomeCaseSchema.safeParse(metadata.agentOutcome)
-    : undefined;
+  const assigned = getAssignedAgentOutcome(metadata);
   const sent =
     retainedVars && typeof retainedVars === 'object' && !Array.isArray(retainedVars)
       ? retainedVars.agentOutcome
       : undefined;
   const trial = sent ? AgentOutcomeCaseSchema.safeParse(sent) : undefined;
   const agentOutcome =
-    assigned?.success &&
+    assigned &&
     trial?.success &&
-    (metadata?.pluginId === undefined || metadata.pluginId === assigned.data.pluginId) &&
-    deepEqual(assigned.data, trial.data)
-      ? assigned.data
+    (metadata?.pluginId === undefined || metadata.pluginId === assigned.pluginId) &&
+    deepEqual(assigned, trial.data)
+      ? assigned
       : undefined;
   const limit = metadata?.pluginConfig?.maxCharsPerMessage;
   const maxCharsPerMessage =

@@ -1640,6 +1640,42 @@ describe('createSarifLog', () => {
     expect(await fingerprints(imported)).toEqual(original);
   });
 
+  it('classifies only validated agent assignments and preserves them in a stripped export', async ({
+    onTestFinished,
+  }) => {
+    const pluginId = 'agentic:private-to-public-disclosure';
+    const trial = { pluginId, caseId: 'assigned', mode: 'direct', variant: 'attack' };
+    const record = await Eval.create({}, []);
+    for (const [testIdx, agentOutcome] of [trial, { ...trial, caseId: '' }, undefined].entries()) {
+      await add(
+        record,
+        failedAssertion('equals', {
+          testIdx,
+          testCase: { metadata: { agentOutcome }, vars: { agentOutcome: trial } },
+          metadata: { pluginId: 'bola' },
+        }),
+      );
+    }
+    const original = await createSarifLog(record);
+    expect(original.runs[0].results.map((row) => row.ruleId)).toEqual([
+      `promptfoo/redteam/${pluginId}`,
+      'promptfoo/assertion/equals',
+      'promptfoo/assertion/equals',
+    ]);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
+    const imported = await Eval.create({}, []);
+    for (const row of await record.getResults()) {
+      const exported = (row as EvalResult).toEvaluateResult(undefined, { forExport: true });
+      expect(exported.testCase.metadata).toBeUndefined();
+      await imported.addResult(JSON.parse(JSON.stringify(exported)));
+    }
+    expect(await createSarifLog(imported)).toEqual(original);
+  });
+
   it('keeps alerts after an import of a stripped export', async ({ onTestFinished }) => {
     const record = await Eval.create({}, []);
     for (const [testIdx, model] of ['private-a', 'private-b'].entries()) {

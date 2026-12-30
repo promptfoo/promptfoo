@@ -23,6 +23,7 @@ import {
   getPromptExportName,
   getPromptIdentity,
   getRedteamGradingIdentity,
+  getRedteamPluginId,
   getTargetDefaults,
   getTargetOverrides,
   getTestOptionsIdentity,
@@ -52,6 +53,7 @@ import type {
   ProviderOptions,
   ProviderResponse,
   TraceData,
+  Vars,
 } from '../types/index';
 
 function sanitizeProviderConfig(config: ProviderConfig): ProviderConfig {
@@ -885,6 +887,15 @@ export function rememberExpandedVars(
   }
 }
 
+// Dispatch substitutes a fresh receipt for the authored case ID. Preserve the
+// original inputs (including any transform) without changing the sent variables.
+export function rememberDispatchedVars(original: Vars, dispatched: Vars) {
+  authoredVarsHashes.set(
+    dispatched,
+    authoredVarsHashes.get(original) ?? hashResultInput(getDeclaredVars(original)),
+  );
+}
+
 // Capture the variables before an extension hook runs, because it can change them in place.
 export function captureHookVars(vars: AtomicTestCase['vars']) {
   const digest = vars && authoredVarsHashes.get(vars);
@@ -1191,7 +1202,8 @@ export function projectIdentityMetadata(
     return kept;
   }
   const stored = asRecord(result.metadata?.[PROMPTFOO_METADATA_KEY]);
-  const { conversationId, pluginId, severity, strategyId } = result.testCase?.metadata ?? {};
+  const { conversationId, severity, strategyId } = result.testCase?.metadata ?? {};
+  const pluginId = getRedteamPluginId(result.testCase?.metadata);
   const identity = {
     ...(stripMetadata && {
       ...Object.fromEntries(

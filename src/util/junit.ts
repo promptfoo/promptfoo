@@ -7,6 +7,7 @@ import {
   getAssertionsIdentity,
   getFailedAssertionLabels,
   getPromptIdentity,
+  getRedteamPluginId,
   getTargetDefaults,
   getTargetOverrides,
   getTestOptionsIdentity,
@@ -131,7 +132,7 @@ function getClassification(result: EvalResult | EvaluateResult | undefined) {
     failedAssertions: [
       ...new Set([...getFailedAssertionLabels(result?.gradingResult), ...savedAssertions]),
     ],
-    pluginId: (metadata?.pluginId ?? saved?.pluginId) as unknown,
+    pluginId: (getRedteamPluginId(metadata) ?? saved?.pluginId) as unknown,
     severity: (metadata?.severity ?? saved?.severity) as unknown,
     strategyId: (metadata?.strategyId ?? saved?.strategyId) as unknown,
   };

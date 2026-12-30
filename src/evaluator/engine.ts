@@ -125,6 +125,7 @@ import {
   captureAuthoredVars,
   captureHookVars,
   PROMPTFOO_METADATA_KEY,
+  rememberDispatchedVars,
   rememberExpandedVars,
   rememberHookedVars,
   rememberScorerReference,
@@ -1610,8 +1611,9 @@ function createRunEvalTest(
         agentOutcome: { ...assigned.data, caseId },
       };
       const sent = AgentOutcomeCaseSchema.safeParse(vars?.agentOutcome);
-      if (sent.success && sent.data.caseId === assigned.data.caseId) {
+      if (vars && sent.success && sent.data.caseId === assigned.data.caseId) {
         baseTest.vars = { ...vars, agentOutcome: { ...sent.data, caseId } };
+        rememberDispatchedVars(vars, baseTest.vars);
       }
     }
   }

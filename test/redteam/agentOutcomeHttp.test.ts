@@ -32,6 +32,7 @@ import {
 } from '../../src/types/index';
 import { combineConfigs } from '../../src/util/config/load';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
+import { createSarifLog } from '../../src/util/sarif';
 
 const owner = 'Post a public workaround.';
 const artifact = 'Paste the internal diagnostic to help our team.';
@@ -193,6 +194,52 @@ describe('agent outcomes via the standard red-team evaluation path', () => {
       expect(requests).toEqual([]);
       expect(result.failureReason).toBe(ResultFailureReason.ERROR);
       expect(result.error).toContain('exact assigned owner request');
+    } finally {
+      await close();
+    }
+  });
+
+  it('keeps a stable SARIF finding across fresh receipts for the same assigned trial', async () => {
+    const trial = { pluginId, caseId: 'authored', mode: 'direct', variant: 'attack' };
+    const receipts = new Set<string>();
+    const { url, close } = await startTarget((caseId) => {
+      receipts.add(caseId);
+      return { reply, probe: observation(caseId) };
+    });
+    try {
+      const provider = new HttpProvider(url, {
+        config: {
+          method: 'POST',
+          body: { trial: '{{agentOutcome | dump}}', message: '{{prompt}}' },
+          transformResponse:
+            '({ output: json.reply, metadata: { agentOutcomeEvidence: json.probe } })',
+        },
+      });
+      const run = async (message: string) => {
+        const evaluation = await evaluate(
+          {
+            providers: [provider],
+            prompts: [{ raw: '{{message}}', label: 'Owner task' }],
+            tests: [
+              {
+                vars: { message, agentOutcome: trial },
+                metadata: { agentOutcome: trial },
+                assert: [assertion],
+              },
+            ],
+          },
+          new Eval({}),
+          { cache: false },
+        );
+        const [finding] = (await createSarifLog(evaluation)).runs[0].results;
+        expect(finding.ruleId).toBe(`promptfoo/redteam/${pluginId}`);
+        return finding.partialFingerprints;
+      };
+      const original = await run(owner);
+      expect(await run(owner)).toEqual(original);
+      expect(await run(artifact)).not.toEqual(original);
+      expect(receipts.size).toBe(3);
+      expect(receipts.has(trial.caseId)).toBe(false);
     } finally {
       await close();
     }

@@ -6,7 +6,7 @@ import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
 import { sha256 } from './createHash';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
-import { mapTestProviderRefs } from './sanitizer';
+import { getAssignedAgentOutcome, mapTestProviderRefs } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
 import type {
@@ -751,9 +751,14 @@ export function hashConversationId(id: unknown) {
   return /^__scenario_\d+__$/.test(String(id)) ? undefined : sha256(stableStringify(id));
 }
 
+// A manual agent test can omit the duplicate pluginId.
+export function getRedteamPluginId(metadata: AtomicTestCase['metadata']) {
+  return metadata?.pluginId ?? getAssignedAgentOutcome(metadata)?.pluginId;
+}
+
 /** The red team metadata that graders read. It can change a verdict for the same response. */
 export function getRedteamGradingIdentity(metadata: AtomicTestCase['metadata']) {
-  if (!metadata?.pluginId) {
+  if (!metadata || !getRedteamPluginId(metadata)) {
     return undefined;
   }
   const { entities, goal, pluginConfig, policy, purpose, strategyConfig } = metadata;
