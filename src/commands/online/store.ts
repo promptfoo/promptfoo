@@ -85,6 +85,21 @@ export async function appendLine(file: string, line: string): Promise<void> {
   await fs.appendFile(file, `${line}\n`, { flag, mode: 0o600 });
 }
 
+/** Windows can deny a change while another process has the file open. Retry briefly. */
+export async function retryWhileLocked(change: () => Promise<void>): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await change();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
+        throw error;
+      }
+      await setTimeout(20 * (attempt + 1));
+    }
+  }
+}
+
 /** Publish only complete files. Readers never see a partially written record. */
 export async function writeJson(file: string, value: unknown): Promise<void> {
   const body = JSON.stringify(value);
@@ -94,20 +109,7 @@ export async function writeJson(file: string, value: unknown): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, body, { flag: 'wx', mode: 0o600 });
-    // Windows can deny replacement while another hook is reading or renaming the
-    // destination. Retry briefly without unlinking the existing complete record.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.rename(temporary, file);
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) {
-          throw error;
-        }
-        await setTimeout(20 * (attempt + 1));
-      }
-    }
+    await retryWhileLocked(() => fs.rename(temporary, file));
   } finally {
     await fs.unlink(temporary).catch(() => {});
   }

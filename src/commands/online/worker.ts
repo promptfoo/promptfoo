@@ -5,7 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 import { DrizzleQueryError } from 'drizzle-orm';
 import logger from '../../logger';
 import { gradeTurns, loadOnlineConfig } from './evaluate';
-import { queueFolder, readJson, TurnSchema } from './store';
+import { queueFolder, readJson, retryWhileLocked, TurnSchema } from './store';
 
 import type { CapturedTurn } from './store';
 
@@ -20,7 +20,8 @@ async function turnsIn(folder: string): Promise<string[]> {
 /** Returns false when the turn is no longer there. */
 async function move(id: string, from: string, to: string): Promise<boolean> {
   try {
-    await fs.rename(path.join(from, `${id}.json`), path.join(to, `${id}.json`));
+    const file = `${id}.json`;
+    await retryWhileLocked(() => fs.rename(path.join(from, file), path.join(to, file)));
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -123,8 +124,9 @@ export async function runOnlineWorker(options: {
         await move(id, processing, failed);
       } else {
         // This reply replaces an earlier one of the same turn that could not be graded.
-        await fs.rm(path.join(failed, `${id}.json`), { force: true });
-        await fs.rm(path.join(processing, `${id}.json`), { force: true });
+        for (const folder of [failed, processing]) {
+          await retryWhileLocked(() => fs.rm(path.join(folder, `${id}.json`), { force: true }));
+        }
       }
     }
     claimed.clear();

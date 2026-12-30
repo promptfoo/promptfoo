@@ -203,6 +203,16 @@ describe('online worker', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it('carries on when another process has a record open for a moment', async () => {
+    const id = await queue('a');
+    const locked = Object.assign(new Error('locked'), { code: 'EBUSY' });
+    vi.mocked(fs.rename).mockRejectedValueOnce(locked);
+    vi.mocked(fs.rm).mockRejectedValueOnce(locked);
+    expect(await runOnlineWorker(options())).toBe(0);
+    expect((await rows()).map((row) => row.metadata?.onlineEventId)).toEqual([id]);
+    expect(await folder('processing')).toEqual([]);
+  });
+
   it('sets an unreadable record aside by name and grades the rest', async () => {
     const id = await queue('a');
     const empty = 'a'.repeat(64);
