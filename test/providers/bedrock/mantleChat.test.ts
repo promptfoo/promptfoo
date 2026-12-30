@@ -137,6 +137,23 @@ it.each(['none', 'provider', 'prompt'])(
   },
 );
 
+it('uses the endpoint region for Grok 4.6 and leaves cache writes unpriced', async () => {
+  const provider = create('xai.grok-4.6', {
+    config: {
+      region: 'us-west-2',
+      apiBaseUrl: 'https://bedrock-mantle.us-gov-east-1.api.aws/openai/v1',
+    },
+  });
+  expect((await provider.callApi('hello')).cost).toBeUndefined();
+  send.mockResolvedValueOnce(
+    Response.json({
+      choices: [{ message: { content: 'ok' } }],
+      usage: { ...usage, prompt_tokens_details: { cached_tokens: 200 } },
+    }),
+  );
+  expect((await provider.callApi('hello')).cost).toBeCloseTo(0.006204, 12);
+});
+
 it('selects capabilities from the override model through a proxy', async () => {
   const config = {
     apiBaseUrl: proxy,

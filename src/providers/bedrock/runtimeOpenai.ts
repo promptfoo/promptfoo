@@ -14,8 +14,10 @@ import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
 import { BedrockMantleChatProvider } from './mantleChat';
+import { bedrockTierMultiplier } from './openaiModels';
 import { BedrockOpenAiResponsesProvider } from './openaiResponses';
 import {
+  type BedrockServiceTier,
   calculateBedrockCost,
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -125,7 +127,8 @@ function runtimeCost(
       createdAt,
     });
   }
-  if (!['default', 'priority', 'flex', 'reserved'].includes(serviceTier ?? 'default')) {
+  const multiplier = bedrockTierMultiplier(serviceTier);
+  if (multiplier === undefined) {
     return undefined;
   }
   const input = usage?.input_tokens ?? usage?.prompt_tokens;
@@ -166,10 +169,10 @@ function runtimeCost(
     return undefined;
   }
   // Grok 4.6's native calculator covers Standard; its HTTP APIs also support Priority/Flex.
-  const httpTier =
-    /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.6$/i.test(modelName) &&
-    (serviceTier === 'priority' || serviceTier === 'flex');
-  const tierMultiplier = httpTier ? (serviceTier === 'priority' ? 1.75 : 0.5) : 1;
+  const httpTier = modelName.toLowerCase().endsWith('.xai.grok-4.6');
+  const type = (
+    httpTier || multiplier === 1 ? 'default' : serviceTier
+  ) as BedrockServiceTier['type'];
   const catalogCost = (completionTokens?: number) => {
     const cost = calculateBedrockCost(
       modelName,
@@ -178,15 +181,9 @@ function runtimeCost(
       catalogRead,
       catalogWrite,
       region,
-      {
-        type: (httpTier ? 'default' : (serviceTier ?? 'default')) as
-          | 'default'
-          | 'priority'
-          | 'flex'
-          | 'reserved',
-      },
+      { type },
     );
-    return cost === undefined ? undefined : cost * tierMultiplier;
+    return httpTier && cost !== undefined ? cost * multiplier : cost;
   };
   let cost = catalogCost(output);
   if (cost !== undefined && (config.inputCost !== undefined || config.outputCost !== undefined)) {

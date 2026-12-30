@@ -1353,7 +1353,7 @@ using the AWS credential chain.
 
 :::note
 
-Promptfoo estimates standard token costs for [Grok 4.6 Runtime inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html). Estimates exclude cache writes, other service tiers, and Mantle requests.
+Promptfoo estimates [Grok 4.6 token costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html) for Mantle in `us-west-2` and `us-gov-east-1` and for Runtime inference profiles. Standard estimates include cache reads. Chat Completions and Responses also support Priority and Flex estimates. Promptfoo leaves the cost unset when usage includes cache writes and you have not supplied a rate.
 
 :::
 
@@ -1382,7 +1382,7 @@ providers:
   `reasoning: { effort }`) and surfaces reasoning token counts in `tokenUsage`.
 - Grok accepts an explicit `temperature`. When you omit it, promptfoo does not inject the OpenAI
   provider default, so Bedrock uses Grok's model default instead.
-- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates costs only for the Standard tier.
+- Grok 4.3 has a **1-million-token context window**. Promptfoo estimates [Standard, Priority, and Flex costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-3.html) in `us-east-1`, `us-east-2`, `us-west-2`, and `us-gov-west-1`.
 
 :::
 

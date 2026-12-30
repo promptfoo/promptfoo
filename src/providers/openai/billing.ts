@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { bedrockTierMultiplier, MANTLE_GROK_RATES } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -639,15 +640,8 @@ const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
       output: perMillion(1.32),
     },
   },
-  {
-    models: ['grok-4.3'],
-    rates: {
-      input: perMillion(1.25),
-      cachedInput: perMillion(0.2),
-      output: perMillion(2.5),
-    },
-  },
 ]);
+
 // Standard In-Region rates, including the 30-minute cache write.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
 const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
@@ -956,7 +950,8 @@ function getBedrockTextRates(
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
   const runtime = endpoint ? endpoint.service === 'runtime' : profile !== undefined;
-  const standardTier = [undefined, null, 'default', 'standard'].includes(options.serviceTier);
+  const tierMultiplier = bedrockTierMultiplier(options.serviceTier);
+  const standardTier = tierMultiplier === 1;
   const unpricedCacheWrite =
     usage.cacheWrite12hInputTokens > 0 &&
     config.inputCost === undefined &&
@@ -969,6 +964,19 @@ function getBedrockTextRates(
     profile,
     govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
   };
+  const grok = MANTLE_GROK_RATES.get(billingModelName.replace(/^xai\./, ''));
+  if (grok) {
+    // No cache-write price is published. An explicit input rate covers all input tokens.
+    if (
+      runtime ||
+      !grok.regions.includes(region ?? '') ||
+      !tierMultiplier ||
+      (usage.cacheWriteInputTokens > 0 && (config.inputCost ?? config.cost) === undefined)
+    ) {
+      return null;
+    }
+    return applyRateMultiplier(grok, perMillion(tierMultiplier * (route.govCloud ? 1.2 : 1)));
+  }
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
