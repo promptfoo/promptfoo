@@ -1386,19 +1386,15 @@ export function calculateSafeOpenAICost(
   config: ProviderConfig,
   data: any,
 ): number | undefined {
-  const promptTokens = data?.usage?.prompt_tokens;
-  const completionTokens = data?.usage?.completion_tokens;
-  const localCost =
-    isSafeTokenCount(promptTokens) && isSafeTokenCount(completionTokens)
-      ? calculateOpenAICost(modelName, config, promptTokens, completionTokens)
-      : undefined;
   const hasLocalOverride =
     config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined;
   // Configured rates take precedence over a cost the endpoint reports.
   if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
     return data.usage.cost;
   }
-  return isSafeCost(localCost) ? localCost : undefined;
+  // The shared calculation rejects unusable token counts and rates.
+  const { prompt_tokens, completion_tokens } = data?.usage ?? {};
+  return calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens);
 }
 
 export function failApiCall(err: any) {
