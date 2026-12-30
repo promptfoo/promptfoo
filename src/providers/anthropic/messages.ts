@@ -870,22 +870,26 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput && message.stop_reason === 'end_turn') {
-      const blocks = message.content.filter((block) => block.type === 'text');
-      // Earlier blocks can contain abandoned JSON. Older models can also split
-      // a single document across blocks, so keep the joined final turn as a fallback.
-      const text = message.finalText ?? blocks.map((block) => block.text).join('');
-      const last = blocks[blocks.length - 1]?.text;
-      for (const candidate of last && text !== last && text.endsWith(last)
-        ? [last, text]
-        : [text]) {
+    if (isStructuredOutput) {
+      // Parse completed JSON text, keeping file references in metadata and unfinished
+      // tool turns in output so callers can still inspect them.
+      const hasPendingTools =
+        message.stop_reason === 'pause_turn' ||
+        message.content.some((block) => block.type === 'tool_use');
+      const blocks = hasPendingTools
+        ? []
+        : message.content.filter((block) => block.type === 'text');
+      const text = hasPendingTools
+        ? ''
+        : (message.finalText ?? blocks.map((block) => block.text).join(''));
+      try {
+        output = JSON.parse(text || output);
+      } catch (error) {
         try {
-          output = JSON.parse(candidate);
-          break;
-        } catch (error) {
-          if (candidate === text) {
-            logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
-          }
+          // An earlier block can hold JSON the model abandoned.
+          output = JSON.parse(blocks[blocks.length - 1]?.text ?? '');
+        } catch {
+          logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
         }
       }
     }
