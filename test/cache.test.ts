@@ -140,6 +140,8 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue({ Auth_Org: 'opaque' })).toBe(true);
   expect(hasSensitiveCacheValue({ x_auth_origin: 'opaque' })).toBe(true);
   expect(hasSensitiveCacheValue({ 'x-session-id': 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ x_session_id: 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue('opaque', 'x_session_id')).toBe(true);
   expect(
     hasSensitiveCacheValue({
       author: 'Ada',
@@ -151,7 +153,12 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
     }),
   ).toBe(false);
   expect(hasSensitiveCacheValue({ 'content-type': 'application/json' })).toBe(false);
+  expect(hasSensitiveCacheValue({ 'content-length': '123' })).toBe(false);
   expect(hasSensitiveCacheValue({ 'user-id': '42' })).toBe(false);
+  expect(hasSensitiveCacheValue('Content-Length: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('Content_Length: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('Cache-Control: no-cache')).toBe(false);
+  expect(hasSensitiveCacheValue('Accept-Language: en-US,en;q=0.9')).toBe(false);
   expect(
     hasSensitiveCacheValue('See https://example.test/docs and https://user:pass@example.test/docs'),
   ).toBe(true);

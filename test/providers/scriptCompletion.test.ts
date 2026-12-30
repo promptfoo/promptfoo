@@ -109,6 +109,22 @@ it('reuses identical calls and invalidates cache after either script or file arg
   expect(await target.callApi(prompt)).toEqual({ output: 'two\nchanged' });
 });
 
+it('caches requests carrying standard non-credential headers in vars', async () => {
+  const cache = enableCache();
+  write("console.log(JSON.parse(process.argv.at(-1)).vars.request.includes('Cache-Control'))");
+  const target = new ScriptCompletionProvider(script);
+  const context = {
+    prompt: { raw: prompt, label: 'row' },
+    vars: {
+      request:
+        'GET / HTTP/1.1\r\nHost: example.test\r\nCache-Control: no-cache\r\nAccept-Language: en-US\r\nContent-Length: 0',
+    },
+  };
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'true' });
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'true', cached: true });
+  expect(cache.size).toBe(1);
+});
+
 it('caches each set of vars separately and reuses entries across eval runs', async () => {
   enableCache();
   write('console.log(JSON.parse(process.argv.at(-1)).vars.role)');
@@ -159,6 +175,7 @@ it.each<CallApiContextParams['vars']>([
   { Auth_Org: 'opaque' },
   { x_auth_origin: 'opaque' },
   { 'x-session-id': 'opaque' },
+  { x_session_id: 'a'.repeat(32) },
   { message: 'See https://example.test/docs and https://user:pass@example.test/docs' },
   { request: 'Use bAsIc dTpw, please.' },
   { request: 'Use Bearer short' },

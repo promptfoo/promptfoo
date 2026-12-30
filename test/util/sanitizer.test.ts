@@ -3,6 +3,7 @@ import { format } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isCredentialHeader,
+  isNonCredentialHeader,
   looksLikeSecret,
   sanitizeBody,
   sanitizeConfigForOutput,
@@ -826,6 +827,16 @@ describe('sanitizeUrl', () => {
       expect(isCredentialHeader('OAuth', 'opaque')).toBe(true);
       expect(isCredentialHeader('Auth-Origin', 'opaque')).toBe(true);
       expect(isCredentialHeader('Auth-Org', 'opaque')).toBe(true);
+    });
+
+    it('recognizes standard non-credential headers in both spellings', () => {
+      expect(isNonCredentialHeader('Content-Type')).toBe(true);
+      expect(isNonCredentialHeader('Content-Length')).toBe(true);
+      expect(isNonCredentialHeader('Content_Length')).toBe(true);
+      expect(isNonCredentialHeader('Cache-Control')).toBe(true);
+      expect(isNonCredentialHeader('Accept-Language')).toBe(true);
+      expect(isNonCredentialHeader('X-Custom-Auth')).toBe(false);
+      expect(isNonCredentialHeader('X-Custom-Header')).toBe(false);
     });
 
     it('detects Basic credentials without Node Buffer globals', () => {

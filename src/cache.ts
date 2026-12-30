@@ -568,6 +568,7 @@ const UNDERSCORE_HEADER_SEGMENTS = new Set([
   'cookie',
   'cookies',
   'jwt',
+  'session',
 ]);
 
 /**
