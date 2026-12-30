@@ -620,7 +620,8 @@ This provider automatically caches responses based on:
 - Provider and model configuration
 - Tool configuration
 
-The working-directory fingerprint includes nested directories and file metadata (names, permissions, sizes, modification times, and change times). It does not read file contents. Symbolic links and special files disable response caching because their external or mutable state is not covered by the fingerprint.
+The cache key covers the name, permissions, size, and modification and change times of every file and directory in the working directory. It does not read file contents or follow symbolic links, so a change to a linked file outside the working directory is not detected.
+
 When MCP servers are configured, caching is disabled by default because MCP tools typically interact with external state. To opt back into caching for deterministic MCP tools, set `cache_mcp: true`:
 
 ```yaml
