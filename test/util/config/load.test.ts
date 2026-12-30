@@ -432,6 +432,47 @@ describe('reading config files', () => {
   });
 
   it.each(['providers', 'targets'])(
+    'keeps YAML aliases to tool schemas intact in %s',
+    async (key) => {
+      const config = await readConfig(
+        file(
+          'aliases.yaml',
+          `
+x-tool: &tool
+  type: function
+  function:
+    name: label
+    parameters:
+      $defs: { Input: { type: string } }
+      $ref: '#/$defs/Input'
+x-function: &fn
+  name: inspect
+  parameters: { $ref: 'missing-schema.json' }
+prompt: Hello
+prompts: [{ $ref: '#/prompt' }]
+${key}:
+  - id: openai:gpt-4
+    config:
+      tools: [*tool]
+  - openai:gpt-4o:
+      config:
+        functions: [*fn]
+`,
+        ),
+      );
+      expect(config.prompts).toEqual(['Hello']);
+      expect(config.providers).toMatchObject([
+        { config: { tools: [{ function: { parameters: { $ref: '#/$defs/Input' } } }] } },
+        {
+          'openai:gpt-4o': {
+            config: { functions: [{ parameters: { $ref: 'missing-schema.json' } }] },
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each(['providers', 'targets'])(
     'preserves schema references alongside function and tool references in %s',
     async (key) => {
       const parameters = { $ref: '#/$defs/functionInput' };

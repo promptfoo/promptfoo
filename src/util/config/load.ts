@@ -47,6 +47,7 @@ import {
 } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
+import { normalizeProviderRef } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
   isRemoteTestsReference,
@@ -188,14 +189,34 @@ export function resolveCliProvidersWithConfig(
   });
 }
 
-export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<UnifiedConfig> {
+export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<UnifiedConfig> {
   if (getEnvBool('PROMPTFOO_DISABLE_REF_PARSER')) {
     return rawConfig;
   }
 
-  // Tool schemas own their references (#364). Skip them during external resolution
-  // as well as dereferencing, for both inline and ID-keyed provider options.
-  const excludedPathMatcher = (path: string) =>
+  // A YAML anchor can expose a tool schema before its provider is visited (#364).
+  const schemas = new Set<unknown>();
+  for (const providers of [rawConfig.providers, rawConfig.targets]) {
+    if (!Array.isArray(providers)) {
+      continue;
+    }
+    for (const provider of providers) {
+      const ref = normalizeProviderRef(provider);
+      const config = 'loadOptions' in ref ? ref.loadOptions.config : undefined;
+      if (Array.isArray(config?.functions)) {
+        config.functions.forEach((fn: { parameters?: unknown }) => schemas.add(fn?.parameters));
+      }
+      if (Array.isArray(config?.tools)) {
+        config.tools.forEach((tool: { function?: { parameters?: unknown } }) =>
+          schemas.add(tool?.function?.parameters),
+        );
+      }
+    }
+  }
+
+  // Keep the path check for schemas reached only after resolving a provider $ref.
+  const excludedPathMatcher = (path: string, value?: unknown) =>
+    (value !== null && typeof value === 'object' && schemas.has(value)) ||
     /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:functions\/\d+|tools\/\d+\/function)\/parameters$/.test(
       path,
     );
