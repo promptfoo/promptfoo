@@ -6,6 +6,7 @@ import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderOptions,
+  ProviderResponse,
 } from '../types/index';
 import type { OpenAiCompletionOptions } from './openai/types';
 
@@ -155,6 +156,27 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
 
     // Store the config for access in tests
     this.config = normalizedOptions.config;
+  }
+
+  override async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const result = await super.callApi(prompt, context, options);
+    if (
+      !context?.binaryRubric ||
+      (this.modelName !== 'sonar-reasoning-pro' && this.modelName !== 'sonar-reasoning') ||
+      typeof result.output !== 'string'
+    ) {
+      return result;
+    }
+    // Only strip a leading reasoning block. A verdict can quote the same tags.
+    const text = result.output.trimStart();
+    const end = text.startsWith('<think>') ? text.indexOf('</think>') : -1;
+    return end === -1
+      ? result
+      : { ...result, output: text.slice(end + '</think>'.length).trimStart() };
   }
 
   override async getOpenAiBody(

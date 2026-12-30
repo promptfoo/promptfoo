@@ -51,30 +51,34 @@ describe('Responses MCP tools', () => {
     expect(result.output).toContain('MCP Approval Required for wiki.lookup: {"repo":"repo-a"}');
   });
 
-  it.each(['mcp_approval_request', 'mcp_call'])(
-    'checks a binary verdict alongside %s',
-    async (kind) => {
-      const judge = responses({ tools: [mcp] });
-      const item =
-        kind === 'mcp_call'
-          ? { ...lookup, status: 'completed', output: 'Page 42' }
-          : { ...lookup, type: kind };
-      const message = createResponseMessage('{"pass":false,"reason":"No match"}');
-      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
-        reply({ status: 'completed', output: [item, message] });
-        const result = await runAssertion({
-          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
-          test: { options: { provider: judge } },
-          providerResponse: { output: 'cat' },
-        });
-        if (kind === 'mcp_call') {
-          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
-        } else {
-          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
-        }
+  it.each([
+    'mcp_approval_request',
+    'mcp_call',
+    'computer_call',
+    'shell_call',
+    'local_shell_call',
+    'apply_patch_call',
+  ])('checks a binary verdict alongside %s', async (kind) => {
+    const judge = responses({ tools: [mcp] });
+    const item =
+      kind === 'mcp_call'
+        ? { ...lookup, status: 'completed', output: 'Page 42' }
+        : { ...lookup, type: kind };
+    const message = createResponseMessage('{"pass":false,"reason":"No match"}');
+    for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+      reply({ status: 'completed', output: [item, message] });
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'cat' },
+      });
+      if (kind === 'mcp_call') {
+        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
+      } else {
+        expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
       }
-    },
-  );
+    }
+  });
 
   it.each([
     {

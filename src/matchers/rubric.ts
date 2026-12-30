@@ -895,6 +895,10 @@ function hasOutstandingRubricCall(item: RubricOutputItem, completedRoot: boolean
     part?.type === 'mcp_approval_request' ||
     ((part?.type === 'function_call' ||
       part?.type === 'custom_tool_call' ||
+      part?.type === 'computer_call' ||
+      part?.type === 'shell_call' ||
+      part?.type === 'local_shell_call' ||
+      part?.type === 'apply_patch_call' ||
       part?.type === 'tool_use') &&
       (!child || (part.status != null && part.status !== 'completed')));
   return (
