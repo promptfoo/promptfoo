@@ -1,7 +1,7 @@
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PaginatedMcpClient } from '../../../src/providers/mcp/sdkClient';
 import type { ListToolsResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
@@ -18,6 +18,7 @@ describe('PaginatedMcpClient', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await client.close();
     await server.close();
   });
@@ -82,24 +83,70 @@ describe('PaginatedMcpClient', () => {
     expect(requested).toEqual([undefined, 'second']);
   });
 
-  it('cancels a stalled later page at the total deadline and leaves the client usable', async () => {
-    const pages: Array<string | undefined> = [];
+  it.each([
+    { timeout: 100 },
+    { timeout: 100, resetTimeoutOnProgress: true },
+    { timeout: 100, maxTotalTimeout: 5_000 },
+    { timeout: 5_000, maxTotalTimeout: 100 },
+  ])('cancels a stalled second page at the listing deadline with %j', async (options) => {
+    vi.useFakeTimers();
+    let secondPage: AbortSignal | undefined;
     server.setRequestHandler(ListToolsRequestSchema, async ({ params }, { signal }) => {
-      pages.push(params?.cursor);
       if (params?.cursor === undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
         return { tools: [], nextCursor: 'next' };
       }
+      secondPage = signal;
       await new Promise<void>((resolve) =>
         signal.addEventListener('abort', () => resolve(), { once: true }),
       );
       return { tools: [] };
     });
-    await expect(
-      client.listTools(undefined, { timeout: 5_000, maxTotalTimeout: 100 }),
-    ).rejects.toThrow(/timeout/i);
-    expect(pages).toEqual([undefined, 'next']);
+    const result = client.listTools(undefined, options).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(secondPage?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(secondPage?.aborted).toBe(true);
+    expect(await result).toMatchObject({ message: expect.stringMatching(/timeout/i) });
+
     listPages(() => ({ tools: [tool('healthy')] }));
     await expect(client.listTools()).resolves.toEqual({ tools: [tool('healthy')] });
+  });
+
+  it.each([110, 200])('extends discovery on progress only up to %i ms', async (maxTotalTimeout) => {
+    vi.useFakeTimers();
+    server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      if (params?.cursor === undefined) {
+        const progressToken = params?._meta?.progressToken;
+        if (progressToken === undefined) {
+          throw new Error('Expected a progress token');
+        }
+        await server.notification({
+          method: 'notifications/progress',
+          params: { progressToken, progress: 1 },
+        });
+        return { tools: [], nextCursor: 'next' };
+      }
+      return { tools: [tool('last')] };
+    });
+
+    const onprogress = vi.fn();
+    const result = client
+      .listTools(undefined, {
+        timeout: 100,
+        maxTotalTimeout,
+        resetTimeoutOnProgress: true,
+        onprogress,
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(onprogress).toHaveBeenCalledWith({ progress: 1 });
+    if (maxTotalTimeout < 120) {
+      expect(await result).toMatchObject({ message: expect.stringMatching(/timeout/i) });
+    } else {
+      expect(await result).toEqual({ tools: [tool('last')] });
+    }
   });
 
   it('returns a single page when the caller supplies a cursor', async () => {

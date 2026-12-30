@@ -18,26 +18,25 @@ export class PaginatedMcpClient extends Client {
       return super.request(request, schema, options);
     }
 
-    // Each SDK request starts a fresh timer. Apply the absolute deadline to the
-    // entire listing, including the first page. Progress may extend the normal
-    // timeout when the caller has not configured an absolute maximum.
-    const budget =
-      options?.maxTotalTimeout ??
-      (options?.resetTimeoutOnProgress
-        ? undefined
-        : (options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC));
+    // Each page starts a fresh SDK timer. Only a progress notification can
+    // extend the listing timeout, and never beyond the absolute limit.
     const deadline = new AbortController();
-    const timer =
-      budget === undefined
+    const expire = () => deadline.abort(new Error('MCP tools/list exceeded its request timeout'));
+    const timer = setTimeout(expire, options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC);
+    const limit =
+      options?.maxTotalTimeout === undefined
         ? undefined
-        : setTimeout(
-            () => deadline.abort(new Error('MCP tools/list exceeded its request timeout')),
-            budget,
-          );
+        : setTimeout(expire, options.maxTotalTimeout);
     const signal = options?.signal
       ? AbortSignal.any([options.signal, deadline.signal])
       : deadline.signal;
     const pageOptions = { ...options, signal };
+    if (options?.resetTimeoutOnProgress) {
+      pageOptions.onprogress = (progress) => {
+        timer.refresh();
+        options.onprogress?.(progress);
+      };
+    }
     try {
       const result = await super.request(request, schema, pageOptions);
       const first = result as ListToolsResult;
@@ -84,6 +83,7 @@ export class PaginatedMcpClient extends Client {
       return result;
     } finally {
       clearTimeout(timer);
+      clearTimeout(limit);
     }
   };
 }
