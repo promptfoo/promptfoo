@@ -7,16 +7,28 @@ import {
   getScopedCacheKey,
   isCacheEnabled,
 } from '../cache';
-import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
+import { HttpRateLimitError, isNonTransientHttpStatus } from '../util/fetch/errors';
+import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
-import { HttpRateLimitError, isNonTransientHttpStatus } from './fetch';
-import { getOpenAICacheReadInputTokens } from './openai/util';
-import { calculateCost, clampCachedTokens, getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  calculateCachedTokenCost,
+  clampCachedTokens,
+  getRequestTimeoutMs,
+  isSafeCost,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  tokenRates,
+  withResponseCacheMetadata,
+} from './shared';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
@@ -27,19 +39,12 @@ import type {
   TokenUsage,
 } from '../types/index';
 
-// `cacheRead` is the per-token price of prompt tokens served from Mistral's prompt cache, as
-// listed on https://docs.mistral.ai/inference/pricing. Models without a listed rate use
-// MISTRAL_DEFAULT_CACHE_READ_RATIO of the input price.
 function modelsWithCost(
   ids: string[],
-  cost: { input: number; output: number; cacheRead?: number },
+  cost: { input: number; output: number; cachedInput?: number },
 ) {
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
-
-// Mistral bills cached prompt tokens at 10% of the input price:
-// https://docs.mistral.ai/inference/conversations/advanced/prompt-caching
-const MISTRAL_DEFAULT_CACHE_READ_RATIO = 0.1;
 
 function getMistralApiUrl(
   config: { apiHost?: string; apiBaseUrl?: string },
@@ -60,25 +65,22 @@ function getMistralApiUrl(
     : defaultUrl;
 }
 
+// https://docs.mistral.ai/models/voxtral-small-25-07
+const VOXTRAL_SMALL_IDS = ['voxtral-small-2507', 'voxtral-small-25-07', 'voxtral-small-latest'];
+
+// https://docs.mistral.ai/inference/pricing?currency=usd
 const MISTRAL_CHAT_MODELS = [
+  ...modelsWithCost(['mistral-5-nano', 'mistral-5-0-nano'], tokenRates(0.105, 0.0125, 0.3)),
+  ...modelsWithCost(['mistral-5-flash', 'mistral-5-0-flash'], tokenRates(0.21, 0.025, 0.6)),
+  ...modelsWithCost(
+    ['mistral-large', 'mistral-large-latest', 'mistral-large-4', 'mistral-large-4-0'],
+    tokenRates(0.7, 0.07, 2.1),
+  ),
+  ...modelsWithCost(['zai-glm-5-4'], tokenRates(1.4, 0.18, 4.4)),
+  ...modelsWithCost(['zai-glm-5-3-flash'], tokenRates(0.15, 0.03, 0.5)),
+  ...modelsWithCost(['deepseek-v4-1-flash-1017'], tokenRates(0.3, 0.007, 1.2)),
   // Z.ai GLM 5.3 hosted by Mistral: https://docs.mistral.ai/models/zai-glm-5-3
-  ...modelsWithCost(['zai-glm-5-3', 'zai-glm-5', 'zai-glm-latest'], {
-    input: 1.4 / 1000000,
-    output: 4.4 / 1000000,
-    cacheRead: 0.14 / 1000000,
-  }),
-  // Z.ai GLM 5.3 Flash hosted by Mistral: https://docs.mistral.ai/models/zai-glm-5-3-flash
-  ...modelsWithCost(['zai-glm-5-3-flash'], {
-    input: 0.15 / 1000000,
-    output: 0.5 / 1000000,
-    cacheRead: 0.03 / 1000000,
-  }),
-  // DeepSeek V4.1 Flash 1017 hosted by Mistral: https://docs.mistral.ai/models/deepseek-v4-flash-1017
-  ...modelsWithCost(['deepseek-v4-1-flash-1017'], {
-    input: 0.3 / 1000000,
-    output: 1.2 / 1000000,
-    cacheRead: 0.007 / 1000000,
-  }),
+  ...modelsWithCost(['zai-glm-5-3', 'zai-glm-5', 'zai-glm-latest'], tokenRates(1.4, 0.14, 4.4)),
   ...modelsWithCost(['open-mistral-7b', 'mistral-tiny', 'mistral-tiny-2312'], {
     input: 0.25 / 1000000,
     output: 0.25 / 1000000,
@@ -101,10 +103,9 @@ const MISTRAL_CHAT_MODELS = [
     output: 0.3 / 1000000,
   }),
   // Mistral Small 4 — `mistral-small-latest` resolves to `mistral-small-2603`.
-  ...modelsWithCost(['mistral-small-2603', 'mistral-small-latest'], {
+  ...modelsWithCost(['mistral-small-2603', 'mistral-small-latest', 'mistral-small-4-0-26-03'], {
     input: 0.15 / 1000000,
     output: 0.6 / 1000000,
-    cacheRead: 0.015 / 1000000,
   }),
   // Mistral Medium 1 (retired) — historical pricing for cached results.
   ...modelsWithCost(['mistral-medium-2312'], {
@@ -140,16 +141,9 @@ const MISTRAL_CHAT_MODELS = [
     input: 3 / 1000000,
     output: 9 / 1000000,
   }),
-  // Mistral Large 3 (deprecated 2026-10-31) — historical pricing for cached results.
   ...modelsWithCost(['mistral-large-2512'], {
     input: 0.5 / 1000000,
     output: 1.5 / 1000000,
-  }),
-  // Mistral Large 4 — `mistral-large-latest` resolves to it.
-  ...modelsWithCost(['mistral-large-4', 'mistral-large-4-0', 'mistral-large-latest'], {
-    input: 0.7 / 1000000,
-    output: 2.1 / 1000000,
-    cacheRead: 0.07 / 1000000,
   }),
   ...modelsWithCost(['codestral-2405'], {
     input: 1 / 1000000,
@@ -161,7 +155,6 @@ const MISTRAL_CHAT_MODELS = [
     {
       input: 0.3 / 1000000,
       output: 0.9 / 1000000,
-      cacheRead: 0.03 / 1000000,
     },
   ),
   ...modelsWithCost(['codestral-mamba-2407', 'open-codestral-mamba', 'codestral-mamba-latest'], {
@@ -205,17 +198,14 @@ const MISTRAL_CHAT_MODELS = [
   ...modelsWithCost(['ministral-3b-2512', 'ministral-3b-latest'], {
     input: 0.1 / 1000000,
     output: 0.1 / 1000000,
-    cacheRead: 0.01 / 1000000,
   }),
   ...modelsWithCost(['ministral-8b-2512', 'ministral-8b-latest'], {
     input: 0.15 / 1000000,
     output: 0.15 / 1000000,
-    cacheRead: 0.015 / 1000000,
   }),
   ...modelsWithCost(['ministral-14b-2512', 'ministral-14b-latest'], {
     input: 0.2 / 1000000,
     output: 0.2 / 1000000,
-    cacheRead: 0.02 / 1000000,
   }),
   // Leanstral 1.5 public preview (retires 2026-09-30).
   ...modelsWithCost(['labs-leanstral-1-5'], {
@@ -223,9 +213,9 @@ const MISTRAL_CHAT_MODELS = [
     output: 0,
   }),
   // Voxtral Small token pricing. Mistral bills audio input separately per minute.
-  ...modelsWithCost(['voxtral-small-2507'], {
+  ...modelsWithCost(VOXTRAL_SMALL_IDS, {
     input: 0.1 / 1000000,
-    output: 0.4 / 1000000,
+    output: 0.3 / 1000000,
   }),
   // Devstral 2 (deprecated 2026-05-22) — retained for historical cost scoring.
   ...modelsWithCost(
@@ -246,6 +236,7 @@ const MISTRAL_CHAT_MODELS = [
 // before the answer, so the default 1024-token cap can be spent before any answer text.
 // https://docs.mistral.ai/inference/conversations/reasoning
 const MISTRAL_ALWAYS_REASONING_MODELS = new Set([
+  'mistral-large',
   'mistral-large-4',
   'mistral-large-4-0',
   'mistral-large-latest',
@@ -265,10 +256,6 @@ const MISTRAL_EMBEDDING_MODELS = [
     output: 0.15 / 1000000,
   }),
 ];
-
-// Accepted values vary by model: Mistral Small 4 and Medium 3.5 take `none | high`, Mistral
-// Large 4 takes `low | medium | high`, and Z.ai GLM 5.3 takes `low | high | max`.
-type MistralReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'max';
 
 interface MistralChatCompletionOptions {
   apiKey?: string;
@@ -303,16 +290,15 @@ interface MistralChatCompletionOptions {
         };
       };
   prompt_mode?: 'reasoning' | null;
-  reasoning_effort?: MistralReasoningEffort;
+  reasoning_effort?: 'none' | 'low' | 'medium' | 'high' | 'max';
   prompt_cache_key?: string;
   prediction?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
   guardrails?: Array<Record<string, unknown>> | null;
   cost?: number;
   inputCost?: number;
-  outputCost?: number;
-  /** Per-token price for prompt tokens Mistral reports as served from its prompt cache. */
   cacheReadCost?: number;
+  outputCost?: number;
 }
 
 const MISTRAL_CACHE_HASH_KEY = 'promptfoo:mistral:cache-key:v1';
@@ -340,20 +326,44 @@ function getMistralCacheKey(
   return `${prefix}:${endpointHash}:${authNamespace}:${hashMistralCacheValue(request)}`;
 }
 
-function fetchMistralWithDedupe(
-  cacheKey: string,
-  fetcher: () => Promise<MistralFetchResult>,
-  abortSignal?: AbortSignal,
+async function postMistral(
+  url: string,
+  apiKey: string,
+  body: object,
+  cacheKey: string | undefined,
+  signal?: AbortSignal,
 ): Promise<MistralFetchResult> {
-  const inflightCacheKey = getAbortSignalScopedKey(getScopedCacheKey(cacheKey), abortSignal);
-  let inflightRequest = MISTRAL_INFLIGHT_REQUESTS.get(inflightCacheKey);
-  if (!inflightRequest) {
-    inflightRequest = fetcher().finally(() => {
-      MISTRAL_INFLIGHT_REQUESTS.delete(inflightCacheKey);
-    });
-    MISTRAL_INFLIGHT_REQUESTS.set(inflightCacheKey, inflightRequest);
+  const key = cacheKey && getAbortSignalScopedKey(getScopedCacheKey(cacheKey), signal);
+  const pending = key && MISTRAL_INFLIGHT_REQUESTS.get(key);
+  if (pending) {
+    // Only the first caller incurred a request.
+    return { ...(await pending), cached: true };
   }
-  return inflightRequest;
+  const request = fetchWithCache(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-promptfoo-silent': 'true',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    },
+    getRequestTimeoutMs(),
+    'json',
+    true,
+  );
+  if (!key) {
+    return request;
+  }
+  MISTRAL_INFLIGHT_REQUESTS.set(key, request);
+  try {
+    return await request;
+  } finally {
+    MISTRAL_INFLIGHT_REQUESTS.delete(key);
+  }
 }
 
 function getMistralUrlMetadata(url: string) {
@@ -398,7 +408,7 @@ function getMistralRequestMetadata(params: {
   safe_prompt?: boolean;
   random_seed?: number | null;
   prompt_mode?: 'reasoning' | null;
-  reasoning_effort?: MistralReasoningEffort;
+  reasoning_effort?: MistralChatCompletionOptions['reasoning_effort'];
   prediction?: unknown;
   metadata?: unknown;
   guardrails?: unknown;
@@ -566,36 +576,21 @@ function buildMistralChatParams(
   };
 }
 
-/** Prompt tokens Mistral served from its prompt cache (`usage.prompt_tokens_details.cached_tokens`). */
-function getMistralCachedPromptTokens(usage: any): number {
-  const prompt = usage?.prompt_tokens;
-  if (!Number.isSafeInteger(prompt) || prompt <= 0) {
-    return 0;
+function getTokenUsage(usage?: MistralUsage): Partial<TokenUsage> {
+  if (!usage) {
+    return {};
   }
-  const cached = getOpenAICacheReadInputTokens({
-    prompt_tokens_details: usage.prompt_tokens_details,
-  });
-  return clampCachedTokens(cached, prompt);
-}
-
-function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
-  if (data.usage) {
-    if (cached) {
-      return { cached: data.usage.total_tokens, total: data.usage.total_tokens, numRequests: 1 };
-    } else {
-      // A prompt-cache hit is server-side usage, not a promptfoo response-cache hit, so it is
-      // reported like other OpenAI-compatible providers rather than in `tokenUsage.cached`.
-      const cacheReadInputTokens = getMistralCachedPromptTokens(data.usage);
-      return {
-        total: data.usage.total_tokens,
-        prompt: data.usage.prompt_tokens || 0,
-        completion: data.usage.completion_tokens || 0,
-        numRequests: 1,
-        ...(cacheReadInputTokens ? { completionDetails: { cacheReadInputTokens } } : {}),
-      };
-    }
-  }
-  return {};
+  const reads = clampCachedTokens(
+    usage.prompt_tokens_details?.cached_tokens,
+    usage.prompt_tokens ?? 0,
+  );
+  return {
+    total: usage.total_tokens,
+    prompt: usage.prompt_tokens,
+    completion: usage.completion_tokens,
+    numRequests: 1,
+    ...(reads > 0 && { completionDetails: { cacheReadInputTokens: reads } }),
+  };
 }
 
 type MistralNormalizedContent = string | object | null | undefined;
@@ -622,60 +617,44 @@ function normalizeMistralContent(content: unknown): MistralNormalizedContent {
   return textChunks.length > 0 ? textChunks.join('') : content;
 }
 
+// Mistral charges 10% of the input rate for cache reads unless it lists a different rate.
+// https://docs.mistral.ai/inference/conversations/advanced/prompt-caching
+const MISTRAL_COSTS = new Map([
+  ...MISTRAL_CHAT_MODELS.map(
+    ({ id, cost }) => [id, { ...cost, cachedInput: cost.cachedInput ?? cost.input * 0.1 }] as const,
+  ),
+  ...MISTRAL_EMBEDDING_MODELS.map(({ id, cost }) => [id, cost] as const),
+]);
+
+type MistralUsage = {
+  total_tokens?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_audio_seconds?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+};
+
 function calculateMistralCost(
   modelName: string,
   config: MistralChatCompletionOptions,
-  promptTokens?: number,
-  completionTokens?: number,
-  promptAudioSeconds?: unknown,
-  billableCachedTokens = 0,
+  usage?: MistralUsage,
 ): number | undefined {
-  const models = [...MISTRAL_CHAT_MODELS, ...MISTRAL_EMBEDDING_MODELS];
-  let tokenCost = calculateCost(
-    modelName,
+  const tokenCost = calculateCachedTokenCost(
+    MISTRAL_COSTS.get(modelName),
     config,
-    typeof promptTokens === 'number' ? promptTokens - billableCachedTokens : promptTokens,
-    completionTokens,
-    models,
+    usage?.prompt_tokens,
+    usage?.completion_tokens,
+    usage?.prompt_tokens_details?.cached_tokens,
   );
-  const model = models.find((m) => m.id === modelName);
-  if (tokenCost !== undefined && model && billableCachedTokens > 0) {
-    const modelCost: { input: number; cacheRead?: number } = model.cost;
-    const cacheReadCost =
-      config.cacheReadCost ??
-      config.inputCost ??
-      config.cost ??
-      modelCost.cacheRead ??
-      modelCost.input * MISTRAL_DEFAULT_CACHE_READ_RATIO;
-    tokenCost += cacheReadCost * billableCachedTokens;
-  }
-  if (modelName !== 'voxtral-small-2507' || promptAudioSeconds == null) {
+  const promptAudioSeconds = usage?.prompt_audio_seconds;
+  if (!VOXTRAL_SMALL_IDS.includes(modelName) || promptAudioSeconds == null) {
     return tokenCost;
   }
-  if (
-    tokenCost === undefined ||
-    typeof promptAudioSeconds !== 'number' ||
-    !Number.isFinite(promptAudioSeconds) ||
-    promptAudioSeconds < 0
-  ) {
+  if (tokenCost === undefined || !isSafeCost(promptAudioSeconds)) {
     return undefined;
   }
-  return tokenCost + (promptAudioSeconds / 60) * 0.004;
-}
-
-function resolveMistralApiKey(
-  provider: MistralChatCompletionProvider | MistralEmbeddingProvider,
-): string | undefined {
-  const namedKey = provider.config.apiKeyEnvar
-    ? (getProviderEnvString(provider.env, provider.config.apiKeyEnvar) ??
-      getEnvString(provider.config.apiKeyEnvar as EnvVarKey))
-    : undefined;
-  return (
-    provider.config.apiKey ||
-    (namedKey ??
-      getProviderEnvString(provider.env, 'MISTRAL_API_KEY') ??
-      getEnvString('MISTRAL_API_KEY'))
-  )?.trim();
+  const total = tokenCost + (promptAudioSeconds / 60) * 0.004;
+  return isSafeCost(total) ? total : undefined;
 }
 
 export class MistralChatCompletionProvider implements ApiProvider {
@@ -683,11 +662,11 @@ export class MistralChatCompletionProvider implements ApiProvider {
   config: MistralChatCompletionOptions;
   env?: EnvOverrides;
 
+  private readonly loggedStatuses = new Set<number>();
+
   static MISTRAL_CHAT_MODELS = MISTRAL_CHAT_MODELS;
 
   static MISTRAL_CHAT_MODELS_NAMES = MISTRAL_CHAT_MODELS.map((model) => model.id);
-
-  private readonly loggedStatuses = new Set<number>();
 
   constructor(
     modelName: string,
@@ -724,17 +703,20 @@ export class MistralChatCompletionProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    return resolveMistralApiKey(this);
+    return resolveApiKeyWithFallback(this, 'MISTRAL_API_KEY');
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     // Merge configs from the provider and the prompt
     const config = {
       ...this.config,
       ...context?.prompt?.config,
     };
 
-    // Set up tracing context
     const spanContext: GenAISpanContext = {
       system: 'mistral',
       operationName: 'chat',
@@ -743,15 +725,11 @@ export class MistralChatCompletionProvider implements ApiProvider {
       temperature: config?.temperature,
       topP: config?.top_p,
       maxTokens: config?.max_tokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
-
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context, config),
+      () => this.callApiInternal(prompt, context, config, options?.abortSignal),
       extractGenAIResponse,
     );
   }
@@ -760,8 +738,10 @@ export class MistralChatCompletionProvider implements ApiProvider {
     prompt: string,
     context?: CallApiContextParams,
     config: MistralChatCompletionOptions = {},
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
-    const apiKey = this.getApiKey();
+    signal?.throwIfAborted();
+    const apiKey = this.getApiKey()?.trim();
     if (!apiKey) {
       throw new Error(
         'Mistral API key is not set. Set the MISTRAL_API_KEY environment variable or add `apiKey` or `apiKeyEnvar` to the provider config.',
@@ -776,22 +756,16 @@ export class MistralChatCompletionProvider implements ApiProvider {
     const params = buildMistralChatParams(this.modelName, messages, config, loadedTools);
 
     const cacheKey = getMistralCacheKey('chat', this.modelName, apiUrl, apiKey, params);
-    if (isCacheEnabled()) {
-      const cache = getCache();
-      if (cache) {
-        const cachedResult = await cache.get<ProviderResponse>(cacheKey);
-        if (cachedResult) {
-          logger.debug('Returning cached Mistral response', { model: this.modelName });
-          return {
-            ...cachedResult,
-            cached: true,
-            tokenUsage: {
-              ...cachedResult.tokenUsage,
-              cached: cachedResult.tokenUsage?.total,
-            },
-          };
-        }
+    const bustCache = shouldBustProviderCache(context);
+    const cache = isCacheEnabled() && !bustCache ? getCache() : undefined;
+    const stored = await cache?.get<ProviderResponse & { usage?: MistralUsage }>(cacheKey);
+    if (stored) {
+      const { usage, ...response } = stored;
+      // Rates can differ between callers of the same request. Older entries only stored cost.
+      if (usage) {
+        response.cost = calculateMistralCost(this.modelName, config, usage);
       }
+      return withResponseCacheMetadata(response, true);
     }
 
     const url = `${apiUrl}/chat/completions`;
@@ -806,24 +780,15 @@ export class MistralChatCompletionProvider implements ApiProvider {
       statusText: string | undefined;
 
     try {
-      ({ data, cached, status, statusText } = await fetchMistralWithDedupe(cacheKey, async () => {
-        return (await fetchWithCache(
-          url,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-promptfoo-silent': 'true',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify(params),
-          },
-          getRequestTimeoutMs(),
-          'json',
-          true,
-        )) as unknown as MistralFetchResult;
-      }));
+      ({ data, cached, status, statusText } = await postMistral(
+        url,
+        apiKey,
+        params,
+        bustCache ? undefined : cacheKey,
+        signal,
+      ));
     } catch (err) {
+      signal?.throwIfAborted();
       // The transport throws on a 429. Retain its quota classification for the scheduler.
       if (err instanceof HttpRateLimitError) {
         const { message, http } = formatMistralHttpError(
@@ -851,7 +816,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       // Mistral's message once per provider.
       if (isNonTransientHttpStatus(status) && !this.loggedStatuses.has(status)) {
         this.loggedStatuses.add(status);
-        logger.error(error);
+        logger.error('Mistral API error', { status, message: error });
       }
       return { error, metadata: { http } };
     }
@@ -874,20 +839,11 @@ export class MistralChatCompletionProvider implements ApiProvider {
       output = normalizedContent;
     }
 
-    const tokenUsage = getTokenUsage(data, cached);
     const result: ProviderResponse = {
       output,
       ...(finishReason && { finishReason }),
-      tokenUsage,
-      cached,
-      cost: calculateMistralCost(
-        this.modelName,
-        config,
-        data.usage?.prompt_tokens,
-        data.usage?.completion_tokens,
-        data.usage?.prompt_audio_seconds,
-        tokenUsage.completionDetails?.cacheReadInputTokens,
-      ),
+      tokenUsage: getTokenUsage(data.usage),
+      cost: calculateMistralCost(this.modelName, config, data.usage),
       ...(data.choices.length > 1 && {
         metadata: {
           choices: data.choices,
@@ -895,15 +851,15 @@ export class MistralChatCompletionProvider implements ApiProvider {
       }),
     };
 
-    if (isCacheEnabled()) {
+    if (!cached && cache) {
       try {
-        await getCache().set(cacheKey, result);
+        await cache.set(cacheKey, { ...result, usage: data.usage });
       } catch (err) {
         logger.error(`Failed to cache response: ${String(err)}`);
       }
     }
 
-    return result;
+    return withResponseCacheMetadata(result, cached);
   }
 }
 
@@ -955,19 +911,19 @@ export class MistralEmbeddingProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    return resolveMistralApiKey(this);
+    return resolveApiKeyWithFallback(this, 'MISTRAL_API_KEY');
   }
 
-  async callApi(text: string): Promise<ProviderResponse> {
+  async callApi(
+    text: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     try {
-      const embeddingResponse = await this.callEmbeddingApi(text);
-      return {
-        output: JSON.stringify(embeddingResponse.embedding),
-        tokenUsage: embeddingResponse.tokenUsage,
-        cost: embeddingResponse.cost,
-        ...(embeddingResponse.cached ? { cached: true } : {}),
-      };
+      const { embedding, ...result } = await this.callEmbeddingApi(text, context, options);
+      return { ...result, output: JSON.stringify(embedding) };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `Embedding API call error: ${String(err)}`,
       };
@@ -976,10 +932,11 @@ export class MistralEmbeddingProvider implements ApiProvider {
 
   async callEmbeddingApi(
     text: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
-    const apiKey = this.getApiKey();
+    options?.abortSignal?.throwIfAborted();
+    const apiKey = this.getApiKey()?.trim();
     if (!apiKey) {
       throw new Error('Mistral API key must be set for embedding');
     }
@@ -997,7 +954,8 @@ export class MistralEmbeddingProvider implements ApiProvider {
     let cached = false;
     let status: number | undefined;
     let statusText: string | undefined;
-    const cache = isCacheEnabled() ? getCache() : undefined;
+    const bustCache = shouldBustProviderCache(context);
+    const cache = isCacheEnabled() && !bustCache ? getCache() : undefined;
     if (cache) {
       try {
         const cachedData = await cache.get<any>(cacheKey);
@@ -1021,32 +979,17 @@ export class MistralEmbeddingProvider implements ApiProvider {
       });
 
       try {
-        ({ data, cached, status, statusText } = await fetchMistralWithDedupe(
-          cacheKey,
-          async () => {
-            return (await fetchWithCache(
-              url,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-promptfoo-silent': 'true',
-                  Authorization: `Bearer ${apiKey}`,
-                },
-                body: JSON.stringify(body),
-                ...(options?.abortSignal && { signal: options.abortSignal }),
-              },
-              getRequestTimeoutMs(),
-              'json',
-              true,
-            )) as unknown as MistralFetchResult;
-          },
+        ({ data, cached, status, statusText } = await postMistral(
+          url,
+          apiKey,
+          body,
+          bustCache ? undefined : cacheKey,
           options?.abortSignal,
         ));
       } catch (err) {
         options?.abortSignal?.throwIfAborted();
         const message = safeErrorText(String(err), apiKey);
-        logger.error(`API call error: ${message}`);
+        logger.error('Mistral embeddings API error', { message });
         throw message === String(err) ? err : new Error(message);
       }
 
@@ -1063,17 +1006,15 @@ export class MistralEmbeddingProvider implements ApiProvider {
       if (!embedding) {
         throw new Error('No embedding found in Mistral Embedding API response');
       }
-      const tokenUsage = getTokenUsage(data, cached);
-      const promptTokens = tokenUsage.prompt || 0;
-      const completionTokens = 0; // Embeddings don't have completion tokens
+      const usage = { ...data.usage, completion_tokens: 0 };
       const result = {
         embedding,
-        tokenUsage: {
-          ...tokenUsage,
-          completion: completionTokens,
-        },
-        cost: calculateMistralCost(this.modelName, this.config, promptTokens, completionTokens),
-        ...(cached ? { cached: true } : {}),
+        tokenUsage: getTokenUsage(usage),
+        cost: calculateMistralCost(
+          this.modelName,
+          { ...this.config, ...context?.prompt?.config },
+          usage,
+        ),
       };
       if (!cached && cache) {
         try {
@@ -1082,9 +1023,9 @@ export class MistralEmbeddingProvider implements ApiProvider {
           logger.error(`Failed to cache Mistral embedding response: ${String(err)}`);
         }
       }
-      return result;
+      return cached ? withResponseCacheMetadata(result, true) : result;
     } catch (err) {
-      logger.error('Mistral embeddings API error');
+      logger.error('Mistral embeddings API error', { hasError: data?.error !== undefined });
       throw err;
     }
   }

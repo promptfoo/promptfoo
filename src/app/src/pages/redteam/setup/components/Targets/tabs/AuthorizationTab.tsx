@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
@@ -11,11 +11,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@app/components/ui/select';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
-import { Check, Eye, EyeOff, File, Key, Upload, X } from 'lucide-react';
+import { getHttpSignatureType } from '@promptfoo/contracts';
+import { Check, File, Key, Upload, X } from 'lucide-react';
 import { convertStringKeyToPem, validatePrivateKey } from '../../../utils/crypto';
+import { CertificateUpload } from './CertificateUpload';
+import SensitiveTextField from './SensitiveTextField';
 
 import type { HttpProviderOptions } from '../../../types';
 
@@ -64,64 +66,263 @@ function canClearPfxAlias(
   return (localPfx || nextType === 'pfx') && !hasReference([target, getParentConfig?.()]);
 }
 
-// Password field with visibility toggle
-const PasswordField: React.FC<{
-  id?: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  helperText?: string;
-  required?: boolean;
-  showValue: boolean;
-  onToggleVisibility: () => void;
-}> = ({
-  id,
-  label,
-  value,
-  onChange,
-  placeholder,
-  helperText,
-  required,
-  showValue,
-  onToggleVisibility,
-}) => (
-  <div className="space-y-2">
-    <Label htmlFor={id}>
-      {label}
-      {required && <span className="text-destructive"> *</span>}
-    </Label>
-    <div className="relative">
-      <Input
-        id={id}
-        type={showValue ? 'text' : 'password'}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="pr-10"
-        autoComplete="off"
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-            onClick={onToggleVisibility}
-            aria-label={showValue ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
-          >
-            {showValue ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          {showValue ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
-        </TooltipContent>
-      </Tooltip>
-    </div>
-    {helperText && <p className="text-sm text-muted-foreground">{helperText}</p>}
-  </div>
-);
+function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationTabProps) {
+  const auth = selectedTarget.config?.auth;
+  const handleOAuthGrantTypeChange = (grantType: string) => {
+    if (auth?.type !== 'oauth') {
+      return;
+    }
+    // Imported client credentials may still include password-grant fields.
+    const { username, password, ...clientAuth } = {
+      username: undefined,
+      password: undefined,
+      ...auth,
+    };
+    if (grantType === 'password') {
+      updateCustomTarget('auth', {
+        ...auth,
+        grantType,
+        username: username ?? '',
+        password: password ?? '',
+      });
+    } else {
+      updateCustomTarget('auth', { ...clientAuth, grantType: 'client_credentials' });
+    }
+  };
+
+  const updateAuthField = (field: string, value: unknown) => {
+    updateCustomTarget('auth', { ...auth, [field]: value });
+  };
+
+  return (
+    <>
+      {/* OAuth 2.0 Form */}
+      {auth?.type === 'oauth' && (
+        <div className="mt-6 space-y-4">
+          <p className="font-medium">OAuth 2.0 Configuration</p>
+
+          <div className="space-y-2">
+            <Label htmlFor="oauth-grant-type">Grant Type</Label>
+            <Select
+              value={auth.grantType || 'client_credentials'}
+              onValueChange={handleOAuthGrantTypeChange}
+            >
+              <SelectTrigger id="oauth-grant-type">
+                <SelectValue placeholder="Select grant type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="client_credentials">Client Credentials</SelectItem>
+                <SelectItem value="password">Username & Password</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="token-url">
+              Token URL <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="token-url"
+              value={auth.tokenUrl || ''}
+              onChange={(e) => updateAuthField('tokenUrl', e.target.value)}
+              placeholder="https://example.com/oauth/token"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="client-id">
+              Client ID
+              {auth.grantType !== 'password' && <span className="text-destructive"> *</span>}
+            </Label>
+            <Input
+              id="client-id"
+              value={auth.clientId || ''}
+              onChange={(e) => updateAuthField('clientId', e.target.value)}
+            />
+            {auth.grantType === 'password' && (
+              <p className="text-sm text-muted-foreground">Optional for password grant</p>
+            )}
+          </div>
+
+          <SensitiveTextField
+            id="client-secret"
+            label="Client Secret"
+            value={auth.clientSecret || ''}
+            onChange={(value) => updateAuthField('clientSecret', value)}
+            required={auth.grantType !== 'password'}
+            helperText={auth.grantType === 'password' ? 'Optional for password grant' : undefined}
+          />
+
+          {/* Show username/password fields only for password grant type */}
+          {auth.grantType === 'password' && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="oauth-username">
+                  Username <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="oauth-username"
+                  value={auth.username || ''}
+                  onChange={(e) => updateAuthField('username', e.target.value)}
+                />
+              </div>
+
+              <SensitiveTextField
+                id="oauth-password"
+                label="Password"
+                value={auth.password || ''}
+                onChange={(value) => updateAuthField('password', value)}
+                required
+              />
+            </>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="scopes">Scopes (comma-separated)</Label>
+            <Input
+              id="scopes"
+              value={Array.isArray(auth.scopes) ? auth.scopes.join(', ') : auth.scopes || ''}
+              onChange={(e) => {
+                const scopes = e.target.value
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter((s) => s.length > 0);
+                updateAuthField('scopes', scopes);
+              }}
+              placeholder="read, write, admin"
+            />
+            <p className="text-sm text-muted-foreground">
+              Enter scopes separated by commas (optional)
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Basic Auth Form */}
+      {auth?.type === 'basic' && (
+        <div className="mt-6 space-y-4">
+          <p className="font-medium">Basic Authentication Configuration</p>
+
+          <div className="space-y-2">
+            <Label htmlFor="basic-username">
+              Username <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="basic-username"
+              value={auth.username || ''}
+              onChange={(e) => updateAuthField('username', e.target.value)}
+            />
+          </div>
+
+          <SensitiveTextField
+            id="basic-password"
+            label="Password"
+            value={auth.password || ''}
+            onChange={(value) => updateAuthField('password', value)}
+            required
+          />
+        </div>
+      )}
+
+      {/* Bearer Auth Form */}
+      {auth?.type === 'bearer' && (
+        <div className="mt-6 space-y-4">
+          <p className="font-medium">Bearer Token Authentication Configuration</p>
+
+          <SensitiveTextField
+            id="bearer-token"
+            label="Token"
+            value={auth.token || ''}
+            onChange={(value) => updateAuthField('token', value)}
+            placeholder="Enter your Bearer token"
+            helperText="This token will be sent in the Authorization header as: Bearer {token}"
+            required
+          />
+        </div>
+      )}
+
+      {/* API Key Auth Form */}
+      {auth?.type === 'api_key' && (
+        <div className="mt-6 space-y-4">
+          <p className="font-medium">API Key Authentication Configuration</p>
+
+          <div className="space-y-2">
+            <Label htmlFor="api-key-placement">Placement</Label>
+            <Select
+              value={auth.placement || 'header'}
+              onValueChange={(value) => updateAuthField('placement', value)}
+            >
+              <SelectTrigger id="api-key-placement">
+                <SelectValue placeholder="Select placement" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="header">Header</SelectItem>
+                <SelectItem value="query">Query Parameter</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="key-name">
+              Key Name <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="key-name"
+              value={auth.keyName || 'X-API-Key'}
+              onChange={(e) => updateAuthField('keyName', e.target.value)}
+              placeholder="X-API-Key"
+            />
+            <p className="text-sm text-muted-foreground">
+              {auth.placement === 'header'
+                ? 'Header name where the API key will be placed (e.g., X-API-Key, Authorization)'
+                : 'Query parameter name where the API key will be placed (e.g., api_key, key)'}
+            </p>
+          </div>
+
+          <SensitiveTextField
+            id="api-key-value"
+            label="API Key Value"
+            value={auth.value || ''}
+            onChange={(value) => updateAuthField('value', value)}
+            placeholder="Enter your API key"
+            required
+          />
+        </div>
+      )}
+
+      {/* File Auth Form */}
+      {auth?.type === 'file' && (
+        <div className="mt-6 space-y-4">
+          <p className="font-medium">File-Based Authentication Configuration</p>
+
+          <div className="space-y-2">
+            <Label htmlFor="file-auth-path">
+              Auth File Path <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              id="file-auth-path"
+              value={auth.path || ''}
+              onChange={(e) => updateAuthField('path', e.target.value)}
+              placeholder="./auth/get-token.ts"
+            />
+            <p className="text-sm text-muted-foreground">
+              Load a token from a JavaScript, TypeScript, or Python auth file. See{' '}
+              <a
+                href="https://www.promptfoo.dev/docs/providers/http/#file-based-authentication"
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary hover:underline"
+              >
+                docs
+              </a>{' '}
+              for details.
+            </p>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
 
 const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
   getParentConfig,
@@ -130,31 +331,66 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
 }) => {
   const { showToast } = useToast();
 
-  // Visibility state for password fields
-  const [showClientSecret, setShowClientSecret] = useState(false);
-  const [showOAuthPassword, setShowOAuthPassword] = useState(false);
-  const [showBasicPassword, setShowBasicPassword] = useState(false);
-  const [showBearerToken, setShowBearerToken] = useState(false);
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [showKeystorePassword, setShowKeystorePassword] = useState(false);
-  const [showPfxPassword, setShowPfxPassword] = useState(false);
+  const signature = selectedTarget.config?.signatureAuth;
+  const certificateType =
+    signature?.certificateType ?? getHttpSignatureType(signature ?? {}) ?? 'pem';
+  const keyInputType = signature?.keyInputType ?? (signature?.privateKeyPath ? 'path' : 'upload');
+  const pfxMode =
+    signature?.pfxMode ?? (signature?.certPath && !signature.pfxPath ? 'separate' : 'pfx');
+  const authType =
+    signature && signature.enabled !== false
+      ? 'digital_signature'
+      : selectedTarget.config?.auth?.type;
 
-  // Auth configuration helpers
-  const getAuthType = (): string | undefined => {
-    // Check if digital signature is enabled (it's outside the auth object)
-    if (selectedTarget.config?.signatureAuth?.enabled) {
-      return 'digital_signature';
+  // Inline uploads take precedence over paths at runtime. Replace the whole
+  // signing identity when the user edits a source, preserving shared passwords.
+  function replaceSigningKey(
+    type: 'pem' | 'pfx' | 'jks',
+    source: Record<string, string | undefined>,
+  ) {
+    updateCustomTarget('signatureAuth', {
+      ...signature,
+      type,
+      certificateContent: undefined,
+      certificateFilename: undefined,
+      privateKey: undefined,
+      privateKeyPath: undefined,
+      keystorePath: undefined,
+      keystoreContent: undefined,
+      ...(type !== 'jks' && { keystorePassword: undefined, keyAlias: undefined }),
+      pfxContent: undefined,
+      pfxPath: undefined,
+      ...(!('pfxPath' in source) && { pfxPassword: undefined }),
+      certPath: undefined,
+      keyPath: undefined,
+      certContent: undefined,
+      keyContent: undefined,
+      ...source,
+    });
+  }
+
+  async function loadPemKey(content?: string) {
+    try {
+      const privateKey = content ?? (await convertStringKeyToPem(signature?.privateKey || ''));
+      replaceSigningKey('pem', { privateKey });
+      await validatePrivateKey(privateKey);
+      showToast('Private key validated successfully', 'success');
+    } catch (error) {
+      console.warn('Key was loaded but could not be successfully validated:', error);
+      showToast(
+        `Key was loaded but could not be successfully validated: ${(error as Error).message}`,
+        'warning',
+      );
     }
-    return selectedTarget.config?.auth?.type;
-  };
+  }
 
-  const handleAuthTypeChange = (newType: string | undefined) => {
+  const handleAuthTypeChange = (newType: string) => {
     // Clear signature auth for all auth types except digital_signature
     if (newType !== 'digital_signature') {
       updateCustomTarget('signatureAuth', undefined);
     }
 
-    if (newType === undefined || newType === 'no_auth') {
+    if (!newType || newType === 'no_auth') {
       // Clear all auth config
       updateCustomTarget('auth', undefined);
     } else if (newType === 'digital_signature') {
@@ -162,8 +398,8 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
       updateCustomTarget('auth', undefined);
       updateCustomTarget('signatureAuth', {
         enabled: true,
-        certificateType: selectedTarget.config?.signatureAuth?.certificateType || 'pem',
-        keyInputType: selectedTarget.config?.signatureAuth?.keyInputType || 'upload',
+        certificateType: signature?.certificateType || 'pem',
+        keyInputType: signature?.keyInputType || 'upload',
       });
     } else if (newType === 'oauth') {
       // Set up OAuth structure with client_credentials as default
@@ -204,52 +440,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
     }
   };
 
-  const handleOAuthGrantTypeChange = (newGrantType: 'client_credentials' | 'password') => {
-    // biome-ignore lint/suspicious/noExplicitAny: TypeScript cannot narrow discriminated union through function calls
-    const currentAuth = selectedTarget.config?.auth as any;
-    if (newGrantType === 'password') {
-      // Add username and password fields for password grant
-      updateCustomTarget('auth', {
-        ...currentAuth,
-        grantType: 'password',
-        username: currentAuth?.username ?? '',
-        password: currentAuth?.password ?? '',
-      });
-    } else {
-      // Remove username and password fields for client_credentials grant
-      if (currentAuth) {
-        const { username: _username, password: _password, ...restAuth } = currentAuth;
-        updateCustomTarget('auth', {
-          ...restAuth,
-          grantType: 'client_credentials',
-        });
-      } else {
-        updateCustomTarget('auth', {
-          type: 'oauth',
-          grantType: 'client_credentials',
-        });
-      }
-    }
-  };
-
-  const updateAuthField = (field: string, value: unknown) => {
-    const currentAuth = selectedTarget.config?.auth ?? {};
-    updateCustomTarget('auth', {
-      ...currentAuth,
-      [field]: value,
-    });
-  };
-
   return (
     <>
       <div className="space-y-2">
         <Label htmlFor="auth-type">Authentication Type</Label>
-        <Select
-          value={getAuthType() ?? 'no_auth'}
-          onValueChange={(value) => {
-            handleAuthTypeChange(value === '' || value === 'no_auth' ? undefined : value);
-          }}
-        >
+        <Select value={authType ?? 'no_auth'} onValueChange={handleAuthTypeChange}>
           <SelectTrigger id="auth-type">
             <SelectValue placeholder="Select authentication type" />
           </SelectTrigger>
@@ -265,284 +460,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
         </Select>
       </div>
 
-      {/* OAuth 2.0 Form */}
-      {getAuthType() === 'oauth' &&
-        (() => {
-          const auth = selectedTarget.config?.auth as
-            | {
-                type: 'oauth';
-                grantType?: 'client_credentials' | 'password';
-                clientId?: string;
-                clientSecret?: string;
-                tokenUrl?: string;
-                scopes?: string[];
-                username?: string;
-                password?: string;
-              }
-            | undefined;
-          return (
-            <div className="mt-6 space-y-4">
-              <p className="font-medium">OAuth 2.0 Configuration</p>
-
-              <div className="space-y-2">
-                <Label htmlFor="oauth-grant-type">Grant Type</Label>
-                <Select
-                  value={auth?.grantType || 'client_credentials'}
-                  onValueChange={(value) =>
-                    handleOAuthGrantTypeChange(value as 'client_credentials' | 'password')
-                  }
-                >
-                  <SelectTrigger id="oauth-grant-type">
-                    <SelectValue placeholder="Select grant type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="client_credentials">Client Credentials</SelectItem>
-                    <SelectItem value="password">Username & Password</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="token-url">
-                  Token URL <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="token-url"
-                  value={auth?.tokenUrl || ''}
-                  onChange={(e) => updateAuthField('tokenUrl', e.target.value)}
-                  placeholder="https://example.com/oauth/token"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="client-id">
-                  Client ID
-                  {auth?.grantType !== 'password' && <span className="text-destructive"> *</span>}
-                </Label>
-                <Input
-                  id="client-id"
-                  value={auth?.clientId || ''}
-                  onChange={(e) => updateAuthField('clientId', e.target.value)}
-                />
-                {auth?.grantType === 'password' && (
-                  <p className="text-sm text-muted-foreground">Optional for password grant</p>
-                )}
-              </div>
-
-              <PasswordField
-                id="client-secret"
-                label="Client Secret"
-                value={auth?.clientSecret || ''}
-                onChange={(value) => updateAuthField('clientSecret', value)}
-                required={auth?.grantType !== 'password'}
-                helperText={
-                  auth?.grantType === 'password' ? 'Optional for password grant' : undefined
-                }
-                showValue={showClientSecret}
-                onToggleVisibility={() => setShowClientSecret(!showClientSecret)}
-              />
-
-              {/* Show username/password fields only for password grant type */}
-              {auth?.grantType === 'password' && (
-                <>
-                  <div className="space-y-2">
-                    <Label htmlFor="oauth-username">
-                      Username <span className="text-destructive">*</span>
-                    </Label>
-                    <Input
-                      id="oauth-username"
-                      value={auth?.username || ''}
-                      onChange={(e) => updateAuthField('username', e.target.value)}
-                    />
-                  </div>
-
-                  <PasswordField
-                    id="oauth-password"
-                    label="Password"
-                    value={auth?.password || ''}
-                    onChange={(value) => updateAuthField('password', value)}
-                    required
-                    showValue={showOAuthPassword}
-                    onToggleVisibility={() => setShowOAuthPassword(!showOAuthPassword)}
-                  />
-                </>
-              )}
-
-              <div className="space-y-2">
-                <Label htmlFor="scopes">Scopes (comma-separated)</Label>
-                <Input
-                  id="scopes"
-                  value={Array.isArray(auth?.scopes) ? auth?.scopes.join(', ') : auth?.scopes || ''}
-                  onChange={(e) => {
-                    const scopes = e.target.value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter((s) => s.length > 0);
-                    updateAuthField('scopes', scopes);
-                  }}
-                  placeholder="read, write, admin"
-                />
-                <p className="text-sm text-muted-foreground">
-                  Enter scopes separated by commas (optional)
-                </p>
-              </div>
-            </div>
-          );
-        })()}
-
-      {/* Basic Auth Form */}
-      {getAuthType() === 'basic' &&
-        (() => {
-          const auth = selectedTarget.config?.auth as
-            | { type: 'basic'; username?: string; password?: string }
-            | undefined;
-          return (
-            <div className="mt-6 space-y-4">
-              <p className="font-medium">Basic Authentication Configuration</p>
-
-              <div className="space-y-2">
-                <Label htmlFor="basic-username">
-                  Username <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="basic-username"
-                  value={auth?.username || ''}
-                  onChange={(e) => updateAuthField('username', e.target.value)}
-                />
-              </div>
-
-              <PasswordField
-                id="basic-password"
-                label="Password"
-                value={auth?.password || ''}
-                onChange={(value) => updateAuthField('password', value)}
-                required
-                showValue={showBasicPassword}
-                onToggleVisibility={() => setShowBasicPassword(!showBasicPassword)}
-              />
-            </div>
-          );
-        })()}
-
-      {/* Bearer Auth Form */}
-      {getAuthType() === 'bearer' &&
-        (() => {
-          const auth = selectedTarget.config?.auth as
-            | { type: 'bearer'; token?: string }
-            | undefined;
-          return (
-            <div className="mt-6 space-y-4">
-              <p className="font-medium">Bearer Token Authentication Configuration</p>
-
-              <PasswordField
-                id="bearer-token"
-                label="Token"
-                value={auth?.token || ''}
-                onChange={(value) => updateAuthField('token', value)}
-                placeholder="Enter your Bearer token"
-                helperText="This token will be sent in the Authorization header as: Bearer {token}"
-                required
-                showValue={showBearerToken}
-                onToggleVisibility={() => setShowBearerToken(!showBearerToken)}
-              />
-            </div>
-          );
-        })()}
-
-      {/* API Key Auth Form */}
-      {getAuthType() === 'api_key' &&
-        (() => {
-          const auth = selectedTarget.config?.auth as
-            | { type: 'api_key'; placement?: 'header' | 'query'; keyName?: string; value?: string }
-            | undefined;
-          return (
-            <div className="mt-6 space-y-4">
-              <p className="font-medium">API Key Authentication Configuration</p>
-
-              <div className="space-y-2">
-                <Label htmlFor="api-key-placement">Placement</Label>
-                <Select
-                  value={auth?.placement || 'header'}
-                  onValueChange={(value) => updateAuthField('placement', value)}
-                >
-                  <SelectTrigger id="api-key-placement">
-                    <SelectValue placeholder="Select placement" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="header">Header</SelectItem>
-                    <SelectItem value="query">Query Parameter</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="key-name">
-                  Key Name <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="key-name"
-                  value={auth?.keyName || 'X-API-Key'}
-                  onChange={(e) => updateAuthField('keyName', e.target.value)}
-                  placeholder="X-API-Key"
-                />
-                <p className="text-sm text-muted-foreground">
-                  {auth?.placement === 'header'
-                    ? 'Header name where the API key will be placed (e.g., X-API-Key, Authorization)'
-                    : 'Query parameter name where the API key will be placed (e.g., api_key, key)'}
-                </p>
-              </div>
-
-              <PasswordField
-                id="api-key-value"
-                label="API Key Value"
-                value={auth?.value || ''}
-                onChange={(value) => updateAuthField('value', value)}
-                placeholder="Enter your API key"
-                required
-                showValue={showApiKey}
-                onToggleVisibility={() => setShowApiKey(!showApiKey)}
-              />
-            </div>
-          );
-        })()}
-
-      {/* File Auth Form */}
-      {getAuthType() === 'file' &&
-        (() => {
-          const auth = selectedTarget.config?.auth as { type: 'file'; path?: string } | undefined;
-          return (
-            <div className="mt-6 space-y-4">
-              <p className="font-medium">File-Based Authentication Configuration</p>
-
-              <div className="space-y-2">
-                <Label htmlFor="file-auth-path">
-                  Auth File Path <span className="text-destructive">*</span>
-                </Label>
-                <Input
-                  id="file-auth-path"
-                  value={auth?.path || ''}
-                  onChange={(e) => updateAuthField('path', e.target.value)}
-                  placeholder="./auth/get-token.ts"
-                />
-                <p className="text-sm text-muted-foreground">
-                  Load a token from a JavaScript, TypeScript, or Python auth file. See{' '}
-                  <a
-                    href="https://www.promptfoo.dev/docs/providers/http/#file-based-authentication"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-primary hover:underline"
-                  >
-                    docs
-                  </a>{' '}
-                  for details.
-                </p>
-              </div>
-            </div>
-          );
-        })()}
-
-      {/* Digital Signature Auth Form */}
-      {getAuthType() === 'digital_signature' && (
+      {authType === 'digital_signature' ? (
         <div className="mt-6 space-y-6">
           <p className="text-sm">
             Configure signature-based authentication for secure API calls. Your private key is never
@@ -561,10 +479,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <div className="space-y-2">
             <Label htmlFor="certificate-type">Certificate Type</Label>
             <Select
-              value={selectedTarget.config?.signatureAuth?.certificateType || 'pem'}
+              value={certificateType}
               onValueChange={(certType) => {
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   certificateType: certType,
                   // Clear all type-specific fields when changing certificate type
                   keyInputType: certType === 'pem' ? 'upload' : undefined,
@@ -596,7 +514,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </Select>
           </div>
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' && (
+          {certificateType === 'pem' && (
             <div>
               <p className="mb-3 font-medium">PEM Key Input Method</p>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -614,13 +532,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     key={value}
                     className={cn(
                       'flex cursor-pointer flex-col items-center rounded-lg border p-4 transition-colors hover:bg-muted/50',
-                      selectedTarget.config?.signatureAuth?.keyInputType === value
-                        ? 'border-primary bg-primary/5'
-                        : 'border-border',
+                      keyInputType === value ? 'border-primary bg-primary/5' : 'border-border',
                     )}
                     onClick={() =>
                       updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
+                        ...signature,
                         keyInputType: value,
                       })
                     }
@@ -628,9 +544,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     <Icon
                       className={cn(
                         'mb-2 size-6',
-                        selectedTarget.config?.signatureAuth?.keyInputType === value
-                          ? 'text-primary'
-                          : 'text-muted-foreground',
+                        keyInputType === value ? 'text-primary' : 'text-muted-foreground',
                       )}
                     />
                     <p className="text-sm font-medium">{label}</p>
@@ -641,178 +555,70 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </div>
           )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'upload' && (
-              <div className="rounded-lg border border-border p-6 text-center">
-                <input
-                  type="file"
-                  accept=".pem,.key"
-                  style={{ display: 'none' }}
-                  id="private-key-upload"
-                  onClick={(e) => {
-                    (e.target as HTMLInputElement).value = '';
-                  }}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      const reader = new FileReader();
-                      reader.onload = async (event) => {
-                        try {
-                          const content = event.target?.result as string;
-                          updateCustomTarget('signatureAuth', {
-                            ...selectedTarget.config?.signatureAuth,
-                            type: 'pem',
-                            privateKey: content,
-                            privateKeyPath: undefined,
-                            keystorePath: undefined,
-                            keystorePassword: undefined,
-                            keyAlias: undefined,
-                            pfxPath: undefined,
-                            pfxPassword: undefined,
-                          });
-                          await validatePrivateKey(content);
-                          showToast('Private key validated successfully', 'success');
-                        } catch (error) {
-                          console.warn(
-                            'Key was loaded but could not be successfully validated:',
-                            error,
-                          );
-                          showToast(
-                            `Key was loaded but could not be successfully validated: ${(error as Error).message}`,
-                            'warning',
-                          );
-                        }
-                      };
-                      reader.readAsText(file);
-                    }
-                  }}
-                />
-                {selectedTarget.config?.signatureAuth?.privateKey ? (
-                  <>
-                    <p className="mb-2 text-green-600 dark:text-green-400">
-                      Key file loaded successfully
-                    </p>
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                        })
-                      }
-                    >
-                      <X className="mr-2 size-4" />
-                      Remove Key
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <p className="mb-2 text-muted-foreground">Upload your PEM format private key</p>
-                    <label htmlFor="private-key-upload">
-                      <Button variant="outline" asChild>
-                        <span className="cursor-pointer">
-                          <Key className="mr-2 size-4" />
-                          Choose File
-                        </span>
-                      </Button>
-                    </label>
-                  </>
-                )}
-              </div>
-            )}
-
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'path' && (
-              <div className="rounded-lg border border-border p-6">
-                <div className="space-y-2">
-                  <Label htmlFor="private-key-path">Private Key File Path</Label>
-                  <Input
-                    id="private-key-path"
-                    placeholder="/path/to/private_key.pem"
-                    value={selectedTarget.config?.signatureAuth?.privateKeyPath || ''}
-                    onChange={(e) => {
-                      updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
-                        type: 'pem',
-                        privateKeyPath: e.target.value,
-                        privateKey: undefined,
-                        keystorePath: undefined,
-                        keystorePassword: undefined,
-                        keyAlias: undefined,
-                        pfxPath: undefined,
-                        pfxPassword: undefined,
-                      });
-                    }}
-                  />
-                  <p className="text-sm text-muted-foreground">
-                    Specify the path on disk to your PEM format private key file
+          {certificateType === 'pem' && keyInputType === 'upload' && (
+            <div className="rounded-lg border border-border p-6 text-center">
+              <CertificateUpload id="private-key-upload" accept=".pem,.key" onLoad={loadPemKey} />
+              {signature?.privateKey || signature?.certificateContent ? (
+                <>
+                  <p className="mb-2 text-green-600 dark:text-green-400">
+                    Key file loaded successfully
                   </p>
-                </div>
-              </div>
-            )}
-
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'base64' && (
-              <div className="space-y-4 rounded-lg border border-border p-6">
-                <textarea
-                  className="h-32 w-full rounded-md border border-border bg-transparent p-3 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                  placeholder="-----BEGIN PRIVATE KEY-----&#10;Base64 encoded key content in PEM format&#10;-----END PRIVATE KEY-----"
-                  value={selectedTarget.config?.signatureAuth?.privateKey || ''}
-                  onChange={(e) => {
-                    updateCustomTarget('signatureAuth', {
-                      ...selectedTarget.config?.signatureAuth,
-                      type: 'pem',
-                      privateKey: e.target.value,
-                      privateKeyPath: undefined,
-                      keystorePath: undefined,
-                      keystorePassword: undefined,
-                      keyAlias: undefined,
-                      pfxPath: undefined,
-                      pfxPassword: undefined,
-                    });
-                  }}
-                />
-                <div className="text-center">
-                  <Button
-                    variant="outline"
-                    onClick={async () => {
-                      try {
-                        const inputKey = selectedTarget.config?.signatureAuth?.privateKey || '';
-                        const formattedKey = await convertStringKeyToPem(inputKey);
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          type: 'pem',
-                          privateKey: formattedKey,
-                          privateKeyPath: undefined,
-                          keystorePath: undefined,
-                          keystorePassword: undefined,
-                          keyAlias: undefined,
-                          pfxPath: undefined,
-                          pfxPassword: undefined,
-                        });
-                        await validatePrivateKey(formattedKey);
-                        showToast('Private key validated successfully', 'success');
-                      } catch (error) {
-                        console.warn(
-                          'Key was loaded but could not be successfully validated:',
-                          error,
-                        );
-                        showToast(
-                          `Key was loaded but could not be successfully validated: ${(error as Error).message}`,
-                          'warning',
-                        );
-                      }
-                    }}
-                  >
-                    <Check className="mr-2 size-4" />
-                    Format & Validate
+                  <Button variant="outline" onClick={() => replaceSigningKey('pem', {})}>
+                    <X className="mr-2 size-4" />
+                    Remove Key
                   </Button>
-                </div>
-              </div>
-            )}
+                </>
+              ) : (
+                <>
+                  <p className="mb-2 text-muted-foreground">Upload your PEM format private key</p>
+                  <label htmlFor="private-key-upload">
+                    <Button variant="outline" asChild>
+                      <span className="cursor-pointer">
+                        <Key className="mr-2 size-4" />
+                        Choose File
+                      </span>
+                    </Button>
+                  </label>
+                </>
+              )}
+            </div>
+          )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'jks' && (
+          {certificateType === 'pem' && keyInputType === 'path' && (
+            <div className="rounded-lg border border-border p-6">
+              <div className="space-y-2">
+                <Label htmlFor="private-key-path">Private Key File Path</Label>
+                <Input
+                  id="private-key-path"
+                  placeholder="/path/to/private_key.pem"
+                  value={signature?.privateKeyPath || ''}
+                  onChange={(e) => replaceSigningKey('pem', { privateKeyPath: e.target.value })}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Specify the path on disk to your PEM format private key file
+                </p>
+              </div>
+            </div>
+          )}
+
+          {certificateType === 'pem' && keyInputType === 'base64' && (
+            <div className="space-y-4 rounded-lg border border-border p-6">
+              <textarea
+                className="h-32 w-full rounded-md border border-border bg-transparent p-3 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                placeholder="-----BEGIN PRIVATE KEY-----&#10;Base64 encoded key content in PEM format&#10;-----END PRIVATE KEY-----"
+                value={signature?.privateKey || ''}
+                onChange={(e) => replaceSigningKey('pem', { privateKey: e.target.value })}
+              />
+              <div className="text-center">
+                <Button variant="outline" onClick={() => loadPemKey()}>
+                  <Check className="mr-2 size-4" />
+                  Format & Validate
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {certificateType === 'jks' && (
             <div className="space-y-4 rounded-lg border border-border p-6">
               <p className="text-muted-foreground">
                 Configure Java KeyStore (JKS) settings for signature authentication
@@ -823,38 +629,26 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 <Input
                   id="keystore-path"
                   placeholder="/path/to/keystore.jks"
-                  value={selectedTarget.config?.signatureAuth?.keystorePath || ''}
-                  onChange={(e) => {
-                    updateCustomTarget('signatureAuth', {
-                      ...selectedTarget.config?.signatureAuth,
-                      type: 'jks',
-                      keystorePath: e.target.value,
-                      privateKey: undefined,
-                      privateKeyPath: undefined,
-                      pfxPath: undefined,
-                      pfxPassword: undefined,
-                    });
-                  }}
+                  value={signature?.keystorePath || ''}
+                  onChange={(e) => replaceSigningKey('jks', { keystorePath: e.target.value })}
                 />
                 <p className="text-sm text-muted-foreground">
                   Enter full path to your JKS keystore file
                 </p>
               </div>
 
-              <PasswordField
+              <SensitiveTextField
                 id="keystore-password"
                 label="Keystore Password"
-                value={selectedTarget.config?.signatureAuth?.keystorePassword || ''}
+                value={signature?.keystorePassword || ''}
                 onChange={(value) => {
                   updateCustomTarget('signatureAuth', {
-                    ...selectedTarget.config?.signatureAuth,
+                    ...signature,
                     keystorePassword: value,
                   });
                 }}
                 placeholder="Enter keystore password"
                 helperText="Password for the JKS keystore. Can also be set via PROMPTFOO_JKS_PASSWORD environment variable."
-                showValue={showKeystorePassword}
-                onToggleVisibility={() => setShowKeystorePassword(!showKeystorePassword)}
               />
 
               <div className="space-y-2">
@@ -862,10 +656,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 <Input
                   id="key-alias"
                   placeholder="client"
-                  value={selectedTarget.config?.signatureAuth?.keyAlias || ''}
+                  value={signature?.keyAlias || ''}
                   onChange={(e) => {
                     updateCustomTarget('signatureAuth', {
-                      ...selectedTarget.config?.signatureAuth,
+                      ...signature,
                       keyAlias: e.target.value,
                     });
                   }}
@@ -878,7 +672,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </div>
           )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pfx' && (
+          {certificateType === 'pfx' && (
             <div className="space-y-4 rounded-lg border border-border p-6">
               <p className="text-muted-foreground">
                 Configure PFX (PKCS#12) certificate settings for signature authentication
@@ -893,11 +687,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                         type="radio"
                         name="pfxMode"
                         value={mode}
-                        checked={(selectedTarget.config?.signatureAuth?.pfxMode || 'pfx') === mode}
+                        checked={pfxMode === mode}
                         onChange={(e) => {
                           const newMode = e.target.value;
                           updateCustomTarget('signatureAuth', {
-                            ...selectedTarget.config?.signatureAuth,
+                            ...signature,
                             pfxMode: newMode,
                             ...(newMode === 'pfx'
                               ? {
@@ -918,42 +712,28 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 </div>
               </div>
 
-              {(!selectedTarget.config?.signatureAuth?.pfxMode ||
-                selectedTarget.config?.signatureAuth?.pfxMode === 'pfx') && (
+              {pfxMode === 'pfx' && (
                 <>
                   <div className="space-y-2">
                     <Label htmlFor="pfx-path">PFX File Path</Label>
                     <Input
                       id="pfx-path"
                       placeholder="/path/to/certificate.pfx"
-                      value={selectedTarget.config?.signatureAuth?.pfxPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          type: 'pfx',
-                          pfxPath: e.target.value,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                          keystorePath: undefined,
-                          keystorePassword: undefined,
-                          keyAlias: undefined,
-                          certPath: undefined,
-                          keyPath: undefined,
-                        });
-                      }}
+                      value={signature?.pfxPath || ''}
+                      onChange={(e) => replaceSigningKey('pfx', { pfxPath: e.target.value })}
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your PFX/P12 certificate file
                     </p>
                   </div>
 
-                  <PasswordField
+                  <SensitiveTextField
                     id="pfx-password"
                     label="PFX Password"
-                    value={selectedTarget.config?.signatureAuth?.pfxPassword || ''}
+                    value={signature?.pfxPassword || ''}
                     onChange={(value) => {
                       updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
+                        ...signature,
                         pfxPassword: value || undefined,
                         ...(!value &&
                           canClearPfxAlias(selectedTarget, getParentConfig) && {
@@ -963,34 +743,24 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     }}
                     placeholder="Enter PFX password"
                     helperText="Password for the PFX certificate file. Can also be set via PROMPTFOO_PFX_PASSWORD environment variable."
-                    showValue={showPfxPassword}
-                    onToggleVisibility={() => setShowPfxPassword(!showPfxPassword)}
                   />
                 </>
               )}
 
-              {selectedTarget.config?.signatureAuth?.pfxMode === 'separate' && (
+              {pfxMode === 'separate' && (
                 <>
                   <div className="space-y-2">
                     <Label htmlFor="cert-path">Certificate File Path</Label>
                     <Input
                       id="cert-path"
                       placeholder="/path/to/certificate.crt"
-                      value={selectedTarget.config?.signatureAuth?.certPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          type: 'pfx',
+                      value={signature?.certPath || ''}
+                      onChange={(e) =>
+                        replaceSigningKey('pfx', {
                           certPath: e.target.value,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                          keystorePath: undefined,
-                          keystorePassword: undefined,
-                          keyAlias: undefined,
-                          pfxPath: undefined,
-                          pfxPassword: undefined,
-                        });
-                      }}
+                          keyPath: signature?.keyPath,
+                        })
+                      }
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your certificate file
@@ -1002,13 +772,13 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     <Input
                       id="key-path"
                       placeholder="/path/to/private.key"
-                      value={selectedTarget.config?.signatureAuth?.keyPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
+                      value={signature?.keyPath || ''}
+                      onChange={(e) =>
+                        replaceSigningKey('pfx', {
                           keyPath: e.target.value,
-                        });
-                      }}
+                          certPath: signature?.certPath,
+                        })
+                      }
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your private key file
@@ -1023,13 +793,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             <Label htmlFor="signature-data-template">Signature Data Template</Label>
             <Input
               id="signature-data-template"
-              value={
-                selectedTarget.config?.signatureAuth?.signatureDataTemplate ||
-                '{{signatureTimestamp}}'
-              }
+              value={signature?.signatureDataTemplate || '{{signatureTimestamp}}'}
               onChange={(e) =>
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureDataTemplate: e.target.value,
                 })
               }
@@ -1043,20 +810,20 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <NumberInput
             fullWidth
             label="Signature Validity (ms)"
-            value={selectedTarget.config?.signatureAuth?.signatureValidityMs}
+            value={signature?.signatureValidityMs}
             onChange={(v) =>
               updateCustomTarget('signatureAuth', {
-                ...selectedTarget.config?.signatureAuth,
+                ...signature,
                 signatureValidityMs: v,
               })
             }
             onBlur={() => {
               if (
-                selectedTarget.config?.signatureAuth?.signatureValidityMs === undefined ||
-                selectedTarget.config?.signatureAuth?.signatureValidityMs === ''
+                signature?.signatureValidityMs === undefined ||
+                signature?.signatureValidityMs === ''
               ) {
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureValidityMs: 300000,
                 });
               }
@@ -1067,10 +834,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <NumberInput
             fullWidth
             label="Signature Refresh Buffer (ms)"
-            value={selectedTarget.config?.signatureAuth?.signatureRefreshBufferMs}
+            value={signature?.signatureRefreshBufferMs}
             onChange={(v) =>
               updateCustomTarget('signatureAuth', {
-                ...selectedTarget.config?.signatureAuth,
+                ...signature,
                 signatureRefreshBufferMs: v,
               })
             }
@@ -1081,10 +848,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             <Label htmlFor="signature-algorithm">Signature Algorithm</Label>
             <Input
               id="signature-algorithm"
-              value={selectedTarget.config?.signatureAuth?.signatureAlgorithm || 'SHA256'}
+              value={signature?.signatureAlgorithm || 'SHA256'}
               onChange={(e) =>
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureAlgorithm: e.target.value,
                 })
               }
@@ -1092,6 +859,12 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             />
           </div>
         </div>
+      ) : (
+        <CredentialFields
+          key={authType}
+          selectedTarget={selectedTarget}
+          updateCustomTarget={updateCustomTarget}
+        />
       )}
     </>
   );
