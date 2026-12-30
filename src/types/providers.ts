@@ -153,6 +153,8 @@ export interface ApiProvider extends MinimalApiProvider {
   delay?: number;
   /** True when callApi applies delay itself and the evaluator should not wait again. */
   handlesOwnDelay?: boolean;
+  /** The adapter replaces the rendered prompt with its own requests. */
+  readonly substitutesPrompt?: boolean;
   /**
    * True when callApi owns retries for its operations, including requests that
    * must not be replayed. Scheduling still applies, but the scheduler must not
