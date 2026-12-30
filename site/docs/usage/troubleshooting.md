@@ -285,7 +285,7 @@ Python and JavaScript tool files must specify a function name using the `file://
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
     config:
       tools: file://./tools.py:get_tools
 ```

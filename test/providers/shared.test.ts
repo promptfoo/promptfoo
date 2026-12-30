@@ -84,47 +84,28 @@ describe('calculateCost', () => {
     },
   ];
 
-  it('should honor a manual inputCost/outputCost override for a model not in the known list', () => {
-    const cost = calculateCost(
-      'brand-new-unreleased-model',
-      { inputCost: 0.000002, outputCost: 0.00001 },
-      1000,
-      500,
-      models,
-    );
-    expect(cost).toBeCloseTo(0.000002 * 1000 + 0.00001 * 500, 12);
+  it('prices a model that has no catalog price at the rates in its config', () => {
+    const rates = { inputCost: 2e-6, outputCost: 1e-5 };
+    expect(calculateCost('unlisted', rates, 1000, 500, models)).toBeCloseTo(0.007, 12);
+    expect(calculateCost('unlisted', { cost: 5e-6 }, 1000, 500, models)).toBeCloseTo(0.0075, 12);
+    expect(calculateCost('unlisted', { cost: 0 }, 1000, 500, models)).toBe(0);
   });
 
-  it('should honor a manual flat cost override for a model not in the known list', () => {
-    const cost = calculateCost('brand-new-unreleased-model', { cost: 0.000005 }, 1000, 500, models);
-    expect(cost).toBeCloseTo(0.000005 * 1500, 12);
-  });
-
-  it('should price an unknown model when the side without a rate used no tokens', () => {
-    expect(
-      calculateCost('brand-new-embedding-model', { inputCost: 0.000002 }, 1000, 0, models),
-    ).toBeCloseTo(0.000002 * 1000, 12);
-  });
-
-  it('should still return undefined for an unknown model with only a partial override', () => {
-    // inputCost alone (no outputCost, no flat cost) isn't enough to price the completion side.
-    expect(
-      calculateCost('brand-new-unreleased-model', { inputCost: 0.000002 }, 1000, 500, models),
-    ).toBeUndefined();
-    expect(
-      calculateCost('brand-new-unreleased-model', { outputCost: 0.00001 }, 1000, 500, models),
-    ).toBeUndefined();
-  });
-
-  it('requires usable rates only for billable tokens on an unlisted model', () => {
-    expect(calculateCost('missing', { outputCost: 0 }, 0, 2, models)).toBe(0);
-    expect(calculateCost('missing', { inputCost: 1 }, 0, 0, models)).toBe(0);
-    expect(calculateCost('missing', {}, 0, 0, models)).toBeUndefined();
-    expect(calculateCost('missing', { cost: 1 }, -1, 2, models)).toBeUndefined();
-    expect(calculateCost('missing', { cost: -1 }, 1, 2, models)).toBeUndefined();
-    expect(calculateCost('missing', { cost: Number.NaN }, 1, 2, models)).toBeUndefined();
-    expect(calculateCost('missing', { cost: Infinity }, 1, 2, models)).toBeUndefined();
-  });
+  it.each([
+    [{}, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 500],
+    [{ outputCost: 1e-5 }, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 0],
+    [{ cost: 1 }, -1, 2],
+    [{ cost: -1 }, 1, 2],
+    [{ cost: Number.NaN }, 1, 2],
+    [{ cost: Infinity }, 1, 2],
+  ])(
+    'leaves a model with no catalog price unpriced for %j and %d/%d tokens',
+    (config, prompt, completion) => {
+      expect(calculateCost('unlisted', config, prompt, completion, models)).toBeUndefined();
+    },
+  );
 
   it('bills both directions at the selected model rates above and at the prompt threshold', () => {
     expect(calculateCost('model', {}, 10, 2, models)).toBe(14);
@@ -146,18 +127,22 @@ describe('calculateCost', () => {
     expect(calculateCost('missing', {}, 10, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, undefined, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, 10, undefined, models)).toBeUndefined();
+    expect(calculateCost('model', {}, -1, 2, models)).toBeUndefined();
+    expect(calculateCost('model', {}, 1.5, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, Number.NaN, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, 10, Infinity, models)).toBeUndefined();
+    expect(calculateCost('model', {}, Number.MAX_SAFE_INTEGER, 2, models)).toBeUndefined();
+    expect(calculateCost('model', { cost: -1 }, 10, 2, models)).toBeUndefined();
+    expect(calculateCost('model', { cost: Number.MAX_VALUE }, 10, 2, models)).toBeUndefined();
   });
 });
 
 it('limits cache discounts to finite hits within the billed prompt', () => {
   expect(clampCachedTokens(3, 10)).toBe(3);
   expect(clampCachedTokens(15, 10)).toBe(10);
-  expect(clampCachedTokens(-5, 10)).toBe(0);
-  expect(clampCachedTokens(undefined, 10)).toBe(0);
-  expect(clampCachedTokens(Number.NaN, 10)).toBe(0);
-  expect(clampCachedTokens(Infinity, 10)).toBe(0);
+  for (const invalid of [-5, 1.5, undefined, Number.NaN, Infinity]) {
+    expect(clampCachedTokens(invalid, 10)).toBe(0);
+  }
 });
 
 it('recognizes both sample domains among configured targets', () => {

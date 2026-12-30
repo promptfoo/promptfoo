@@ -15,12 +15,12 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { parseFileUrl } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
+import { isSafeCost } from '../../util/numeric';
 import { getNunjucksEngine } from '../../util/templates';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
-  calculateManualCost,
   clampCachedTokens,
   type ProviderConfig,
   parseChatPrompt,
@@ -30,14 +30,8 @@ import {
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
-import {
-  GEMINI_4_MODELS,
-  GEMINI_4_XHIGH_MODELS,
-  GEMINI_FLASH_MODELS,
-  GOOGLE_MODELS,
-  type GoogleModel,
-  type GoogleModelCost,
-} from './shared';
+import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
+import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
@@ -272,6 +266,24 @@ export function resolveGoogleToolConfig(config: CompletionOptions): {
   };
 }
 
+export function splitGenerateContentPassthrough(config: CompletionOptions) {
+  const {
+    service_tier,
+    serviceTier,
+    tools: passthroughTools,
+    // Already resolved by resolveGoogleToolConfig. Spreading either option again could
+    // restore mode ANY after disabling functions and stripping the declarations.
+    toolConfig: _toolConfig,
+    tool_config: _toolConfigSnakeCase,
+    ...passthrough
+  } = config.passthrough || {};
+  return {
+    passthrough,
+    passthroughTools,
+    serviceTier: normalizeGoogleServiceTier(service_tier ?? serviceTier ?? config.service_tier),
+  };
+}
+
 /** Merge configured tools with single-object or array passthrough tools. */
 export function mergeGoogleRequestTools(
   configuredTools: Tool[],
@@ -335,6 +347,11 @@ function resolveGoogleApiBaseUrl(
   return googleUrlFromHost(endpoint?.value || 'generativelanguage.googleapis.com');
 }
 
+function nonFunctionToolConfig(config: CompletionOptions) {
+  const { functionCallingConfig: _, ...settings } = normalizeGoogleToolConfig(config) ?? {};
+  return Object.keys(settings).length ? settings : undefined;
+}
+
 export function mergeGoogleCompletionOptions(
   baseConfig: CompletionOptions,
   promptConfig?: Partial<CompletionOptions>,
@@ -368,13 +385,9 @@ export function mergeGoogleCompletionOptions(
     }
 
     if (promptHasToolChoice && !promptHasToolConfig && !promptHasSnakeToolConfig) {
-      const baseToolConfig = normalizeGoogleToolConfig(baseConfig);
+      const baseToolConfig = nonFunctionToolConfig(baseConfig);
       if (baseToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          baseToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          mergedConfig.toolConfig = nonFunctionToolConfig;
-        }
+        mergedConfig.toolConfig = baseToolConfig;
       }
     }
 
@@ -382,15 +395,11 @@ export function mergeGoogleCompletionOptions(
     // Preserve unrelated passthrough fields and non-function tool settings.
     if (promptConfig?.passthrough === undefined && baseConfig.passthrough) {
       const passthrough = { ...baseConfig.passthrough };
-      const inheritedToolConfig = normalizeGoogleToolConfig(passthrough);
+      const inheritedToolConfig = nonFunctionToolConfig(passthrough);
       delete passthrough.toolConfig;
       delete passthrough.tool_config;
       if (inheritedToolConfig) {
-        const { functionCallingConfig: _functionCallingConfig, ...nonFunctionToolConfig } =
-          inheritedToolConfig;
-        if (Object.keys(nonFunctionToolConfig).length > 0) {
-          passthrough.toolConfig = nonFunctionToolConfig;
-        }
+        passthrough.toolConfig = inheritedToolConfig;
       }
       mergedConfig.passthrough = passthrough;
     }
@@ -414,6 +423,27 @@ export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
   });
 }
 
+export function getGoogleTtsGenerationConfig(
+  provider: { modelName: string },
+  config: CompletionOptions,
+) {
+  if (!provider.modelName.includes('-tts')) {
+    return undefined;
+  }
+  return {
+    response_modalities: undefined,
+    responseModalities: config.generationConfig?.responseModalities ??
+      config.generationConfig?.response_modalities?.map((modality) => modality.toUpperCase()) ?? [
+        'AUDIO',
+      ],
+    speechConfig: config.generationConfig?.speechConfig ?? {
+      voiceConfig: provider.modelName.startsWith('gemini-3.8-')
+        ? { voice: 'Kore' }
+        : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+    },
+  };
+}
+
 // Check the effective model after resolving redirects or Interactions model overrides.
 export function getGeminiThinkingError(
   modelName: string,
@@ -431,12 +461,15 @@ export function getGeminiThinkingError(
     return undefined;
   }
   const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
-  const levels = supportsXhigh ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+  const supportsMinimal = modelName === 'gemini-helium';
+  const levels = supportsXhigh
+    ? `${supportsMinimal ? 'MINIMAL, ' : ''}LOW, MEDIUM, HIGH, or XHIGH`
+    : 'LOW, MEDIUM, or HIGH';
   if (hasBudget) {
     return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
   }
   const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
-  if (level === 'MINIMAL' || (level === 'XHIGH' && !supportsXhigh)) {
+  if ((level === 'MINIMAL' && !supportsMinimal) || (level === 'XHIGH' && !supportsXhigh)) {
     return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
   }
   return undefined;
@@ -645,6 +678,7 @@ function applyGoogleRegionalPremium(
     output: modelCost.output * multiplier,
     cacheRead: scale(modelCost.cacheRead),
     cacheReadAudio: scale(modelCost.cacheReadAudio),
+    cacheReadImage: scale(modelCost.cacheReadImage),
     audioInput: scale(modelCost.audioInput),
     audioOutput: scale(modelCost.audioOutput),
     imageInput: scale(modelCost.imageInput),
@@ -771,27 +805,25 @@ export function calculateGoogleCost(
   );
 
   if (!baseModelCost) {
-    if (
-      promptTokens < 0 ||
-      completionTokens < 0 ||
-      [audioPromptTokens, imagePromptTokens, audioCompletionTokens, videoCompletionTokens].some(
-        (count) => count != null && !Number.isFinite(count),
-      )
-    ) {
-      return undefined;
-    }
-    // Cached Gemini tokens are already included in the prompt count. Explicit
-    // rates apply to cached and fresh tokens of the same modality alike.
+    // With no catalog price, each modality is billed at its configured rate, cached tokens
+    // included. A modality that reports no tokens needs no rate.
     const input = config.inputCost ?? config.cost;
     const output = config.outputCost ?? config.cost;
-    return calculateManualCost([
-      [textInputTokens, input],
+    const charges: [tokens: number, rate: number | undefined][] = [
+      [promptTokens - audioInputTokens - imageInputTokens, input],
       [audioInputTokens, config.audioInputCost ?? config.audioCost ?? input],
       [imageInputTokens, config.imageInputCost ?? input],
       [completionTokens - audioOutputTokens - videoOutputTokens, output],
       [audioOutputTokens, config.audioOutputCost ?? config.audioCost ?? output],
       [videoOutputTokens, config.videoOutputCost ?? output],
-    ]);
+    ];
+    if (
+      charges.every(([, rate]) => rate === undefined) ||
+      charges.some(([tokens, rate]) => tokens < 0 || (tokens > 0 && !isSafeCost(rate)))
+    ) {
+      return undefined;
+    }
+    return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
   }
 
   const vertexRegionalMultiplier =
@@ -829,7 +861,7 @@ export function calculateGoogleCost(
     serviceTier,
     catalogCacheRead ?? catalogInputCost,
     applyCatalogMultiplier(modelCost.cacheReadAudio) ?? catalogCacheRead ?? catalogAudioInputCost,
-    catalogCacheRead ?? catalogImageInputCost,
+    applyCatalogMultiplier(modelCost.cacheReadImage) ?? catalogCacheRead ?? catalogImageInputCost,
     catalogAudioInputCost,
   );
   const multiplier = tierCosts.serviceTierMultiplier;
@@ -901,19 +933,25 @@ export function calculateGoogleCost(
   );
 }
 
-export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export function getReportedGoogleModalityTokenCount(
+  details: unknown,
+  modalities: string[],
+): number | undefined {
   if (!Array.isArray(details)) {
-    return 0;
+    return undefined;
   }
-  return details.reduce((total, detail) => {
-    const tokenCount = detail?.tokenCount ?? detail?.token_count;
-    return modalities.includes(detail?.modality) &&
-      typeof tokenCount === 'number' &&
-      Number.isFinite(tokenCount)
-      ? total + Math.max(tokenCount, 0)
-      : total;
-  }, 0);
-};
+  let total: number | undefined;
+  for (const detail of details) {
+    const count = detail?.tokenCount ?? detail?.token_count;
+    if (modalities.includes(detail?.modality) && Number.isFinite(count)) {
+      total = (total ?? 0) + Math.max(count, 0);
+    }
+  }
+  return total;
+}
+
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number =>
+  getReportedGoogleModalityTokenCount(details, modalities) ?? 0;
 
 export function calculateGoogleCostFromUsage(
   modelName: string,
@@ -1047,12 +1085,6 @@ export interface GeminiResponseData {
 
 interface GeminiPromptFeedback {
   blockReason?: 'PROHIBITED_CONTENT';
-}
-
-interface GeminiUsageMetadata {
-  promptTokenCount: number;
-  totalTokenCount: number;
-  thoughtsTokenCount?: number;
 }
 
 interface GeminiBlockedResponse {

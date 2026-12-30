@@ -4,6 +4,7 @@ import {
   isCallerAbortError,
   waitForPromiseWithAbort,
 } from '../util/fetch/requestSignal';
+import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { loadYaml } from '../util/yamlLoad';
 
 import type {
@@ -13,7 +14,7 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
-export { getCallerAbortError };
+export { getCallerAbortError, isSafeCost, isSafeTokenCount };
 
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
 export function shouldBustProviderCache(
@@ -143,30 +144,6 @@ export interface ProviderConfig {
   passthrough?: object;
 }
 
-// Without catalog prices every billable token needs an explicit rate.
-// Zero usage can omit a rate, but no rates at all means the cost is unknown.
-export function calculateManualCost(
-  charges: [tokens: number, rate: number | undefined][],
-): number | undefined {
-  let total: number | undefined;
-  for (const [tokens, rate] of charges) {
-    if (tokens === 0 && rate == null) {
-      continue;
-    }
-    if (
-      !Number.isFinite(tokens) ||
-      tokens < 0 ||
-      rate == null ||
-      !Number.isFinite(rate) ||
-      rate < 0
-    ) {
-      return undefined;
-    }
-    total = (total ?? 0) + tokens * rate;
-  }
-  return Number.isFinite(total) ? total : undefined;
-}
-
 /**
  * Calculates the cost of an API call based on the model and token usage.
  *
@@ -184,44 +161,44 @@ export function calculateCost(
   completionTokens: number | undefined,
   models: ProviderModel[],
 ): number | undefined {
-  if (
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens) ||
-    typeof promptTokens === 'undefined' ||
-    typeof completionTokens === 'undefined'
-  ) {
-    return undefined;
-  }
-
-  const model = models.find((m) => m.id === modelName);
-
-  // Manual rates can price a model before it appears in the built-in catalog.
-  if (!model || !model.cost) {
-    return calculateManualCost([
-      [promptTokens, config.inputCost ?? config.cost],
-      [completionTokens, config.outputCost ?? config.cost],
-    ]);
-  }
-
-  const longContextCost =
-    model.cost.longContext && promptTokens > model.cost.longContext.threshold
-      ? model.cost.longContext
-      : undefined;
-  const inputCost = config.inputCost ?? config.cost ?? longContextCost?.input ?? model.cost.input;
-  const outputCost =
-    config.outputCost ?? config.cost ?? longContextCost?.output ?? model.cost.output;
-  return inputCost * promptTokens + outputCost * completionTokens;
+  // A model with no catalog price is billed at the rates in its config.
+  const cost = models.find((m) => m.id === modelName)?.cost;
+  const rates =
+    cost?.longContext && (promptTokens ?? 0) > cost.longContext.threshold ? cost.longContext : cost;
+  return calculateCachedTokenCost(rates, config, promptTokens, completionTokens);
 }
 
-/**
- * Clamp reported cached prompt tokens to [0, promptTokens] for cost billing.
- *
- * Providers occasionally report cached token counts that exceed prompt tokens
- * (rounding) or values that are negative or non-finite; billing those raw would
- * produce negative or NaN costs.
- */
+/** Discount only whole, nonnegative tokens within the reported prompt. */
 export function clampCachedTokens(cachedTokens: number | undefined, promptTokens: number): number {
-  return Number.isFinite(cachedTokens) ? Math.min(Math.max(cachedTokens!, 0), promptTokens) : 0;
+  return isSafeTokenCount(cachedTokens) ? Math.min(cachedTokens, promptTokens) : 0;
+}
+
+/** Convert prices quoted per million tokens to per-token rates. */
+export function tokenRates(input: number, cachedInput: number, output: number) {
+  return { input: input / 1e6, cachedInput: cachedInput / 1e6, output: output / 1e6 };
+}
+
+/** Price cache reads included in the prompt total. Custom input rates also apply to reads. */
+export function calculateCachedTokenCost(
+  rates: { input: number; output: number; cachedInput?: number } | undefined,
+  config: ProviderConfig & { cacheReadCost?: number },
+  promptTokens?: number,
+  completionTokens?: number,
+  cachedTokens?: number,
+): number | undefined {
+  const inputOverride = config.inputCost ?? config.cost;
+  const input = inputOverride ?? rates?.input;
+  const output = config.outputCost ?? config.cost ?? rates?.output;
+  if (!isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
+    return undefined;
+  }
+  const reads = clampCachedTokens(cachedTokens, promptTokens);
+  const readRate = config.cacheReadCost ?? inputOverride ?? rates?.cachedInput ?? input;
+  if (!isSafeCost(input) || !isSafeCost(output) || !isSafeCost(readRate)) {
+    return undefined;
+  }
+  const cost = (promptTokens - reads) * input + reads * readRate + completionTokens * output;
+  return isSafeCost(cost) ? cost : undefined;
 }
 
 /**
@@ -313,10 +290,7 @@ export function isPromptfooSampleTarget(provider: ApiProvider) {
  * Providers transform this to their native format.
  */
 export type OpenAIToolChoice =
-  | 'auto'
-  | 'none'
-  | 'required'
-  | { type: 'function'; function: { name: string } };
+  'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
 
 export type ToolChoiceFormat = 'openai' | 'anthropic' | 'bedrock' | 'google';
 

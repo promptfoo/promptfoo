@@ -767,7 +767,7 @@ async function fetchAndReadBody(
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
-  const retryBudget = Math.max(0, maxRetries ?? getFetchRetryContextMaxRetries() ?? 2);
+  const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
   const maxBodyRetries = isIdempotent && !singleUseBody ? Math.min(2, retryBudget) : 0;
@@ -993,9 +993,9 @@ export async function fetchWithCache<T = unknown>(
     );
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
-  // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
+  // Caller-provided keys must not reuse responses accepted without the same redirect protection.
+  const providedKeyPrefix = fetchOptions.restrictAuthRedirects
+    ? `fetch:${fetchOptions.restrictAuthRedirects}-auth:v3`
     : 'fetch:v3';
   const cacheKey =
     cacheEnabled && !bust

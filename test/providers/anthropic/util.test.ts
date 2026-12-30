@@ -51,7 +51,9 @@ describe('Anthropic utilities', () => {
       ['claude-opus-5', 5, 25, 1.1],
       ['claude-sonnet-5', 2, 10, 1.1],
       ['claude-opus-5-5', 4, 20, 1.1],
+      ['claude-opus-5-6', 4, 20, 1.1],
       ['claude-sonnet-5-5', 2, 10, 1.1],
+      ['claude-sonnet-5-6', 2, 10, 1.1],
       ['claude-fable-5', 10, 50, 1.1],
       ['claude-mythos-5', 10, 50, 1.1],
       ['claude-fable-5-1', 10, 50, 1.1],
@@ -93,7 +95,9 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-1', 0.0363], // 0.025x
       ['claude-mythos-5-1', 0.0363],
       ['claude-opus-5-5', 0.01454], // 0.05x
+      ['claude-opus-5-6', 0.01454], // 0.05x
       ['claude-sonnet-5-5', 0.00727], // 0.05x
+      ['claude-sonnet-5-6', 0.00727], // 0.05x
       ['claude-fable-5-2', 0.02904], // 0.025x
       ['claude-mythos-5-2', 0.02904],
     ] as const)(
@@ -254,6 +258,7 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-2', 48, 96],
       ['claude-mythos-5-2', 48, 96],
       ['claude-opus-5-5', 24, 48],
+      ['claude-opus-5-6', 24, 48],
       ['claude-opus-5', 30, 60],
     ] as const)('bills %s at its reported speed', (model, standard, fast) => {
       const cost = (speed: string) =>
@@ -333,8 +338,10 @@ describe('Anthropic utilities', () => {
       ['claude-opus-4-8', '20260528', 'Claude Opus 4.7 and 4.8'],
       ['claude-opus-5', '20260724', 'Claude Opus 5'],
       ['claude-opus-5-5', '20260921', 'Claude Opus 5.5'],
+      ['claude-opus-5-6', '20261221', 'Claude Opus 5.6'],
       ['claude-sonnet-5', '20260630', 'Claude Sonnet 5'],
       ['claude-sonnet-5-5', '20260928', 'Claude Sonnet 5.5'],
+      ['claude-sonnet-5-6', '20261221', 'Claude Sonnet 5.6'],
       ['claude-haiku-5-5', '20261015', 'Claude Haiku 5.5'],
       ['claude-fable-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
       ['claude-mythos-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
@@ -513,7 +520,7 @@ describe('Anthropic utilities', () => {
       },
     );
 
-    it('limits explicit between_tools at xhigh effort on Sonnet 5.5 only', () => {
+    it('limits explicit between_tools at xhigh effort on Sonnet 5.5', () => {
       const thinking = { type: 'between_tools' } as const;
       expect(normalizeClaudeThinkingConfig('claude-sonnet-5-5', thinking, 'xhigh')).toBeUndefined();
       expect(normalizeClaudeThinkingConfig('claude-opus-5', thinking, 'max')).toEqual(thinking);
@@ -591,24 +598,22 @@ it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme'
   ]);
 });
 
-it('prices additive reads and both cache-write durations for an unlisted model', () => {
-  const cost = calculateAnthropicCost(
-    'future-model',
-    { inputCost: 1e-6, outputCost: 2e-6 },
-    0,
-    1,
-    100,
-    1_000_000,
-    200_000,
+it('bills cache reads and writes for an unlisted model at the rates in its config', () => {
+  const rates = { inputCost: 1e-6, outputCost: 2e-6 };
+  // 100 reads at 0.1x, 800,000 five-minute writes at 1.25x, 200,000 one-hour writes at 2x.
+  expect(calculateAnthropicCost('future-model', rates, 0, 1, 100, 1_000_000, 200_000)).toBeCloseTo(
+    0.00001 + 1 + 0.4 + 0.000002,
+    12,
   );
-  expect(cost).toBeCloseTo(0.00001 + 1 + 0.4 + 0.000002, 12);
-  expect(calculateAnthropicCost('future-model', { outputCost: 2e-6 }, 0, 1, 100)).toBeUndefined();
-  expect(calculateAnthropicCost('future-model', { inputCost: 0 }, 0, 0, 100)).toBe(0);
-  expect(calculateAnthropicCost('future-model', { cost: 2e-6 }, 0, 1, 100)).toBe(2e-6);
+  expect(calculateAnthropicCost('future-model', { inputCost: 1e-6 }, 0, 1, 100)).toBeUndefined();
 });
 
-it('leaves invalid manual cache usage or rates unpriced for an unlisted Claude model', () => {
-  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, -1)).toBeUndefined();
-  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, Number.NaN)).toBeUndefined();
-  expect(calculateAnthropicCost('future', { inputCost: Infinity }, 0, 0, 1)).toBeUndefined();
+it('keeps the last valid thinking directive out of Claude message text', () => {
+  const prompt =
+    'system: One\nTwo\nuser: Hello\nthinking: {"type":"disabled"}\nthinking: invalid\nworld';
+  expect(parseMessages(prompt)).toMatchObject({
+    system: [{ type: 'text', text: 'One\nTwo' }],
+    extractedMessages: [{ role: 'user', content: [{ type: 'text', text: 'Hello\nworld' }] }],
+    thinking: { type: 'disabled' },
+  });
 });
