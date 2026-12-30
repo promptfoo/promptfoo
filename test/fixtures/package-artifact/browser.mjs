@@ -173,6 +173,7 @@ async function checkAttachedBrowser(stateDir, vars) {
     );
     assert.ok(debuggingPort > 0);
     const url = 'https://tenant.example';
+    await host.addCookies([{ url, name: 'user', value: 'host' }]);
     const request = (provider, prompt, selector = '#answer') =>
       provider.callApi(prompt, { vars: { ...vars, selector } });
     const single = await createProvider({
@@ -182,9 +183,7 @@ async function checkAttachedBrowser(stateDir, vars) {
     });
     assert.deepEqual(await request(single, 'one'), { output: ['browser:one:Next:Next', true] });
     assert.match((await request(single, 'two', '#missing')).error, /#missing/);
-    const [cookie] = await host.cookies(url);
-    assert.equal(cookie?.name, 'user');
-    assert.equal(cookie.value, 'alice');
+    assert.equal((await host.cookies(url)).find(({ name }) => name === 'user')?.value, 'host');
     assert.equal(host.pages().length, 1);
     assert.equal(await tab.title(), 'External tab');
 
@@ -201,7 +200,7 @@ async function checkAttachedBrowser(stateDir, vars) {
         (await request(session, 'second')).output,
         'browser:first:Next:second:Next:Next',
       );
-      console.log('Verified CDP context reuse and a two-turn WebSocket session');
+      console.log('Verified CDP profile isolation and a two-turn WebSocket session');
     } finally {
       await websocket.close();
     }

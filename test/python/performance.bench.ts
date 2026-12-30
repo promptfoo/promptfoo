@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
 
 describe('Performance Benchmarks (manual)', () => {
@@ -21,10 +21,12 @@ def call_api(prompt, options, context):
     return {"output": "test"}
 `);
 
+    onTestFinished(() => fs.unlinkSync(scriptPath));
     const provider = new PythonProvider(`file://${scriptPath}`, {
       config: { basePath: process.cwd() },
     });
 
+    onTestFinished(() => provider.shutdown());
     const start = Date.now();
     await provider.initialize();
     const initTime = Date.now() - start;
@@ -33,7 +35,9 @@ def call_api(prompt, options, context):
 
     const callStart = Date.now();
     for (let i = 0; i < 10; i++) {
-      await provider.callApi(`test ${i}`);
+      const response = await provider.callApi(`test ${i}`);
+      expect(response.error).toBeUndefined();
+      expect(response.output).toBe('test');
     }
     const totalCallTime = Date.now() - callStart;
     const avgCallTime = totalCallTime / 10;
@@ -44,8 +48,5 @@ def call_api(prompt, options, context):
     console.log(`Speedup: ${(10000 / totalCallTime).toFixed(1)}x`);
 
     expect(avgCallTime).toBeLessThan(100); // Each call should be fast
-
-    await provider.shutdown();
-    fs.unlinkSync(scriptPath);
   }, 30000);
 });
