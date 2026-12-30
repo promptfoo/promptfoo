@@ -1,8 +1,13 @@
 import { fetchWithCache } from '../cache';
-import { isCallerAbortError, waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  shouldBustProviderCache,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -30,6 +35,16 @@ interface LlamaCompletionOptions {
   seed?: number;
   ignore_eos?: boolean;
   logit_bias?: Record<string, number> | [string | number, number | false][];
+}
+
+function isCompletion(data: unknown): data is LlamaCompletionResponse {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    'content' in data &&
+    typeof data.content === 'string' &&
+    (!('error' in data) || data.error == null)
+  );
 }
 
 export class LlamaProvider implements ApiProvider {
@@ -108,18 +123,15 @@ export class LlamaProvider implements ApiProvider {
         },
         getRequestTimeoutMs(),
         'json',
-        shouldBustProviderCache(context),
+        { bust: shouldBustProviderCache(context), canCacheResponse: isCompletion },
       );
     } catch (err) {
-      if (isCallerAbortError(err, signal)) {
-        throwIfAborted(signal);
-      }
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
     }
 
-    throwIfAborted(signal);
     const { data, status, statusText, cached, latencyMs } = response;
     const error = typeof data === 'string' ? undefined : data?.error;
     const reported = typeof error === 'string' ? error : error?.message;
@@ -130,23 +142,26 @@ export class LlamaProvider implements ApiProvider {
       const httpStatus = `${status} ${statusText}`.trimEnd();
       return { error: `API error: ${httpStatus}${detail ? `: ${detail}` : ''}`, cached, latencyMs };
     }
-    if (error != null || typeof data === 'string' || typeof data?.content !== 'string') {
-      if (response.deleteFromCache) {
-        await waitForPromiseWithAbort(
-          response.deleteFromCache().catch(() => undefined),
-          signal,
-        );
-      }
+    if (isCompletion(data)) {
       throwIfAborted(signal);
-      return {
-        error:
-          error == null
-            ? 'API response error: Missing completion content'
-            : `API error: ${message || 'Unknown llama.cpp error'}`,
-        cached,
-        latencyMs,
-      };
+      return decodeLlamaResponse(data, cached, latencyMs);
     }
-    return decodeLlamaResponse(data, cached, latencyMs);
+
+    // Only an older cache entry needs eviction. Fresh invalid responses were never published.
+    if (cached && response.deleteFromCache) {
+      await waitForPromiseWithAbort(
+        response.deleteFromCache().catch(() => undefined),
+        signal,
+      );
+      throwIfAborted(signal);
+    }
+    return {
+      error:
+        error == null
+          ? 'API response error: Missing completion content'
+          : `API error: ${message || 'Unknown llama.cpp error'}`,
+      cached,
+      latencyMs,
+    };
   }
 }

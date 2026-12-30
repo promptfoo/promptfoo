@@ -4,7 +4,7 @@ import { loadApiProvider } from '../../src/providers';
 import { LlamaProvider } from '../../src/providers/llama';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { mockHttp } from './mockHttp';
-import { withCompletedCache } from './openai/shared';
+import { holdRequest, withCompletedCache } from './openai/shared';
 
 const http = mockHttp('LLAMA_');
 aroundEach(withCompletedCache);
@@ -152,26 +152,6 @@ it('honors explicit cache bypass and keeps explicit false ahead of debug', async
   });
   expect(http).toHaveBeenCalledTimes(2);
 });
-it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
-  const controller = new AbortController();
-  const abort = () => controller.abort(new Error('stopped'));
-  if (stage === 'before') {
-    abort();
-  }
-  http.mockImplementationOnce(async (request) => {
-    abort();
-    expect(request.signal.aborted).toBe(true);
-    if (stage === 'during') {
-      throw controller.signal.reason;
-    }
-    return Response.json({ content: 'late' });
-  });
-  await expect(
-    new LlamaProvider('model').callApi('q', undefined, { abortSignal: controller.signal }),
-  ).rejects.toThrow('stopped');
-  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
-});
-
 it.each([null, {}, { content: 0 }, { error: 'invalid' }])(
   'evicts an invalid success %j without losing cache metadata or the original error',
   async (data) => {
@@ -199,7 +179,7 @@ it('honors cancellation while an invalid success is evicted', async () => {
   using fetch = vi.spyOn(cache, 'fetchWithCache');
   fetch.mockResolvedValueOnce({
     data: {},
-    cached: false,
+    cached: true,
     latencyMs: 1,
     deleteFromCache,
     status: 200,
@@ -214,8 +194,50 @@ it('honors cancellation while an invalid success is evicted', async () => {
   finishEviction();
 });
 
-it('preserves a top-level server error message', async () => {
-  http.mockResolvedValueOnce(Response.json({ message: 'Invalid request' }, { status: 400 }));
-  const result = await new LlamaProvider('model').callApi('prompt');
-  expect(result.error).toContain('Invalid request');
+it.each([{}, { content: 'partial', error: 'invalid' }])(
+  'retains a concurrent completion when a late request returns %j',
+  async (data) => {
+    const provider = new LlamaProvider('model');
+    const pending = holdRequest(http);
+    const late = provider.callApi('q', undefined, { abortSignal: new AbortController().signal });
+    await pending.started;
+    http.mockResolvedValueOnce(Response.json({ content: 'valid' }));
+    expect(await provider.callApi('q')).toMatchObject({ output: 'valid', cached: false });
+    pending.reply(data);
+    expect((await late).error).toBeTruthy();
+    expect(await provider.callApi('q')).toMatchObject({ output: 'valid', cached: true });
+    expect(http).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('keeps a completed server rejection when the caller pauses', async () => {
+  const controller = new AbortController();
+  http.mockImplementationOnce(async () => {
+    controller.abort();
+    return Response.json({ message: 'Invalid request' }, { status: 400 });
+  });
+  const result = await new LlamaProvider('model').callApi('prompt', undefined, {
+    abortSignal: controller.signal,
+  });
+  expect(result.error).toBe('API error: 400: Invalid request');
+});
+
+it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error('stopped'));
+  if (stage === 'before') {
+    abort();
+  }
+  http.mockImplementationOnce(async (request) => {
+    abort();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json({ content: 'late' });
+  });
+  await expect(
+    new LlamaProvider('model').callApi('q', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow('stopped');
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
 });
