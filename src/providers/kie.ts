@@ -2,6 +2,7 @@ import { getAnthropicEnvHeaderSuppressions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { prepareOpenAiReasoning } from './openai/prepare';
 import { OpenAiResponsesProvider } from './openai/responses';
 import { serializeProvider } from './serialization';
 import type { ClientOptions } from '@anthropic-ai/sdk';
@@ -170,6 +171,14 @@ export class KieResponsesProvider extends OpenAiResponsesProvider {
     ...args: Parameters<OpenAiResponsesProvider['getOpenAiBody']>
   ): ReturnType<OpenAiResponsesProvider['getOpenAiBody']> {
     const result = await super.getOpenAiBody(...args);
+    // The OpenAI model catalog doesn't identify Kie's Grok aliases as reasoning models.
+    if (
+      this.providerPrefix === 'kie:xai' &&
+      result.config.reasoning !== undefined &&
+      result.body.reasoning === undefined
+    ) {
+      result.body.reasoning = prepareOpenAiReasoning(result.config.reasoning, args[1]?.vars);
+    }
     if (result.config.stream === false && result.body.stream === undefined) {
       (result.body as Record<string, unknown>).stream = false;
     }
@@ -225,7 +234,7 @@ export class KieMessagesProvider extends AnthropicMessagesProvider {
       if (res.headers.get('content-type') || res.status === 204) {
         return res;
       }
-      const isStreamReq = typeof init?.body === 'string' && /"stream"\s*:\s*true/.test(init.body);
+      const isStreamReq = typeof init?.body === 'string' && JSON.parse(init.body)?.stream === true;
       const headers = new Headers(res.headers);
       headers.set('content-type', isStreamReq ? 'text/event-stream' : 'application/json');
       return new Response(res.body, {

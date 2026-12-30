@@ -220,6 +220,35 @@ describe('Kie AI provider', () => {
       expect(await req.json()).toMatchObject({ stream: false, model: 'grok-4-3' });
     });
 
+    it.each(['kie:grok-4-3', 'kie:xai:grok-4.3'])(
+      'sends rendered reasoning and caches each effort separately for %s',
+      async (route) => {
+        const provider = await loadApiProvider(route, {
+          options: { config: { apiKey: 'kie-test', reasoning: { effort: '{{effort}}' } } },
+        });
+        http.mockImplementation(async (request) => {
+          const body = await request.clone().json();
+          return Response.json({
+            id: 'resp_grok',
+            status: 'completed',
+            output: [createResponseMessage(body.reasoning?.effort ?? 'missing')],
+          });
+        });
+
+        const ask = (effort: string) =>
+          provider.callApi('Hello', {
+            prompt: { raw: 'Hello', label: 'Hello' },
+            vars: { effort },
+          });
+        await withCacheEnabled(true, async () => {
+          expect(await ask('low')).toMatchObject({ output: 'low' });
+          expect(await ask('high')).toMatchObject({ output: 'high' });
+          expect(await ask('low')).toMatchObject({ output: 'low', cached: true });
+        });
+        expect(http).toHaveBeenCalledTimes(2);
+      },
+    );
+
     it('returns an error when KIE_API_KEY is missing on Responses transport', async () => {
       const provider = await loadApiProvider('kie:gpt-5.4');
       await expect(provider.callApi('Hello')).rejects.toThrow('Kie AI API key is not set');
@@ -365,6 +394,32 @@ describe('Kie AI provider', () => {
       } finally {
         restoreEnv();
       }
+    });
+
+    it('parses headerless Messages JSON when a tool input contains stream: true', async () => {
+      const provider = await loadApiProvider('kie:messages:claude-sonnet-4-6', {
+        options: { config: { apiKey: 'kie-test', stream: false } },
+      });
+      const tool = { type: 'tool_use', id: 'tool_1', name: 'read', input: { stream: true } };
+      const prompt = JSON.stringify([
+        { role: 'user', content: 'Read' },
+        { role: 'assistant', content: [tool] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, content: 'OK' }] },
+      ]);
+      const message = {
+        id: 'msg_tool',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Read complete' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 2 },
+      };
+      http.mockResolvedValueOnce(new Response(new TextEncoder().encode(JSON.stringify(message))));
+      const result = await provider.callApi(prompt);
+      const body = await http.mock.lastCall![0].json();
+      expect(body.stream).not.toBe(true);
+      expect(body.messages[1].content).toContainEqual(tool);
+      expect(result.output).toBe('Read complete');
     });
 
     it('throws a clear error when KIE_API_KEY is missing on Messages transport', async () => {
