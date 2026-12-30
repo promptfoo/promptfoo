@@ -8,13 +8,13 @@ import {
   getProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
-import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { renderVarsInObject } from '../util/render';
 import {
   CodexAppServerConfigSchema,
   OpenAICodexAppServerProvider,
 } from './openai/codex-app-server';
 import { providerRegistry } from './providerRegistry';
+import { getCallerAbortError, isCallerAbortError } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {

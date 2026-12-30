@@ -603,7 +603,7 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.75 / 1e6,
     output: 14 / 1e6,
   }),
-  ...modelsWithCost(['gpt-6.2-astra'], {
+  ...modelsWithCost(['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare'], {
     input: 8 / 1e6,
     output: 40 / 1e6,
     longContext: {

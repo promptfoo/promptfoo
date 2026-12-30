@@ -41,7 +41,7 @@ vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('child_process')>()),
   spawn: mocks.spawn,
 }));
-vi.mock('@opencode-ai/sdk/v2', () => ({
+vi.mock('@opencode-ai/sdk/v2/client', () => ({
   createOpencodeClient: mocks.createOpencodeClient,
 }));
 vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: vi.fn() }));

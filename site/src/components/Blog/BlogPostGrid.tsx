@@ -4,17 +4,11 @@ import BlogPostCard from './BlogPostCard';
 import styles from './BlogPostGrid.module.css';
 import type { PropBlogPostContent } from '@docusaurus/plugin-content-blog';
 
-interface BlogPostGridProps {
-  posts: PropBlogPostContent[];
-  title?: string;
-  pageNumber?: number;
-}
+type BlogPostGridProps = { posts: PropBlogPostContent[]; title?: string; pageNumber?: number };
 
-export default function BlogPostGrid({
-  posts,
-  title = 'Latest Posts',
-  pageNumber,
-}: BlogPostGridProps): React.ReactElement {
+export default function BlogPostGrid(props: BlogPostGridProps): React.ReactElement {
+  const { posts, title = 'Latest Posts', pageNumber } = props;
+
   const isPaginated = pageNumber !== undefined;
 
   return (

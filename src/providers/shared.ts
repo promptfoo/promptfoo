@@ -13,7 +13,7 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
-export { getCallerAbortError };
+export { getCallerAbortError, isCallerAbortError };
 
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
 export function shouldBustProviderCache(

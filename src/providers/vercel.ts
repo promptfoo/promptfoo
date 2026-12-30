@@ -5,11 +5,16 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../envars';
 import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { sha256 } from '../util/createHash';
-import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { normalizeFinishReason } from '../util/finishReason';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import { loadOptionalPackage } from '../util/optionalPackage';
+import {
+  getCallerAbortError,
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  parseChatPrompt,
+} from './shared';
+import { isRecordingTargets } from './targetResponse';
 import { hasActiveTracingSpan } from './tracing';
 import type { LanguageModelUsage, ProviderMetadata } from 'ai';
 
@@ -105,13 +110,14 @@ function resolveBaseUrl(config: VercelAiConfig, env?: EnvOverrides): string | un
   );
 }
 
-async function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
-  const { createGateway } = await import('ai');
-  return createGateway({
+function createGatewayInstance(config: VercelAiConfig, env?: EnvOverrides) {
+  const sdk = loadOptionalPackage<typeof import('ai')>('ai', '^6.0.286');
+  const gateway = sdk.createGateway({
     apiKey: config.apiKey,
     baseURL: resolveBaseUrl(config, env),
     headers: config.headers,
   });
+  return { sdk, gateway };
 }
 
 /**
@@ -288,7 +294,7 @@ function handleApiError(
     // AbortSignal.any keeps the first reason. A later caller abort must not turn
     // an owned request timeout, or an unrelated provider failure, into a pause.
     if (abortSignal?.aborted && requestSignal?.reason === abortSignal.reason) {
-      if (getProviderCallExecutionContext()?.onTargetResponse) {
+      if (isRecordingTargets()) {
         throw getCallerAbortError(abortSignal);
       }
       return { error: 'Request aborted' };
@@ -370,8 +376,7 @@ export class VercelAiProvider implements ApiProvider {
     let streamError: { error: unknown } | undefined;
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { streamText } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway (streaming)', {
         model: this.modelName,
@@ -379,7 +384,7 @@ export class VercelAiProvider implements ApiProvider {
         maxTokens: config.maxTokens,
       });
 
-      const result = streamText({
+      const result = sdk.streamText({
         model: gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
@@ -442,7 +447,7 @@ export class VercelAiProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (options?.abortSignal?.aborted) {
-      if (getProviderCallExecutionContext()?.onTargetResponse) {
+      if (isRecordingTargets()) {
         throw getCallerAbortError(options.abortSignal);
       }
       return { error: 'Request aborted' };
@@ -510,8 +515,8 @@ export class VercelAiProvider implements ApiProvider {
     let response: ProviderResponse = {};
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      sdk = await import('ai');
+      const instance = createGatewayInstance(config, this.env);
+      sdk = instance.sdk;
       const { generateText, Output, jsonSchema } = sdk;
 
       logger.debug('Calling Vercel AI Gateway', {
@@ -521,7 +526,7 @@ export class VercelAiProvider implements ApiProvider {
       });
 
       const result = await generateText({
-        model: gateway(this.modelName),
+        model: instance.gateway(this.modelName),
         messages,
         ...pickGenerateOptions(config),
         ...getSdkTelemetryOptions(this.id(), context),
@@ -651,13 +656,12 @@ export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
     const { signal, cleanup } = createTimeoutController(timeout, options?.abortSignal);
 
     try {
-      const gateway = await createGatewayInstance(config, this.env);
-      const { embed } = await import('ai');
+      const { gateway, sdk } = createGatewayInstance(config, this.env);
 
       logger.debug('Calling Vercel AI Gateway for embedding', { model: this.modelName });
 
       const result = await withSdkTraceContext(context, () =>
-        embed({
+        sdk.embed({
           model: gateway.textEmbeddingModel(this.modelName),
           value: input,
           ...getSdkTelemetryOptions(this.id(), context),

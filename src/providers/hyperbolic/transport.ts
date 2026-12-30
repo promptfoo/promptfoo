@@ -1,8 +1,9 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
+import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
-import { getRequestTimeoutMs } from '../shared';
+import { resolveConfiguredApiKey } from '../credentials';
+import { getRequestTimeoutMs, isCallerAbortError } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/providers';
 
@@ -32,6 +33,14 @@ function readJsonResult<T>(
   return { ok: true, data: data as T, cached, latencyMs };
 }
 
+export function getHyperbolicApiKey(provider: Parameters<typeof resolveConfiguredApiKey>[0]) {
+  return (
+    resolveConfiguredApiKey(provider) ??
+    getProviderEnvString(provider.env, 'HYPERBOLIC_API_KEY') ??
+    getEnvString('HYPERBOLIC_API_KEY')
+  );
+}
+
 // Model validation, media parsing, and pricing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
   url: string,
@@ -47,11 +56,7 @@ export async function requestHyperbolicJson<T>(
   },
 ): Promise<JsonResult<T>> {
   signal?.throwIfAborted();
-  const executionContext = getProviderCallExecutionContext();
-  const onCompletedTarget =
-    completion && executionContext?.targetProvider === completion.provider
-      ? executionContext.onTargetResponse
-      : undefined;
+  const onCompletedTarget = completion && getTargetResponseHandler(completion.provider);
   let completedResponse: FetchWithCacheResult<unknown> | undefined;
   let observing = true;
   try {

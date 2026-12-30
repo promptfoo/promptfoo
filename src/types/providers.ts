@@ -90,6 +90,8 @@ export interface CallApiContextParams {
   debug?: boolean;
   /** True for assertion-grader calls, independent of the prompt label. */
   isGrading?: boolean;
+  /** Whether media evidence was selected for this grading call, before provider formatting. */
+  hasGradingMedia?: boolean;
   // This was added so we have access to the grader inside the provider.
   // Vars and prompts should be access using the arguments above.
   test?: AtomicTestCase;
@@ -101,6 +103,8 @@ export interface CallApiContextParams {
 
   // Evaluation metadata (for manual correlation if needed)
   evaluationId?: string;
+  /** False for in-memory evals. Their IDs are for correlation only, not database references. */
+  evaluationPersisted?: boolean;
   testCaseId?: string;
   /**
    * Index of the test case within the current evaluation (row in results table).

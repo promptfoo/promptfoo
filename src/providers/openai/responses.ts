@@ -7,7 +7,6 @@ import {
 } from '../../cache';
 import { getEnvFloat, getEnvString, getEvalTimeoutMs } from '../../envars';
 import logger from '../../logger';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import { sha256 } from '../../util/createHash';
 import {
   formatRateLimitErrorMessage,
@@ -16,7 +15,6 @@ import {
   isAbortError,
 } from '../../util/fetch/errors';
 import { fetchWithRetries } from '../../util/fetch/index';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
@@ -46,10 +44,12 @@ import {
   getOpenAIDefaultMaxTokens,
   getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
+  isCallerAbortError,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
   throwIfAborted,
   withResponseCacheMetadata,
 } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { OpenAiGenericProvider, type OpenAiRequestAuthentication, resolveOpenAiApiUrl } from '.';
 import {
@@ -878,6 +878,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6-luna',
     'gpt-6.1-sol',
     'gpt-6.1-terra',
+    'gpt-6.3-astra',
+    'gpt-6.3-astra-healthcare',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     // GPT-5.6 models
@@ -886,6 +888,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-5.6-sol',
     'gpt-5.6-terra',
     'gpt-5.6-luna',
+    'chat-latest',
     // GPT-5.5 models
     'gpt-5.5',
     'gpt-5.5-2026-04-23',
@@ -1024,14 +1027,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const bedrockEndpoint = this.getBedrockEndpoint();
     const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
     const runtimeProfile =
-      bedrockEndpoint === 'runtime' ? getBedrockGptInferenceProfile(unprefixedModelName) : null;
+      bedrockEndpoint?.service === 'runtime'
+        ? getBedrockGptInferenceProfile(unprefixedModelName, bedrockEndpoint.region)
+        : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && bedrockEndpoint !== 'runtime'
+      (isBedrock && bedrockEndpoint?.service !== 'runtime'
         ? unprefixedModelName.replace(/^openai\./, '')
         : unprefixedModelName);
     const regionalProcessing =
-      bedrockEndpoint === 'runtime'
+      bedrockEndpoint?.service === 'runtime'
         ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
         : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
@@ -1075,8 +1080,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
-  private getBedrockEndpoint(): 'mantle' | 'runtime' | undefined {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname)?.service;
+  private getBedrockEndpoint() {
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname) ?? undefined;
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
@@ -1493,12 +1498,9 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       },
     });
 
-    const executionContext = getProviderCallExecutionContext();
     const onTargetResponse =
-      executionContext?.targetProvider === this &&
-      !effectiveBody.stream &&
-      !effectiveBody.background
-        ? executionContext.onTargetResponse
+      !effectiveBody.stream && !effectiveBody.background
+        ? getTargetResponseHandler(this)
         : undefined;
     return withGenAISpan(
       { ...spanContext, openaiApiType: 'responses' },

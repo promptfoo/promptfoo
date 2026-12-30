@@ -534,6 +534,122 @@ describe('OpenAiDecisionsProvider', () => {
     expect(failure.error).toContain('429');
   });
 
+  describe('prompt endpoint credentials', () => {
+    const gateway = 'https://gateway.example/v1';
+    const atGateway = { apiBaseUrl: gateway };
+    const call = (config: Record<string, unknown>, options: Record<string, unknown> = {}) =>
+      provider(options).callApi('text', {
+        vars: {},
+        prompt: { raw: 'text', label: 'text', config },
+      });
+
+    beforeEach(() =>
+      mockProcessEnv({
+        OPENAI_API_KEY: 'ambient-key',
+        OPENAI_ORGANIZATION: 'ambient-org',
+        DECISIONS_FIXTURE_KEY: 'env-key',
+      }),
+    );
+
+    it.each([
+      [{ apiHost: 'provider.example' }, atGateway, gateway],
+      [{ apiBaseUrl: 'https://provider.example/v1' }, { apiHost: 'gateway.example' }, gateway],
+      [{ apiHost: 'provider.example' }, { apiBaseUrl: '' }, 'https://api.openai.com/v1'],
+      [{ apiBaseUrl: 'https://provider.example/v1' }, { apiHost: '' }, 'https://api.openai.com/v1'],
+    ] as const)('isolates provider %j from prompt %j', async (options, config, endpoint) => {
+      expect((await call(config, options)).error).toBeUndefined();
+      expect(request().url).toBe(`${endpoint}/decisions`);
+      expect(request().headers.has('authorization')).toBe(false);
+      expect(request().headers.get('openai-organization')).toBeFalsy();
+    });
+
+    it.each(['apiHost', 'apiBaseUrl'])('ignores an undefined prompt %s', async (field) => {
+      await call(
+        { [field]: undefined },
+        { [field]: field === 'apiHost' ? 'gateway.example' : gateway },
+      );
+      expect(request().url).toBe(`${gateway}/decisions`);
+      expect(request().headers.get('authorization')).toBe('Bearer fixture-key');
+    });
+
+    it.each([undefined, 'OPENAI_API_KEY', 'DECISIONS_FIXTURE_KEY', 'MISSING_DECISIONS_KEY'])(
+      'keeps ambient credentials off a prompt endpoint with apiKeyEnvar %s',
+      async (apiKeyEnvar) => {
+        expect(
+          (await call({ ...atGateway, apiKeyEnvar }, { apiKey: undefined })).error,
+        ).toBeUndefined();
+        expect(request().headers.has('authorization')).toBe(false);
+      },
+    );
+
+    it('preserves credential precedence on a provider endpoint', async () => {
+      await call({ apiKeyEnvar: 'DECISIONS_FIXTURE_KEY' }, atGateway);
+      expect(request().headers.get('authorization')).toBe('Bearer fixture-key');
+    });
+
+    it('only inherits safe routing headers, even if prompt headers are undefined', async () => {
+      await call(
+        { ...atGateway, headers: undefined },
+        {
+          headers: {
+            Authorization: 'Bearer provider-auth',
+            'api-key': 'custom-key',
+            'X-Signature': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+            'X-Custom': 'opaque',
+            'X-License': 'fixture-key',
+            'OpenAI-Organization': 'provider-org',
+            'X-Routing-Key': 'east',
+            'X-Partition-Key': 'group',
+            'Idempotency-Key': 'request-1',
+            'Cache-Key': 'Bearer secret',
+            'X-Cache-Key': 'fixture-key',
+          },
+        },
+      );
+      const { headers } = request();
+      expect(headers.get('x-routing-key')).toBe('east');
+      expect(headers.get('x-partition-key')).toBe('group');
+      expect(headers.get('idempotency-key')).toBe('request-1');
+      expect(headers.get('openai-organization')).toBeFalsy();
+      for (const name of [
+        'authorization',
+        'api-key',
+        'x-signature',
+        'x-custom',
+        'x-license',
+        'cache-key',
+        'x-cache-key',
+      ]) {
+        expect(headers.has(name), name).toBe(false);
+      }
+    });
+
+    it('uses and redacts the prompt key on gateway errors', async () => {
+      reply({ error: { message: 'Rejected gateway-key' } }, { status: 401 });
+      const result = await call({ ...atGateway, apiKey: 'gateway-key' });
+      expect(result.error).toBeTruthy();
+      expect(JSON.stringify(result)).not.toContain('gateway-key');
+      expect(request().headers.get('authorization')).toBe('Bearer gateway-key');
+    });
+
+    it('uses explicit prompt headers without provider defaults', async () => {
+      await call({
+        ...atGateway,
+        headers: { authorization: 'Basic explicit', 'X-Custom': 'prompt' },
+      });
+      expect(request().headers.get('authorization')).toBe('Basic explicit');
+      expect(request().headers.get('x-custom')).toBe('prompt');
+    });
+
+    it('also isolates the rubric grading path', async () => {
+      const context = rubricContext('Is this correct?', 'yes');
+      context.prompt.config = atGateway;
+      await provider().callApi('text', context);
+      expect(request().url).toBe(`${gateway}/decisions`);
+      expect(request().headers.has('authorization')).toBe(false);
+    });
+  });
+
   describe('shared in-process cache namespaces', () => {
     it.each(['rubric', 'classifier'])(
       'shares responses across equivalent %s graders',
@@ -634,8 +750,8 @@ describe('OpenAiDecisionsProvider', () => {
       expect(await read(1)).toBe(false);
     });
 
-    it('reuses an active credential and expires it after thirty idle minutes', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    it('refreshes active credentials and expires idle ones even when the clock starts at zero', async () => {
+      vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
       vi.resetModules();
       try {
@@ -643,15 +759,16 @@ describe('OpenAiDecisionsProvider', () => {
         const target = new OpenAiDecisionsProvider('gpt-6-luna', {
           config: { apiKey: 'expiry-key', questions: [predicateQuestion] },
         });
-        const read = async () => (await target.callApi('expiry')).cached;
+        const read = async (elapsedMs = 0) => {
+          await vi.advanceTimersByTimeAsync(elapsedMs);
+          return (await target.callApi('expiry')).cached;
+        };
         expect(await read()).toBe(false);
-        await vi.advanceTimersByTimeAsync(29 * 60_000);
-        expect(await read()).toBe(true);
-        await vi.advanceTimersByTimeAsync(29 * 60_000);
-        expect(await read()).toBe(true);
-        await vi.advanceTimersByTimeAsync(30 * 60_000 + 2);
-        expect(await read()).toBe(false);
-        expect(send).toHaveBeenCalledTimes(2);
+        expect(await read(30 * 60_000 + 2)).toBe(false);
+        expect(await read(29 * 60_000)).toBe(true);
+        expect(await read(29 * 60_000)).toBe(true);
+        expect(await read(30 * 60_000 + 2)).toBe(false);
+        expect(send).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
         vi.resetModules();

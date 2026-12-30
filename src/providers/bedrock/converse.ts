@@ -30,6 +30,7 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
+import { getFinishFields } from '../finishReason';
 import {
   executeProviderFunctionCallback,
   loadProviderCallbackFromFileUrl,
@@ -43,7 +44,12 @@ import {
   openaiToolChoiceToBedrock,
   shouldBustProviderCache,
 } from '../shared';
-import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import {
+  AwsBedrockGenericProvider,
+  type BedrockOptions,
+  createBedrockCacheKeyHash,
+  missingGuardrailResult,
+} from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import {
   applyNovaConverseReasoning,
@@ -1270,6 +1276,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       if (cachedResponse) {
         logger.debug('Returning cached response');
         const parsed = JSON.parse(cachedResponse as string) as ConverseCommandOutput;
+        if (converseInput.guardrailConfig && !parsed.stopReason) {
+          return { ...missingGuardrailResult('stopReason'), cached: true };
+        }
         const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
         return { ...result, cached: true };
       }
@@ -1283,6 +1292,20 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       response = await client.send(command);
     } catch (err) {
       return converseError(err);
+    }
+
+    // Bedrock signals intervention through stopReason. A normal stop needs no trace.
+    // Reject incomplete guarded responses before caching or executing tools.
+    if (converseInput.guardrailConfig && !response.stopReason) {
+      return {
+        ...missingGuardrailResult('stopReason'),
+        ...this.getBilling(
+          response.usage,
+          response.serviceTier?.type
+            ? { type: response.serviceTier.type }
+            : this.config.serviceTier,
+        ),
+      };
     }
 
     // Cache the response
@@ -1500,12 +1523,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const content = this.isErgo
       ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
       : blocks;
-    const finishFields =
-      this.isErgo &&
-      getErgoFinishFields(
-        response.stopReason,
-        content.some((block) => block.text?.trim() || block.toolUse),
-      );
+    const finishFields = this.isErgo
+      ? getErgoFinishFields(
+          response.stopReason,
+          content.some((block) => block.text?.trim() || block.toolUse),
+        )
+      : getFinishFields(response.stopReason);
     const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
@@ -1798,6 +1821,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         }
       }
 
+      if (converseInput.guardrailConfig && !stopReason) {
+        return { ...missingGuardrailResult('stopReason'), ...this.getBilling(usage, billedTier) };
+      }
+
       // Format tool use blocks for output (same as non-streaming)
       const { toolUseParts, mcpErrors } = await this.formatStreamingToolUseBlocks(
         Array.from(toolUseBlocks.values()),
@@ -1842,8 +1869,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
-        ...(this.isErgo &&
-          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
+        ...(this.isErgo
+          ? getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))
+          : getFinishFields(stopReason)),
         output: finalOutput,
         tokenUsage,
         ...getConverseGuardrailMetadata(stopReason),

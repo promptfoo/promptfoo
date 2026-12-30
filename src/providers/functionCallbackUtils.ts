@@ -1,5 +1,4 @@
 import logger from '../logger';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   CallbackPathTraversalError,
   loadCallbackFromFileUrl,
@@ -7,7 +6,7 @@ import {
 } from '../util/functions/loadFunction';
 import { executeCallback, resolveCallback } from './functionCallbackExecutor';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from './mcp/util';
-import { throwIfAborted, waitForPromiseWithAbort } from './shared';
+import { isCallerAbortError, throwIfAborted, waitForPromiseWithAbort } from './shared';
 import { withGenAIToolSpan } from './tracing';
 
 import type {

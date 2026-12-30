@@ -209,6 +209,27 @@ describe.each([
   }
 
   it.each([
+    ['global.openai.gpt-6.3-astra', 'eu-west-1', 0.04668],
+    ['us.openai.gpt-6.3-astra', 'ca-central-1', 0.051348],
+    ['us.openai.gpt-6.3-astra', 'eu-west-1', undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.3-astra',
+      'us-west-2',
+      undefined,
+    ],
+  ] as const)('prices %s on supported Runtime routes from %s', async (model, region, cost) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, cost);
+  });
+
+  it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
     ['2027-03-01T08:00:00Z', 0.0085536],
   ] as const)(

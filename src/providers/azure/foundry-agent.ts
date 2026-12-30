@@ -3,7 +3,6 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import { setGenAIResponseAttributes } from '../../tracing/genaiTracer';
 import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
@@ -15,7 +14,6 @@ import {
   isRateLimitOrQuotaMessage,
   isTransientRateLimitCode,
 } from '../../util/fetch/errors';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -25,10 +23,17 @@ import { sleepWithAbort } from '../../util/time';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { FunctionCallbackHandler, loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
-import { applyGpt6RequestRules, getGpt6ResponsesReasoning, getGpt6Variant } from '../openai/gpt6';
+import {
+  applyGpt6RequestRules,
+  getGpt6ResponsesReasoning,
+  getGpt6Variant,
+  isGpt62Or63,
+} from '../openai/gpt6';
 import { getOpenAICompletionTokenDetails, resolveMaxToolIterations } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { getResponsesOutputText } from '../responses/stream';
+import { isCallerAbortError } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import {
   buildChatSpanContext,
   emitTurnMarkerSpan,
@@ -664,7 +669,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       ...(config.passthrough || {}),
     };
 
-    if (getGpt6Variant(body.model)?.startsWith('6.2-')) {
+    if (isGpt62Or63(getGpt6Variant(body.model))) {
       const reasoning = getGpt6ResponsesReasoning(
         this.assistantConfig,
         context?.prompt?.config,
@@ -994,7 +999,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     const usage = response.usage;
     const modelOverride = (config.passthrough as { model?: string } | undefined)?.model;
     const model = response.model || modelOverride || config.modelName || this.deploymentName;
-    if (getGpt6Variant(model)?.startsWith('6.2-') && hasUnpricedAzureResponsesToolUsage(response)) {
+    if (isGpt62Or63(getGpt6Variant(model)) && hasUnpricedAzureResponsesToolUsage(response)) {
       return undefined;
     }
     return calculateAzureCost(
@@ -1140,9 +1145,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const abortSignal = callApiOptions?.abortSignal;
-    const executionContext = getProviderCallExecutionContext();
-    const onCompletedTarget =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onCompletedTarget = getTargetResponseHandler(this);
     const { body, effectiveConfig } = await waitWithAbort(
       () => this.buildResponsesBody(prompt, context),
       abortSignal,

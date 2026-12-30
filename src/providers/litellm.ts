@@ -120,7 +120,7 @@ class LiteLLMChatProvider extends LiteLLMProviderWrapper {
   constructor(modelName: string, options: ProviderOptions) {
     const provider = new OpenAiChatCompletionProvider(modelName, {
       ...options,
-      bridgesGpt62ChatTools: true,
+      bridgesGptChatTools: true,
     });
     super(provider, 'chat', options.id);
     // Bind getApiKey if it exists

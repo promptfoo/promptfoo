@@ -1,8 +1,6 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
@@ -26,7 +24,13 @@ import {
 } from './openai/util';
 import { calculateOpenRouterResponseCost, getOpenRouterBillingMetadata } from './openrouterBilling';
 import { serializeProvider } from './serialization';
-import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
+import {
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 import type OpenAI from 'openai';
 
 import type {
@@ -208,9 +212,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         (response) => extractGenAIResponse(response, true),
       );
     }
-    const executionContext = getProviderCallExecutionContext();
-    const onTargetResponse =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onTargetResponse = getTargetResponseHandler(this);
     return withGenAISpan(
       { ...spanContext, ...this.getChatTracingRequest(prepared.body) },
       () =>

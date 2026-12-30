@@ -5,10 +5,10 @@ import {
   withProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
-import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { getCallerAbortError, isCallerAbortError } from './shared';
 
 import type {
   ApiProvider,

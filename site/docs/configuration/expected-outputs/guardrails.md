@@ -49,7 +49,9 @@ For provider-specific configuration, see [AWS Bedrock](/docs/providers/aws-bedro
 
 :::warning Verify the signal
 
-A pass means Promptfoo did not receive `flagged: true`; it does not prove that a guardrail ran. When the response omits `guardrails`, Promptfoo currently treats it as `flagged: false`, so `guardrails` passes with score 1. Inspect an exported eval result before using this assertion as a release gate.
+By default, Promptfoo treats an omitted `guardrails` field as `flagged: false`, so a pass alone cannot prove that a guardrail ran. Inspect an exported eval result before using this assertion as a release gate.
+
+When a provider reports `metadata.guardrailResultMissing: true`, both assertions fail with score 0. The red team override cannot count the missing result as a block. [Bedrock Runtime](/docs/providers/aws-bedrock#guardrails) reports a provider error in this case.
 
 :::
 

@@ -15,7 +15,6 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -26,7 +25,12 @@ import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { hasAnthropicSearchTool } from '../nativeSearch';
-import { transformToolChoice, transformTools } from '../shared';
+import {
+  getCallerAbortError,
+  isCallerAbortError,
+  transformToolChoice,
+  transformTools,
+} from '../shared';
 import {
   CLAUDE_CODE_IDENTITY_PROMPT,
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -1097,10 +1101,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(config.metadata ? { metadata: config.metadata } : {}),
       ...(allTools.length > 0 ? { tools: allTools as any } : {}),
       ...(resolvedToolChoice ? { tool_choice: resolvedToolChoice } : {}),
-      // The pinned SDK forwards between_tools unchanged but does not yet type it.
-      ...(resolvedThinking
-        ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
-        : {}),
+      ...(resolvedThinking ? { thinking: resolvedThinking } : {}),
       ...(processedOutputFormat || effort
         ? {
             output_config: {

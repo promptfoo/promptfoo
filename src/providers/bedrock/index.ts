@@ -21,7 +21,12 @@ import {
 } from '../anthropic/util';
 import { getChatFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
-import { AwsBedrockGenericProvider, type BedrockOptions, createBedrockCacheKeyHash } from './base';
+import {
+  AwsBedrockGenericProvider,
+  type BedrockOptions,
+  createBedrockCacheKeyHash,
+  missingGuardrailResult,
+} from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
 import {
@@ -2673,11 +2678,6 @@ function getBillableInvokeTokens(
   return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
 }
 
-function getInvokeGuardrailMetadata(response: Record<string, unknown>) {
-  const action = response?.['amazon-bedrock-guardrailAction'];
-  return action ? { guardrails: { flagged: action === 'INTERVENED' } } : {};
-}
-
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
   getImageInputFormat(): 'anthropic' | 'openai' {
     return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
@@ -2739,10 +2739,18 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       guardrailHeaders,
     })}`;
 
-    const parseOutput = (output: any) => ({
-      ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-      output: model.output(mergedConfig, output),
-    });
+    const parseOutput = (output: any): ProviderResponse => {
+      const action = output?.['amazon-bedrock-guardrailAction'];
+      if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
+        return missingGuardrailResult('amazon-bedrock-guardrailAction');
+      }
+      return {
+        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        output: model.output(mergedConfig, output),
+        ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
+        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
+      };
+    };
 
     const cachedResponse = await cache?.get(cacheKey);
     if (cachedResponse) {
@@ -2752,8 +2760,6 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
           ...parseOutput(output),
           tokenUsage: createEmptyTokenUsage(),
           cached: true,
-          ...getInvokeGuardrailMetadata(output),
-          ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
         };
       } catch {
         logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
@@ -2856,8 +2862,6 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...parseOutput(output),
         tokenUsage,
         cost,
-        ...getInvokeGuardrailMetadata(output),
-        ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };
       if (cache && isCacheEnabled() && result.output != null) {
         try {

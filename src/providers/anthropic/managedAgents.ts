@@ -1,14 +1,14 @@
 import Anthropic from '@anthropic-ai/sdk';
 import logger from '../../logger';
-import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
 import {
   buildChatSpanContext,
   extractProviderResponseAttributes,
   sanitizeBody,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { sleepWithAbort } from '../../util/time';
+import { getCallerAbortError, isCallerAbortError } from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import { AnthropicGenericProvider } from './generic';
 import type { AgentCreateParams } from '@anthropic-ai/sdk/resources/beta/agents/agents';
 import type { EnvironmentCreateParams } from '@anthropic-ai/sdk/resources/beta/environments/environments';
@@ -320,9 +320,7 @@ export class AnthropicManagedAgentsProvider extends AnthropicGenericProvider {
   private async runSession(prompt: string, callerSignal?: AbortSignal): Promise<ProviderResponse> {
     const { config } = this;
     const { beta } = this.anthropic;
-    const executionContext = getProviderCallExecutionContext();
-    const onCompletedTarget =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onCompletedTarget = getTargetResponseHandler(this);
     const timeoutMs = config.timeoutMs ?? 600_000;
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), timeoutMs);

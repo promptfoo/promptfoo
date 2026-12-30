@@ -4,12 +4,11 @@ import { z } from 'zod';
 import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import { getRequestTimeoutMs, isCallerAbortError, parseChatPrompt } from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 import { loadWatsonXDependency } from './watsonx-availability';
 import type { WatsonXAI as WatsonXAIClient } from '@ibm-cloud/watsonx-ai';
 import type { BearerTokenAuthenticator, IamAuthenticator } from 'ibm-cloud-sdk-core';
@@ -687,9 +686,7 @@ export class WatsonXProvider implements ApiProvider {
       traceparent: context?.traceparent,
     };
 
-    const executionContext = getProviderCallExecutionContext();
-    const onCompletedTarget =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onCompletedTarget = getTargetResponseHandler(this);
     let completed: (() => ProviderResponse) | undefined;
     const retain = onCompletedTarget
       ? (snapshot: () => ProviderResponse) => {

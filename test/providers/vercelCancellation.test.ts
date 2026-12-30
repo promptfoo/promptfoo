@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, isCacheEnabled } from '../../src/cache';
 import { VercelAiProvider } from '../../src/providers/vercel';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import * as peers from '../../src/util/optionalPackage';
 import { mockProcessEnv } from '../util/utils';
 
 vi.mock('../../src/cache', async () => ({
@@ -49,7 +50,9 @@ beforeEach(async () => {
   };
   vi.mocked(getCache).mockResolvedValue(mockCache as any);
   vi.mocked(isCacheEnabled).mockReturnValue(false);
-  const { generateText, streamText, embed } = await import('ai');
+  const sdk = await import('ai');
+  vi.spyOn(peers, 'loadOptionalPackage').mockReturnValue(sdk);
+  const { generateText, streamText, embed } = sdk;
   vi.mocked(generateText).mockReset();
   vi.mocked(streamText).mockReset();
   vi.mocked(embed).mockReset();

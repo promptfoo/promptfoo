@@ -6,7 +6,6 @@ import {
   withProviderCallExecutionContext,
   withTargetProviderCall,
 } from '../scheduler/providerCallExecutionContext';
-import { getCallerAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import { maybeLoadConfigFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -18,6 +17,7 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { PromptfooSimulatedUserProvider } from './promptfoo';
+import { getCallerAbortError, isCallerAbortError } from './shared';
 
 import type {
   ApiProvider,

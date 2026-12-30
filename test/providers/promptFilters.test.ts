@@ -276,7 +276,8 @@ it('replays a loaded model selected by its source path or its result ID', async 
     temperature: 0.7,
     headers: { 'x-portkey-api-key': 'second-key' },
   });
-  const replay = await evaluate(saved);
+  await expect(evaluate(saved)).rejects.toThrow(/redacted provider credential/);
+  const replay = await evaluate({ ...saved, env: { PORTKEY_API_KEY: 'second-key' } });
   for (const result of [original, replay]) {
     const { results } = await result.toEvaluateSummary();
     expect(results.map((row) => row.provider.id)).toEqual(['gpt-4o', 'gpt-4o']);

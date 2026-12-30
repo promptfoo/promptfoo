@@ -6,9 +6,9 @@ import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
 import manifest from '../../../package.json' with { type: 'json' };
 import { getProviderCallExecutionContext } from '../../scheduler/providerCallExecutionContext';
-import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
+import { getCallerAbortError, isCallerAbortError } from '../shared';
 import {
   cliState,
   getDirectory,

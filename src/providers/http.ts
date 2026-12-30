@@ -21,9 +21,7 @@ import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -59,11 +57,13 @@ import {
 } from './httpTransforms';
 import {
   getRequestTimeoutMs,
+  isCallerAbortError,
   type ToolFormat,
   throwIfAborted,
   transformToolChoice,
   transformTools,
 } from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 import { normalizeResponseTransformResult } from './transformResult';
 import { loadTransformModule, parseFileTransformReference } from './transformUtils';
 
@@ -2945,9 +2945,7 @@ export class HttpProvider implements ApiProvider {
       processors?: HttpResponseProcessors,
     ) => Promise<ProviderResponse>,
   ): Promise<ProviderResponse> {
-    const executionContext = getProviderCallExecutionContext();
-    const onTargetResponse =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onTargetResponse = getTargetResponseHandler(this);
     let processors: HttpResponseProcessors | undefined;
     if (onTargetResponse) {
       // Resolve parser definitions before dispatch; cancellation recovery only waits

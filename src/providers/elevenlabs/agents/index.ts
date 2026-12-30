@@ -5,10 +5,9 @@
  */
 
 import logger from '../../../logger';
-import { getProviderCallExecutionContext } from '../../../scheduler/providerCallExecutionContext';
-import { getCallerAbortError, isCallerAbortError } from '../../../util/fetch/requestSignal';
 import { providerRegistry } from '../../providerRegistry';
-import { waitForPromiseWithAbort } from '../../shared';
+import { getCallerAbortError, isCallerAbortError, waitForPromiseWithAbort } from '../../shared';
+import { isRecordingTargets } from '../../targetResponse';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
 import { CostTracker } from '../cost-tracker';
@@ -46,7 +45,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
   private cleanupPromise?: Promise<void>;
   private readonly resource = { shutdown: () => this.cleanup() };
   private creationWaiters = 0;
-  private initPromise: Promise<void> | null = null;
 
   constructor(
     modelName: string,
@@ -81,9 +79,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     if (id) {
       this.id = () => id;
     }
-
-    // Preserve the initial asynchronous readiness boundary.
-    this.initPromise = Promise.resolve();
   }
 
   id(): string {
@@ -114,12 +109,6 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     const signal = options?.abortSignal
       ? AbortSignal.any([this.operationController.signal, options.abortSignal])
       : this.operationController.signal;
-
-    // Wait for initialization
-    if (this.initPromise != null) {
-      await this.initPromise;
-      this.initPromise = null;
-    }
 
     const startTime = Date.now();
 
@@ -176,7 +165,7 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
       const callerSignal = options?.abortSignal;
       if (
         callerSignal &&
-        getProviderCallExecutionContext()?.onTargetResponse &&
+        isRecordingTargets() &&
         isCallerAbortError(error, callerSignal, { requireReasonMatch: true })
       ) {
         throw getCallerAbortError(callerSignal);
@@ -208,6 +197,11 @@ export class ElevenLabsAgentsProvider implements ApiProvider {
     // another evaluation's agent, or reuse an ID after it was deleted.
     if (this.ephemeralAgentId) {
       return this.ephemeralAgentId;
+    }
+    if (!this.agentCreationPromise) {
+      // Let queued cleanup cancel this call before it sends a non-idempotent create request.
+      await Promise.resolve();
+      providerRegistry.throwIfResourceUseAborted(signal);
     }
     if (this.agentCreationController.signal.aborted) {
       // A cancelled caller can be followed by a new call before the old fetch's

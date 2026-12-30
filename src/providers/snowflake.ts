@@ -1,8 +1,6 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
@@ -20,7 +18,13 @@ import {
   validateChatCompletionMessage,
 } from './openai/util';
 import { serializeProvider } from './serialization';
-import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
+import {
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 import type OpenAI from 'openai';
 
 import type {
@@ -149,9 +153,7 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
       apiBaseUrl: this.getApiUrl(),
     });
 
-    const executionContext = getProviderCallExecutionContext();
-    const onTargetResponse =
-      executionContext?.targetProvider === this ? executionContext.onTargetResponse : undefined;
+    const onTargetResponse = getTargetResponseHandler(this);
     let response: FetchWithCacheResult<SnowflakeCortexResponse>;
     let preparedResponse: FetchWithCacheResult<SnowflakeCortexResponse> | undefined;
 

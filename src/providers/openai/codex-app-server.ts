@@ -21,7 +21,6 @@ import {
   openTurnSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
-import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import { renderVarsInObject } from '../../util/render';
 import { normalizeFieldName, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { VERSION } from '../../version';
@@ -30,6 +29,7 @@ import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { clearRepositoryEnv, isAgentWorkspace } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
 import { providerRegistry } from '../providerRegistry';
+import { getCallerAbortError, isCallerAbortError } from '../shared';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
   getCodexTraceEndpoint,
