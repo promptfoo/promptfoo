@@ -93,10 +93,11 @@ captured. Eval results show a prompt that looks like a credential as `[REDACTED]
 filter guesses, and the test cases stored with the eval keep the prompt readable.
 
 - **Queue:** `~/.promptfoo/online`, or `$PROMPTFOO_CONFIG_DIR/online`. Its folders must belong to
-  you with mode `0700`; records are written with mode `0600`. A turn waits in `events/`, is in
-  `processing/` while it is graded, and moves to `failed/` when it could not be. `prompts/` keeps
-  each prompt for a later reply of the same turn; the worker deletes week-old prompts when it
-  starts. While no worker runs, the queue only grows.
+  you with mode `0700`; records are written with mode `0600`. Windows has no such modes, so keep
+  the queue inside your user profile there. A turn waits in `events/`, is in `processing/` while it
+  is graded, and moves to `failed/` when it could not be. `prompts/` keeps each prompt for a later
+  reply of the same turn; the worker deletes week-old prompts when it starts. While no worker runs,
+  the queue only grows.
 - **Evals:** each graded batch is stored in the Promptfoo database, `~/.promptfoo/promptfoo.db`.
   Only its folder keeps other users of the machine out, so check that `~/.promptfoo` has mode
   `0700`. Evals stay until you delete them. `promptfoo delete eval <id>` removes the results,
