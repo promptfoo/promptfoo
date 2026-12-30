@@ -73,6 +73,26 @@ describe('Alibaba Qwen4 request body', () => {
     },
   );
 
+  it.each([
+    [{ enable_thinking: false }, 512],
+    [{ enable_thinking: false, max_completion_tokens: 256 }, 256],
+    [{ enable_thinking: false, max_completion_tokens: null }, undefined],
+  ] as const)(
+    'applies prompt passthrough %j over a provider cap',
+    async (passthrough, expected) => {
+      const provider = makeProvider('qwen4-max', { passthrough: { max_tokens: 512 } });
+      const { body } = await provider.getOpenAiBody('Hello', promptContext({ passthrough }));
+
+      expect(body.enable_thinking).toBe(false);
+      expect(body).not.toHaveProperty('max_tokens');
+      if (expected === undefined) {
+        expect(body).not.toHaveProperty('max_completion_tokens');
+      } else {
+        expect(body.max_completion_tokens).toBe(expected);
+      }
+    },
+  );
+
   it('uses OPENAI_MAX_COMPLETION_TOKENS but not OPENAI_MAX_TOKENS', async () => {
     onTestFinished(
       mockProcessEnv({ OPENAI_MAX_TOKENS: '12', OPENAI_MAX_COMPLETION_TOKENS: '3000' }),

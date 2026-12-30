@@ -24,6 +24,7 @@ Run `npx promptfoo@latest eval -c <filename>` to select a configuration.
 | -------------------------------------- | ------------------------------------------------------ |
 | `promptfooconfig.gemini.yaml`          | The tool Gemini selects and the airport code it passes |
 | `promptfooconfig.search.yaml`          | Responses grounded in Google Search                    |
+| `promptfooconfig.decisions.yaml`       | Damage classification with Gemini Decision 2 (preview) |
 | `promptfooconfig.image.yaml`           | Image understanding                                    |
 | `promptfooconfig.response-schema.yaml` | Structured JSON output                                 |
 | `promptfooconfig.claude.yaml`          | Code review with Claude                                |

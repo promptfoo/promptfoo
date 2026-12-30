@@ -18,17 +18,21 @@ const options = {
   config: { apiBaseUrl: base },
 };
 
-it('sends Alibaba chat to the configured gateway and traces the vendor despite a custom ID', async () => {
-  const spans = installTracerSpy();
-  const provider = await loadApiProvider('alibaba:qwen-max', { options });
-  send.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'answer' } }] }));
-  expect((await provider.callApi('hello')).output).toBe('answer');
-  const [request] = send.mock.calls[0];
-  expect(request.url).toBe(base + '/chat/completions');
-  expect(request.headers.get('authorization')).toBe('Bearer scoped');
-  expect((await request.json()).model).toBe('qwen-max');
-  expect(spans[0].attributes['gen_ai.provider.name']).toBe('alibaba_cloud');
-});
+it.each(['qwen4-max', 'qwen4-35b-a3b', 'qwen-max', 'custom/deployment'])(
+  'forwards %s to the configured gateway and traces Alibaba despite a custom ID',
+  async (model) => {
+    const spans = installTracerSpy();
+    const provider = await loadApiProvider('alibaba:' + model, { options });
+    send.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'answer' } }] }));
+    expect((await provider.callApi('hello')).output).toBe('answer');
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe(base + '/chat/completions');
+    expect(request.headers.get('authorization')).toBe('Bearer scoped');
+    expect((await request.json()).model).toBe(model);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(spans[0].attributes['gen_ai.provider.name']).toBe('alibaba_cloud');
+  },
+);
 
 it('embeds with the current Alibaba model at the configured gateway', async () => {
   const model = 'qwen3.7-text-embedding';
@@ -42,15 +46,12 @@ it('embeds with the current Alibaba model at the configured gateway', async () =
   expect(logger.warn).not.toHaveBeenCalled();
 });
 
-it('requires an Alibaba model name and warns on an unrecognized model', async () => {
+it('requires an Alibaba model name', async () => {
   await expect(loadApiProvider('alibaba:')).rejects.toThrow('Alibaba modelName is required');
-  await loadApiProvider('alibaba:unknown-model');
-  expect(logger.warn).toHaveBeenCalledWith(
-    expect.stringContaining('Unknown Alibaba Cloud model: unknown-model.'),
-  );
 });
 
 it.each([
+  'unknown-model',
   'qwen4-max',
   'qwen3.8-max',
   'qwen3.8-max-0902',
@@ -99,7 +100,7 @@ it.each([
   'MiniMax-M2.5',
   'mindlab/macaron-v1.1-venti-pro',
   'mindlab/macaron-v1-tall',
-])('loads the recognized model %s without a warning', async (modelName) => {
+])('loads %s without a model catalog warning', async (modelName) => {
   const provider = await loadApiProvider('alibaba:' + modelName);
   expect(provider.id()).toBe(modelName);
 
