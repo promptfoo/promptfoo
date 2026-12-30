@@ -3,6 +3,7 @@ import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
+import { isValidJson } from '../../util/json';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
@@ -1675,7 +1676,10 @@ ${prompt}
           const fullResponse = choice.text;
           // The R1 prompt supplies the opening tag. A direct JSON answer can
           // itself quote </think>, so keep it and only split a reasoning prefix once.
-          if (config.showThinking !== false || fullResponse.trimStart().startsWith('{')) {
+          if (
+            config.showThinking !== false ||
+            (fullResponse.trimStart().startsWith('{') && isValidJson(fullResponse))
+          ) {
             return fullResponse;
           }
           const end = fullResponse.indexOf('</think>');

@@ -877,6 +877,7 @@ function deriveVerdictFromGrader(
 }
 
 interface RubricOutputItem {
+  execution?: string;
   type?: string;
   status?: string;
   agent?: { agent_name?: string };
@@ -895,6 +896,7 @@ function hasOutstandingRubricCall(item: RubricOutputItem, completedRoot: boolean
     part?.type === 'mcp_approval_request' ||
     ((part?.type === 'function_call' ||
       part?.type === 'custom_tool_call' ||
+      (part?.type === 'tool_search_call' && part.execution === 'client') ||
       part?.type === 'computer_call' ||
       part?.type === 'shell_call' ||
       part?.type === 'local_shell_call' ||

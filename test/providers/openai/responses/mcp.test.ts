@@ -58,10 +58,19 @@ describe('Responses MCP tools', () => {
     'shell_call',
     'local_shell_call',
     'apply_patch_call',
+    'client',
+    'server',
   ])('checks a binary verdict alongside %s', async (kind) => {
-    const judge = responses({ tools: [mcp] });
-    const item =
-      kind === 'mcp_call'
+    const search = kind === 'client' || kind === 'server';
+    const judge = responses({ tools: search ? [{ type: 'tool_search', execution: kind }] : [mcp] });
+    const item = search
+      ? {
+          type: 'tool_search_call',
+          execution: kind,
+          status: 'completed',
+          call_id: kind === 'client' ? 'search' : null,
+        }
+      : kind === 'mcp_call'
         ? { ...lookup, status: 'completed', output: 'Page 42' }
         : { ...lookup, type: kind };
     const message = createResponseMessage('{"pass":false,"reason":"No match"}');
@@ -72,7 +81,7 @@ describe('Responses MCP tools', () => {
         test: { options: { provider: judge } },
         providerResponse: { output: 'cat' },
       });
-      if (kind === 'mcp_call') {
+      if (kind === 'mcp_call' || kind === 'server') {
         expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
       } else {
         expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });

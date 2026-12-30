@@ -594,7 +594,8 @@ describe('Bedrock InvokeModel', () => {
   );
 
   describe.each(['us.deepseek.r1-v1:0', 'qwen.qwen3-32b-v1:0'])('%s literal tags', (model) => {
-    it.each(['', '  <think>Considering...</think>  '])(
+    const implicit = model.includes('deepseek') ? ['{"candidate":false}\n</think>\n'] : [];
+    it.each(['', '  <think>Considering...</think>  ', ...implicit])(
       'preserves literal tags in the verdict after %j',
       async (prefix) => {
         const { runAssertion } = await import('../../../src/assertions/index');
@@ -1316,6 +1317,12 @@ describe('Bedrock InvokeModel', () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
       expect(body()).toEqual({ messages: turns, max_tokens: 1024, temperature: 0, top_p: 1 });
+    });
+
+    it('hides JSON reasoning with an implicit opening R1 tag', async () => {
+      const text = '{"candidate":false}\n</think>\nYes';
+      const result = await invoke(r1, { choices: [{ text }], usage }, { showThinking: false });
+      expect(result.output).toBe('Yes');
     });
 
     it('opens R1 reasoning and reads the final text from the first completion', async () => {
