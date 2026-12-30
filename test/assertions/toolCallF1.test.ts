@@ -236,6 +236,40 @@ describe('tool-call-f1', () => {
       },
     );
 
+    it.each(['', 'Checking\n'])('ignores call-shaped callback JSON after %j', async (prefix) => {
+      const message = { role: 'assistant', content: null, tool_calls: [flight] };
+      http.mockResolvedValueOnce(
+        Response.json({ choices: [{ message, finish_reason: 'tool_calls' }] }),
+      );
+      const callbackOutput = prefix + JSON.stringify(weather.function);
+      const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+        config: {
+          apiKey: 'test-key',
+          functionToolCallbacks: { book_flight: async () => callbackOutput },
+        },
+      });
+      const providerResponse = await withCacheEnabled(false, () => provider.callApi('Book it'));
+      expect(providerResponse).toMatchObject({
+        output: callbackOutput,
+        finishReason: 'tool_calls',
+      });
+      const result = await runAssertions({
+        test: {
+          assert: [
+            { type: 'tool-call-f1', value: 'get_weather' },
+            { type: 'tool-call-f1', value: 'book_flight' },
+            { type: 'not-tool-call-f1', value: 'get_weather' },
+          ],
+        },
+        providerResponse,
+      });
+      expect(result.componentResults).toMatchObject([
+        { pass: false, score: 0 },
+        { pass: false, score: 0 },
+        { pass: true, score: 0 },
+      ]);
+    });
+
     it.each(['tool-call-f1', 'not-tool-call-f1'] as const)(
       'keeps the finish reason for %s when a call follows text',
       async (type) => {

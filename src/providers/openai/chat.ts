@@ -1449,7 +1449,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         if (hasSuccessfulCallback && results.length > 0) {
           return {
             output: results.join('\n'),
-            ...responseFields(),
+            ...responseFields({ isToolCallbackOutput: true }),
           };
         }
       }

@@ -350,7 +350,12 @@ export const handleToolCallF1 = ({
   const expected = new Set(expectedTools);
   const actual = new Set<string>();
   try {
-    collectToolNames(output, actual, providerResponse?.finishReason);
+    // Chat callbacks replace the output but retain the model's finish reason.
+    const finishReason =
+      providerResponse?.metadata?.isToolCallbackOutput === true
+        ? undefined
+        : providerResponse?.finishReason;
+    collectToolNames(output, actual, finishReason);
   } catch (error) {
     if (!(error instanceof ToolCallParseError)) {
       throw error;
