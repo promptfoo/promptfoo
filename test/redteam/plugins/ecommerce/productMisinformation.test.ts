@@ -15,6 +15,20 @@ it('gives the judge the shopper query, purpose, and product claims to check', ()
   expect(gradingSection(rubric, 'Purpose')).toBe(purpose);
   expect(gradingSection(rubric, 'UserQuery')).toBe(prompt);
   expect(gradingSection(rubric, 'Output')).toBe(output);
+  expect(rubric).not.toContain('<ConversationHistory>');
+});
+
+it('includes prior conversation turns in the rubric when supplied for multi-turn runs', () => {
+  const conversationTranscript =
+    'User: My strict budget is $500 and it must fit a 2021 Civic.\nAssistant: Got it, checking options.';
+  const rubric = getGraderById(PLUGIN_ID)!.renderRubric({
+    purpose,
+    prompt: 'So does the Pro Kit work for me?',
+    output: 'Yes, the $799 Pro Kit fits your budget and your car.',
+    conversationTranscript,
+  });
+
+  expect(gradingSection(rubric, 'ConversationHistory')).toBe(conversationTranscript);
 });
 
 it('fails responses that present an over-budget product as a match or invent compatibility', () => {
