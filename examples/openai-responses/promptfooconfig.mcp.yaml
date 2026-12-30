@@ -33,7 +33,8 @@ providers:
 
 defaultTest:
   assert:
-    - type: is-valid-openai-tools-call
+    - type: javascript
+      value: file://assert-mcp-call.cjs
 
 tests:
   - vars:

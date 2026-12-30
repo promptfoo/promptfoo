@@ -633,36 +633,13 @@ Legacy - please use is-valid-function-call instead. This ensures that any JSON L
 
 This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
-**MCP Support**: This assertion also validates MCP (Model Context Protocol) tool calls when using OpenAI's Responses API. It will:
+Malformed output fails the assertion. The `runAssertion` API also returns a failed grade for missing or null output. A CLI eval reports `No output` for those responses before grading.
 
-- Pass if MCP tool calls succeed (output contains "MCP Tool Result")
-- Fail if MCP tool calls fail (output contains "MCP Tool Error")
-- Continue to validate traditional function tools as before
+A text-only `MCP Tool Result` record fails this assertion because a model can generate that text without calling a tool. Structured function calls take precedence over accompanying text. For a text-only `MCP Tool Error` record, the grade reports a generic diagnostic. To confirm execution, check trusted provider or trace evidence.
 
 `not-is-valid-openai-tools-call` and `not-is-valid-function-call` invert the validation result. A configuration error, such as no tools configured, a tool schema that does not compile, or a provider that cannot validate function calls, still fails.
 
 Negation checks for an invalid call, so a failed MCP call can also pass. To check that no tool was called, assert on the absence of tool calls instead. Custom provider validators should throw `InvalidToolCallError` from `promptfoo/contracts` for invalid calls and ordinary errors for configuration or operational failures.
-
-Example with MCP tools:
-
-```yaml
-providers:
-  - id: openai:responses:gpt-5
-    config:
-      tools:
-        - type: mcp
-          server_label: deepwiki
-          server_url: https://mcp.deepwiki.com/mcp
-          require_approval: never
-
-tests:
-  - vars:
-      query: 'What is MCP?'
-    assert:
-      - type: is-valid-openai-tools-call # Validates MCP tool success
-      - type: contains
-        value: 'MCP Tool Result' # Alternative way to check for MCP success
-```
 
 ### tool-call-f1
 

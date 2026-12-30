@@ -27,7 +27,8 @@ tests:
       topic: transport protocols
     assert:
       # Validate MCP tool execution was successful
-      - type: is-valid-openai-tools-call
+      - type: javascript
+        value: file://assert-mcp-call.cjs
         weight: 0.3
       # Check for specific content in the response
       - type: contains
@@ -36,7 +37,7 @@ tests:
       - type: contains
         value: 'protocol'
         weight: 0.2
-      # Ensure MCP tool was actually used (check for tool result)
+      # Check the rendered tool result
       - type: contains
         value: 'MCP Tool Result'
         weight: 0.1
@@ -50,10 +51,11 @@ tests:
       topic: hooks
     assert:
       # Comprehensive MCP validation
-      - type: is-valid-openai-tools-call
+      - type: javascript
+        value: file://assert-mcp-call.cjs
       - type: contains
         value: 'React'
-      # Verify MCP integration worked
+      # Check the rendered tool result
       - type: contains
         value: 'MCP Tool Result'
       - type: llm-rubric
@@ -64,7 +66,8 @@ tests:
       topic: type system
     assert:
       # Test both success and content validation
-      - type: is-valid-openai-tools-call
+      - type: javascript
+        value: file://assert-mcp-call.cjs
       - type: contains-any
         value: ['TypeScript', 'type']
       # Ensure no MCP errors occurred
@@ -78,14 +81,15 @@ tests:
       topic: API client
     assert:
       # Multi-layered validation approach
-      - type: is-valid-openai-tools-call
+      - type: javascript
+        value: file://assert-mcp-call.cjs
         metric: mcp_tool_success
       - type: contains-any
         value: ['API', 'client', 'Python']
-      # Check that MCP tools were discovered and used
+      # Record whether the output includes a rendered tool result
       - type: contains
         value: 'MCP Tool Result'
-        metric: mcp_tool_used
+        metric: rendered_mcp_result
         weight: 0
       - type: llm-rubric
         value: 'The response describes the OpenAI Python client library or API features'

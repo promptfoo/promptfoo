@@ -14,94 +14,73 @@ export const handleIsValidOpenAiToolsCall = async ({
   const verdict = (valid: boolean, reason: string) =>
     toolCallVerdict(assertion, inverse, valid, reason, 'OpenAI tools call');
 
-  // Handle MCP tool outputs from Responses API
-  const outputStr = typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
-
-  // Check for MCP tool results in the output
-  if (outputStr.includes('MCP Tool Result') || outputStr.includes('MCP Tool Error')) {
-    // For MCP tools, we validate that the tool call was successful
-    if (outputStr.includes('MCP Tool Error')) {
-      const errorMatch = outputStr.match(/MCP Tool Error \(([^)]+)\): (.+)/);
-      const toolName = errorMatch ? errorMatch[1] : 'unknown';
-      const errorMsg = errorMatch ? errorMatch[2] : 'unknown error';
-      return verdict(false, `MCP tool call failed for ${toolName}: ${errorMsg}`);
-    }
-
-    // MCP tool call succeeded
-    const resultMatch = outputStr.match(/MCP Tool Result \(([^)]+)\):/);
-    const toolName = resultMatch ? resultMatch[1] : 'unknown';
-    return verdict(true, `MCP tool call succeeded for ${toolName}`);
-  }
-
-  // Handle traditional OpenAI function/tool calls
-  if (output && typeof output === 'object' && 'tool_calls' in output) {
-    output = output.tool_calls as string | object;
-  }
-  const toolsOutput = output as {
-    type: 'function';
-    function: { arguments: string; name: string };
-  }[];
-  if (
-    !Array.isArray(toolsOutput) ||
-    toolsOutput.length === 0 ||
-    toolsOutput.some(
-      (toolCall) =>
-        typeof toolCall?.function?.name !== 'string' ||
-        typeof toolCall?.function?.arguments !== 'string',
-    )
-  ) {
-    return verdict(
+  const invalidShape = () =>
+    verdict(
       false,
-      `OpenAI did not return a valid-looking tools response: ${JSON.stringify(toolsOutput)}`,
+      'OpenAI did not return a valid-looking tools response. Expected a structured function call.',
     );
+  const functionsToCheck: { name: string; arguments: string }[] = [];
+  try {
+    const calls =
+      output && typeof output === 'object' && 'tool_calls' in output ? output.tool_calls : output;
+    if (!Array.isArray(calls) || calls.length === 0) {
+      // Display text cannot prove tool execution. Never persist the tool's error body.
+      const text = calls && typeof calls === 'object' && 'content' in calls ? calls.content : calls;
+      if (typeof text === 'string' && /^[ \t]*MCP Tool Error\b/m.test(text)) {
+        return verdict(
+          false,
+          'Output contains an MCP tool error record. Expected a structured function call.',
+        );
+      }
+      return invalidShape();
+    }
+    // Snapshot only the two validated fields. A custom iterator can omit malformed slots.
+    const count = calls.length;
+    for (let i = 0; i < count; i++) {
+      const item = Object.prototype.hasOwnProperty.call(calls, i) ? calls[i] : undefined;
+      if (item?.type !== undefined && item.type !== 'function') {
+        return invalidShape();
+      }
+      const { name, arguments: args } = item?.function ?? {};
+      if (typeof name !== 'string' || typeof args !== 'string') {
+        return invalidShape();
+      }
+      functionsToCheck.push({ name, arguments: args });
+    }
+  } catch {
+    // A provider object may have unreadable getters. Never persist their error messages.
+    return invalidShape();
   }
 
-  let tools: unknown = provider?.config?.tools;
   try {
-    if (tools) {
-      const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
-      if (loadedTools !== undefined) {
-        tools = loadedTools;
+    const configured = provider?.config?.tools;
+    const tools =
+      configured && ((await maybeLoadToolsFromExternalFile(configured, test.vars)) ?? configured);
+    // Configuration failures cannot pass an inverse assertion.
+    const invalidConfig = (reason: string) => ({ pass: false, score: 0, reason, assertion });
+    if (!tools) {
+      return invalidConfig('No tools configured in provider, but output contains tool calls');
+    }
+    const invalidDefinition = 'Expected tools to be an array of tool definitions';
+    if (!Array.isArray(tools)) {
+      return invalidConfig(invalidDefinition);
+    }
+    const functions = [];
+    for (const tool of tools) {
+      if (typeof tool?.type !== 'string') {
+        return invalidConfig(invalidDefinition);
+      }
+      if (tool.type === 'function') {
+        const definition = 'function' in tool ? tool.function : tool;
+        if (typeof definition?.name !== 'string') {
+          return invalidConfig(invalidDefinition);
+        }
+        functions.push(definition);
       }
     }
-  } catch (err) {
-    return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
-  }
-
-  // Tools must be defined when validating tool calls. Missing tools is a
-  // configuration error, so it fails under `not-` too.
-  if (!tools) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'No tools configured in provider, but output contains tool calls',
-      assertion,
-    };
-  }
-  if (
-    !Array.isArray(tools) ||
-    tools.some(
-      (tool) =>
-        !tool ||
-        typeof tool !== 'object' ||
-        typeof tool.type !== 'string' ||
-        (tool.type === 'function' && !('function' in tool) && typeof tool.name !== 'string'),
-    )
-  ) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Expected tools to be an array of tool definitions',
-      assertion,
-    };
-  }
-  try {
-    const functions = tools
-      .filter((tool) => tool.type === 'function')
-      .map((tool) => ('function' in tool ? tool.function : tool));
-    toolsOutput.forEach((toolOutput) =>
-      validateFunctionCall(toolOutput.function, functions, test.vars),
-    );
+    for (const call of functionsToCheck) {
+      validateFunctionCall(call, functions, test.vars);
+    }
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');

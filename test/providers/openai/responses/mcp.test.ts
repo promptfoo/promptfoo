@@ -56,15 +56,15 @@ describe('Responses MCP tools', () => {
       tools: [{ ...mcp, require_approval: 'never' as const }],
       outcome: { output: 'Page 42', error: null },
       rendered: 'MCP Tool Result (lookup): Page 42',
-      pass: true,
-      reason: 'MCP tool call succeeded for lookup',
+      pass: false,
+      reason: 'Expected a structured function call',
     },
     {
       tools: undefined,
       outcome: { output: null, error: 'Repository missing' },
       rendered: 'MCP Tool Error (lookup): Repository missing',
       pass: false,
-      reason: 'MCP tool call failed for lookup: Repository missing',
+      reason: 'MCP tool error record',
     },
   ])(
     'grades the rendered $outcome with accompanying assistant text',

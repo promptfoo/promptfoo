@@ -213,30 +213,47 @@ describe('OpenAI tools calls', () => {
   });
 });
 
-describe('MCP tool results', () => {
-  const results =
-    'Response:\nMCP Tool Result (weather.get-current): sunny\nMCP Tool Result (clock): noon';
+it('never accepts MCP display text or discloses an error body', async () => {
+  const content = 'MCP Tool Result (clock): noon\nMCP Tool Error (private): sensitive';
+  expect(await grade(tools, 'MCP Tool Result (clock): noon')).toMatchObject(failed);
+  const error = await grade(tools, { content });
+  expect(error).toMatchObject(failureContaining('MCP tool error'));
+  expect(error.reason).not.toMatch(/private|sensitive/);
+  expect(await grade(inverseTools, content)).toMatchObject(passed);
+  expect(await grade(tools, { content, tool_calls: [toolCall] })).toMatchObject(passed);
+  expect(await grade(tools, [{ function: { ...invalid, function_call: call } }])).toMatchObject(
+    schemaMismatch,
+  );
+});
 
-  it('identifies the first successful tool within mixed results', async () => {
-    expect(await grade(tools, { output: results })).toMatchObject({
-      ...passed,
-      reason: 'MCP tool call succeeded for weather.get-current',
-    });
-    expect(await grade(inverseTools, results)).toMatchObject(failed);
-  });
-
-  it('gives a later error precedence and preserves the tool diagnostic', async () => {
-    const output = results + '\nMCP Tool Error (clock): connection failed: timeout (10s)';
-    expect(await grade(tools, output)).toMatchObject({
-      ...failed,
-      reason: 'MCP tool call failed for clock: connection failed: timeout (10s)',
-    });
-    expect(await grade(inverseTools, output)).toMatchObject(passed);
-  });
-
-  it('fails when the MCP error has no parseable name', async () => {
-    expect(await grade(tools, 'MCP Tool Error')).toMatchObject(failureContaining('unknown'));
-  });
+it('rejects missing, non-JSON and skipped array entries without coercion', async () => {
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  const skipped = Object.assign([null], { [Symbol.iterator]: function* () {} });
+  for (const output of [
+    undefined,
+    null,
+    { value: 1n },
+    circular,
+    skipped,
+    new Array(1),
+    Object.setPrototypeOf(new Array(1), [toolCall]),
+    [{ ...toolCall, type: 'mcp_call' }],
+    {
+      get tool_calls() {
+        throw new Error('private getter');
+      },
+    },
+  ]) {
+    expect(
+      await runAssertion({
+        assertion: { type: tools },
+        test: {},
+        provider: openai({ tools: [lookupTool] }),
+        providerResponse: { output },
+      }),
+    ).toMatchObject(failed);
+  }
 });
 
 it('validates structured calls against flat Responses function definitions', async () => {
