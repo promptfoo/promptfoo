@@ -12,7 +12,7 @@ providers:
         # Navigate to the demo
         - action: navigate
           args:
-            url: 'http://localhost:7860'
+            url: 'http://127.0.0.1:7860'
 
         # Wait for initial page load
         - action: wait

@@ -153,8 +153,11 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
     const model = result.body.model;
     const apiUrl = new URL(this.getApiUrl());
-    if (isBedrockMantleEndpoint(apiUrl.href)) {
-      assertBedrockModelRoute('chat', model);
+    const endpoint = getBedrockBillingEndpoint(apiUrl.hostname);
+    if (endpoint) {
+      assertBedrockModelRoute(endpoint.service === 'runtime' ? 'runtime-chat' : 'chat', model);
+    }
+    if (endpoint?.service === 'mantle') {
       const expectedPath = new URL(
         getBedrockMantleChatBaseUrl(DEFAULT_BEDROCK_MANTLE_CHAT_REGION, model),
       ).pathname;

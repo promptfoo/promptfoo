@@ -13,11 +13,11 @@ Here's a basic example of configuring providers in your promptfoo YAML config:
 
 ```yaml
 providers:
-  - anthropic:messages:claude-opus-5
-  - openai:gpt-5
-  - openai:gpt-5-mini
-  - google:gemini-3.6-flash
-  - id: vertex:gemini-3.6-flash
+  - anthropic:messages:claude-sonnet-5-6
+  - openai:gpt-6.2-sol
+  - openai:gpt-6-luna
+  - google:gemini-3.8-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
 ```
@@ -26,8 +26,8 @@ providers:
 
 | API Providers                                           | Description                                                      | Syntax & Example                                                                                                      |
 | ------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6-sol`                                                                             |
-| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-opus-5-5`                                                                                  |
+| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6.2-sol`                                                                           |
+| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-sonnet-5-6`                                                                                |
 | [Claude Agent SDK](./claude-agent-sdk.md)               | Claude Agent SDK                                                 | `anthropic:claude-agent-sdk`                                                                                          |
 | [Claude Managed Agents](./claude-managed-agents.md)     | Hosted Claude agents and dynamic workflows                       | `anthropic:managed-agents`                                                                                            |
 | [HTTP](./http.md)                                       | Generic HTTP-based providers                                     | `https://api.example.com/v1/chat/completions`                                                                         |
@@ -46,7 +46,7 @@ providers:
 | [Open Interpreter](./openinterpreter.md)                | Open Interpreter coding agent with sandbox and approval controls | `openinterpreter:gpt-5.4`                                                                                             |
 | [Abliteration](./abliteration.md)                       | OpenAI-compatible chat and multimodal models                     | `abliteration:abliterated-model-large-v2`                                                                             |
 | [AI21 Labs](./ai21.md)                                  | Jamba models                                                     | `ai21:jamba-mini`                                                                                                     |
-| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek-r1`                                                                                            |
+| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek/deepseek-v4-pro`                                                                               |
 | [Ainestra Cloud](./ainestra.md)                         | Unified API gateway for Claude, GPT, DeepSeek, GLM, Kimi & image | Compatible with OpenAI & Anthropic syntax                                                                             |
 | [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen-max` or `qwen-plus`                                                                                     |
 | [Atlas Cloud](./atlascloud.md)                          | OpenAI-compatible AI model aggregation platform                  | `atlascloud:deepseek-v3`                                                                                              |
@@ -58,7 +58,7 @@ providers:
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
-| [CometAPI](./cometapi.md)                               | 500+ AI models from multiple providers via unified API           | `cometapi:chat:gpt-5-mini` or `cometapi:image:dall-e-3`                                                               |
+| [CometAPI](./cometapi.md)                               | OpenAI-compatible text and image models                          | `cometapi:responses:gpt-6.3-astra` or `cometapi:image:gpt-image-2.6-sunburst`                                         |
 | [Cohere](./cohere.md)                                   | Cohere chat, embeddings, and audio transcription                 | `cohere:command-a-03-2025`, `cohere:transcription`                                                                    |
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
@@ -101,9 +101,9 @@ providers:
 | [Slack](./slack.md)                                     | Human feedback via Slack channels/DMs                            | `slack:C0123ABCDEF` or `slack:channel:C0123ABCDEF`                                                                    |
 | [Snowflake Cortex](./snowflake.md)                      | Snowflake's AI platform with Claude, GPT, and Llama models       | `snowflake:mistral-large2`                                                                                            |
 | [Together AI](./togetherai.md)                          | Various hosted models                                            | Compatible with OpenAI syntax                                                                                         |
-| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-5`, `truefoundry:anthropic-main/claude-sonnet-5`                                         |
+| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-6.1-terra`, `truefoundry:anthropic-main/claude-sonnet-5`                                 |
 | [TypeSafe](./typesafe.md)                               | Jev System One model for fast grading and classification         | `typesafe:jev-latest`, `typesafe:jev-1.13.0`                                                                          |
-| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-4o-mini`, `vercel:anthropic/claude-sonnet-5`                                                       |
+| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-6-luna`, `vercel:anthropic/claude-sonnet-5`                                                        |
 | [Voyage AI](./voyage.md)                                | Specialized embedding models                                     | `voyage:voyage-3`                                                                                                     |
 | [vLLM](./vllm.md)                                       | Local OpenAI-compatible serving and self-hosted judges           | `openai:chat:<served-model-name>` with `apiBaseUrl`                                                                   |
 | [Ollama](./ollama.md)                                   | Local                                                            | `ollama:chat:llama3.3`                                                                                                |
@@ -127,7 +127,11 @@ providers:
 
 ## Provider Syntax
 
-Providers are specified using various syntax options:
+Pick an ID from your endpoint's model list. Check the region, supported inputs and API before using an example. A router may require a publisher prefix, while a private endpoint may require a deployment name.
+
+For a new OpenAI-compatible model, select [Chat Completions or Responses](./openai.md). Use `omitDefaults: true` if the endpoint rejects default sampling or token limits. Set a supported output limit explicitly and run a small eval before changing a saved comparison.
+
+Common formats include the following.
 
 1. Simple string format:
 
@@ -135,7 +139,7 @@ Providers are specified using various syntax options:
    provider_name:model_name
    ```
 
-   Example: `openai:gpt-5` or `anthropic:claude-opus-5`
+   Example: `openai:gpt-6.2-sol` or `anthropic:messages:claude-sonnet-5-6`
 
 2. Object format with configuration:
 
@@ -149,7 +153,7 @@ Providers are specified using various syntax options:
    Example:
 
    ```yaml
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        max_output_tokens: 2048
    ```
@@ -159,16 +163,16 @@ Providers are specified using various syntax options:
    Load a single provider:
 
    ```yaml title="provider.yaml"
-   id: openai:gpt-5
+   id: openai:gpt-6.2-sol
    ```
 
    Or multiple providers:
 
    ```yaml title="providers.yaml"
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        reasoning: { effort: low }
-   - id: anthropic:messages:claude-opus-5
+   - id: anthropic:messages:claude-sonnet-5-6
      config:
        max_tokens: 1000
    ```
@@ -194,7 +198,7 @@ You can also specify API keys in your configuration file:
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       apiKey: your_api_key_here
 ```
@@ -273,11 +277,11 @@ Many providers support these common configuration options:
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
+On OpenAI, `openai:gpt-6.2-sol` uses the [Responses API](./openai.md#responses-api) by default. For Chat Completions without tools, use `openai:chat:gpt-6.2-sol`.
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       max_output_tokens: 2048
       reasoning: { effort: low }
@@ -289,12 +293,13 @@ Promptfoo supports the Model Context Protocol (MCP) for enabling advanced tool u
 
 ### Basic MCP Configuration
 
-Enable MCP for a provider by adding the `mcp` block to your provider's configuration:
+Add an `mcp` block to your provider configuration. GPT-6 Luna requires `reasoning_effort: none` to call tools through Chat Completions.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         server:
@@ -309,8 +314,9 @@ You can connect a single provider to multiple MCP servers:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         servers:
