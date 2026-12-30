@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runCapture } from '../../../src/commands/online/capture';
 import { MAX_EVENT_BYTES, readJson } from '../../../src/commands/online/store';
 import { getConfigDirectoryPath, setConfigDirectoryPath } from '../../../src/util/config/manage';
@@ -162,12 +162,13 @@ describe('capture hook protocol', () => {
   });
 
   it('writes nothing to the project when the config directory is relative', async () => {
-    const relative = path.relative(process.cwd(), directory);
+    const relative = path.basename(directory);
+    onTestFinished(() => fs.rm(relative, { recursive: true, force: true }));
     setConfigDirectoryPath(relative);
     await runCapture(['--agent', 'generic']);
     expect(process.stdout.write).toHaveBeenCalledExactlyOnceWith('{}\n');
     expect(stderr()).toContain('PROMPTFOO_CONFIG_DIR must be absolute');
-    expect(await fs.readdir(directory)).toEqual([]);
+    await expect(fs.stat(relative)).rejects.toThrow('ENOENT');
   });
 
   it('fails open when there is no home directory to put the queue in', async () => {
