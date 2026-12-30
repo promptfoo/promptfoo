@@ -31,6 +31,8 @@ npm install promptfoo @anthropic-ai/claude-agent-sdk@^0.3.273
 The provider checks for version `0.3.273` or later within `0.3.x` when called. It resolves the SDK from your config directory or its parents, including when Promptfoo is installed globally. Anthropic distributes the SDK under a [proprietary license](https://github.com/anthropics/claude-agent-sdk-typescript/blob/9f51899c3e04f15951949ceac81849265d545579/LICENSE.md).
 :::
 
+If Claude replies in multiple text blocks, older CLIs can return only the last one. A `not-contains` assertion can then pass even if the text appears in an earlier block. Use SDK `0.3.352` or later with its bundled CLI. If you supply your own executable, use Claude Code `2.1.352` or later.
+
 ## Setup
 
 The easiest way to get started is with an Anthropic API key. You can set it with the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.

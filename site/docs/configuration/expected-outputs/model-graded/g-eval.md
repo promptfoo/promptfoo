@@ -58,7 +58,7 @@ Like other model-graded assertions, you can override the default evaluator:
 assert:
   - type: g-eval
     value: 'Ensure response is factually accurate'
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 Or globally via test options:
@@ -66,7 +66,7 @@ Or globally via test options:
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 To set sampling parameters for both grading calls, use a provider object. On OpenAI, GPT-6 Sol accepts `temperature` through Responses when `reasoning.effort` is `none`.
@@ -90,7 +90,7 @@ To reuse a configured LiteLLM provider for both grading calls, reference its ID 
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
   - id: litellm:gemini-pro
     config:
       apiBaseUrl: http://localhost:4000
@@ -98,7 +98,7 @@ providers:
 
 tests:
   - providers:
-      - openai:gpt-5
+      - openai:gpt-5.5
     assert:
       - type: g-eval
         value: 'Check whether the answer is grounded and complete'
@@ -117,7 +117,7 @@ prompts:
     Write a technical explanation of {{topic}} 
     suitable for a beginner audience.
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 tests:
   - vars:
       topic: 'quantum computing'
