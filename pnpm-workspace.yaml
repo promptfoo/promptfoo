@@ -8,9 +8,14 @@ packages:
 # `npm ci`, which has no equivalent setting, so this covers the optional local pnpm path
 # only -- Renovate remains the control that gates what actually reaches main.
 minimumReleaseAge: 14400
+# Allow the patched Agents archive dependency during the cooldown.
+minimumReleaseAgeExclude:
+  - 'tar@8.2.3'
 
-# Use the CLI's patched glob for Storybook and literal profile cleanup for Playwright.
+# Mirror the scoped npm overrides for local pnpm installs.
 overrides:
+  '@openai/agents-core>tar@7.5.22': '^8.2.3'
+  '@openai/agents-core>tar@8.0.4': '^8.2.3'
   '@joshwooding/vite-plugin-react-docgen-typescript>glob': '$glob'
   'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.4.1'
   'puppeteer-extra-plugin-user-data-dir@2.4.1>rimraf': 'file:./vendor/rimraf-compat'

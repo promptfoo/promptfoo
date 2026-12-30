@@ -38,8 +38,8 @@ SDK 0.22.0, 0.23.0, and 0.23.1 pin `tar` 7.5.22 through `@openai/agents-core`. S
 {
   "overrides": {
     "@openai/agents-core": {
-      "tar@7.5.22": "^8.1.9",
-      "tar@8.0.4": "^8.1.9"
+      "tar@7.5.22": "^8.2.3",
+      "tar@8.0.4": "^8.2.3"
     }
   }
 }
