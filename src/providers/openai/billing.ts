@@ -9,6 +9,7 @@ import {
   getOpenAICacheWriteInputTokens,
   isAzureOpenAiEndpoint,
   isOpenAiFirstPartyApiUrl,
+  normalizeOpenAiApiHost,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
   OPENAI_GPT6_CYBER_MODELS,
@@ -834,15 +835,11 @@ function usesOpenAIRegionalProcessing(
   }
 
   const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
-  try {
-    const hostname = new URL(url).hostname.toLowerCase();
-    return (
-      OPENAI_REGIONAL_PROCESSING_HOSTNAMES.has(hostname) ||
-      getBedrockBillingEndpoint(hostname)?.service === 'mantle'
-    );
-  } catch {
-    return false;
-  }
+  const hostname = normalizeOpenAiApiHost(URL.parse(url)?.hostname ?? '');
+  return (
+    OPENAI_REGIONAL_PROCESSING_HOSTNAMES.has(hostname) ||
+    getBedrockBillingEndpoint(hostname)?.service === 'mantle'
+  );
 }
 
 type BedrockPriceRoute = {
@@ -1209,11 +1206,7 @@ function getTrustedAccessModelRates(
   ) {
     return undefined;
   }
-  try {
-    if (new URL(options.apiUrl).hostname.toLowerCase() !== 'api.openai.com') {
-      return undefined;
-    }
-  } catch {
+  if (normalizeOpenAiApiHost(URL.parse(options.apiUrl)?.hostname ?? '') !== 'api.openai.com') {
     return undefined;
   }
 

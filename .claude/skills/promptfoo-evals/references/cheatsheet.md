@@ -134,7 +134,7 @@ Set the provider and model to use the same grader across runs. Scores can still 
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 
 tests:
   - description: 'Quality check'
