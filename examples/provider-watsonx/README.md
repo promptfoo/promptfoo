@@ -56,8 +56,6 @@ Afterwards, view the results:
 npx promptfoo view
 ```
 
-## Models Tested
+## Models
 
-- **IBM Granite 3.3 8B** - Latest recommended Granite model
-- **Meta Llama 3.3 70B** - Latest Llama model
-- **Mistral Large** - Flagship Mistral model
+This example uses the chat API with Granite 4 H Small, Llama 3.3 70B and Mistral Small 3.1. Check the [regional model catalog](https://www.ibm.com/docs/en/watsonx/saas?topic=solutions-supported-foundation-models) before running the comparison.
