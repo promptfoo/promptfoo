@@ -1,6 +1,5 @@
 import React, { useId } from 'react';
 
-import Link from '@docusaurus/Link';
 import styles from './styles.module.css';
 
 // After each UTC month closes, refresh the totals and cumulative reach, roll the
@@ -92,21 +91,6 @@ export default function HomepageAdoption() {
             <h2>Used at {fortune100Count} of the Fortune 100</h2>
           </div>
         </div>
-        <details className={styles.methodology}>
-          <summary>
-            <strong>How we count</strong> <span>Monthly trends from {trendPeriod}</span>
-          </summary>
-          <p>
-            The CLI reports runs and detects CI through{' '}
-            <Link to="/docs/configuration/telemetry/">telemetry</Link>. Each pass, failure or error
-            counts as one test. Totals include retries, examples and internal use. Offline runs and
-            runs with telemetry disabled may be missing. Each chart uses its own scale.
-          </p>
-          <p>
-            We match runs and uploads to Fortune 100 companies by email domain, including
-            subsidiaries. A match can reflect one person trying Promptfoo.
-          </p>
-        </details>
       </div>
     </section>
   );

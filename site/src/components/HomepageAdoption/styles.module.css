@@ -109,32 +109,6 @@
   background: var(--pf-red-dark);
 }
 
-.methodology {
-  grid-column: 1 / -1;
-  margin-top: 10px;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.methodology summary {
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.methodology summary strong {
-  margin-right: 0.75rem;
-  color: var(--pf-red-darker);
-}
-
-.methodology summary span {
-  display: inline-block;
-}
-
-.methodology p {
-  max-width: 85ch;
-  margin: 0.5rem 0 0;
-}
-
 @media (max-width: 1130px) {
   .adoption {
     grid-template-columns: 1.13fr 1fr;
