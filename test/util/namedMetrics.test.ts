@@ -37,6 +37,21 @@ describe('accumulateNamedMetrics', () => {
     });
   });
 
+  it.each(['iterator', 'hole'])('counts indexed grades after custom scoring (%s)', (change) => {
+    const componentResults = [component('Quality'), component('Quality')];
+    if (change === 'iterator') {
+      componentResults[Symbol.iterator] = () => [].values();
+    } else {
+      componentResults.length += 1;
+    }
+    const accumulator = empty();
+    accumulateNamedMetrics(accumulator, {
+      namedScores: { Quality: 1 },
+      gradingResult: { ...component(), componentResults },
+    });
+    expect(accumulator.namedScoresCount).toEqual({ Quality: 2 });
+  });
+
   it('counts each row with its own variables and preserves legacy unweighted sums', () => {
     const accumulator = empty();
     const gradingResult = {

@@ -25,13 +25,15 @@ export function accumulateNamedMetrics(
     return;
   }
 
-  const assertionCounts = new Map<string, number>();
-  for (const componentResult of gradingResult?.componentResults ?? []) {
-    const metric = renderMetricName(componentResult.assertion?.metric, testVars);
+  // As before, count indexed grades and skip holes left by a custom scoring function.
+  const components = gradingResult?.componentResults ?? [];
+  const assertionCounts = components.reduce((counts, component) => {
+    const metric = renderMetricName(component.assertion?.metric, testVars);
     if (metric !== undefined) {
-      assertionCounts.set(metric, (assertionCounts.get(metric) ?? 0) + 1);
+      counts.set(metric, (counts.get(metric) ?? 0) + 1);
     }
-  }
+    return counts;
+  }, new Map<string, number>());
 
   const namedScoreWeights = gradingResult?.namedScoreWeights;
   accumulator.namedScoreWeights ||= {};
