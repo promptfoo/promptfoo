@@ -467,7 +467,7 @@ describe('Bedrock Responses billing', () => {
   };
 
   it.each([
-    [sol, 0.014938, 1.991],
+    [sol, 0.0214225, 2.497],
     [terra, 0.008569, 0.9988],
     [luna, 0.0008569, 0.09988],
   ] as const)(
@@ -507,7 +507,7 @@ describe('Bedrock Responses billing', () => {
       usage: { ...usage, input_tokens: 1000, output_tokens: 500 },
     });
     const provider = createProvider(sol, { config: { tools: [{ type: 'web_search_preview' }] } });
-    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.0254, 10);
+    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.032, 10);
   });
 
   it('honors the effective model for capabilities and billing', async () => {
@@ -978,10 +978,10 @@ it('bills separate Safeguard requests at the explicit rates under an enabled cac
 });
 
 describe.each([
-  ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2', 4.4],
-  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 2.2],
-  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 0.11],
-] as const)('%s on Mantle', (model, region, input) => {
+  ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2', 5.5, 33],
+  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 2.2, 11],
+  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 0.11, 0.55],
+] as const)('%s on Mantle', (model, region, input, output) => {
   it.each([false, true])('preserves the Blue ID and rates (override: %s)', async (override) => {
     const config = { reasoning_effort: 'high', temperature: 0.5 };
     const provider = override
@@ -995,7 +995,7 @@ describe.each([
     expect(body).not.toHaveProperty('temperature');
     expect(body).not.toHaveProperty('access_programs');
     expect(sent().url).toBe(endpoint(region));
-    expect(result.cost).toBeCloseTo(((10 + 5 * 5) * input) / 1e6, 12);
+    expect(result.cost).toBeCloseTo((10 * input + 5 * output) / 1e6, 12);
   });
 });
 
