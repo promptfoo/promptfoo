@@ -324,6 +324,8 @@ it.each(['openai.gpt-6.3-astra', 'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
 
 it.each([
   ['openai.gpt-6-astra', 'us-west-2'],
+  ['openai.gpt-6.2-cyber', 'us-east-1'],
+  ['openai.gpt-6-cyber', 'us-east-1'],
   ['openai.gpt-6.1-sol', 'us-east-1'],
   ['openai.gpt-6.1-terra', 'us-east-1'],
   ['openai.gpt-6-sol', 'us-east-1'],
