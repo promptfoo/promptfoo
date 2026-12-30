@@ -447,6 +447,12 @@ Show details of a specific resource. If no ID is provided, promptfoo shows the m
 | `prompt <id>`  | Show details of a specific prompt  |
 | `dataset <id>` | Show details of a specific dataset |
 
+Use `promptfoo show eval [id] --compare 0,1` to compare two zero-based columns of a saved eval. The gap is the first column's mean score minus the second's on the same tests. No model calls are made.
+
+The comparison matches rows by test index, counts incomplete pairs and execution errors separately, and keeps ordinary assertion failures. It requires at least two valid pairs and rejects duplicates and repeated runs. Use independent test cases. Exclusions can bias the comparison.
+
+The 95% percentile interval and lead counts use 2,000 paired bootstrap draws with seed 42. Lead counts describe the resamples, not the probability that a column is better. A small sample or constant gaps can give a misleadingly narrow interval.
+
 ## `promptfoo delete <id>`
 
 Deletes a specific resource.
