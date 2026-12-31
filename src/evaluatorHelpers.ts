@@ -166,12 +166,12 @@ function* sources(value: unknown) {
 }
 
 export function setLoadedKeys(row: Row, names: string[]) {
-  if (names.length || loadedKeys(row).length) {
-    row.metadata = {
-      ...row.metadata,
-      __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: names },
-    };
-  }
+  // An explicit empty list prevents a later metadata merge from restoring
+  // the default's marker after a test overrides its last imported variable.
+  row.metadata = {
+    ...row.metadata,
+    __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: names },
+  };
 }
 
 // A trusted input transform can replace an imported value with a new reference.
@@ -213,7 +213,9 @@ export function snapshotHookInputs(input: Row) {
         }
       }
     }
-    setLoadedKeys(row, [...loaded]);
+    if (loaded.size) {
+      setLoadedKeys(row, [...loaded]);
+    }
   };
 }
 
@@ -233,7 +235,7 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
     }
     // A register can reuse media already explicitly declared on this row.
     if (
-      !Object.hasOwn(registers, name) ||
+      !Object.prototype.hasOwnProperty.call(registers, name) ||
       (registers[name] === value &&
         value.startsWith('file://') &&
         (isImageFile(value) || isAudioFile(value) || isVideoFile(value)))
@@ -247,6 +249,28 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
       protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
     },
     run,
+  );
+}
+
+// Plain IDs and metadata do not turn an authored prompt function into a data
+// source. Check keys as well as values before a function can serialize them.
+function isSimpleRuntimeValue(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (value == null || typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return /^[\w. -]*$/.test(value);
+  }
+  if (typeof value !== 'object' || seen.has(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== null && proto !== Object.prototype) {
+    return false;
+  }
+  seen.add(value);
+  return Object.entries(value).every(
+    ([key, child]) => isSimpleRuntimeValue(key, seen) && isSimpleRuntimeValue(child, seen),
   );
 }
 
@@ -470,7 +494,10 @@ export async function renderPrompt(
   // Preserve the original exclusions when a strategy renders again without options.
   if (options?.nestedFileVarNames) {
     for (const name of skipRenderVars ?? []) {
-      if (Object.hasOwn(vars, name)) {
+      if (isRuntimeVar(name) && name !== '_conversation' && isSimpleRuntimeValue(vars[name])) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(vars, name)) {
         rowSources.getStore()?.protectedKeys.add(name);
       }
     }
@@ -648,7 +675,10 @@ export async function renderPrompt(
 
         // Merge config if provided
         if (result.config) {
-          if (options?.literalFunctionResult && Object.keys(result.config).length) {
+          if (
+            (options?.literalFunctionResult && Object.keys(result.config).length) ||
+            (rowSources.getStore()?.protectedKeys.size && !sources(result.config).next().done)
+          ) {
             throw new Error(
               'Move dynamic prompt config to static config when using generated literal variables.',
             );
@@ -682,8 +712,17 @@ export async function renderPrompt(
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped, nunjucks);
   // The result can contain earlier model output, which must never run as a template.
-  if (receivesConversation || (prompt.function && rowSources.getStore()?.protectedKeys.size)) {
+  if (receivesConversation) {
     return basePrompt;
+  }
+  const protectedKeys = rowSources.getStore()?.protectedKeys;
+  if (prompt.function && protectedKeys?.size) {
+    // Dynamic red-team prompts can leave one literal {{query}} for the engine.
+    // Never evaluate other expressions or values from a different input.
+    const key = /^[^{}\\]*\{\{\s*(\w+)\s*\}\}[^{}\\]*$/.exec(basePrompt)?.[1];
+    if (!key || protectedKeys.size !== 1 || !protectedKeys.has(key)) {
+      return basePrompt;
+    }
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

@@ -837,7 +837,7 @@ export function projectOperationalMetadata(
   const varsFileKeys =
     retainedVars && typeof retainedVars === 'object'
       ? getLiteralVarNames({ metadata }, 'vars', 'varsFileKeys')?.filter(
-          (key) => key === '[REDACTED]' || Object.hasOwn(retainedVars, key),
+          (key) => key === '[REDACTED]' || Object.prototype.hasOwnProperty.call(retainedVars, key),
         )
       : undefined;
   if (!origin && !literalVars && !varsFileKeys && !agentOutcome) {

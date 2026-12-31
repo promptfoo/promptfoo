@@ -16,11 +16,11 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
-import { isRuntimeVar } from './comparison';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
+import { isRuntimeVar } from './runtimeVars';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';

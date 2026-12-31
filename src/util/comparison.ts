@@ -2,31 +2,11 @@ import deepEqual from 'fast-deep-equal';
 import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
+import { isRuntimeVar } from './runtimeVars';
 
 import type { Vars } from '../types/index';
 
-/**
- * Explicit runtime variable names that don't follow the underscore convention.
- * These are added during evaluation but aren't part of the original test definition.
- *
- * - sessionId: Added by multi-turn strategy providers (GOAT, Crescendo)
- *
- * Note: Variables starting with underscore (e.g., _conversation) are automatically
- * treated as runtime variables and filtered out.
- */
-const EXPLICIT_RUNTIME_VAR_KEYS = ['sessionId'] as const;
-
-/**
- * Checks if a variable key is a runtime-only variable that should be filtered
- * when comparing test cases.
- *
- * Runtime variables are identified by:
- * 1. Starting with underscore (_) - convention for internal/runtime vars
- * 2. Being in the explicit runtime var list (for legacy vars like sessionId)
- */
-export function isRuntimeVar(key: string): boolean {
-  return key.startsWith('_') || EXPLICIT_RUNTIME_VAR_KEYS.includes(key as any);
-}
+export { isRuntimeVar };
 
 /**
  * Filters out runtime-only variables that are added during evaluation
