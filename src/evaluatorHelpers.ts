@@ -133,17 +133,50 @@ export function resolveVariables(
     }
   }
 
+  // Collapse simple alias chains iteratively so they don't consume the
+  // recursion budget for templates that can branch. Stop at opaque inputs.
+  const aliases = new Map<string, string>();
+  function aliasTarget(start: string): string {
+    let key = start;
+    const seen = new Set<string>();
+    while (!skipped.has(key) && !seen.has(key)) {
+      const cached = aliases.get(key);
+      if (cached) {
+        key = cached;
+        break;
+      }
+      const value = original[key];
+      const next = typeof value === 'string' && /^\{\{\s*(\w+)\s*\}\}$/.exec(value)?.[1];
+      if (
+        !next ||
+        !Object.prototype.hasOwnProperty.call(original, next) ||
+        typeof original[next] !== 'string'
+      ) {
+        break;
+      }
+      seen.add(key);
+      key = next;
+    }
+    // Leave cyclic references to the normal stack guard. Cache their
+    // identities too, so a large cycle isn't walked again for every node.
+    const cyclic = seen.has(key);
+    for (const name of seen) {
+      aliases.set(name, cyclic ? name : key);
+    }
+    return cyclic ? start : key;
+  }
+
   // Follow references in the authored string, never the text inserted from a
   // skipped variable. This also resolves ordinary chains beside a literal
   // payload independently of property order.
   function expand(text: string, stack: Set<string>): { text: string; literal: boolean } {
     let literal = false;
-    const result = text.replace(placeholder, (match: string, key: string) => {
-      if (
-        !Object.prototype.hasOwnProperty.call(original, key) ||
-        stack.has(key) ||
-        stack.size > 5
-      ) {
+    const result = text.replace(placeholder, (match: string, name: string) => {
+      if (!Object.prototype.hasOwnProperty.call(original, name) || stack.size > 5) {
+        return match;
+      }
+      const key = aliasTarget(name);
+      if (stack.has(key)) {
         return match;
       }
       const target = original[key];

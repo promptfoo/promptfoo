@@ -59,6 +59,24 @@ describe('evaluatorHelpers', () => {
         PROMPTFOO_DISABLE_JSON_AUTOESCAPE: undefined,
       });
     });
+    it.each([false, true])(
+      'resolves long JSON alias chains in either order (reversed %s)',
+      async (reverse) => {
+        const aliases = Array.from({ length: 20 }, (_, i) => [
+          'a' + i,
+          i === 0 ? 'Ada' : '{{ a' + (i - 1) + ' }}',
+        ]);
+        const vars = {
+          ...Object.fromEntries(reverse ? aliases.reverse() : aliases),
+          report: { title: '{{ a19 }} {{ saved }}' },
+          saved: '{{ a19 }}',
+        };
+        const prompt = toPrompt('{"message":"{{ a19 }} | {{ report.title }}"}');
+        const text = await renderPrompt(prompt, vars, {}, undefined, ['saved']);
+        expect(JSON.parse(text).message).toBe('Ada | Ada {{ a19 }}');
+      },
+    );
+
     it('does not pre-render unrelated templates in a JSON prompt', async () => {
       const fail = vi.fn(() => {
         throw new Error('unexpected filter');
