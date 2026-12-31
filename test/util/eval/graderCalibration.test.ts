@@ -5702,6 +5702,229 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5104020800 keeps a leaf copy whose origin group copy was filtered out', async () => {
+      // Two groups share one correct classifier beside an
+      // incorrect one. The outer scorer retains only emitted
+      // copies: the first group copy, the leaf copy emitted
+      // beside the second group, and the incorrect copy. The
+      // leaf is the second group's surviving occurrence, so
+      // three observations at 2 / 3 score, live and after a
+      // JSON round trip, as reloading the inner aggregate
+      // before the outer aggregation already reads. Retaining
+      // a leaf beside its own group copy stays redundant: two
+      // observations at 1 / 2.
+      const buildInner = (): Promise<GradingResult> => {
+        const shared = classifier('cat');
+        const group = (): GradingResult => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        });
+        return aggregate([group(), group(), classifier('dog')]);
+      };
+      const retainCopies = (
+        inner: GradingResult,
+        indexes: readonly number[],
+      ): Promise<GradingResult> =>
+        aggregate([inner], async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: indexes.map((index) => received[index]),
+          };
+        });
+      const expectSummary = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+        }
+      };
+      for (const reload of [false, true]) {
+        const inner = await buildInner();
+        const outer = await retainCopies(
+          reload ? (JSON.parse(JSON.stringify(inner)) as GradingResult) : inner,
+          [1, 4, 5],
+        );
+        expectSummary(outer, 3, 2 / 3);
+      }
+      // Sibling discovery order must not change the verdict:
+      // the same retained copies in reversed order count the
+      // same three observations.
+      for (const indexes of [
+        [5, 4, 1],
+        [4, 5, 1],
+        [5, 1, 4],
+        [1, 5, 4],
+        [4, 1, 5],
+      ] as const) {
+        expectSummary(await retainCopies(await buildInner(), indexes), 3, 2 / 3);
+      }
+      for (const indexes of [
+        [1, 2, 5],
+        [3, 4, 5],
+      ] as const) {
+        expectSummary(await retainCopies(await buildInner(), indexes), 2, 0.5);
+      }
+      // Wrapping the first group copy beside the second
+      // group's leaf keeps three observations, in the mid
+      // result and through an outer aggregation retaining
+      // copies of it; wrapping the second group copy beside
+      // its own leaf stays redundant at two.
+      for (const [wrapIndex, scored, accuracy] of [
+        [1, 3, 2 / 3],
+        [3, 2, 0.5],
+      ] as const) {
+        const mid = await aggregate([await buildInner()], async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[wrapIndex]],
+              },
+              received[4],
+              received[5],
+            ],
+          };
+        });
+        expectSummary(mid, scored, accuracy);
+        expectSummary(await retainCopies(mid, [1, 2, 3]), scored, accuracy);
+        const reloadedMid = JSON.parse(JSON.stringify(mid)) as GradingResult;
+        expectSummary(await retainCopies(reloadedMid, [1, 2, 3]), scored, accuracy);
+      }
+    });
+
+    it('5104020809 does not retain entries trimmed from a marked whole list', async () => {
+      // A scorer wraps its complete received list, marking it
+      // as a whole list repeat, and a later scorer trims that
+      // same list in place while retaining the wrapper. The
+      // mark must not keep the removed entries alive.
+      const build = async (): Promise<{
+        result: GradingResult;
+        probes: WeakRef<GradingResult>[];
+      }> => {
+        const inner = await aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: `group ok ${'x'.repeat(1024)}`,
+              componentResults: [classifier('cat')],
+            },
+            {
+              ...classifier('dog'),
+              reason: `fail ${'y'.repeat(1024)}`,
+            },
+          ],
+          async (_scores, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: context!.componentResults!,
+              },
+            ],
+          }),
+        );
+        const list = inner.componentResults![0].componentResults!;
+        const probes = [new WeakRef(list[0]), new WeakRef(list[2])];
+        list.splice(0, list.length, list[1]);
+        return { result: inner, probes };
+      };
+      const { result, probes } = await build();
+      expect(result.componentResults![0].componentResults).toHaveLength(1);
+      const { setFlagsFromString } = await import('node:v8');
+      const { runInNewContext } = await import('node:vm');
+      // This sets the flag for the whole test worker; it only
+      // exposes gc and changes no other behaviour.
+      setFlagsFromString('--expose_gc');
+      const gc = runInNewContext('gc') as (() => void) | undefined;
+      if (typeof gc !== 'function') {
+        // Exposing gc after startup is not reliable on every
+        // runtime; without it this test cannot prove
+        // collection either way.
+        return;
+      }
+      for (let attempt = 0; attempt < 20; attempt++) {
+        // Yield before collecting: dereferencing a probe
+        // keeps its target alive for the current job, so a
+        // collection in the same job as the previous check
+        // would never release it.
+        await new Promise((resolve) => setImmediate(resolve));
+        gc();
+        await new Promise((resolve) => setImmediate(resolve));
+        if (probes.every((probe) => probe.deref() === undefined)) {
+          break;
+        }
+      }
+      expect(probes.map((probe) => probe.deref())).toEqual([undefined, undefined]);
+    });
+
+    it('keeps whole list repeats when the received list grows in place', async () => {
+      // A scorer appends to the received owner's list in place
+      // and returns two serialized clones of that owner holding
+      // the original contents, beside the standalone copy. The
+      // clones repeat the received list as it was received, so
+      // the internal copy roles stand in each repeat and the
+      // standalone copy is a genuine addition: five at 3 / 5,
+      // as the same return without the append reads.
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: context!.componentResults!,
+            },
+          ],
+        }),
+      );
+      const result = await aggregate([inner], async (_scores, context) => {
+        const owner = context!.componentResults!.find((entry) => entry.reason === 'wrapper ok')!;
+        const original = [...owner.componentResults!];
+        owner.componentResults!.push(original[2]);
+        const clone = (): GradingResult =>
+          JSON.parse(JSON.stringify({ ...owner, componentResults: original })) as GradingResult;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [clone(), clone(), original[1]],
+        };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(5);
+        expect(summary!.accuracy).toBeCloseTo(3 / 5);
+      }
+    });
+
     it('5070562467 reconciles nested standalone copies with whole list repeats', async () => {
       // A standalone copy in a fresh wrapper beside a whole list
       // repeat: the internal copy keeps its skipped role and
