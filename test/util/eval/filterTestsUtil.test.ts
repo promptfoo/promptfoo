@@ -309,6 +309,40 @@ it.each([
   },
 );
 
+it('keeps fragments in a restored session literal after a transform joins them', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'report.txt');
+  writeFileSync(file, 'private');
+  const marker = 'file://' + file;
+  const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
+  const sessionId = { parts: ['fil', marker.slice(3)], text: ['{', '{ name }}'] };
+  const failing = resultsFile([
+    { success: false, vars: { ...vars, sessionId }, testCase: { vars } },
+  ]);
+  const record = await doEval(
+    { filterFailing: failing, write: false, share: false, table: false },
+    {
+      providers: ['echo'],
+      prompts: ['{{ context.path }} | {{ context.text }} | {{ greeting }}'],
+      tests: [
+        {
+          vars,
+          options: {
+            transformVars:
+              "({context: {path: vars.sessionId.parts.join(''), text: vars.sessionId.text.join('')}})",
+          },
+        },
+      ],
+    },
+    undefined,
+    {},
+  );
+  expect((await record.getResults())[0].response?.output).toBe(
+    marker + ' | {{ name }} | Hello Ada',
+  );
+});
+
 it('keeps a restored model register opaque', async () => {
   const failing = resultsFile([
     {

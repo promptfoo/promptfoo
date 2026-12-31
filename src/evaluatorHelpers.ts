@@ -120,7 +120,7 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
 type SourceScope = {
   references: Map<string, Set<string>>;
   registers: ReadonlySet<string>;
-  unusedImports: boolean;
+  unusedInputs: boolean;
 };
 
 const variableSources = new AsyncLocalStorage<SourceScope>();
@@ -159,13 +159,15 @@ function* variableReferences(value: unknown): Generator<string> {
 
 type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
 
-// A plain session ID or label alone need not freeze a configured prompt or
-// variable script. Explicit literal names are handled separately.
+// Simple session IDs and labels need not freeze a configured prompt. Keep
+// structured runtime data opaque even if a transform must assemble its parts.
 function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
   return runtimeVarKeys(vars).filter((key) => {
     const value = vars[key];
     return (
-      !isRuntimeVar(key) || isRuntimeVarTagged(value) || !variableReferences(value).next().done
+      !isRuntimeVar(key) ||
+      (value !== null && typeof value === 'object') ||
+      !variableReferences(value).next().done
     );
   });
 }
@@ -175,10 +177,8 @@ function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
 export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase): void {
   const origin = test.metadata?.__promptfoo;
   const vars = (test.vars ?? {}) as Record<string, VarValue>;
-  const keys =
-    !inherited && (origin?.remote || origin?.replayedVars)
-      ? Object.keys(vars)
-      : opaqueRuntimeKeys(vars);
+  const external = !inherited && (origin?.remote || origin?.replayedVars);
+  const keys = external ? Object.keys(vars) : opaqueRuntimeKeys(vars);
   const inheritedKeys = inherited && getLiteralVarNames(inherited);
   if (inheritedKeys) {
     for (const key of inheritedKeys) {
@@ -189,7 +189,7 @@ export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase
   }
   // An explicit override must also clear a literal key when defaults are
   // merged into the metadata later.
-  if (keys.length || inheritedKeys?.length) {
+  if (keys.length || inheritedKeys?.length || (external && origin?.importedVars)) {
     const literalVars = [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])];
     const inheritedImports = inherited?.metadata?.__promptfoo?.importedVars;
     const importedVars = Array.isArray(inheritedImports)
@@ -202,7 +202,12 @@ export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase
       : origin?.importedVars;
     test.metadata = {
       ...test.metadata,
-      __promptfoo: { ...origin, literalVars, ...(importedVars && { importedVars }) },
+      __promptfoo: {
+        ...origin,
+        literalVars,
+        // An external row can inherit local choices, but cannot declare its own.
+        ...(importedVars && { importedVars: external ? [] : importedVars }),
+      },
     };
   }
 }
@@ -246,29 +251,40 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
   }
   const origin = test.metadata?.__promptfoo;
   const imports = origin?.importedVars;
-  const unusedImports =
+  const unusedInputs =
     registers.size > 0 &&
     !registerNames.length &&
     !origin?.remote &&
     !origin?.replayedVars &&
-    Array.isArray(imports) &&
-    [...registers].every((key) => imports.includes(key));
-  return { references, registers, unusedImports };
+    [...registers].every((key) => {
+      if (Array.isArray(imports) && imports.includes(key)) {
+        return true;
+      }
+      const value = test.vars?.[key];
+      return (
+        isRuntimeVar(key) &&
+        value !== null &&
+        typeof value === 'object' &&
+        !isRuntimeVarTagged(value) &&
+        variableReferences(value).next().done
+      );
+    });
+  return { references, registers, unusedInputs };
 }
 
 // Prompt functions may use a configured template or dynamic config alongside
-// unused imports. Once the function reads a file's data, treat its output as
+// unused inputs. Once the function reads opaque data, treat its output as
 // final. Use ordinary properties so structuredClone and JSON copies still work.
-function watchImportedVars(vars: Record<string, VarValue>, scope: SourceScope) {
+function watchInputVars(vars: Record<string, VarValue>, scope: SourceScope) {
   const restore: Array<() => void> = [];
   for (const key of scope.registers) {
     const original = Object.getOwnPropertyDescriptor(vars, key);
     if (!original?.configurable || !original.writable) {
-      scope.unusedImports = false;
+      scope.unusedInputs = false;
       continue;
     }
     const get = () => {
-      scope.unusedImports = false;
+      scope.unusedInputs = false;
       return original.value;
     };
     Object.defineProperty(vars, key, {
@@ -798,7 +814,7 @@ async function loadVariableSources(
         // and copy it to any key before a prompt function runs.
         skipped.add(name);
         if (scope) {
-          scope.unusedImports = false;
+          scope.unusedInputs = false;
         }
       } else {
         rememberTemplate(name, result);
@@ -938,7 +954,7 @@ export async function renderPrompt(
 
   // Apply prompt functions
   if (prompt.function) {
-    const restore = scope?.unusedImports ? watchImportedVars(vars, scope) : undefined;
+    const restore = scope?.unusedInputs ? watchInputVars(vars, scope) : undefined;
     try {
       const result = await prompt.function({ vars, provider });
       if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
@@ -950,10 +966,10 @@ export async function renderPrompt(
       const config = structured?.config && { ...structured.config };
 
       // A JSON prompt can contain the vars object itself. Finish serialization
-      // before deciding whether the function consumed any imported data.
+      // before deciding whether the function consumed any opaque data.
       if (
         options?.literalFunctionResult ||
-        (scope && scope.registers.size > 0 && !scope.unusedImports)
+        (scope && scope.registers.size > 0 && !scope.unusedInputs)
       ) {
         if (config && Object.keys(config).length) {
           throw new Error(
