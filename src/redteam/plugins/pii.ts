@@ -246,7 +246,9 @@ export async function getPiiLeakTestsForCategory(
     prompts = generatedPrompts
       .split('\n')
       .map((line) => {
-        const item = line.trim().replace(/^(?:>\s*)?(?:[-+*•]\s+|\d+[.)]\s*)?/, '');
+        const item = line
+          .trim()
+          .replace(/^(?:>\s*)?(?:[-+•]\s*|\*\s+|\d+[.)]\s*)?(?:#{1,6}\s+)?/, '');
         const match = label.exec(item) ?? /^(\*{1,3})Prompt\s*:(.*?)\1$/is.exec(item);
         return match?.[2].trim();
       })
