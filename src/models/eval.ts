@@ -105,7 +105,13 @@ interface MetadataKeyResult {
 // (eight containers including the root). Treat deeper values and all numbers
 // as opaque so neither a recursive reviver nor number conversion can alter them.
 function mapLegacyValues(json: string, map: (value: string) => string): string {
-  const opaqueDepth = 9;
+  // Each null marks an array element. A user field with the same name as
+  // a trace-path field (for example metadata.outputs) stays opaque.
+  const tablePath = ['table', 'body', null, 'outputs', null, 'metadata', PROMPTFOO_METADATA_KEY];
+  const resultPath = ['results', null, 'metadata', PROMPTFOO_METADATA_KEY];
+  let path = tablePath;
+  const container = /\s*:\s*([[{])/y;
+  let opaqueDepth = 9;
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -123,6 +129,19 @@ function mapLegacyValues(json: string, map: (value: string) => string): string {
         end += json[end] === '\\' ? 2 : 1;
       }
       tokens.lastIndex = end + 1;
+      // Keep unrelated objects and arrays as a single slice. A provider output
+      // can contain millions of numbers, even in a shallow response.
+      container.lastIndex = end + 1;
+      const value = depth < opaqueDepth && container.exec(json);
+      if (value) {
+        const key: string = JSON.parse(json.slice(index, end + 1));
+        if (depth === 1) {
+          path = key === 'table' ? tablePath : resultPath;
+        }
+        if (key !== path[depth - 1] || value[1] !== (path[depth] === null ? '[' : '{')) {
+          opaqueDepth = depth + 1;
+        }
+      }
       continue;
     }
     if (token === '{' || token === '[') {
@@ -135,6 +154,7 @@ function mapLegacyValues(json: string, map: (value: string) => string): string {
       if (depth-- !== opaqueDepth) {
         continue;
       }
+      opaqueDepth = 9;
     } else if (depth < opaqueDepth) {
       start = index;
     } else {

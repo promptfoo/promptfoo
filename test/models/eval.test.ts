@@ -690,8 +690,9 @@ describe('evaluator', () => {
       const source = await EvalFactory.createOldResult();
       const db = await getDb();
       const nested = '['.repeat(3000) + '9007199254740993' + ']'.repeat(3000);
+      const wide = '[' + '0, '.repeat(1000) + '2e3]';
       const note = JSON.stringify('escaped "7021" \\{[]}-3.2e+7');
-      const output = `{"traceId":"old","metadata":{"__promptfoo":{"traceLinkage":{},"note":${note}}},"response":{"output":${nested}}}`;
+      const output = `{"traceId":"old","metadata":{"__promptfoo":{"traceLinkage":{},"note":${note}},"outputs":${wide}},"response":{"output":${nested},"values":${wide}}}`;
       const payload = `{"table":{"body":[{"outputs":[${output}]}]},"results":[${output}]}`;
       await db.run(sql`UPDATE evals SET results = ${payload} WHERE id = ${source.id}`);
 
@@ -703,6 +704,7 @@ describe('evaluator', () => {
         .get();
 
       expect(row?.results.split(nested)).toHaveLength(3);
+      expect(row?.results.split(wide)).toHaveLength(5);
       expect(row?.results.split(note)).toHaveLength(3);
       expect(row?.results).not.toContain('traceId');
       expect(row?.results).not.toContain('traceLinkage');
