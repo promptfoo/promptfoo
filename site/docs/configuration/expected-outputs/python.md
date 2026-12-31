@@ -114,7 +114,7 @@ tests:
         value: 'context["vars"]["example"] in output'
 ```
 
-For an optional test variable, use `.get()` to supply a default. This uses `80` when the test case omits `threshold_percentage`.
+Inside your assertion function, use `.get()` to supply a default for an optional variable. This uses `80` only when `threshold_percentage` is missing from `context["vars"]`. An explicit `0` stays `0`.
 
 ```py
 threshold = context["vars"].get("threshold_percentage", 80)
