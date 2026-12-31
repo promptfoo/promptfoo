@@ -46,7 +46,14 @@ export function compileJsonSchema(
   if (typeof id !== 'string' || !id || id === '#' || id === '#/') {
     return ajv.compile(schema);
   }
-  const existing = ajv.getSchema(id);
+  // A nested ID under an anonymous root points to a relative JSON pointer.
+  // Resolving it with getSchema caches that pointer across unrelated roots.
+  const ref = ajv.refs[id.replace(/#\/?$/, '')];
+  invariant(
+    typeof ref !== 'string' || !ref.startsWith('#/'),
+    `Cannot reuse ${id} from an anonymous parent schema. Give the parent a unique $id.`,
+  );
+  const existing = ref === undefined ? undefined : ajv.getSchema(id);
   if (existing) {
     invariant(equals(existing.schema, schema), `Conflicting JSON schema already exists for ${id}`);
     return existing;

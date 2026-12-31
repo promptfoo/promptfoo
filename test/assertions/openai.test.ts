@@ -186,6 +186,25 @@ describe('OpenAI tools calls', () => {
     expect(await grade(tools, [toolCall], providerFor(valid))).toMatchObject(passed);
   });
 
+  it('does not reuse a nested validator from an unrelated anonymous schema', async () => {
+    const first = { $id: 'https://example.test/first', type: 'object' };
+    const second = { $id: 'https://example.test/second', type: 'object', required: ['other'] };
+    const check = (parameters: object) =>
+      grade(
+        tools,
+        [toolCall],
+        openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] }),
+      );
+
+    expect(await check({ allOf: [first] })).toMatchObject(passed);
+    expect(await check(first)).toMatchObject(failureContaining('anonymous parent'));
+    expect(await check({ $id: '#/allOf/0', type: 'object' })).toMatchObject(passed);
+    expect(await check({ allOf: [second] })).toMatchObject(schemaMismatch);
+    expect(await check({ $id: 'https://example.test/ref', $ref: second.$id })).toMatchObject(
+      schemaMismatch,
+    );
+  });
+
   it('rejects a conflicting rendered $id even under negation', async () => {
     const parameters = { ...lookup.parameters, $id: 'https://example.test/rendered-lookup' };
     const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
