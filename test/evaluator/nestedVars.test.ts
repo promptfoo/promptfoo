@@ -476,3 +476,66 @@ it('does not grant a serialized replacement row access to the previous occupantâ
     'fixture body',
   ]);
 });
+
+it('allows authored prompt functions with a plain imported value or inert register', async () => {
+  writeFileSync(path.join(dir, 'plain.txt'), 'fixture body\r\n');
+  writeFileSync(path.join(dir, 'plain.yaml'), 'doc: file://plain.txt\nname: Ada');
+  const imported = await readTest({ vars: 'plain.yaml' }, dir);
+  for (const data of [
+    { test: imported },
+    { test: { vars: { name: 'Ada' } }, registers: { saved: 0 } },
+  ]) {
+    const [result] = await runEval({
+      ...options,
+      ...data,
+      prompt: { ...toPrompt('greeting'), function: async () => 'Hello {{name}}' },
+    });
+    expect(result.response?.output).toBe('Hello Ada');
+  }
+});
+
+it('keeps imported templates literal even if a prompt function clears the value', async () => {
+  const [result] = await runEval({
+    ...options,
+    test: {
+      vars: { name: 'Ada', doc: '{{name}}' },
+      metadata: { __promptfoo: { varsFileKeys: ['doc'] } },
+    },
+    prompt: {
+      ...toPrompt('copy'),
+      function: async ({ vars }) => {
+        const text = String(vars.doc);
+        vars.doc = '';
+        return text;
+      },
+    },
+  });
+  expect(result.response?.output).toBe('{{name}}');
+});
+
+it('keeps local file defaults and scenario overrides separate from remote data', async () => {
+  const metadata = { __promptfoo: { remote: true, literalVars: [] } };
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context}}|{{item}}')],
+    defaultTest: { vars: { context: input } },
+    tests: [
+      { metadata, vars: { item: input } },
+      { metadata, vars: { context: input, item: 'remote' } },
+    ],
+    scenarios: [
+      { config: [{ vars: { context: input } }], tests: [{ metadata, vars: { item: 'local' } }] },
+      {
+        config: [{ metadata, vars: { context: input, item: input } }],
+        tests: [{ vars: { context: input } }],
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    'fixture body|' + input,
+    input + '|remote',
+    'fixture body|local',
+    'fixture body|' + input,
+  ]);
+});

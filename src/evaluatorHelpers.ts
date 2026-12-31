@@ -121,17 +121,24 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
   });
 }
 
-type Row = Pick<TestCase, 'vars' | 'metadata'>;
+// Remote rows can supply arbitrary JSON metadata. Only the in-process merge can
+// identify a local default or scenario variable inherited by a remote row.
+const localKeys = Symbol('localKeys');
+type Row = Pick<TestCase, 'vars' | 'metadata'> & { [localKeys]?: Set<string> };
 
 export function loadedKeys(row: Row): string[] {
   return getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
 }
 
 export function literalKeys(row: Row): string[] {
-  const names = Object.keys(row.vars ?? {});
-  return row.metadata?.__promptfoo?.remote
-    ? names
-    : [...(getLiteralVarNames(row) ?? []), ...names.filter(isRuntimeVar)];
+  const names = getLiteralVarNames(row) ?? [];
+  const remote = row.metadata?.__promptfoo?.remote;
+  return [
+    ...names,
+    ...Object.keys(row.vars ?? {}).filter(
+      (name) => isRuntimeVar(name) || (remote && !row[localKeys]?.has(name)),
+    ),
+  ];
 }
 
 export function dataKeys(row: Row): string[] {
@@ -174,6 +181,44 @@ export function setLoadedKeys(row: Row, names: string[]) {
   };
 }
 
+// Provenance follows the winning value when a scenario or test overrides a default.
+export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
+  const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
+  const imported = layers.some((layer) => layer && loadedKeys(layer).length);
+  if (!remote && !imported) {
+    return;
+  }
+  const loaded = new Set<string>();
+  const local = new Set<string>();
+  for (const layer of layers) {
+    if (!layer) {
+      continue;
+    }
+    const literal = remote ? new Set(literalKeys(layer)) : undefined;
+    for (const name of Object.keys(layer.vars ?? {})) {
+      loaded.delete(name);
+      if (literal?.has(name)) {
+        local.delete(name);
+      } else {
+        local.add(name);
+      }
+    }
+    for (const name of loadedKeys(layer)) {
+      loaded.add(name);
+    }
+  }
+  if (imported) {
+    setLoadedKeys(row, [...loaded]);
+  }
+  if (remote) {
+    row[localKeys] = local;
+    row.metadata = {
+      ...row.metadata,
+      __promptfoo: { ...row.metadata?.__promptfoo, remote: true },
+    };
+  }
+}
+
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
   const allowed = new Map<string, Set<string>>();
@@ -182,7 +227,11 @@ export function snapshotHookInputs(input: Row) {
       allowed.set(name, new Set(sources(value)));
     }
   }
+  const local = input[localKeys];
   return (row: Row) => {
+    if (local) {
+      row[localKeys] = local;
+    }
     const loaded = new Set(loadedKeys(row));
     for (const [name, value] of Object.entries(row.vars ?? {})) {
       for (const ref of sources(value)) {
@@ -203,6 +252,7 @@ export function snapshotHookInputs(input: Row) {
 const rowSources = new AsyncLocalStorage<{
   allowed: Map<string, string>;
   protectedKeys: Set<string>;
+  inputKeys: Set<string>;
 }>();
 
 export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
@@ -225,6 +275,9 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
   return rowSources.run(
     {
       allowed,
+      inputKeys: new Set(
+        test.metadata?.__promptfoo?.remote ? [] : [...loadedKeys(test), ...Object.keys(registers)],
+      ),
       protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
     },
     run,
@@ -238,7 +291,7 @@ function isSimpleRuntimeValue(value: unknown, seen = new WeakSet<object>()): boo
     return true;
   }
   if (typeof value === 'string') {
-    return /^[\w. -]*$/.test(value);
+    return /^[\w. \t\r\n-]*$/.test(value);
   }
   if (typeof value !== 'object' || seen.has(value)) {
     return false;
@@ -484,7 +537,18 @@ export async function renderPrompt(
   skipRenderVars = [...(skipRenderVars ?? []), ...runtimeVarKeys(vars)];
 
   let basePrompt = prompt.raw;
-  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  // An inert register or imported value must still be excluded from file loading.
+  // Check before a script or the prompt function can remove or change the value.
+  const row = rowSources.getStore();
+  const promptData =
+    prompt.function && row
+      ? [...row.protectedKeys].filter(
+          (name) =>
+            !row.inputKeys.has(name) ||
+            name === '_conversation' ||
+            !isSimpleRuntimeValue(vars[name]),
+        )
+      : [];
   const receivesConversation =
     prompt.function &&
     (Array.isArray(vars._conversation) ||
@@ -713,12 +777,11 @@ export async function renderPrompt(
   if (receivesConversation) {
     return basePrompt;
   }
-  const protectedKeys = rowSources.getStore()?.protectedKeys;
-  if (prompt.function && protectedKeys?.size) {
+  if (promptData.length) {
     // Dynamic red-team prompts can leave one literal {{query}} for the engine.
     // Never evaluate other expressions or values from a different input.
     const key = /^[^{}\\]*\{\{\s*(\w+)\s*\}\}[^{}\\]*$/.exec(basePrompt)?.[1];
-    if (!key || protectedKeys.size !== 1 || !protectedKeys.has(key)) {
+    if (!key || promptData.length !== 1 || promptData[0] !== key) {
       return basePrompt;
     }
   }

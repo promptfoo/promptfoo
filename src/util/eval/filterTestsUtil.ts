@@ -38,6 +38,50 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
+function matchConfiguredSource(
+  result: EvaluateResult,
+  tests: Tests,
+  defaults: TestCase | undefined,
+  isChoice: ReturnType<typeof configuredVariableChoices>,
+): TestCase | undefined {
+  // A glob match or list alternative identifies one concrete row. Only restore
+  // choices authorized by the current test. Keep all other report data literal.
+  const saved = filterRuntimeVars(result.testCase?.vars) ?? {};
+  // Some reports put loaded text in result.vars and the original file URI in testCase.
+  const hasFileSource = Object.values(saved).some(
+    (value) => typeof value === 'string' && value.startsWith('file://'),
+  );
+  for (const test of tests) {
+    const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
+    const choices = disabled
+      ? {}
+      : Object.fromEntries(
+          Object.entries(saved).filter(([name, value]) => {
+            const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
+              ? test
+              : defaults;
+            return typeof value === 'string' && owner && isChoice(owner, name, value);
+          }),
+        );
+    const expanded = Object.keys(choices).length > 0;
+    if (!expanded && !hasFileSource) {
+      continue;
+    }
+    const row = {
+      ...test,
+      vars: { ...test.vars, ...choices, ...extractRuntimeVars(result.vars) },
+    };
+    if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
+      // This is already an atomic choice. A filename can itself contain glob syntax.
+      if (expanded) {
+        row.options = { ...test.options, disableVarExpansion: true };
+      }
+      return row;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Filters tests based on previous evaluation results
  * @param testSuite - Test suite to filter
@@ -241,43 +285,11 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // A glob match or list alternative identifies one concrete row. Only restore
-    // choices authorized by the current test. Keep all other report data literal.
-    const saved = filterRuntimeVars(result.testCase.vars) ?? {};
-    for (const test of testSuite.tests) {
-      if (test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion) {
-        continue;
-      }
-      const choices = Object.fromEntries(
-        Object.entries(saved).filter(([name, value]) => {
-          const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
-            ? test
-            : testSuite.defaultTest;
-          return (
-            typeof value === 'string' && typeof owner === 'object' && isChoice(owner, name, value)
-          );
-        }),
-      );
-      if (Object.keys(choices).length) {
-        const row = {
-          ...test,
-          vars: { ...test.vars, ...choices, ...extractRuntimeVars(result.vars) },
-          // This is already an atomic choice. A filename can itself contain glob syntax.
-          options: { ...test.options, disableVarExpansion: true },
-        };
-        if (
-          resultIsForTestCase(
-            { ...result, vars: saved },
-            mergeDefaultVars(row, testSuite.defaultTest),
-          )
-        ) {
-          matchedTests.push(row);
-          matchedResultKeys.add(resultKey);
-          break;
-        }
-      }
-    }
-    if (matchedResultKeys.has(resultKey)) {
+    // Distinct source files may have identical contents. Deduplicate by the
+    // matched config variables below, not by the rendered result value.
+    const configured = matchConfiguredSource(result, testSuite.tests, defaults, isChoice);
+    if (configured) {
+      matchedTests.push(configured);
       continue;
     }
 
