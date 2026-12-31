@@ -45,10 +45,13 @@ function selectSheet(sheets: Sheet[], selector: string): Sheet {
  * zone of this machine, which can be the day before.
  */
 function stringifyCell(cell: CellValue | null | undefined): string {
-  if (!(cell instanceof Date)) {
+  if (!(cell instanceof Date) || Number.isNaN(cell.getTime())) {
     return String(cell ?? '');
   }
-  const [date, time] = cell.toISOString().slice(0, 19).split('T');
+  const [date, time] = cell
+    .toISOString()
+    .replace(/(?:\.000)?Z$/, '')
+    .split('T');
   // A time without a date is on day zero of the workbook's date system, 1900 or 1904. The reader does
   // not say which system that is, so midnight on 1904-01-01 stays a date.
   if (date === '1899-12-31' || (date === '1904-01-01' && time !== '00:00:00')) {

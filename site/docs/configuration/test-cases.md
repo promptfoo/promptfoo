@@ -306,7 +306,8 @@ Your Excel file should have column headers in the first row, with each subsequen
 - First row must contain column headers
 - Column names become variable names in your prompts
 - Empty cells are treated as empty strings
-- Dates and times become ISO text, such as `2026-01-05`, `2026-01-05T14:30:00` or `14:30:00`, whatever format Excel shows them in
+- Dates and times become ISO text such as `2026-01-05`, `2026-01-05T14:30:00.125` or `14:30:00`, independent of your time zone.
+- Store timestamps on December 31, 1899 or January 1, 1904 as text to distinguish them from times without dates. In workbooks using the 1904 date system, store midnight as text (`00:00:00`) or it will appear as `1904-01-01`.
 - Use `__expected` columns for assertions (same as CSV)
 
 ### CSV with Assertions

@@ -49,6 +49,26 @@ it('writes dates and times as ISO text without a time zone', async () => {
   ]);
 });
 
+it('preserves fractions of a second, including just after midnight', async () => {
+  read.mockResolvedValueOnce([
+    {
+      sheet: 'Cells',
+      data: [
+        ['timestamp', 'time'],
+        [new Date('2024-01-02T00:00:00.500Z'), new Date('1899-12-31T06:00:00.125Z')],
+      ],
+    },
+  ]);
+  expect(await parseXlsxFile('file.xlsx')).toEqual([
+    { timestamp: '2024-01-02T00:00:00.500', time: '06:00:00.125' },
+  ]);
+});
+
+it('preserves the string fallback for invalid dates', async () => {
+  read.mockResolvedValueOnce([{ sheet: 'Cells', data: [['date'], [new Date(NaN)]] }]);
+  expect(await parseXlsxFile('file.xlsx')).toEqual([{ date: 'Invalid Date' }]);
+});
+
 it('reads a time from a workbook with the 1904 date system', async () => {
   read.mockResolvedValueOnce([
     {
