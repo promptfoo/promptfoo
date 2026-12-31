@@ -29,4 +29,6 @@ Plan B saves $2 per million input tokens and costs $8 more per million output to
 
 Edit `inputRate` and `outputRate` in [promptfooconfig.yaml](./promptfooconfig.yaml). Both use USD per million tokens. Replace the synthetic rows with redacted decisions and measured usage. Keep the observed and expected labels separate.
 
+The replay uses JavaScript numbers. With input and output rates of $8.30 and $33.25, Password reset costs exactly $0.11 on paper. Floating-point rounding puts the computed cost just above the threshold, so the assertion fails. Check the unrounded cost in the JSON export when testing decimal rates near a limit.
+
 The example assumes flat, uncached token rates. It excludes retries, tool fees and tiered pricing. Replaying identical decisions isolates pricing and cannot measure how another model would answer. A cost assertion checks a completed response and cannot prevent spend.
