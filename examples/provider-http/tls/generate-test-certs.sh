@@ -17,6 +17,15 @@ echo -e "${YELLOW}⚠️  WARNING: These certificates are for testing only!${NC}
 # Create certs directory
 mkdir -p certs
 cd ./certs
+# A directory at any output path would make mv replace only part of the set.
+fixtures=({ca,client,server}-{key,cert}.pem client-key-encrypted.pem client.pfx)
+for file in "${fixtures[@]}"; do
+  if [[ -d "$file" ]]; then
+    echo "Cannot replace directory certs/$file with a TLS fixture" >&2
+    exit 1
+  fi
+done
+
 cert_dir=$PWD
 work_dir=$(mktemp -d "$cert_dir/.certgen.XXXXXXXX")
 trap 'cd "$cert_dir" && rm -rf -- "$work_dir"' EXIT
@@ -107,7 +116,7 @@ openssl rsa -aes256 -in client-key.pem -out client-key-encrypted.pem \
   -passout pass:testpassword
 
 # Leave existing fixtures intact if any OpenSSL generation step fails.
-mv {ca,client,server}-{key,cert}.pem client-key-encrypted.pem client.pfx "$cert_dir/"
+mv "${fixtures[@]}" "$cert_dir/"
 cd "$cert_dir"
 
 # Display certificate information

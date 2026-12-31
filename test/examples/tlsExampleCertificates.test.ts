@@ -46,6 +46,19 @@ it('preserves existing requests, OpenSSL configs, and serial files when generati
   expect(fs.existsSync(path.join(certs, 'client.pfx'))).toBe(true);
 });
 
+it('keeps the previous set when a fixture path is a directory', () => {
+  const cwd = createTempDir();
+  onTestFinished(() => removeTempDir(cwd));
+  const certs = path.join(cwd, 'certs');
+  fs.mkdirSync(path.join(certs, 'ca-key.pem'), { recursive: true });
+  const bundle = path.join(certs, 'client.pfx');
+  fs.writeFileSync(bundle, 'previous bundle');
+
+  expect(() => generate(cwd)).toThrow();
+  expect(fs.readFileSync(bundle, 'utf8')).toBe('previous bundle');
+  expect(fs.readdirSync(certs).sort()).toEqual(['ca-key.pem', 'client.pfx']);
+});
+
 it('leaves existing fixtures intact and removes intermediates on OpenSSL failure', () => {
   const cwd = createTempDir();
   onTestFinished(() => removeTempDir(cwd));
