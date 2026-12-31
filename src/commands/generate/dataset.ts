@@ -58,7 +58,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     numTestsExisting: (testSuite.tests || []).length,
   });
 
-  const results = await withGenerationCache(() =>
+  const results = await withGenerationCache(options.cache, testSuite.env, () =>
     synthesizeFromTestSuite(testSuite, {
       instructions: options.instructions,
       numPersonas: Number.parseInt(options.numPersonas, 10),

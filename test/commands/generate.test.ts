@@ -167,14 +167,17 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
           return { output };
         });
       }
-      await parseCommand(
-        command,
-        '-c',
-        configPath,
-        '-o',
-        outputPath,
-        ...(source === 'flag' ? ['--no-cache'] : []),
+      await cache.withCacheEnabled(!expected, () =>
+        parseCommand(
+          command,
+          '-c',
+          configPath,
+          '-o',
+          outputPath,
+          ...(source === 'flag' ? ['--no-cache'] : []),
+        ),
       );
+      expect(cache.isCacheEnabled()).toBe(!expected);
       expect(states).toEqual(Array(3).fill([expected, expected]));
       expect(extension.isCacheEnabled()).toBe(!expected);
     },

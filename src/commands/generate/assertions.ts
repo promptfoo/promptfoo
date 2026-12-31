@@ -59,6 +59,8 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
   });
 
   const results = await withGenerationCache(
+    options.cache,
+    testSuite.env,
     () =>
       synthesizeFromTestSuite(testSuite, {
         instructions: options.instructions,
