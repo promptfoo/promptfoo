@@ -620,16 +620,24 @@ async function generateAssertions(
     originalConfig?.reasoning?.experimental?.persistent != null ||
     originalConfig?.passthrough?.reasoning?.experimental?.persistent != null ||
     (typeof model === 'string' && model.toLowerCase().includes('deep-research'));
-  // Assistants and MCP can use tools even without local declarations.
+  // Assistants, MCP and reusable Responses prompts can supply tools remotely.
   const disableCalls =
-    keepDeclarations || originalConfig?.mcp?.enabled === true || 'assistantConfig' in providerModel;
+    keepDeclarations ||
+    originalConfig?.mcp?.enabled === true ||
+    originalConfig?.passthrough?.prompt?.id != null ||
+    'assistantConfig' in providerModel;
+  // Chat validates even a 'none' choice against the merged tools list.
+  const toolChoice = originalConfig?.passthrough?.tool_choice ?? originalConfig?.tool_choice;
   // HTTP tools and choices are template variables. Preserve the configured
   // values so native request bodies (including Bedrock) remain valid.
   const conversionConfig = {
     ...(providerModel instanceof HttpProvider
       ? {}
       : {
-          ...plainTextOverrides(originalConfig ?? {}, { disableCalls, keepDeclarations }),
+          ...plainTextOverrides(originalConfig ?? {}, {
+            disableCalls,
+            keepDeclarations: keepDeclarations || toolsDisabled(toolChoice),
+          }),
           ...(disableCalls && { tool_choice: 'none' }),
         }),
     ...questionConfig,

@@ -1,5 +1,5 @@
 import { SingleBar } from 'cli-progress';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { getDefaultProviders } from '../../src/providers/defaults';
 import {
@@ -8,7 +8,12 @@ import {
 } from '../../src/providers/google/util';
 import { HttpProvider } from '../../src/providers/http';
 import { loadApiProvider } from '../../src/providers/index';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import { createChatCompletion, createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
+import { withoutCache } from '../providers/openai/shared';
 
 import type { ApiProvider } from '../../src/types/index';
 
@@ -281,6 +286,49 @@ describe('synthesize', () => {
     vi.mocked(loadApiProvider).mockResolvedValue(provider);
     await synthesize(options);
     expect(provider.config).toBe(config);
+  });
+
+  describe('OpenAI tool restrictions', () => {
+    const http = mockHttp('OPENAI_');
+    aroundEach(withoutCache);
+    const questions = '{"questions":[{"label":"Tone","question":"Polite?"}]}';
+
+    it('disables hosted tools from a reusable Responses prompt during conversion', async () => {
+      const prompt = { id: 'pmpt_example' };
+      const choice = { type: 'allowed_tools', mode: 'auto', tools: [{ type: 'web_search' }] };
+      const provider = new OpenAiResponsesProvider('gpt-4o', {
+        config: { apiKey: 'test-key', passthrough: { prompt, tool_choice: choice } },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
+      http.mockResolvedValueOnce(Response.json(createCompletedResponse('None')));
+
+      await synthesize(options);
+      const [[generate], [convert]] = http.mock.calls;
+      expect(await generate.json()).toMatchObject({ prompt, tool_choice: choice });
+      expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
+    });
+
+    it('keeps Chat tool declarations when passthrough disables calls', async () => {
+      const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
+      const provider = new OpenAiChatCompletionProvider('gpt-6-sol', {
+        config: {
+          apiKey: 'test-key',
+          reasoning_effort: 'none',
+          tools,
+          passthrough: { tool_choice: 'none' },
+        },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
+      http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
+
+      await synthesize(options);
+      expect(http).toHaveBeenCalledTimes(2);
+      for (const [request] of http.mock.calls) {
+        expect(await request.json()).toMatchObject({ tools, tool_choice: 'none' });
+      }
+    });
   });
 
   it('keeps the tool denial when clearing a passthrough allowlist', async () => {
