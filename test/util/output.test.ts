@@ -1009,6 +1009,23 @@ it('writes distinct Sheets columns for a shared label, preserving each score and
   );
 });
 
+it.each([
+  ['indented code', 'def f(x):\n    if x:\n        return 1\n    return 0'],
+  ['JSON escapes', String.raw`{"msg":"line1\nline2"}`],
+  ['backslash commands', String.raw`\frac{\theta}{2} C:\temp\new \x41 \u0041`],
+])('writes %s to Sheets exactly as returned', async (_name, text) => {
+  const prompt = createCompletedPrompt('Template', { label: 'same', provider: 'echo' });
+  const record = new Eval({}, { prompts: [prompt] });
+  await add(record, {
+    prompt,
+    response: { output: text },
+    gradingResult: { pass: true, score: 1, reason: text },
+  });
+  await writeOutput('https://docs.google.com/spreadsheets/d/1234567890/edit', record, null);
+  const [rows] = vi.mocked(writeCsvToGoogleSheet).mock.lastCall!;
+  expect(rows[0]['[echo] same']).toBe(`[PASS] (1.00)\n\n${text}\n\nPass Reason: ${text}`);
+});
+
 it('warns once only when a failed save affects a JSONL artifact', () => {
   const warning = vi.spyOn(logger, 'warn');
   const record = new Eval({});

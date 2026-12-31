@@ -3,7 +3,6 @@ import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
-import dedent from 'dedent';
 import { XMLBuilder } from 'fast-xml-parser';
 import * as yaml from 'js-yaml';
 import { collectBlobHashes } from '../blobs/blobRefs';
@@ -302,13 +301,8 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
   const gradingResultText = output.gradingResult
     ? `${output.pass ? 'Pass' : 'Fail'} Reason: ${output.gradingResult.reason}`
     : '';
-  return dedent`
-      ${passFailText} ${scoreText}
-
-      ${output.text}
-
-      ${gradingResultText}
-    `.trim();
+  // Not dedent: it would also strip indentation and decode backslashes in the model output.
+  return `${passFailText} ${scoreText}\n\n${output.text}\n\n${gradingResultText}`.trim();
 };
 
 const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
