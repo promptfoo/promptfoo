@@ -129,6 +129,11 @@ it.each([
 
 it.each([
   [2, '_1_ is best. Text 0 is too long.'],
+  [2, '_0_,_1_'],
+  [2, '_0_,1'],
+  [2, '0,_1_'],
+  [2, 'Text 0 is too long,1 wins.'],
+  [2, '0- best. 1 - weak.'],
   [3, 'Text 0 is too long and text 1 is vague, so the best fit is 2.'],
   [3, 'Text 1 repeats the question; text 2 answers it. Best: 2'],
   [3, 'The best fit is 2. Text 0 and text 1 miss the tone.'],

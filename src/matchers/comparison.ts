@@ -73,8 +73,10 @@ export async function matchesSelectBest(
   // Keep single-index prose compatible, without reading parts of words, signed values,
   // or decimals as indexes. Several distinct valid indexes do not identify a winner.
   // Paired Markdown underscores may wrap an index. Unpaired or embedded ones remain word characters.
+  // A comma between digits is a decimal separator. Other commas and trailing
+  // dashes can separate a choice from prose or another candidate.
   const indexPattern =
-    /(?<![\p{L}\p{M}\p{N}\p{Pc}.,+−-])(_{0,3})(\d+)\1(?![\p{L}\p{M}\p{N}\p{Pc}+−-]|[.,]\d)/gu;
+    /(?<![\p{L}\p{M}\p{N}\p{Pc}.+−-])(_{0,3})(?<!\d,)(\d+)(?![.,+−-]\d)\1(?![\p{L}\p{M}\p{N}\p{Pc}])/gu;
   let firstIndex: number | undefined;
   let winner: number | undefined;
   for (const [, , token] of resp.output.matchAll(indexPattern)) {
