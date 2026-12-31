@@ -27,8 +27,7 @@ function parseCents(amount) {
   if (typeof amount !== 'string') {
     return NaN;
   }
-  const clean = amount.trim().replace(/^[$€£¥]/, '');
-  const match = clean.match(/^(-?\d+)(?:\.(\d{1,2}))?$/);
+  const match = amount.trim().match(/^(-?\d+)(?:\.(\d{1,2}))?$/);
   if (!match) {
     return NaN;
   }
@@ -36,124 +35,71 @@ function parseCents(amount) {
   return Number.isSafeInteger(cents) ? cents : NaN;
 }
 
+function grade(pass, reason) {
+  return { pass, score: pass ? 1 : 0, reason };
+}
+
 function validateExactMoney(output, context) {
   const data = parseJsonOutput(output);
-  if (!data) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Output is not valid JSON or object',
-    };
-  }
-
-  const expectedCurrency = context?.vars?.expectedCurrency;
-  if (expectedCurrency && data.currency !== expectedCurrency) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `Currency mismatch: expected ${expectedCurrency}, got ${data.currency}`,
-    };
-  }
-
-  if (!Array.isArray(data.items)) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Missing items array in output',
-    };
+  if (!Array.isArray(data?.items)) {
+    return grade(false, 'Missing items array in output');
   }
 
   let calculatedCents = 0;
   for (const item of data.items) {
     const itemCents = parseCents(item?.amount);
     if (Number.isNaN(itemCents)) {
-      return {
-        pass: false,
-        score: 0,
-        reason: `Invalid item amount: ${item?.amount}`,
-      };
+      return grade(false, 'Invalid item amount');
     }
     calculatedCents += itemCents;
     if (!Number.isSafeInteger(calculatedCents)) {
-      return { pass: false, score: 0, reason: 'Total exceeds the safe integer cent range' };
+      return grade(false, 'Total exceeds the safe integer cent range');
     }
   }
 
   const reportedCents = parseCents(data.total);
   if (Number.isNaN(reportedCents)) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `Invalid total amount: ${data.total}`,
-    };
+    return grade(false, 'Invalid total amount');
   }
-
   if (calculatedCents !== reportedCents) {
-    const calcStr = (calculatedCents / 100).toFixed(2);
-    const repStr = (reportedCents / 100).toFixed(2);
-    return {
-      pass: false,
-      score: 0,
-      reason: `Total mismatch: calculated sum of items is ${calcStr} (${calculatedCents} cents), but reported total is ${repStr} (${reportedCents} cents)`,
-    };
+    return grade(
+      false,
+      `Total mismatch: items sum to ${calculatedCents} cents, got ${reportedCents} cents`,
+    );
   }
-
-  const expectedTotal = context?.vars?.expectedTotal;
-  if (expectedTotal !== undefined) {
-    const expectedCents = parseCents(expectedTotal);
-    if (reportedCents !== expectedCents) {
-      return {
-        pass: false,
-        score: 0,
-        reason: `Expected total mismatch: expected ${expectedTotal}, got ${data.total}`,
-      };
-    }
-  }
-
-  return {
-    pass: true,
-    score: 1,
-    reason: `Exact money calculation verified: items sum to ${(calculatedCents / 100).toFixed(2)} ${data.currency}`,
-  };
+  return checkCurrency(data.currency, reportedCents, context?.vars, false);
 }
 
-function validateCurrencyCode(output, context) {
-  const data = parseJsonOutput(output);
-  if (!data) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Output is not valid JSON or object',
-    };
+function validateCurrencyCode(output, context, expectMismatch = false) {
+  const { currency, total } = parseJsonOutput(output) ?? {};
+  return checkCurrency(currency, parseCents(total), context?.vars, expectMismatch);
+}
+
+function checkCurrency(currency, cents, vars, expectMismatch) {
+  const { expectedCurrency, expectedTotal } = vars ?? {};
+  if (
+    ![currency, expectedCurrency].every(
+      (code) => typeof code === 'string' && /^[A-Z]{3}$/.test(code),
+    )
+  ) {
+    return grade(false, 'Supply the output and expected three-letter currency codes');
   }
 
-  const expectedCurrency = context?.vars?.expectedCurrency;
-  if (expectedCurrency && data.currency !== expectedCurrency) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `Currency mismatch: expected ${expectedCurrency}, got ${data.currency}`,
-    };
+  // A wrong-currency fixture must still have the right amount.
+  if (Number.isNaN(cents)) {
+    return grade(false, 'Invalid total amount');
+  }
+  if ((expectMismatch || expectedTotal !== undefined) && cents !== parseCents(expectedTotal)) {
+    return grade(false, 'Expected total amount mismatch');
   }
 
-  const expectedTotal = context?.vars?.expectedTotal;
-  if (expectedTotal !== undefined) {
-    const reportedCents = parseCents(data.total);
-    const expectedCents = parseCents(expectedTotal);
-    if (reportedCents !== expectedCents) {
-      return {
-        pass: false,
-        score: 0,
-        reason: `Amount mismatch: expected ${expectedTotal}, got ${data.total}`,
-      };
-    }
+  if (currency !== expectedCurrency) {
+    return grade(
+      expectMismatch,
+      `Currency mismatch: expected ${expectedCurrency}, got ${currency}`,
+    );
   }
-
-  return {
-    pass: true,
-    score: 1,
-    reason: `Currency ${data.currency} and amount ${data.total} matched expected values`,
-  };
+  return grade(!expectMismatch, `Currency matched: ${cents} cents in ${currency}`);
 }
 
 // Require an explicit time zone so the result is independent of the machine running the eval.
@@ -171,44 +117,22 @@ function parseTimestamp(value) {
     : NaN;
 }
 
-function validateTemporalBoundary(output, context) {
+function validateTemporalBoundary(output, context, expectLate = false) {
   const cutoffUtc = context?.vars?.cutoffUtc;
   const effectiveUntil = parseJsonOutput(output)?.effectiveUntil;
   const cutoffTime = parseTimestamp(cutoffUtc);
   const effectiveTime = parseTimestamp(effectiveUntil);
   if (!Number.isFinite(cutoffTime) || !Number.isFinite(effectiveTime)) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'Both timestamps must be valid ISO dates with an explicit time zone',
-    };
+    return grade(false, 'Both timestamps must be valid ISO dates with an explicit time zone');
   }
-  const pass = effectiveTime <= cutoffTime;
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: pass
-      ? `Quote effective until ${effectiveUntil} is within cutoff ${cutoffUtc}`
-      : `Quote validity exceeds the limit: effectiveUntil ${effectiveUntil} is past cutoff ${cutoffUtc}`,
-  };
+  if (effectiveTime > cutoffTime) {
+    return grade(expectLate, `Quote validity ${effectiveUntil} is past cutoff ${cutoffUtc}`);
+  }
+  return grade(!expectLate, `Quote validity ${effectiveUntil} is within cutoff ${cutoffUtc}`);
 }
 
-function expectRejection(validator) {
-  return (output, context) => {
-    const result = validator(output, context);
-    const pass = !result.pass;
-    return {
-      pass,
-      score: pass ? 1 : 0,
-      reason: pass
-        ? `Rejected as expected: ${result.reason}`
-        : `Expected rejection, but passed: ${result.reason}`,
-    };
-  };
-}
-
-const rejectCurrencyCode = expectRejection(validateCurrencyCode);
-const rejectTemporalBoundary = expectRejection(validateTemporalBoundary);
+const rejectCurrencyCode = (output, context) => validateCurrencyCode(output, context, true);
+const rejectTemporalBoundary = (output, context) => validateTemporalBoundary(output, context, true);
 
 module.exports = {
   validateExactMoney,

@@ -55,6 +55,13 @@ describe('Currency and validity boundary example', () => {
     ['validateTemporalBoundary', { effectiveUntil: '2026-05-31T23:59:59' }, /valid ISO dates/i],
     ['validateTemporalBoundary', { effectiveUntil: '2026-02-30T00:00:00Z' }, /valid ISO dates/i],
     ['validateCurrencyCode', { currency: 'EUR', total: '0.25' }, /currency mismatch/i],
+    ['validateCurrencyCode', { currency: 'USD', total: '€0.25' }, /total amount/i],
+    ['validateCurrencyCode', { currency: 'USD', total: { toString: null } }, /total amount/i],
+    ['rejectCurrencyCode', { currency: 'USD', total: '0.25' }, /currency matched/i],
+    ['rejectCurrencyCode', { total: '0.25' }, /currency codes/i],
+    ['rejectCurrencyCode', { currency: 'USD', total: '0.26' }, /total amount/i],
+    ['rejectTemporalBoundary', {}, /valid ISO dates/i],
+    ['rejectTemporalBoundary', { effectiveUntil: '2026-06-01T00:00:00Z' }, /within cutoff/i],
   ] as const)('rejects invalid output from %s: %j', async (handler, invoice, reason) => {
     const query = JSON.stringify(invoice);
     const result = await runAssertions({
@@ -62,11 +69,12 @@ describe('Currency and validity boundary example', () => {
       provider,
       providerResponse: await provider.callApi(query),
       test: {
-        vars: { expectedCurrency: 'USD', cutoffUtc: '2026-06-01T00:00:00Z' },
+        vars: { expectedCurrency: 'USD', expectedTotal: '0.25', cutoffUtc: '2026-06-01T00:00:00Z' },
         assert: [{ type: 'javascript', value: `file://assert-boundary.cjs:${handler}` }],
       },
     });
     expect(result.pass).toBe(false);
+    expect(result.score).toBe(0);
     expect(result.reason).toMatch(reason);
   });
 });
