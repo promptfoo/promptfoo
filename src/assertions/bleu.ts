@@ -31,8 +31,9 @@ function calculateBrevityPenalty(candidateLength: number, referenceLength: numbe
 }
 
 // Keep runs of non-CJK text together, including punctuation and Latin words.
-// Match a Unicode ideograph as one token even when it occupies two UTF-16 units.
-const CJK_CHARACTERS = String.raw`\p{Unified_Ideograph}\u3040-\u30ff\uf900-\ufaff`;
+// Include compatibility ideographs and the shared kana voicing and length marks.
+// The entire Katakana block would also split punctuation such as the middle dot.
+const CJK_CHARACTERS = String.raw`\p{Unified_Ideograph}\uf900-\ufaff\u{2f800}-\u{2fa1d}\p{Script=Hiragana}\p{Script=Katakana}\u3099-\u309cーｰﾞﾟ`;
 const BLEU_TOKEN = new RegExp(`[${CJK_CHARACTERS}]|[^\\s${CJK_CHARACTERS}]+`, 'gu');
 
 function tokenize(text: string): string[] {

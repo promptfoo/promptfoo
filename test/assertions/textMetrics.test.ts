@@ -176,6 +176,13 @@ describe('BLEU', () => {
     expect(calculateBleuScore('Go𠀀東京', ['go 𠀀 東 京'])).toBe(1);
   });
 
+  it('splits halfwidth kana and prolonged sounds but keeps punctuation with Latin text', () => {
+    expect(calculateBleuScore('ㇰㇱ丽丸', ['ㇰ ㇱ 丽 丸'])).toBe(1);
+    expect(calculateBleuScore('ｺｰﾋｰ', ['ｺ ｰ ﾋ ｰ'])).toBe(1);
+    expect(calculateBleuScore('コーヒー', ['コ ー ヒ ー'])).toBe(1);
+    expect(calculateBleuScore('abc・def', ['abc ・ def'])).toBeLessThan(0.5);
+  });
+
   it('matches an equivalent spaced-out character tokenization', () => {
     const weights = [0.25, 0.25, 0.25, 0.25];
     expect(
