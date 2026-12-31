@@ -753,9 +753,10 @@ export const useTableStore = create<TableState>()(
           }
 
           if (groupBy && skipLoadingState && latest.evalId === id && latest.table) {
-            // An unfiltered page already includes the newer rating in its totals.
+            // A local rating can overtake a refresh for a save on a different page.
+            // Re-read both totals without replacing the newer edit with this snapshot.
             if (latest.table !== currentState.table && !isFilteredQuery(query.options)) {
-              return data;
+              return get().fetchEvalData(id, options);
             }
             retainLocalRatings(data.table, latest.table);
           }

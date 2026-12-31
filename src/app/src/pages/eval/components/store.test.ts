@@ -205,6 +205,29 @@ describe('fetchEvalData', () => {
     filteredCount: 120,
   });
 
+  it('recovers the off-page rating if a second edit overtakes a group refresh', async () => {
+    const options = { pageIndex: 1, groupBy: 'topic' };
+    const page = (pass: number) => ({
+      ...withPage('second'),
+      grouping: {
+        key: 'topic',
+        groups: [{ value: 'cars', testCount: 51, prompts: [{ pass, fail: 51 - pass, error: 0 }] }],
+        rowGroups: ['cars'],
+      },
+    });
+    reply(page(0));
+    await state().fetchEvalData('eval', options);
+    const late = holdResponse();
+    const refresh = state().fetchEvalData('eval', { ...options, skipLoadingState: true });
+    state().setTable({ ...state().table! }, page(1).grouping);
+    reply(page(2));
+    late(Response.json(page(1)));
+    await refresh;
+    expect(state().grouping).toEqual(page(2).grouping);
+    expect(state().activeEvalQuery?.options).toMatchObject(options);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('does not let a delayed background refresh overwrite a newly selected page', async () => {
     const late = holdResponse();
     const refresh = state().fetchEvalData('eval', { pageIndex: 1, skipLoadingState: true });
