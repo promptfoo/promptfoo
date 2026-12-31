@@ -143,8 +143,11 @@ describe('AI Studio chat requests', () => {
     vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
     const registry = new RateLimitRegistry({ maxConcurrency: 4 });
     try {
-      const provider = wrapProviderWithRateLimiting(chat({ maxRetries: 1 }), registry);
-      const result = await provider.callApi('hello');
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const provider = wrapProviderWithRateLimiting(chat(), registry);
+      const pending = provider.callApi('hello');
+      await vi.runAllTimersAsync();
+      const result = await pending;
       expect(result.error).toContain(message);
       expect(result.metadata?.http?.status).toBe(402);
       expect(http).toHaveBeenCalledOnce();
