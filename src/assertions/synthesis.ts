@@ -269,7 +269,7 @@ function toolsDisabled(choice: unknown): boolean {
 // Allow multiline Python or None while preserving other request settings.
 function plainTextOverrides(
   config: Record<string, unknown>,
-  externalTools: boolean,
+  tools: { disableCalls: boolean; keepDeclarations: boolean },
 ): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(config)) {
@@ -283,13 +283,14 @@ function plainTextOverrides(
     }
     // MCP and service-defined agent tools can survive removal of the local
     // schema. Dropping a restricted choice would allow new calls.
-    if (externalTools && name === 'toolchoice') {
+    if (tools.disableCalls && name === 'toolchoice') {
       overrides[key] = 'none';
     } else if (
       OUTPUT_CONSTRAINTS.has(name) ||
       (name === 'paralleltoolcalls' && nested !== false) ||
       ((name === 'toolchoice' || name === 'functioncallingconfig') && !toolsDisabled(nested)) ||
       (name === 'tools' &&
+        !tools.keepDeclarations &&
         hasToolDeclarations(nested) &&
         !toolsDisabled(config.tool_choice ?? config.toolChoice))
     ) {
@@ -299,12 +300,12 @@ function plainTextOverrides(
       typeof nested === 'object' &&
       !Array.isArray(nested)
     ) {
-      const changes = plainTextOverrides(nested as Record<string, unknown>, externalTools);
+      const changes = plainTextOverrides(nested as Record<string, unknown>, tools);
       if (Object.keys(changes).length) {
         const updated = { ...nested, ...changes };
         // Anthropic spreads extra_body after translating the top-level
         // choice. Let the provider supply its native denial object.
-        if (externalTools && name === 'extrabody') {
+        if (tools.disableCalls && name === 'extrabody') {
           delete updated.tool_choice;
         }
         overrides[key] = updated;
@@ -601,16 +602,29 @@ async function generateAssertions(
   }
   // Conversion expects Python or "None", even when question generation requests JSON.
   const originalConfig = providerModel.config;
-  // Assistant providers can refer to tools registered on the service,
-  // including when there are no local tool declarations.
-  const externalTools = originalConfig?.mcp?.enabled === true || 'assistantConfig' in providerModel;
+  // Persistent reasoning requires a clock. Deep research requires a data source.
+  // Keep the declarations for request validation but disable calls during conversion.
+  const id = providerModel.id();
+  const model =
+    originalConfig?.passthrough?.model ??
+    originalConfig?.modelName ??
+    ('modelName' in providerModel ? providerModel.modelName : id);
+  const keepDeclarations =
+    originalConfig?.reasoning?.experimental?.persistent != null ||
+    originalConfig?.passthrough?.reasoning?.experimental?.persistent != null ||
+    (typeof model === 'string' && model.toLowerCase().includes('deep-research'));
+  // Assistants and MCP can use tools even without local declarations.
+  const disableCalls =
+    keepDeclarations || originalConfig?.mcp?.enabled === true || 'assistantConfig' in providerModel;
+  // HTTP tools and choices are template variables. Preserve the configured
+  // values so native request bodies (including Bedrock) remain valid.
   const conversionConfig = {
-    // HTTP tools and choices are template variables. Preserve the configured
-    // values so native request bodies (including Bedrock) remain valid.
-    ...(/^https?(?::|$)/i.test(providerModel.id())
+    ...(/^https?(?::|$)/i.test(id)
       ? {}
-      : plainTextOverrides(originalConfig ?? {}, externalTools)),
-    ...(externalTools && { tool_choice: 'none' }),
+      : {
+          ...plainTextOverrides(originalConfig ?? {}, { disableCalls, keepDeclarations }),
+          ...(disableCalls && { tool_choice: 'none' }),
+        }),
     ...questionConfig,
     maxTokens: 3000,
   };

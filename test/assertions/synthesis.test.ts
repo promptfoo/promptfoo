@@ -218,6 +218,33 @@ describe('synthesize', () => {
     expect(provider.config).toBe(config);
   });
 
+  it.each([
+    {
+      id: 'openai:responses:gpt-6.3-astra',
+      config: {
+        reasoning: { experimental: { persistent: { deadline: '24h' } } },
+        tools: [{ type: 'clock' }],
+      },
+    },
+    { id: 'openai:responses:o3-deep-research', config: { tools: [{ type: 'web_search' }] } },
+    {
+      id: 'azure:responses:writer',
+      config: { modelName: 'o3-deep-research', tools: [{ type: 'web_search' }] },
+    },
+  ])('retains required tools without forcing a call for $id', async ({ id, config }) => {
+    const provider = createMockProvider({ id, config });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockImplementationOnce(async () => {
+        expect(provider.config).toMatchObject({ ...config, tool_choice: 'none' });
+        return { output: 'None' };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+
+    await synthesize(options);
+    expect(provider.config).toBe(config);
+  });
+
   it('does not expand access to service-defined tools during conversion', async () => {
     const config = {
       tool_choice: { type: 'file_search' },
