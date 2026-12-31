@@ -359,6 +359,22 @@ describe('MCP tool names', () => {
     ]);
   });
 
+  it('takes the name from the right server when names or commands repeat', async () => {
+    const offered = [
+      { name: 'docs', tools: ['search'] },
+      { name: 'docs', tools: ['search'] },
+      { tools: ['search'] },
+      // The server above has the command `2`.
+      { name: '2', tools: ['search'] },
+    ];
+    expect(await routes(offered)).toEqual([
+      ['search', '0: search'],
+      ['docs_search', '1: search'],
+      ['server3_search', '2: search'],
+      ['2_search', '3: search'],
+    ]);
+  });
+
   it('changes only the names that the API refuses', async () => {
     const offered = [
       { tools: ['admin.tools.list', 'user.list', 'user_list', long, `${long}1`, `${long}2`] },

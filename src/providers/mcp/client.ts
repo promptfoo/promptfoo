@@ -432,9 +432,8 @@ export class MCPClient {
     const taken = new Set([...this.tools.values()].flat().map((tool) => tool.name));
     const seen = new Set<string>();
     for (const [index, [serverKey, tools]] of [...this.tools].entries()) {
-      // Without a configured name the key can be a URL that holds a credential.
-      const hasName = this.config.servers?.some((server) => server.name === serverKey);
-      const prefix = hasName ? serverKey : `server${index + 1}`;
+      // The key is no substitute for a missing name: it can be a URL that holds a credential.
+      const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
       for (const tool of tools) {
         let name = tool.name;
         if (seen.has(name) || this.validToolName?.test(name) === false) {
