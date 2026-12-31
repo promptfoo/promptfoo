@@ -123,6 +123,13 @@ describe.each([
     },
   );
 
+  it('tells capture hooks in the Codex settings that it is a judge of `online watch`', async () => {
+    mockProcessEnv({ PROMPTFOO_ONLINE_GRADING: 'true', PROMPTFOO_UNRELATED: 'x' });
+    const env = await check(new Provider(), 'host-openai');
+    expect(env.PROMPTFOO_ONLINE_GRADING).toBe('true');
+    expect(env.PROMPTFOO_UNRELATED).toBeUndefined();
+  });
+
   it('allows the independent process alias when only the OpenAI key is masked', async () => {
     await check(new Provider({ env: { OPENAI_API_KEY: '' } }), 'host-codex');
   });

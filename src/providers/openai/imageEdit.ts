@@ -1,6 +1,5 @@
 type ImageReference =
-  | { image_url: string; file_id?: never }
-  | { file_id: string; image_url?: never };
+  { image_url: string; file_id?: never } | { file_id: string; image_url?: never };
 
 export type ImageEditOptions = {
   operation: 'edit';
