@@ -143,7 +143,6 @@ interface FlattenedCopyOriginal {
 
 const flattenedCopyOriginals = new WeakMap<GradingResult, FlattenedCopyOriginal>();
 const entryCanonicalSurrogates = new WeakMap<GradingResult, GradingResult>();
-const entryParentSurrogates = new WeakMap<GradingResult, GradingResult>();
 
 function entryCanonicalSurrogate(entry: GradingResult): GradingResult {
   // A copy of a copy shares the deepest original surrogate, so a
@@ -162,21 +161,24 @@ function entryCanonicalSurrogate(entry: GradingResult): GradingResult {
       reason: '',
     };
     entryCanonicalSurrogates.set(entry, surrogate);
+    // One identity kind serves canonical entries,
+    // originating groups, and slots: separate surrogate
+    // kinds for the same entry made one group read as two
+    // keys depending on whether it had been collected when
+    // each key was taken. The surrogate itself is the
+    // stable identity; it records no further identity, and
+    // identity lookups fall back to the surrogate object.
   }
   return surrogate;
 }
 
-function entryParentSurrogate(entry: GradingResult): GradingResult {
-  let surrogate = entryParentSurrogates.get(entry);
-  if (!surrogate) {
-    surrogate = {
-      pass: entry.pass,
-      score: entry.score,
-      reason: '',
-    };
-    entryParentSurrogates.set(entry, surrogate);
-  }
-  return surrogate;
+// The stable identity already recorded for an entry, without
+// creating one: a copy names its deepest original's
+// surrogate, a live entry or a surrogate names the surrogate
+// recorded for it, and an entry no copy or group ever named
+// has none, so it cannot match a recorded group identity.
+function existingEntryIdentity(entry: GradingResult): GradingResult | undefined {
+  return flattenedCopyOriginals.get(entry)?.canonical ?? entryCanonicalSurrogates.get(entry);
 }
 
 // The original a flattened copy stands for, while that original is
@@ -196,9 +198,14 @@ function flattenedCanonical(entry: GradingResult): GradingResult | undefined {
   return record ? (record.deepRef.deref() ?? record.canonical) : undefined;
 }
 
-// Origin parent identity for a flattened copy: the parent while
-// reachable, else its shared surrogate, at every call site, so
-// grouping and comparison agree after the parent is collected.
+// The originating parent itself while reachable, else its
+// stable surrogate: for reading the parent list (recorded
+// slots, metadata) or finding its occurrence in a tree.
+// Identity comparisons and group sets must not use this
+// live-or-surrogate value, since the live entry and its
+// surrogate are different objects; they use the record's
+// canonical stable identity instead, which is the same
+// object whether the parent is alive or collected.
 function flattenedOriginParent(
   record: { parent: WeakRef<GradingResult>; canonical: GradingResult } | undefined,
 ): GradingResult | undefined {
@@ -253,7 +260,7 @@ function emittedOriginCounts(
       byParent = new Map();
       byAssertion.set(assertionKey, byParent);
     }
-    const originParent = flattenedOriginParent(origin)!;
+    const originParent = origin.canonical;
     let slots = byParent.get(originParent);
     if (!slots) {
       slots = new Set();
@@ -327,7 +334,7 @@ function emittedOriginParents(
       groups = new Set();
       byAssertion.set(assertionKey, groups);
     }
-    groups.add(flattenedOriginParent(origin)!);
+    groups.add(origin.canonical);
   }
   emittedOriginParentsCache.set(emittedCopyOrigins, parents);
   return parents;
@@ -360,8 +367,9 @@ interface FlattenedCopyOrigin {
   // follow stopped at the parent surrogate, which holds
   // no component list, and calibration depended on
   // garbage-collection timing. The record chain holds
-  // only weak references, surrogates, and indexes, so it
-  // retains nothing of the discarded tree. The sibling
+  // weak references, compact surrogates (pass, score, and
+  // an empty reason, strongly held), and indexes, so it
+  // retains nothing of the discarded tree itself. The sibling
   // set is shared by every copy emitted beside the same
   // recorded identity in one parent list.
   slotOrigin?: FlattenedCopyOrigin;
@@ -409,6 +417,10 @@ function recordedSiblingOriginsByCanonical(
       GradingResult,
       Map<string, { parent: WeakRef<GradingResult>; canonical: GradingResult }[]>
     >();
+    // Keyed group membership beside each list: scanning the
+    // list per recorded copy is quadratic when many copies
+    // of one identity name many originating groups.
+    const seenByCanonical = new Map<GradingResult, Map<string, Set<GradingResult>>>();
     for (const slot of recorded) {
       const slotEntry = parent.componentResults[slot];
       if (!slotEntry || typeof slotEntry !== 'object') {
@@ -430,10 +442,23 @@ function recordedSiblingOriginsByCanonical(
         groups = [];
         byAssertion.set(assertionKey, groups);
       }
-      const parentEntry = origin.parent.deref();
-      const groupCanonical = parentEntry ? entryCanonicalSurrogate(parentEntry) : origin.canonical;
-      if (!groups.some((group) => group.canonical === groupCanonical)) {
-        groups.push({ parent: origin.parent, canonical: groupCanonical });
+      let seenByAssertion = seenByCanonical.get(canonical);
+      if (!seenByAssertion) {
+        seenByAssertion = new Map();
+        seenByCanonical.set(canonical, seenByAssertion);
+      }
+      let seen = seenByAssertion.get(assertionKey);
+      if (!seen) {
+        seen = new Set();
+        seenByAssertion.set(assertionKey, seen);
+      }
+      // The group key is the origin record's canonical
+      // stable identity whether the parent is alive or
+      // collected, never the live parent or a second
+      // surrogate kind for it.
+      if (!seen.has(origin.canonical)) {
+        seen.add(origin.canonical);
+        groups.push({ parent: origin.parent, canonical: origin.canonical });
       }
     }
     cached = { signature, byCanonical };
@@ -441,6 +466,12 @@ function recordedSiblingOriginsByCanonical(
   }
   return cached.byCanonical;
 }
+
+// Stamping can change a record's sibling groups, so it
+// advances the epoch the inherited-multiplicity memo below
+// is keyed by: a verdict memoized before a stamp is never
+// read after it.
+let originLineageStampEpoch = 0;
 
 // Recorded roles are known only after a list is settled,
 // which is after its copies were emitted, so the compact
@@ -450,23 +481,42 @@ function recordedSiblingOriginsByCanonical(
 // are its sibling origins. Without the stamp, a parent
 // collected before a later aggregation took the sibling
 // groups with it.
+
 function stampRecordedOriginLineage(
   components: GradingResult[],
   recordedIndexes: number[],
   resolveIdentity: ResolveIdentity,
 ): void {
+  originLineageStampEpoch++;
+  // The origin record to stamp for an entry. A record found
+  // only through identity resolution belongs to the resolved
+  // entry, which other lists may share, so the stamp lands
+  // on a shallow copy recorded for this entry instead of
+  // mutating the shared record's history.
+  const originFor = (entry: GradingResult): FlattenedCopyOrigin | undefined => {
+    const direct = flattenedCopyOriginParents.get(entry);
+    if (direct) {
+      return direct;
+    }
+    const resolved = flattenedCopyOriginParents.get(resolveIdentity(entry));
+    if (!resolved) {
+      return undefined;
+    }
+    const copy = { ...resolved };
+    flattenedCopyOriginParents.set(entry, copy);
+    return copy;
+  };
   const byCanonical = new Map<
     GradingResult,
     Map<string, { parent: WeakRef<GradingResult>; canonical: GradingResult }[]>
   >();
+  const seenByCanonical = new Map<GradingResult, Map<string, Set<GradingResult>>>();
   for (const index of recordedIndexes) {
     const entry = components[index];
     if (!entry || typeof entry !== 'object') {
       continue;
     }
-    const origin =
-      flattenedCopyOriginParents.get(entry) ??
-      flattenedCopyOriginParents.get(resolveIdentity(entry));
+    const origin = originFor(entry);
     if (!origin) {
       continue;
     }
@@ -482,10 +532,19 @@ function stampRecordedOriginLineage(
       groups = [];
       byAssertion.set(assertionKey, groups);
     }
-    const parentEntry = origin.parent.deref();
-    const groupCanonical = parentEntry ? entryCanonicalSurrogate(parentEntry) : origin.canonical;
-    if (!groups.some((group) => group.canonical === groupCanonical)) {
-      groups.push({ parent: origin.parent, canonical: groupCanonical });
+    let seenByAssertion = seenByCanonical.get(canonical);
+    if (!seenByAssertion) {
+      seenByAssertion = new Map();
+      seenByCanonical.set(canonical, seenByAssertion);
+    }
+    let seen = seenByAssertion.get(assertionKey);
+    if (!seen) {
+      seen = new Set();
+      seenByAssertion.set(assertionKey, seen);
+    }
+    if (!seen.has(origin.canonical)) {
+      seen.add(origin.canonical);
+      groups.push({ parent: origin.parent, canonical: origin.canonical });
     }
   }
   for (const index of recordedIndexes) {
@@ -493,9 +552,7 @@ function stampRecordedOriginLineage(
     if (!entry || typeof entry !== 'object') {
       continue;
     }
-    const origin =
-      flattenedCopyOriginParents.get(entry) ??
-      flattenedCopyOriginParents.get(resolveIdentity(entry));
+    const origin = originFor(entry);
     if (!origin) {
       continue;
     }
@@ -503,7 +560,15 @@ function stampRecordedOriginLineage(
     const stamped = byCanonical
       .get(entryCanonicalSurrogate(entry))
       ?.get(occurrenceAssertionKey(entry, undefined));
-    if (stamped && stamped.length >= (origin.siblingOriginParents?.length ?? 0)) {
+    if (stamped) {
+      // The latest settled list replaces the sibling groups
+      // outright, shrinking included: keeping the longest
+      // list ever stamped made a later calculation over the
+      // same objects read lineage from an earlier list
+      // shape. The stamped array is fresh for this call and
+      // never mutated afterwards, so records stamped
+      // together share it; copying it per record is
+      // quadratic memory when many copies name many groups.
       origin.siblingOriginParents = stamped;
     }
   }
@@ -514,19 +579,45 @@ function stampRecordedOriginLineage(
 // group is the candidate's own, and following it changed
 // plain single-origin candidates into origin-matched ones
 // that standalone genuine occurrences no longer settled.
+const inheritedMultiplicityMemo = new WeakMap<
+  FlattenedCopyOrigin,
+  { epoch: number; value: boolean }
+>();
+
 function hasInheritedMultiplicity(record: FlattenedCopyOrigin | undefined): boolean {
+  if (record === undefined) {
+    return false;
+  }
+  const memoized = inheritedMultiplicityMemo.get(record);
+  if (memoized && memoized.epoch === originLineageStampEpoch) {
+    return memoized.value;
+  }
+  // Walk the chain once, memoizing every suffix verdict:
+  // asking per candidate and per compact step otherwise
+  // rewalks the chain each time, quadratic in chain depth
+  // on the timed cyclic shape. A stamp advances the epoch,
+  // so no verdict survives the sibling groups changing.
+  const chain: FlattenedCopyOrigin[] = [];
   const seen = new Set<FlattenedCopyOrigin>();
+  let value = false;
   for (
-    let current = record;
+    let current: FlattenedCopyOrigin | undefined = record;
     current !== undefined && !seen.has(current);
     current = current.slotOrigin
   ) {
-    seen.add(current);
-    if ((current.siblingOriginParents?.length ?? 0) > 1) {
-      return true;
+    const cached = inheritedMultiplicityMemo.get(current);
+    if (cached && cached.epoch === originLineageStampEpoch) {
+      value = cached.value;
+      break;
     }
+    seen.add(current);
+    chain.push(current);
   }
-  return false;
+  for (let index = chain.length - 1; index >= 0; index--) {
+    value = value || (chain[index].siblingOriginParents?.length ?? 0) > 1;
+    inheritedMultiplicityMemo.set(chain[index], { epoch: originLineageStampEpoch, value });
+  }
+  return value;
 }
 
 function collectSiblingOriginParents(
@@ -538,7 +629,10 @@ function collectSiblingOriginParents(
   }
   const siblings = into ?? new Set<GradingResult>();
   for (const group of record.siblingOriginParents) {
-    siblings.add(group.parent.deref() ?? group.canonical);
+    // Stable group identity, alive or collected: adding the
+    // live parent here and its surrogate after collection
+    // made one group count as two in the set.
+    siblings.add(group.canonical);
   }
   return siblings;
 }
@@ -1642,6 +1736,12 @@ function recordedCopyProvenance(
       if (record.legacy || !record.originParent || !record.originOriginal) {
         continue;
       }
+      // Occurrence finding keys on the live parent object:
+      // a collected parent arrives as its stable surrogate,
+      // matches no tree occurrence, and its copy falls back
+      // to the genuine occurrence path below. Group identity
+      // sets elsewhere use the stable identity, so counts
+      // do not depend on this fallback.
       const parentKey = resolveIdentity(record.originParent);
       let list = neededParents.get(parentKey);
       if (!list) {
@@ -4003,9 +4103,18 @@ function retainedCopyEntryIndexes(
       }
     }
     cached = {
-      // Canonical entries, so an occurrence beneath a copy of
-      // the originating group names that group as its ancestor.
-      ancestors: new Set([...genuine].map((node) => canonicalOf(node.node))),
+      // Stable group identities of the canonical entries, so
+      // an occurrence beneath a copy of the originating group
+      // names that group as its ancestor whether the group
+      // itself is alive or collected. An entry with no
+      // recorded stable identity keeps its canonical entry,
+      // which no recorded group identity can equal.
+      ancestors: new Set(
+        [...genuine].map((node) => {
+          const canonical = canonicalOf(node.node);
+          return existingEntryIdentity(canonical) ?? canonical;
+        }),
+      ),
       candidateRoots,
       genuineContexts: genuine,
     };
@@ -4026,16 +4135,19 @@ function retainedCopyEntryIndexes(
     matchingSlots: new Map(),
     recordedCopySlots: new Map(),
   };
-  const originNeedsFollow = (
-    direct: FlattenedCopyOrigin | undefined,
-    directParent: GradingResult | undefined,
-    deep = false,
-  ): boolean => {
-    if (directParent === undefined) {
+  const originNeedsFollow = (direct: FlattenedCopyOrigin | undefined, deep = false): boolean => {
+    if (direct === undefined) {
       return false;
     }
-    if (hasInheritedMultiplicity(direct) && (direct?.slotRecorded || deep)) {
+    if (hasInheritedMultiplicity(direct) && (direct.slotRecorded || deep)) {
       return true;
+    }
+    // Reading recorded slots needs the live parent; a
+    // collected parent with no inherited multiplicity has
+    // no slot left to follow.
+    const directParent = direct.parent.deref();
+    if (directParent === undefined) {
+      return false;
     }
     if (directParent.metadata?.componentResultsCopyEntries !== undefined) {
       return true;
@@ -4044,7 +4156,7 @@ function retainedCopyEntryIndexes(
       return false;
     }
     const slotEntry =
-      direct?.slotIndex === undefined
+      direct.slotIndex === undefined
         ? undefined
         : directParent.componentResults?.[direct.slotIndex];
     return (
@@ -4088,12 +4200,11 @@ function retainedCopyEntryIndexes(
       ) {
         continue;
       }
-      const siblingOrigin = flattenedOriginParent(
+      const siblingRecord =
         flattenedCopyOriginParents.get(entry) ??
-          flattenedCopyOriginParents.get(resolveIdentity(entry)),
-      );
-      if (siblingOrigin !== undefined) {
-        siblings.add(siblingOrigin);
+        flattenedCopyOriginParents.get(resolveIdentity(entry));
+      if (siblingRecord !== undefined) {
+        siblings.add(siblingRecord.canonical);
       }
     }
     return siblings;
@@ -4149,8 +4260,8 @@ function retainedCopyEntryIndexes(
       return followed;
     }
     const direct = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
-    const directParent = flattenedOriginParent(direct);
-    if (originNeedsFollow(direct, directParent, deep)) {
+    const directParent = direct?.canonical;
+    if (originNeedsFollow(direct, deep)) {
       const info = originSlotInfoFor(
         components[index],
         resolveIdentity,
@@ -4201,7 +4312,7 @@ function retainedCopyEntryIndexes(
       followedOriginParentsByIdentity = new Map();
       for (const copy of emittedCopyOrigins.keys()) {
         const direct = flattenedCopyOriginParents.get(copy);
-        const directParent = flattenedOriginParent(direct);
+        const directParent = direct?.canonical;
         if (directParent === undefined) {
           continue;
         }
@@ -4209,7 +4320,7 @@ function retainedCopyEntryIndexes(
         // a shallow follow can name the inner aggregate as a
         // foreign group where the candidate settled on the
         // group beyond it.
-        const originParent = originNeedsFollow(direct, directParent, true)
+        const originParent = originNeedsFollow(direct, true)
           ? (originSlotInfoFor(
               copy,
               resolveIdentity,
@@ -4307,12 +4418,19 @@ function retainedCopyEntryIndexes(
         continue;
       }
       const canonical = canonicalOf(node);
+      // Group identities are stable surrogates; a live node
+      // names its group through the identity recorded for
+      // it, so support under a group copy reads the same
+      // before and after the group itself is collected.
+      const canonicalGroup = existingEntryIdentity(canonical) ?? canonical;
+      const resolvedGroup = existingEntryIdentity(resolved) ?? resolved;
       const underOrigin =
-        frame.underOrigin || canonical === originParent || resolved === originParent;
+        frame.underOrigin || canonicalGroup === originParent || resolvedGroup === originParent;
       const foreign =
         frame.foreign ||
-        (canonical !== originParent &&
-          ((foreignGroups?.has(canonical) ?? false) || (foreignGroups?.has(resolved) ?? false)));
+        (canonicalGroup !== originParent &&
+          ((foreignGroups?.has(canonicalGroup) ?? false) ||
+            (foreignGroups?.has(resolvedGroup) ?? false)));
       const nodeAssertionKey = occurrenceAssertionKey(node, frame.inheritedContext);
       const stateKey = `${nodeAssertionKey}|${underOrigin ? 1 : 0}|${foreign ? 1 : 0}`;
       let states = visitedStates.get(resolved);
@@ -4529,12 +4647,14 @@ function retainedCopyEntryIndexes(
     for (const context of genuineContexts) {
       const slots = countUp(context) * countDown(context);
       if (slots > 0) {
-        // Key by canonical entry, not the resolved occurrence:
-        // support beneath a copy of the originating group is
-        // support from that group, and the copy object itself
-        // never equals the originating parent a retained copy
-        // names.
-        const origin = canonicalOf(context.node);
+        // Key by the stable group identity of the canonical
+        // entry, not the resolved occurrence: support beneath
+        // a copy of the originating group is support from
+        // that group, and neither the copy object nor the
+        // live group equals the stable identity a retained
+        // copy names for its origin, alive or collected.
+        const canonical = canonicalOf(context.node);
+        const origin = existingEntryIdentity(canonical) ?? canonical;
         byOrigin.set(origin, Math.min(cap, (byOrigin.get(origin) ?? 0) + slots));
       }
     }
@@ -5246,9 +5366,11 @@ function candidateOccurrenceAncestors(
     ) {
       group.originParentSets.add(candidate.originParents);
       for (const parent of candidate.originParents) {
-        const resolvedParent = resolveIdentity(parent);
-        originParents.add(resolvedParent);
-        (group.originParents ??= new Set()).add(resolvedParent);
+        // Stable group identities, the same objects the
+        // walk below derives for a live group, its copy, or
+        // its slot after collection.
+        originParents.add(parent);
+        (group.originParents ??= new Set()).add(parent);
       }
     }
     if (candidate.originParent) {
@@ -5551,14 +5673,22 @@ function candidateOccurrenceAncestors(
         continue;
       }
       visitedStates.add(key);
-      for (const identity of [resolveLineage(node), resolveIdentity(node)]) {
-        if (candidateColumnsByParentChild.has(identity)) {
+      const lineageIdentity = resolveLineage(node);
+      const resolvedIdentity = resolveIdentity(node);
+      for (const identity of resolvedIdentity === lineageIdentity
+        ? [lineageIdentity]
+        : [lineageIdentity, resolvedIdentity]) {
+        // Candidate columns are keyed by stable group
+        // identity, so a live group or its copy names its
+        // column through the identity recorded for it.
+        const group = existingEntryIdentity(identity) ?? identity;
+        if (candidateColumnsByParentChild.has(group)) {
           let origins = allocatingOriginsByState.get(key);
           if (!origins) {
             origins = new Set();
             allocatingOriginsByState.set(key, origins);
           }
-          origins.add(identity);
+          origins.add(group);
         }
       }
       if (Array.isArray(node.componentResults)) {
@@ -5703,9 +5833,7 @@ function candidateOccurrenceAncestors(
     // allowance still settles only its own group's
     // candidates, exactly as the in-process repeat does.
     const copyOrigin = flattenedCopyOriginParents.get(resolvedNode);
-    const copyOriginParent = flattenedOriginParent(copyOrigin);
-    const resolvedCopyOrigin =
-      copyOriginParent === undefined ? undefined : resolveIdentity(copyOriginParent);
+    const copyOriginParent = copyOrigin?.canonical;
     let chainOrigins = parentOrigins ?? new Set<OriginToken>();
     const addOrigin = (token: OriginToken): void => {
       if (!chainOrigins.has(token)) {
@@ -5715,16 +5843,24 @@ function candidateOccurrenceAncestors(
     if (originTie) {
       addOrigin(originTie);
     }
-    if (originParents.has(lineageNode)) {
-      addOrigin(originToken(lineageNode));
+    // A live group, a copy of it, and a serialized repeat
+    // resolving to it all name the one stable group
+    // identity candidates carry, alive or collected.
+    const lineageGroup = existingEntryIdentity(lineageNode) ?? lineageNode;
+    const resolvedGroup =
+      resolvedNode === lineageNode
+        ? lineageGroup
+        : (existingEntryIdentity(resolvedNode) ?? resolvedNode);
+    if (originParents.has(lineageGroup)) {
+      addOrigin(originToken(lineageGroup));
     }
-    if (resolvedNode !== lineageNode && originParents.has(resolvedNode)) {
-      addOrigin(originToken(resolvedNode));
+    if (resolvedGroup !== lineageGroup && originParents.has(resolvedGroup)) {
+      addOrigin(originToken(resolvedGroup));
     }
-    if (copyOrigin && resolvedCopyOrigin !== undefined && originParents.has(resolvedCopyOrigin)) {
+    if (copyOrigin && copyOriginParent !== undefined && originParents.has(copyOriginParent)) {
       addOrigin(
         originSlotToken(
-          resolvedCopyOrigin,
+          copyOriginParent,
           copyOrigin.parentRank,
           copyOrigin.childIndex,
           canonicalWithSaved(node, resolveIdentity, savedCopyOriginals),
@@ -5741,7 +5877,12 @@ function candidateOccurrenceAncestors(
       record !== undefined;
       record = record.slotOrigin === record ? undefined : record.slotOrigin
     ) {
-      const slot = record.slotEntry?.deref() ?? record.slotCanonical;
+      // The slot's stable identity, taken the same way
+      // whether the slot entry is alive or collected: the
+      // live entry and its surrogate are different objects,
+      // and checking the live one against stable group
+      // identities missed the tie after collection.
+      const slot = record.slotCanonical;
       if (slot !== undefined && originParents.has(slot)) {
         addOrigin(originToken(slot));
       }
@@ -5774,10 +5915,10 @@ function candidateOccurrenceAncestors(
     };
     // This occurrence's rank among its originating group, for
     // the slot ties its children carry.
-    const originParentNode = originParents.has(lineageNode)
-      ? lineageNode
-      : originParents.has(resolvedNode)
-        ? resolvedNode
+    const originParentNode = originParents.has(lineageGroup)
+      ? lineageGroup
+      : originParents.has(resolvedGroup)
+        ? resolvedGroup
         : undefined;
     let originParentRank: number | undefined;
     if (originParentNode !== undefined) {
@@ -7270,7 +7411,8 @@ function originSlotInfoFor(
       ? 0
       : (emittedOriginCounts(emittedCopyOrigins).get(canonical)?.get(emittedKey) ?? 0);
   let copyOrigin = flattenedCopyOriginParents.get(resolved);
-  if (originCount <= 1 && !hasInheritedMultiplicity(copyOrigin)) {
+  const inheritedMultiplicity = hasInheritedMultiplicity(copyOrigin);
+  if (originCount <= 1 && !inheritedMultiplicity) {
     followGenuineSlots = false;
   }
   // A copy emitted from one originating occurrence in this
@@ -7281,7 +7423,7 @@ function originSlotInfoFor(
   // group occurrence settle it. Following plain
   // single-origin copies allocated a visited set per
   // candidate in a wide list of distinct copies.
-  if (originCount <= 1 && !followOrigin && !hasInheritedMultiplicity(copyOrigin)) {
+  if (originCount <= 1 && !followOrigin && !inheritedMultiplicity) {
     return {
       canonical,
       copyOrigin: undefined,
@@ -7340,10 +7482,14 @@ function originSlotInfoFor(
     copyOrigin = slotOrigin;
     originParent = copyOrigin.parent.deref();
   }
-  // The follow loop reads the parent itself for its recorded
-  // slots; the restriction below reads the same fallback
-  // identity as every other call site.
-  originParent = flattenedOriginParent(copyOrigin);
+  // The follow loop reads the live parent itself for its
+  // recorded slots, and originChain holds those live
+  // parents for the same reading. The identity returned
+  // for restriction and support matching is the final
+  // record's canonical stable group identity, the same
+  // object alive or collected, as at every other group
+  // key site.
+  originParent = copyOrigin?.canonical;
   // Inherited lineage names a foreign group only when the
   // recorded sibling copies named more than one originating
   // group. A single sibling group is the candidate's own
@@ -7537,7 +7683,7 @@ function nestedCopyEntryIndexes(
         externalOriginSlots.push({
           canonical,
           assertionKey,
-          originParent: resolveIdentity(originParent),
+          originParent,
           originChildIndex: copyOrigin.childIndex,
         });
       }
@@ -7769,7 +7915,7 @@ function nestedCopyEntryIndexes(
                 assertionKey === emittedKey &&
                 originParents?.has(originParent)
                   ? {
-                      originParent: resolveIdentity(originParent),
+                      originParent,
                       originChildIndex: copyOrigin?.childIndex,
                       originParentRank: copyOrigin?.parentRank,
                       originParents,
@@ -7848,6 +7994,9 @@ function nestedCopyEntryIndexes(
       let owner: GradingResult | undefined;
       for (const part of path.split('.')) {
         const index = Number(part);
+        if (!Number.isInteger(index) || index < 0) {
+          return undefined;
+        }
         owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
         if (!owner || typeof owner !== 'object') {
           return undefined;
@@ -7930,20 +8079,30 @@ function resolveCopyRoles(
   // Without this, two wrappers around the received list plus the
   // flattened copy at the root skip all three occurrences.
   const isWholeListRepeatCached = wholeListRepeatValidator();
+  // The entry holding the list a nested index path names,
+  // or undefined when a segment is not a valid index or
+  // the path no longer resolves.
+  const ownerAtPath = (path: string): GradingResult | undefined => {
+    let owner: GradingResult | undefined;
+    for (const part of path.split('.')) {
+      const index = Number(part);
+      if (!Number.isInteger(index) || index < 0) {
+        return undefined;
+      }
+      owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
+      if (!owner || typeof owner !== 'object') {
+        return undefined;
+      }
+    }
+    return owner;
+  };
   const reconcileRootClaims = (
     rootIndexes: number[],
     nested: Record<string, number[]>,
   ): number[] => {
     const skippedInRepeats = new Set<GradingResult>();
     for (const [path, indexes] of Object.entries(nested)) {
-      let owner: GradingResult | undefined;
-      for (const part of path.split('.')) {
-        const index = Number(part);
-        owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
-        if (!owner || typeof owner !== 'object') {
-          break;
-        }
-      }
+      const owner = ownerAtPath(path);
       if (
         owner &&
         typeof owner === 'object' &&
@@ -8081,7 +8240,7 @@ function resolveCopyRoles(
           nestedConsumedOriginSlots.push({
             canonical,
             assertionKey,
-            originParent: resolveIdentity(originParent),
+            originParent,
             originChildIndex: copyOrigin.childIndex,
           });
         }
@@ -8190,14 +8349,7 @@ function resolveCopyRoles(
   }
   stampRecordedOriginLineage(scoringComponents, copyEntryIndexes, resolveIdentity);
   for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
-    let owner: GradingResult | undefined;
-    for (const part of path.split('.')) {
-      const index = Number(part);
-      owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
-      if (!owner || typeof owner !== 'object') {
-        break;
-      }
-    }
+    const owner = ownerAtPath(path);
     if (owner && Array.isArray(owner.componentResults)) {
       stampRecordedOriginLineage(owner.componentResults, indexes, resolveIdentity);
     }
@@ -9593,19 +9745,21 @@ export class AssertionsResult {
             const slotRecorded = recordedSlots.has(slotIndex);
             flattenedCopyOriginParents.set(copy, {
               parent: new WeakRef(result),
-              canonical: entryParentSurrogate(result),
+              canonical: entryCanonicalSurrogate(result),
               childIndex,
               parentRank,
               slotIndex,
               slotOrigin: flattenedCopyOriginParents.get(subResult),
               slotEntry: new WeakRef(subResult),
               slotCanonical: entryCanonicalSurrogate(subResult),
-              ...(slotRecorded && {
-                slotRecorded: true,
-                siblingOriginParents: siblingOrigins
-                  ?.get(entryCanonicalSurrogate(subResult))
-                  ?.get(occurrenceAssertionKey(subResult, undefined)),
-              }),
+              ...(slotRecorded
+                ? {
+                    slotRecorded: true,
+                    siblingOriginParents: siblingOrigins
+                      ?.get(entryCanonicalSurrogate(subResult))
+                      ?.get(occurrenceAssertionKey(subResult, undefined)),
+                  }
+                : {}),
             });
             return copy;
           }),

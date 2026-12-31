@@ -10305,6 +10305,24 @@ describe('calculateGraderCalibration', () => {
       expect(large / Math.max(small, 1)).toBeLessThan(8);
     });
 
+    // Force collection where the runtime exposes gc; where
+    // it cannot, the collection tests skip instead of
+    // failing on the missing hook.
+    async function collectGarbage(): Promise<boolean> {
+      const { setFlagsFromString } = await import('node:v8');
+      const { runInNewContext } = await import('node:vm');
+      setFlagsFromString('--expose_gc');
+      const gc = runInNewContext('gc') as (() => void) | undefined;
+      if (typeof gc !== 'function') {
+        return false;
+      }
+      for (let i = 0; i < 10; i++) {
+        gc();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return true;
+    }
+
     async function retainedGroupShape(
       indexes: number[],
       probes?: WeakRef<GradingResult>[],
@@ -10441,16 +10459,8 @@ describe('calculateGraderCalibration', () => {
       // only two observations at 1 / 2 remain.
       const probes: WeakRef<GradingResult>[] = [];
       const mid = await retainedGroupShape([1, 4, 5], probes);
-      const { setFlagsFromString } = await import('node:v8');
-      const { runInNewContext } = await import('node:vm');
-      setFlagsFromString('--expose_gc');
-      const gc = runInNewContext('gc') as (() => void) | undefined;
-      expect(typeof gc).toBe('function');
-      if (typeof gc === 'function') {
-        for (let i = 0; i < 10; i++) {
-          gc();
-          await new Promise((resolve) => setImmediate(resolve));
-        }
+      if (!(await collectGarbage())) {
+        return;
       }
       expect(probes.map((probe) => probe.deref() !== undefined)).toEqual([false, false]);
       const result = await aggregate([mid], async (_scores, context) => ({
@@ -10463,6 +10473,154 @@ describe('calculateGraderCalibration', () => {
         const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
         expect(summary).toBeDefined();
         expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5104644932 keeps group identity when only one originating group is collected', async () => {
+      // The sibling lineage is stamped while both groups are
+      // alive. Collecting only one group afterwards, in
+      // either order, must not split that group into a live
+      // key and a surrogate key: the second group's leaf
+      // beside the first group still counts three at 2 / 3,
+      // and the first group's own leaf beside it stays
+      // redundant at two at 1 / 2.
+      async function shapeKeeping(
+        indexes: number[],
+        keepIndex: number,
+      ): Promise<{ mid: GradingResult; kept: GradingResult; probes: WeakRef<GradingResult>[] }> {
+        const shared = classifier('cat');
+        const probes: WeakRef<GradingResult>[] = [];
+        let kept: GradingResult | undefined;
+        let groupIndex = 0;
+        const group = (): GradingResult => {
+          const entry: GradingResult = {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [shared],
+          };
+          probes.push(new WeakRef(entry));
+          if (groupIndex === keepIndex) {
+            kept = entry;
+          }
+          groupIndex++;
+          return entry;
+        };
+        const inner = await aggregate([group(), group(), classifier('dog')]);
+        const mid = await aggregate([inner], async (_scores, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: indexes.map((index) => received[index]),
+          };
+        });
+        return { mid, kept: kept!, probes };
+      }
+      for (const keepIndex of [0, 1]) {
+        for (const [indexes, scored, accuracy] of [
+          [[1, 4, 5], 3, 2 / 3],
+          [[1, 2, 5], 2, 1 / 2],
+        ] as const) {
+          const { mid, kept, probes } = await shapeKeeping([...indexes], keepIndex);
+          if (!(await collectGarbage())) {
+            return;
+          }
+          expect(probes.map((probe) => probe.deref() !== undefined)).toEqual(
+            keepIndex === 0 ? [true, false] : [false, true],
+          );
+          const result = await aggregate([mid], async (_scores, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: context!.componentResults!.slice(1),
+          }));
+          expect(kept.pass).toBe(true);
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary).toBeDefined();
+            expect(summary!.scoredAssertions).toBe(scored);
+            expect(summary!.accuracy).toBeCloseTo(accuracy);
+          }
+        }
+      }
+    });
+
+    it('settles a wide list of distinct single-origin copies beside their groups', async () => {
+      // Forty groups each hold their own correct classifier,
+      // so every leaf copy has exactly one originating group
+      // and no inherited multiplicity. Wrapping each leaf
+      // copy beside its group in the final aggregation
+      // leaves the forty group observations and the
+      // incorrect classifier: plain single-origin copies
+      // settle exactly as before, none reading as a foreign
+      // group's surviving occurrence.
+      const count = 40;
+      const groups: GradingResult[] = Array.from({ length: count }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      }));
+      const inner = await aggregate([...groups, classifier('dog')]);
+      const mid = await aggregate([inner], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      const result = await aggregate([mid], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const retained: GradingResult[] = [];
+        for (let index = 0; index < count; index++) {
+          retained.push(received[1 + 2 * index], {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: [received[2 + 2 * index]],
+          });
+        }
+        retained.push(received[1 + 2 * count]);
+        return { pass: true, score: 1, reason: 'custom scoring', componentResults: retained };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(count + 1);
+        expect(summary!.accuracy).toBeCloseTo(count / (count + 1));
+      }
+    });
+
+    it('5104644943 scores an annotated sibling under its own assertion beside a promoted verdict', async () => {
+      // Control for the promoted-context fix: a sibling
+      // carrying its own classifier assertion and
+      // distribution scores under that assertion beside the
+      // promoted incorrect verdict, and its correct child
+      // scores too, so three observations at 2 / 3 with
+      // nothing excluded. Inheriting the promoted assertion
+      // would score the sibling as the incorrect class.
+      const set = new AssertionsResult({
+        parentAssertionSet: {
+          index: 0,
+          assertionSet: { type: 'assert-set', assert: [{ type: 'classifier', value: 'cat' }] },
+        },
+      });
+      set.addResult({ index: 0, result: classifier('cat') });
+      const setResult = await set.testResult();
+      setResult.assertion = { type: 'classifier', value: 'cat' };
+      setResult.metadata = { ...setResult.metadata, classification: distribution };
+      const parentResult = await aggregate([setResult, classifier('dog')], async (_s, context) => {
+        const received = context!.componentResults!;
+        return received.find((entry) => entry.assertion?.value === 'dog')!;
+      });
+      expect(parentResult.metadata?.promotedComponentResult).toBe(true);
+      for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.excludedAssertions).toBe(0);
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
       }
     });
