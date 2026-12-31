@@ -7,7 +7,6 @@ import cliProgress from 'cli-progress';
 import Table from 'cli-table3';
 import { z } from 'zod';
 import cliState from '../cliState';
-import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
@@ -101,16 +100,19 @@ function getMaterializedMultiInputPromptMetadata(
 // Strategies can copy a literal prompt into additional display variables.
 function getLiteralStrategyVars(test: TestCase, vars: TestCase['vars']) {
   const original = test.metadata?.originalText;
-  const names = getLiteralVarNames(test);
-  if (!names?.length || typeof original !== 'string' || !original.startsWith('file://')) {
+  const origin = test.metadata?.__promptfoo;
+  const names = origin?.literalVars;
+  if (
+    !Array.isArray(names) ||
+    !names.length ||
+    typeof original !== 'string' ||
+    !original.startsWith('file://')
+  ) {
     return;
   }
   const copies = Object.keys(vars ?? {}).filter((key) => vars?.[key] === original);
   return {
-    __promptfoo: {
-      ...test.metadata?.__promptfoo,
-      literalVars: [...new Set([...names, ...copies])],
-    },
+    __promptfoo: { ...origin, literalVars: [...new Set([...names, ...copies])] },
   };
 }
 
