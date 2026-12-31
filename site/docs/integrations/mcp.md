@@ -126,7 +126,7 @@ providers:
 
 Claude and the Bedrock Converse API accept only letters, digits, `_`, and `-` in a tool name, up to 128 characters for Claude and 64 for Converse. A name they would refuse is changed for them: `admin.tools.list` becomes `admin_tools_list`.
 
-In every changed name, other characters become `_`, and a name over 64 characters is shortened and ends in a short code. Set `verbose: true` to print the names the model sees.
+In every changed name, other characters become `_`, and a name over 64 characters is shortened and ends in a short code. Set `verbose: true` under `mcp` to print the names the model sees.
 
 Use the changed name in `tool_choice`, callbacks, and assertions. In `tools` and `exclude_tools`, the original name matches the tool on every server and the changed name matches only that one: `exclude_tools: [server_b_search]` leaves `search` available.
 
