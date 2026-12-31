@@ -10,6 +10,8 @@ Coding agents present a different evaluation challenge than standard LLMs. A cha
 
 This guide covers coding agent evals with promptfoo: [OpenAI Codex SDK](/docs/providers/openai-codex-sdk), [OpenAI Codex app-server](/docs/providers/openai-codex-app-server), [Claude Agent SDK](/docs/providers/claude-agent-sdk), [OpenCode SDK](/docs/providers/opencode-sdk), [Open Interpreter](/docs/providers/openinterpreter), and plain LLM baselines.
 
+To grade replies from agents you are already using, see the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals). It connects Claude Code and Codex hooks to a local queue and a separate `promptfoo online watch` worker, without re-running the agent. These reply-level checks complement the task and trajectory evals below.
+
 ## Why agent evals are different
 
 Standard LLM evals test a function: given input X, does output Y meet criteria Z? Agent evals test a system with emergent behavior.
@@ -34,7 +36,7 @@ Choose the provider by the runtime boundary you need to evaluate:
 
 | Provider                    | Best fit                                                                                        | Runtime boundary                                         | Default safety posture                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| **OpenAI Codex SDK**        | CI, automation, structured coding outputs, thread reuse                                         | `@openai/codex-sdk` library                              | Git repo check, filesystem sandbox, network/search off unless enabled, minimal env  |
+| **OpenAI Codex SDK**        | CI, automation, structured coding outputs, thread reuse                                         | `@openai/codex-sdk` library                              | Git repo check, minimal env; sandbox, network and search follow Codex configuration |
 | **OpenAI Codex app-server** | Rich-client protocol behavior, streamed items, approvals, skills, plugins, app connector events | Local `codex app-server` JSON-RPC process                | Read-only sandbox, approvals declined, ephemeral threads, minimal env               |
 | **Claude Agent SDK**        | Claude Code-compatible workflows, MCP-heavy tasks, local skills                                 | `@anthropic-ai/claude-agent-sdk` library                 | No tools by default; configured working dirs are read-only until write tools opt in |
 | **OpenCode SDK**            | Provider-agnostic coding agent comparisons                                                      | OpenCode SDK with a promptfoo-started or existing server | Temporary workspace by default; working dirs start with read-only tools             |

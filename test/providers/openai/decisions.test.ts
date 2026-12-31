@@ -755,8 +755,8 @@ describe('OpenAiDecisionsProvider', () => {
       expect(await read(1)).toBe(false);
     });
 
-    it('reuses an active credential and expires it after thirty idle minutes', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    it('refreshes active credentials and expires idle ones even when the clock starts at zero', async () => {
+      vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
       vi.resetModules();
       try {
@@ -764,15 +764,16 @@ describe('OpenAiDecisionsProvider', () => {
         const target = new OpenAiDecisionsProvider('gpt-6-luna', {
           config: { apiKey: 'expiry-key', questions: [predicateQuestion] },
         });
-        const read = async () => (await target.callApi('expiry')).cached;
+        const read = async (elapsedMs = 0) => {
+          await vi.advanceTimersByTimeAsync(elapsedMs);
+          return (await target.callApi('expiry')).cached;
+        };
         expect(await read()).toBe(false);
-        await vi.advanceTimersByTimeAsync(29 * 60_000);
-        expect(await read()).toBe(true);
-        await vi.advanceTimersByTimeAsync(29 * 60_000);
-        expect(await read()).toBe(true);
-        await vi.advanceTimersByTimeAsync(30 * 60_000 + 2);
-        expect(await read()).toBe(false);
-        expect(send).toHaveBeenCalledTimes(2);
+        expect(await read(30 * 60_000 + 2)).toBe(false);
+        expect(await read(29 * 60_000)).toBe(true);
+        expect(await read(29 * 60_000)).toBe(true);
+        expect(await read(30 * 60_000 + 2)).toBe(false);
+        expect(send).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
         vi.resetModules();
@@ -910,7 +911,7 @@ describe('OpenAiDecisionsProvider', () => {
       },
     );
 
-    it('follows a gateway redirect but blocks a cross-origin redirect carrying the Cloud session', async () => {
+    it('blocks cross-origin redirects for both Cloud and gateway credentials', async () => {
       const destination = await receiveHttp((_, res) => res.end(JSON.stringify(response())));
       const redirect = () =>
         receiveHttp((_, res) => {
@@ -928,15 +929,10 @@ describe('OpenAiDecisionsProvider', () => {
       );
 
       const grader = await load(gateway.origin, { 'X-Session': 'Bearer gateway-credential' });
-      const allowed = await grader.callApi('gateway fixture');
-      expect(allowed.raw).toEqual(response());
-      expect(destination.requests).toMatchObject([
-        {
-          url: '/decisions',
-          method: 'POST',
-          headers: { 'x-session': 'Bearer gateway-credential' },
-        },
-      ]);
+      const result = await grader.callApi('gateway fixture');
+      expect(gateway.requests[0].headers['x-session']).toBe('Bearer gateway-credential');
+      expect(destination.requests).toHaveLength(0);
+      expect(result.error).toContain('Configure the final API URL');
     });
   });
 

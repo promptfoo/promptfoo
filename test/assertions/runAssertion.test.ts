@@ -633,6 +633,29 @@ describe('runAssertion', () => {
       });
     });
 
+    it('runs a script value as written in a test with literal vars and still renders other values', async () => {
+      const test = {
+        vars: { input: 'answer' },
+        metadata: { __promptfoo: { literalVars: ['input'] } },
+      };
+      const script = await runAssertion({
+        assertion: {
+          type: 'javascript',
+          value: 'context.vars.input === output && "{{input}}" === "{" + "{input}}"',
+        },
+        test,
+        providerResponse: { output: 'answer' },
+      });
+      expect(script.pass).toBe(true);
+      expect(script.metadata?.renderedAssertionValue).toBeUndefined();
+      const text = await runAssertion({
+        assertion: { type: 'equals', value: '{{input}}' },
+        test,
+        providerResponse: { output: 'answer' },
+      });
+      expect(text).toMatchObject({ pass: true, metadata: { renderedAssertionValue: 'answer' } });
+    });
+
     // Regression for #7861.
     it('sends the rendered rubric to the assertion-specific grader', async () => {
       const provider = createMockProvider({

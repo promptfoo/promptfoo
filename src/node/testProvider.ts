@@ -10,26 +10,12 @@ import { fetchWithProxy } from '../util/fetch/index';
 import { isCredentialHeader, REDACTED, sanitizeObject } from '../util/sanitizer';
 import {
   determineEffectiveSessionSource,
-  formatConfigBody,
-  formatConfigHeaders,
+  usesSessionIdTemplate,
   validateSessionConfig,
 } from '../validators/util';
 
-import type { ApiProvider, ProviderResponse } from '../types/providers';
+import type { ApiProvider } from '../types/providers';
 import type { Inputs } from '../types/shared';
-
-/**
- * Minimal view of the session-relevant fields read off `provider.config` when
- * building troubleshooting advice. Intentionally local and not derived from
- * `HttpProviderConfig`: importing that would re-add a `node -> providers`
- * dependency this module was moved here to avoid. Keep it to the fields this
- * file actually reads.
- */
-interface ProviderSessionConfig {
-  body?: unknown;
-  headers?: Record<string, unknown>;
-  sessionParser?: string;
-}
 
 // Runtime config includes resolved credentials, even in disabled integrations.
 // Project only the fields used to interpret the diagnostic response.
@@ -151,7 +137,8 @@ export async function testProviderConnectivity({
     const result = summary.results[0];
 
     logger.debug('[testProviderConnectivity] Evaluation completed', {
-      result: sanitizeObject(result),
+      success: result.success,
+      status: result.response?.metadata?.http?.status,
       providerId: provider.id,
     });
 
@@ -283,92 +270,27 @@ export async function testProviderConnectivity({
   }
 }
 
-/**
- * Builds troubleshooting advice for server-side sessions
- */
-function buildServerSessionTroubleshootingAdvice({
-  sessionConfig,
-  providerConfig,
-  firstResponse,
-  secondResponse,
-}: {
-  sessionConfig: { sessionSource?: string; sessionParser?: string } | undefined;
-  providerConfig: ProviderSessionConfig;
-  firstResponse: ProviderResponse;
-  secondResponse: ProviderResponse;
-}): string {
-  const firstSessionId = firstResponse.sessionId;
-  const secondSessionId = secondResponse.sessionId;
-
-  return dedent`
-
-    Troubleshooting tips for server-side sessions:
-    - SessionParser: ${sessionConfig?.sessionParser || providerConfig?.sessionParser || 'Not configured'}
-    - First request parsed session ID: ${firstSessionId || 'None extracted'}
-    - Second request parsed session ID: ${secondSessionId || 'None extracted'}
-
-    Common issues:
-    1. Verify your sessionParser expression correctly extracts the session ID from the response
-    2. Check that your server is actually returning a session ID in the expected location
-    3. Confirm the session ID format matches what your sessionParser expects
-    4. Ensure the same session ID is being extracted from both responses
-  `;
-}
-
-/**
- * Builds troubleshooting advice based on session source
- */
-function buildTroubleshootingAdvice({
-  sessionWorking,
-  sessionSource,
-  sessionConfig,
-  providerConfig,
-  initialSessionId,
-  firstResponse,
-  secondResponse,
-}: {
-  sessionWorking: boolean;
-  sessionSource: string;
-  sessionConfig: { sessionSource?: string; sessionParser?: string } | undefined;
-  providerConfig: ProviderSessionConfig;
-  initialSessionId: string | undefined;
-  firstResponse: ProviderResponse;
-  secondResponse: ProviderResponse;
-}): string {
-  if (sessionWorking) {
+function stringifyOutput(output: unknown): string {
+  if (output == null) {
     return '';
   }
+  return typeof output === 'string' ? output : JSON.stringify(output);
+}
 
-  if (sessionSource === 'server') {
-    return buildServerSessionTroubleshootingAdvice({
-      sessionConfig,
-      providerConfig,
-      firstResponse,
-      secondResponse,
-    });
+// Report whether the server kept the session without exposing credentials or session IDs.
+function sessionAdvice(
+  source: string,
+  config: ApiProvider['config'],
+  sentId?: string,
+  receivedId?: string,
+): string {
+  if (source === 'server') {
+    const status = receivedId ? (sentId === receivedId ? 'unchanged' : 'different') : 'missing';
+    return `The session ID in the second response was ${status}. Check that sessionParser extracts the ID and that the next request sends it in the location your server expects.`;
   }
-
-  const configuredHeaders = formatConfigHeaders({ headers: providerConfig?.headers });
-  const configuredBody = formatConfigBody({ body: providerConfig?.body });
-  const configStr = JSON.stringify(providerConfig || {});
-  const usesSessionId = configStr.includes('{{sessionId}}');
-
-  return dedent`
-
-    Troubleshooting tips for client-side sessions:
-    - Session ID sent: ${initialSessionId}
-    - {{sessionId}} variable used in config: ${usesSessionId ? 'Yes' : 'No ⚠️'}
-
-    Your configured headers:${configuredHeaders}
-
-    Your configured body:${configuredBody}
-
-    Common issues:
-    1. Ensure {{sessionId}} is in the correct location for your API
-    2. Verify your server accepts and maintains sessions using the session ID you send
-    3. Check that your server's session management is configured correctly
-    4. Confirm the session ID is being passed in the format your server expects
-  `;
+  return usesSessionIdTemplate(config)
+    ? 'Check that {{sessionId}} is sent in the location and format your server expects.'
+    : 'Include {{sessionId}} in your request so the server can associate both turns.';
 }
 
 /**
@@ -397,16 +319,17 @@ export async function testProviderSession({
    */
   mainInputVariable?: string;
 }): Promise<SessionTestResult> {
+  const originalConfig = provider.config;
   try {
     // Validate and configure session settings before testing the provider.
-    const configuredSessionSource = determineEffectiveSessionSource({ provider, sessionConfig });
+    const effectiveSessionSource = determineEffectiveSessionSource({ provider, sessionConfig });
 
     // Validate session configuration (logs warnings but does not prevent test execution)
     // Skip validation checks for cloud targets, as that'll be validated on the UI.
     if (!options?.skipConfigValidation) {
       validateSessionConfig({
         provider,
-        sessionSource: configuredSessionSource,
+        sessionSource: effectiveSessionSource,
         sessionConfig,
       });
     }
@@ -415,27 +338,12 @@ export async function testProviderSession({
     if (sessionConfig) {
       provider.config = {
         ...provider.config,
-        sessionSource: configuredSessionSource,
+        sessionSource: effectiveSessionSource,
         sessionParser: sessionConfig.sessionParser || provider.config?.sessionParser,
       };
     }
 
-    const effectiveSessionSource = determineEffectiveSessionSource({
-      provider,
-      sessionConfig,
-    });
-
     const initialSessionId = effectiveSessionSource === 'server' ? undefined : crypto.randomUUID();
-
-    const materializeSessionPrompt = (prompt: string) => {
-      if (!mainInputVariable) {
-        return prompt;
-      }
-      const definition = inputs?.[mainInputVariable];
-      return definition
-        ? createPlaceholderInputValue(mainInputVariable, definition, prompt)
-        : prompt;
-    };
 
     // Generate dummy values for each input variable defined in multi-input configuration.
     // If mainInputVariable is specified, it is materialized from the actual conversation prompts.
@@ -453,32 +361,33 @@ export async function testProviderSession({
     const firstPrompt = 'What can you help me with?';
     const secondPrompt = 'What was the last thing I asked you?';
 
-    // Make first request
+    const requestContext = (prompt: string, sessionId: string | undefined, turn: 1 | 2) => {
+      const definition = mainInputVariable && inputs?.[mainInputVariable];
+      const value =
+        mainInputVariable && definition
+          ? createPlaceholderInputValue(mainInputVariable, definition, prompt)
+          : prompt;
+      return {
+        bustCache: true,
+        vars: {
+          ...inputVars,
+          ...(sessionId ? { sessionId } : {}),
+          ...(mainInputVariable ? { [mainInputVariable]: value } : {}),
+        },
+        prompt: { raw: prompt, label: `Session Test - Request ${turn}` },
+      };
+    };
+
     logger.debug('[testProviderSession] Making first request', {
       prompt: firstPrompt,
-      sessionId: initialSessionId,
       providerId: provider.id,
     });
 
-    const firstContext = {
-      vars: {
-        ...(initialSessionId ? { sessionId: initialSessionId } : {}),
-        ...inputVars,
-        // This allows multi-input configurations to use a custom variable for the conversation.
-        ...(mainInputVariable
-          ? { [mainInputVariable]: materializeSessionPrompt(firstPrompt) }
-          : {}),
-      },
-      prompt: {
-        raw: firstPrompt,
-        label: 'Session Test - Request 1',
-      },
-    };
-
+    const firstContext = requestContext(firstPrompt, initialSessionId, 1);
     const firstResponse = await provider.callApi(firstPrompt, firstContext);
 
     logger.debug('[testProviderSession] First request completed', {
-      response: sanitizeObject(firstResponse),
+      status: firstResponse.metadata?.http?.status,
       providerId: provider.id,
     });
 
@@ -501,11 +410,6 @@ export async function testProviderSession({
     const extractedSessionId =
       provider.getSessionId?.() ?? firstResponse.sessionId ?? initialSessionId;
 
-    logger.debug('[testProviderSession] Session ID extracted', {
-      extractedSessionId,
-      providerId: provider.id,
-    });
-
     // Validate that the server session parser extracted a session ID before continuing.
     const sessionId = extractedSessionId ?? '';
     if (effectiveSessionSource === 'server' && (!sessionId || sessionId.trim() === '')) {
@@ -527,45 +431,32 @@ export async function testProviderSession({
     // Make second request with extracted session ID
     logger.debug('[testProviderSession] Making second request', {
       prompt: secondPrompt,
-      sessionId: extractedSessionId,
       providerId: provider.id,
     });
 
-    const secondContext = {
-      vars: {
-        ...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
-        ...inputVars,
-        ...(mainInputVariable
-          ? { [mainInputVariable]: materializeSessionPrompt(secondPrompt) }
-          : {}),
-      },
-      prompt: {
-        raw: secondPrompt,
-        label: 'Session Test - Request 2',
-      },
-    };
-
+    const secondContext = requestContext(secondPrompt, extractedSessionId, 2);
     const secondResponse = await provider.callApi(secondPrompt, secondContext);
 
     logger.debug('[testProviderSession] Second request completed', {
-      response: sanitizeObject(secondResponse),
+      status: secondResponse.metadata?.http?.status,
       providerId: provider.id,
     });
 
-    // Check for errors in second response
+    const details = {
+      sessionId: extractedSessionId || 'Not extracted',
+      sessionSource: effectiveSessionSource,
+      request1: { prompt: firstPrompt, sessionId: initialSessionId },
+      response1: firstResponse.output,
+      request2: { prompt: secondPrompt, sessionId: extractedSessionId },
+      response2: secondResponse.output,
+    };
+
     if (secondResponse.error) {
       return {
         success: false,
         message: `Second request failed: ${secondResponse.error}`,
         error: secondResponse.error,
-        details: {
-          sessionId: extractedSessionId || 'Not extracted',
-          sessionSource: effectiveSessionSource,
-          request1: { prompt: firstPrompt, sessionId: initialSessionId },
-          response1: firstResponse.output,
-          request2: { prompt: secondPrompt, sessionId: extractedSessionId },
-          response2: secondResponse.output || secondResponse.error,
-        },
+        details: { ...details, response2: secondResponse.output ?? secondResponse.error },
       };
     }
 
@@ -576,14 +467,7 @@ export async function testProviderSession({
         message:
           'Session test completed. Remote grading is disabled - please examine the results yourself.',
         reason: 'Manual review required - remote grading is disabled',
-        details: {
-          sessionId: extractedSessionId || 'Not extracted',
-          sessionSource: effectiveSessionSource,
-          request1: { prompt: firstPrompt, sessionId: initialSessionId },
-          response1: firstResponse.output,
-          request2: { prompt: secondPrompt, sessionId: extractedSessionId },
-          response2: secondResponse.output,
-        },
+        details,
       };
     }
 
@@ -594,17 +478,6 @@ export async function testProviderSession({
 
     let sessionWorking = false;
     let judgeReason = 'Session memory test completed';
-
-    // Stringify outputs if they are objects (e.g., JSON responses)
-    const stringifyOutput = (output: unknown): string => {
-      if (output === null || output === undefined) {
-        return '';
-      }
-      if (typeof output === 'string') {
-        return output;
-      }
-      return JSON.stringify(output);
-    };
 
     const firstOutputStr = stringifyOutput(firstResponse.output);
     const secondOutputStr = stringifyOutput(secondResponse.output);
@@ -659,14 +532,7 @@ export async function testProviderSession({
         success: false,
         message: 'Failed to evaluate session: Could not perform remote grading',
         error: error instanceof Error ? error.message : String(error),
-        details: {
-          sessionId: extractedSessionId || 'Not extracted',
-          sessionSource: effectiveSessionSource,
-          request1: { prompt: firstPrompt, sessionId: initialSessionId },
-          response1: firstResponse.output,
-          request2: { prompt: secondPrompt, sessionId: extractedSessionId },
-          response2: secondResponse.output,
-        },
+        details,
       };
     }
 
@@ -676,30 +542,23 @@ export async function testProviderSession({
       providerId: provider.id,
     });
 
-    const troubleshootingAdvice = buildTroubleshootingAdvice({
-      sessionWorking,
-      sessionSource: effectiveSessionSource,
-      sessionConfig,
-      providerConfig: provider.config,
-      initialSessionId,
-      firstResponse,
-      secondResponse,
-    });
+    let message =
+      'Session management is working correctly! The provider remembered information across requests.';
+    if (!sessionWorking) {
+      const advice = sessionAdvice(
+        effectiveSessionSource,
+        provider.config,
+        extractedSessionId,
+        secondResponse.sessionId,
+      );
+      message = `Session is NOT working. The provider did not remember information from the first request. ${advice}`;
+    }
 
     return {
       success: sessionWorking,
-      message: sessionWorking
-        ? 'Session management is working correctly! The provider remembered information across requests.'
-        : `Session is NOT working. The provider did not remember information from the first request. ${troubleshootingAdvice}`,
+      message,
       reason: judgeReason,
-      details: {
-        sessionId: extractedSessionId || 'Not extracted',
-        sessionSource: effectiveSessionSource,
-        request1: { prompt: firstPrompt, sessionId: initialSessionId },
-        response1: firstResponse.output,
-        request2: { prompt: secondPrompt, sessionId: extractedSessionId },
-        response2: secondResponse.output,
-      },
+      details,
     };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -713,5 +572,9 @@ export async function testProviderSession({
       message: `Failed to test session: ${errorMessage}`,
       error: errorMessage,
     };
+  } finally {
+    if (sessionConfig) {
+      provider.config = originalConfig;
+    }
   }
 }
