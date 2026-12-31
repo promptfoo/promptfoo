@@ -1320,6 +1320,8 @@ export default class Eval {
     filters?: string[];
     /** Metadata key to order rows by, keeping each value's rows together across pages. */
     groupBy?: string;
+    /** Full JSON downloads use group ordering without the viewer's summaries. */
+    includeGroupSummaries?: boolean;
   }): Promise<{
     head: { prompts: Prompt[]; vars: string[] };
     body: EvaluateTableRow[];
@@ -1348,24 +1350,25 @@ export default class Eval {
           ? this.buildFilterWhereSql(opts)
           : buildOptimizedWhereClause(this.id, opts);
       const { groupBy } = opts;
-      const [page, groups] = await Promise.all([
-        queryGroupedTestIndices({
-          whereSql,
-          groupBy,
-          offset: opts.offset ?? 0,
-          limit: opts.limit ?? 50,
-        }),
-        queryGroupSummaries({
-          whereSql,
-          groupBy,
-          evalId: this.id,
-          numPrompts: this.prompts.length,
-        }),
-      ]);
+      const page = await queryGroupedTestIndices({
+        whereSql,
+        groupBy,
+        offset: opts.offset ?? 0,
+        limit: opts.limit ?? 50,
+      });
       testIndices = page.testIndices;
       filteredCount = page.filteredCount;
-      pageGroups = page.rowGroups;
-      grouping = { key: opts.groupBy, groups, rowGroups: [] };
+      if (opts.includeGroupSummaries !== false) {
+        pageGroups = page.rowGroups;
+        const groups = await queryGroupSummaries({
+          whereSql,
+          groupBy,
+          rowGroups: pageGroups,
+          evalId: this.id,
+          numPrompts: this.prompts.length,
+        });
+        grouping = { key: groupBy, groups, rowGroups: [] };
+      }
     } else {
       // Use optimized query for simple cases, fall back to original for complex filters
       const hasComplexFilters = opts.filters && opts.filters.length > 0;

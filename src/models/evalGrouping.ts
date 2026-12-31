@@ -1,3 +1,5 @@
+import { isUtf8 } from 'node:buffer';
+
 import { type SQL, sql } from 'drizzle-orm';
 import { getDb } from '../database/index';
 
@@ -14,16 +16,16 @@ interface GroupSummary {
 
 interface GroupedTestRow {
   test_idx: number;
-  group_value: string | null;
+  group_json: ArrayBuffer;
 }
 
 interface GroupCountRow {
-  group_value: string | null;
+  group_json: ArrayBuffer;
   test_count: number;
 }
 
 interface GroupPromptRow {
-  group_value: string | null;
+  group_json: ArrayBuffer;
   prompt_idx: number;
   pass_count: number;
   fail_count: number;
@@ -35,6 +37,26 @@ interface GroupQueryOptions {
   whereSql: SQL<unknown>;
   /** Top-level metadata key. Bound as a parameter, never spliced into SQL. */
   groupBy: string;
+}
+
+/**
+ * Read quoted group labels as bytes. The driver truncates NULs in text and can
+ * abort on a lone surrogate that SQLite unpacked from a JSON escape. Restore
+ * those three-byte sequences to JSON escapes before decoding the other bytes.
+ */
+function groupLabel(bytes: ArrayBuffer): string | null {
+  const raw = Buffer.from(bytes);
+  if (isUtf8(raw)) {
+    return JSON.parse(raw.toString('utf8'));
+  }
+
+  const escaped = raw
+    .toString('latin1')
+    .replace(/\xed([\xa0-\xbf])([\x80-\xbf])/g, (_, a: string, b: string) => {
+      const code = 0xd000 | ((a.charCodeAt(0) & 63) << 6) | (b.charCodeAt(0) & 63);
+      return `\\u${code.toString(16)}`;
+    });
+  return JSON.parse(Buffer.from(escaped, 'latin1').toString('utf8'));
 }
 
 /**
@@ -90,7 +112,7 @@ export async function queryGroupedTestIndices(
     sql`SELECT COUNT(DISTINCT test_idx) AS count FROM eval_results WHERE ${opts.whereSql}`,
   );
   const rows = await db.all<GroupedTestRow>(sql`${cte}
-    SELECT test_idx, group_value
+    SELECT test_idx, CAST(json_quote(group_value) AS BLOB) AS group_json
     FROM tests
     ORDER BY group_value IS NULL, group_value, test_idx
     LIMIT ${opts.limit}
@@ -98,44 +120,52 @@ export async function queryGroupedTestIndices(
 
   return {
     testIndices: rows.map((row) => row.test_idx),
-    rowGroups: rows.map((row) => row.group_value ?? null),
+    rowGroups: rows.map((row) => groupLabel(row.group_json)),
     filteredCount: Number(countRow?.count ?? 0),
   };
 }
 
 /**
- * Per-group test counts and per-prompt pass/fail/error result counts for the whole
- * filtered set, in the same order as {@link queryGroupedTestIndices}. Each result is
+ * Count the whole filtered set for each group appearing on this page. Each result is
  * counted once: a provider error that was manually rated as a pass keeps its ERROR
  * failure reason but counts as a pass.
  */
 export async function queryGroupSummaries(
-  opts: GroupQueryOptions & { numPrompts: number; evalId?: string },
+  opts: GroupQueryOptions & { rowGroups: (string | null)[]; numPrompts: number; evalId?: string },
 ): Promise<GroupSummary[]> {
+  if (!opts.rowGroups.length) {
+    return [];
+  }
+
   const db = await getDb();
   const cte = groupedTestsCte(opts);
+  // Limit the group × prompt matrix to this page. Quoting also makes NULL comparable.
+  const visible = JSON.stringify([...new Set(opts.rowGroups)]);
+  const onPage = sql`json_quote(tests.group_value) IN (SELECT json_quote(value) FROM json_each(${visible}))`;
 
   const countRows = await db.all<GroupCountRow>(sql`${cte}
-    SELECT group_value, COUNT(*) AS test_count
+    SELECT CAST(json_quote(group_value) AS BLOB) AS group_json, COUNT(*) AS test_count
     FROM tests
+    WHERE ${onPage}
     GROUP BY group_value
     ORDER BY group_value IS NULL, group_value`);
   const promptRows = await db.all<GroupPromptRow>(sql`${cte}
     SELECT
-      tests.group_value AS group_value,
+      CAST(json_quote(tests.group_value) AS BLOB) AS group_json,
       filtered.prompt_idx AS prompt_idx,
       SUM(CASE WHEN filtered.success = 1 THEN 1 ELSE 0 END) AS pass_count,
       SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason IS NOT ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS fail_count,
       SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason = ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS error_count
     FROM filtered
     JOIN tests ON tests.test_idx = filtered.test_idx
+    WHERE ${onPage}
     GROUP BY tests.group_value, filtered.prompt_idx`);
 
-  // Filters can leave only a late column in an eval with no saved prompts.
+  // A page can contain a late column missing from the saved prompt headers.
   // Bound inferred columns by the distinct indices in the whole eval, never
   // by a single imported index, which could be arbitrarily large.
   const indices = new Set(promptRows.map((row) => row.prompt_idx));
-  if (opts.evalId && !opts.numPrompts && indices.size) {
+  if (opts.evalId && promptRows.some((row) => row.prompt_idx >= opts.numPrompts)) {
     const all = await db.all<{ prompt_idx: number }>(
       sql`SELECT DISTINCT prompt_idx FROM eval_results
           WHERE eval_id = ${opts.evalId} AND typeof(prompt_idx) = 'integer' AND prompt_idx >= 0`,
@@ -152,14 +182,15 @@ export async function queryGroupSummaries(
       promptCount = Math.max(promptCount, index + 1);
     }
   }
-  const groups = countRows.map(
-    (row): GroupSummary => ({
-      value: row.group_value ?? null,
+  const groups = new Map<string | null, GroupSummary>();
+  for (const row of countRows) {
+    const value = groupLabel(row.group_json);
+    groups.set(value, {
+      value,
       testCount: Number(row.test_count),
       prompts: Array.from({ length: promptCount }, () => ({ pass: 0, fail: 0, error: 0 })),
-    }),
-  );
-  const groupsByValue = new Map(groups.map((group) => [group.value, group]));
+    });
+  }
   for (const row of promptRows) {
     if (
       !Number.isSafeInteger(row.prompt_idx) ||
@@ -168,12 +199,12 @@ export async function queryGroupSummaries(
     ) {
       continue;
     }
-    const prompt = groupsByValue.get(row.group_value ?? null)?.prompts[row.prompt_idx];
+    const prompt = groups.get(groupLabel(row.group_json))?.prompts[row.prompt_idx];
     if (prompt) {
       prompt.pass = Number(row.pass_count);
       prompt.fail = Number(row.fail_count);
       prompt.error = Number(row.error_count);
     }
   }
-  return groups;
+  return [...groups.values()];
 }

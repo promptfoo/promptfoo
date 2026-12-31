@@ -371,6 +371,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     searchQuery: searchText,
     filters,
     groupBy,
+    includeGroupSummaries: !format,
   });
 
   const indices = table.body.map((row) => row.testIdx);

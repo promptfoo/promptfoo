@@ -112,7 +112,7 @@ describe('Eval.getTablePage groupBy', () => {
   });
 
   it('summarises every group with per-prompt pass, fail and error counts', async () => {
-    const page = await record.getTablePage({ groupBy: 'category', limit: 1 });
+    const page = await record.getTablePage({ groupBy: 'category' });
     expect(page.grouping?.groups).toEqual([
       { value: '3', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
       { value: 'Food & "Drink"', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
@@ -134,8 +134,61 @@ describe('Eval.getTablePage groupBy', () => {
     expect(second.grouping?.rowGroups).toEqual(['a', 'b', 'b']);
     expect(last.body.map((row) => row.testIdx)).toEqual([9]);
     expect(last.grouping?.rowGroups).toEqual([null]);
-    // Group summaries describe the whole filtered set on every page.
-    expect(second.grouping?.groups).toEqual(first.grouping?.groups);
+    // A split group still has totals for the whole filtered set.
+    expect(first.grouping?.groups.map((group) => group.value)).toEqual([
+      '3',
+      'Food & "Drink"',
+      'a',
+    ]);
+    expect(first.grouping?.groups[2]).toEqual(second.grouping?.groups[0]);
+    expect(second.grouping?.groups).toEqual([
+      { value: 'a', testCount: 2, prompts: [p(1, 1, 0), p(2, 0, 0)] },
+      { value: 'b', testCount: 2, prompts: [p(1, 1, 0), p(0, 2, 0)] },
+    ]);
+    expect(last.grouping?.groups).toEqual([
+      { value: null, testCount: 3, prompts: [p(2, 1, 0), p(1, 1, 1)] },
+    ]);
+    const pastEnd = await record.getTablePage({ groupBy: 'category', offset: 10, limit: 3 });
+    expect(pastEnd.filteredCount).toBe(10);
+    expect(pastEnd.grouping?.groups).toEqual([]);
+  });
+
+  it('can order an export by group without building summaries for the entire evaluation', async () => {
+    const page = await record.getTablePage({ groupBy: 'category', includeGroupSummaries: false });
+    expect(page.body.map((row) => row.testIdx)).toEqual(groupedOrder);
+    expect(page.grouping).toBeUndefined();
+  });
+
+  it.each(['x\0y', 'x\ud800', 'x\udfff', 'x😀'])(
+    'keeps unusual group label %# distinct from its prefix',
+    async (label) => {
+      const saved = await store([
+        { metadata: { category: 'x' }, outcomes: ['pass', 'pass'] },
+        { metadata: { category: label }, outcomes: ['fail', 'pass'] },
+      ]);
+      const page = await saved.getTablePage({ groupBy: 'category', offset: 1, limit: 1 });
+      expect(page.grouping?.rowGroups).toEqual([label]);
+      expect(page.grouping?.groups).toEqual([
+        { value: label, testCount: 1, prompts: [p(0, 1, 0), p(1, 0, 0)] },
+      ]);
+    },
+  );
+
+  it('infers missing prompt headers consistently across pages of a sparse import', async () => {
+    const saved = await store(
+      Array.from({ length: 66 }, (_, i) => ({
+        metadata: { category: i < 65 ? 'a' : 'b' },
+        outcomes: ['pass', 'fail'],
+      })),
+    );
+    // Only the first two prompt headers were saved. Column 256 is on the last page.
+    const db = await getDb();
+    await db.run(sql`UPDATE eval_results SET prompt_idx = prompt_idx +
+      CASE WHEN test_idx = 65 THEN 256 ELSE 2 * test_idx END WHERE eval_id = ${saved.id}`);
+    const record = (await Eval.findById(saved.id))!;
+    expect(record.prompts).toHaveLength(2);
+    const last = await record.getTablePage({ groupBy: 'category', offset: 65, limit: 1 });
+    expect(last.grouping?.groups[0].prompts[256]).toEqual(p(1, 0, 0));
   });
 
   it('composes with filter modes', async () => {
@@ -244,7 +297,9 @@ describe('malformed metadata', () => {
         rowGroups: ['a', null],
         filteredCount: 2,
       });
-      await expect(queryGroupSummaries({ ...opts, numPrompts: 2 })).resolves.toEqual([
+      await expect(
+        queryGroupSummaries({ ...opts, numPrompts: 2, rowGroups: ['a', null] }),
+      ).resolves.toEqual([
         { value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
         { value: null, testCount: 1, prompts: [p(1, 0, 0), p(0, 1, 0)] },
       ]);
@@ -269,6 +324,7 @@ describe('queryGroupSummaries', () => {
     const groups = await queryGroupSummaries({
       whereSql: sql`eval_id = ${rated.id}`,
       groupBy: 'category',
+      rowGroups: ['a'],
       numPrompts: 2,
     });
     expect(groups).toEqual([{ value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] }]);
@@ -288,24 +344,27 @@ describe('queryGroupSummaries', () => {
   });
 
   it('does not mutate a prototype through a non-numeric imported prompt index', async () => {
-    const saved = await store([{ metadata: { category: 'real' }, outcomes: ['pass', 'fail'] }]);
+    const saved = await store([
+      { metadata: { category: 'real' }, outcomes: ['pass', 'pass'] },
+      { metadata: { category: 'real' }, outcomes: ['pass', 'fail'] },
+    ]);
     const db = await getDb();
     await db.run(
-      sql`UPDATE eval_results SET prompt_idx = '__proto__' WHERE eval_id = ${saved.id} AND prompt_idx = 1`,
+      sql`UPDATE eval_results SET prompt_idx = '__proto__' WHERE eval_id = ${saved.id} AND test_idx = 1 AND prompt_idx = 1`,
     );
     const record = (await Eval.findById(saved.id))!;
-    const page = await record.getTablePage({ groupBy: 'category', offset: 1, limit: 1 });
-    expect(page.body).toEqual([]);
+    const page = await record.getTablePage({ groupBy: 'category', limit: 1 });
+    expect(page.body.map((row) => row.testIdx)).toEqual([0]);
     expect(Array.prototype).not.toHaveProperty('fail');
     expect(page.grouping?.groups).toEqual([
-      { value: 'real', testCount: 1, prompts: [p(1, 0, 0), p(0, 0, 0)] },
+      { value: 'real', testCount: 2, prompts: [p(2, 0, 0), p(1, 0, 0)] },
     ]);
   });
 
   it('keeps sparse prompt columns without allocating by an out-of-range imported index', async () => {
     const sparse = await store([
       { metadata: { category: 'a' }, outcomes: ['pass', 'pass'] },
-      { metadata: { category: 'b' }, outcomes: ['fail', 'pass'] },
+      { metadata: { category: 'a' }, outcomes: ['fail', 'pass'] },
     ]);
     const db = await getDb();
     await db.run(
@@ -315,16 +374,16 @@ describe('queryGroupSummaries', () => {
     const page = await sparse.getTablePage({ groupBy: 'category', limit: 1 });
     expect(page.body.map((row) => row.testIdx)).toEqual([0]);
     expect(page.grouping?.groups).toEqual([
-      { value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
-      { value: 'b', testCount: 1, prompts: [p(0, 0, 0), p(1, 0, 0)] },
+      { value: 'a', testCount: 2, prompts: [p(1, 0, 0), p(2, 0, 0)] },
     ]);
   });
 
   it('sizes prompts from more group/prompt rows than fit in a spread call', async () => {
     // Above V8's argument limit, where `Math.max(...rows)` throws a RangeError.
     const rowCount = 200_000;
+    const group = Buffer.from('"a"');
     const promptRows = Array.from({ length: rowCount }, (_, promptIdx) => ({
-      group_value: 'a',
+      group_json: group,
       prompt_idx: promptIdx,
       pass_count: 1,
       fail_count: 0,
@@ -333,13 +392,14 @@ describe('queryGroupSummaries', () => {
     const db = await getDb();
     const all = vi
       .spyOn(db, 'all')
-      .mockResolvedValueOnce([{ group_value: 'a', test_count: 1 }])
+      .mockResolvedValueOnce([{ group_json: group, test_count: 1 }])
       .mockResolvedValueOnce(promptRows);
 
     try {
       const groups = await queryGroupSummaries({
         whereSql: sql`1 = 1`,
         groupBy: 'k',
+        rowGroups: ['a'],
         numPrompts: 2,
       });
       expect(groups).toHaveLength(1);

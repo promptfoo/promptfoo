@@ -58,9 +58,24 @@ describe('GET /api/eval/:id/table groupBy', () => {
       groups: [
         { value: 'cars', testCount: 2, prompts: [{ pass: 1, fail: 1, error: 0 }] },
         { value: 'travel', testCount: 2, prompts: [{ pass: 2, fail: 0, error: 0 }] },
-        { value: null, testCount: 1, prompts: [{ pass: 1, fail: 0, error: 0 }] },
       ],
     });
+
+    const last = await getTable(evaluation.id)
+      .query({ groupBy: 'category', limit: 2, offset: 4 })
+      .expect(200);
+    expect(last.body.grouping.groups).toEqual([
+      { value: null, testCount: 1, prompts: [{ pass: 1, fail: 0, error: 0 }] },
+    ]);
+  });
+
+  it('preserves grouped row order in a full JSON download', async () => {
+    const evaluation = await createGroupedEval();
+    const { body } = await getTable(evaluation.id)
+      .query({ groupBy: 'category', format: 'json', limit: 1 })
+      .expect(200);
+    expect(body.body.map((row: { testIdx: number }) => row.testIdx)).toEqual([1, 3, 0, 4, 2]);
+    expect(body).not.toHaveProperty('grouping');
   });
 
   it('keeps internal trace metadata out of group summaries even for a direct request', async () => {

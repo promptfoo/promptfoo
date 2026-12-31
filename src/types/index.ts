@@ -557,7 +557,7 @@ export interface EvalTableGroup {
 export interface EvalTableGrouping {
   /** The metadata key the rows are grouped by. */
   key: string;
-  /** Groups in display order: values ascending, null (ungrouped) last. */
+  /** Groups on this page in display order, with totals across all matching rows. */
   groups: EvalTableGroup[];
   /** Group value of each row in `table.body`, in the same order. */
   rowGroups: (string | null)[];
