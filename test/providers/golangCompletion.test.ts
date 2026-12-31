@@ -327,6 +327,9 @@ describe('GolangProvider', () => {
       { assertion: `${unencoded}.hello world.synthetic` },
       { 'X-Auth-Header': 'opaque' },
       { 'X-Session-Id': 'opaque' },
+      { note: 'X-Session-Id: opaque' },
+      { note: JSON.stringify({ authorization: 'opaque' }) },
+      { note: `session-${jwt}` },
       { note: 'token=synthetic' },
     ]) {
       await provider.callApi('hello', {

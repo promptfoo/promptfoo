@@ -39,8 +39,7 @@ function hasCredentialName(key: string) {
   return (
     isSecretEnvVarName(normalized) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
-    /^x_|jwt|authorization|signature|signed_?metadata/i.test(normalized) ||
-    hasCredentialValue(key)
+    /^x_|jwt|authorization|signature|signed_?metadata/i.test(normalized)
   );
 }
 
@@ -48,7 +47,8 @@ function hasCredentialName(key: string) {
 // the header because the payload can be detached or unencoded.
 function hasSignedToken(value: string) {
   for (const [, header] of value.matchAll(/(?:^|[^\w-])([\w-]+)(?=\.)/g)) {
-    if (/^\s*\{\s*"/.test(Buffer.from(header, 'base64url').toString())) {
+    // Common JSON headers can also follow a prefix in the same segment.
+    if (header.includes('eyJ') || /^\s*\{\s*"/.test(Buffer.from(header, 'base64url').toString())) {
       return true;
     }
   }
@@ -56,13 +56,17 @@ function hasSignedToken(value: string) {
 }
 
 function hasCredentialValue(value: string) {
+  // Apply the same rules to embedded JSON fields, header lines and assignments.
+  for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*[:=]/g)) {
+    if (hasCredentialName(name)) {
+      return true;
+    }
+  }
   // A long absolute path can look like a base64 token. Still inspect URL credentials.
   const url = value.startsWith('//') ? 'https:' + value : value;
   return (
     hasSignedToken(value) ||
-    /\b(?:Bearer|Basic)\s+\S+|(?:authorization|token|api[-_]?key|signature)\s*[:=]\s*\S+/i.test(
-      value,
-    ) ||
+    /\b(?:Bearer|Basic)\s+\S+/i.test(value) ||
     (!path.isAbsolute(value) && looksLikeSecret(value)) ||
     ((url.includes('://') || url.includes('?') || url.includes('#')) && sanitizeUrl(url) !== url)
   );
@@ -144,6 +148,7 @@ async function getScriptCacheKey(
       // Go replaces lone surrogates with U+FFFD, so key order can affect decoding.
       /\p{Surrogate}/u.test(key) ||
       hasCredentialName(key) ||
+      hasCredentialValue(key) ||
       key.toLowerCase() === 'headers' ||
       (typeof value === 'string' && hasCredentialValue(value)) ||
       // Stringifying a parsed raw -0 would erase the sign Go receives.
