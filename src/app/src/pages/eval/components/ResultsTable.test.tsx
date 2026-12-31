@@ -436,6 +436,12 @@ describe('row navigation', () => {
     },
   );
 
+  it('does not interpret a global test index as a grouped page position', () => {
+    visit('/?groupBy=category' + hash);
+    renderTable();
+    expect(offsets()).toEqual([]);
+  });
+
   it('follows a legacy rowId and clears it when removing a filter or navigating pages', async () => {
     visit('/?rowId=51&keep=yes');
     const view = renderTable(table, { filterMode: 'failures' });

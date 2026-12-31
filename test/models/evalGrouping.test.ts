@@ -274,6 +274,52 @@ describe('queryGroupSummaries', () => {
     expect(groups).toEqual([{ value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] }]);
   });
 
+  it('does not drop a filtered result at prompt index one when no completed prompts are saved', async () => {
+    const saved = await store([{ metadata: { category: 'real' }, outcomes: ['pass', 'fail'] }]);
+    await saved.addPrompts([]);
+    const db = await getDb();
+    await db.run(sql`DELETE FROM eval_results WHERE eval_id = ${saved.id} AND prompt_idx = 0`);
+    const record = (await Eval.findById(saved.id))!;
+    const page = await record.getTablePage({ groupBy: 'category', filterMode: 'failures' });
+    expect(page.filteredCount).toBe(1);
+    expect(page.grouping?.groups).toEqual([
+      { value: 'real', testCount: 1, prompts: [p(0, 0, 0), p(0, 1, 0)] },
+    ]);
+  });
+
+  it('does not mutate a prototype through a non-numeric imported prompt index', async () => {
+    const saved = await store([{ metadata: { category: 'real' }, outcomes: ['pass', 'fail'] }]);
+    const db = await getDb();
+    await db.run(
+      sql`UPDATE eval_results SET prompt_idx = '__proto__' WHERE eval_id = ${saved.id} AND prompt_idx = 1`,
+    );
+    const record = (await Eval.findById(saved.id))!;
+    const page = await record.getTablePage({ groupBy: 'category', offset: 1, limit: 1 });
+    expect(page.body).toEqual([]);
+    expect(Array.prototype).not.toHaveProperty('fail');
+    expect(page.grouping?.groups).toEqual([
+      { value: 'real', testCount: 1, prompts: [p(1, 0, 0), p(0, 0, 0)] },
+    ]);
+  });
+
+  it('keeps sparse prompt columns without allocating by an out-of-range imported index', async () => {
+    const sparse = await store([
+      { metadata: { category: 'a' }, outcomes: ['pass', 'pass'] },
+      { metadata: { category: 'b' }, outcomes: ['fail', 'pass'] },
+    ]);
+    const db = await getDb();
+    await db.run(
+      sql`UPDATE eval_results SET prompt_idx = 4294967296
+        WHERE eval_id = ${sparse.id} AND test_idx = 1 AND prompt_idx = 0`,
+    );
+    const page = await sparse.getTablePage({ groupBy: 'category', limit: 1 });
+    expect(page.body.map((row) => row.testIdx)).toEqual([0]);
+    expect(page.grouping?.groups).toEqual([
+      { value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
+      { value: 'b', testCount: 1, prompts: [p(0, 0, 0), p(1, 0, 0)] },
+    ]);
+  });
+
   it('sizes prompts from more group/prompt rows than fit in a spread call', async () => {
     // Above V8's argument limit, where `Math.max(...rows)` throws a RangeError.
     const rowCount = 200_000;

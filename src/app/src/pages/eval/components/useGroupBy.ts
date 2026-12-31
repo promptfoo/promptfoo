@@ -1,8 +1,18 @@
+import { HIDDEN_METADATA_KEYS } from '@app/constants';
 import { useSearchParamState } from '@app/hooks/useSearchParamState';
 import { z } from 'zod';
 
-// Matches the server's limit for the table endpoint's `groupBy` query parameter.
-const GroupBySchema = z.string().min(1).max(256);
+export function isGroupByKey(key: string) {
+  const name = key.trim();
+  return (
+    key.length <= 256 &&
+    name !== '' &&
+    !HIDDEN_METADATA_KEYS.includes(name) &&
+    !name.startsWith('__promptfoo.')
+  );
+}
+
+const GroupBySchema = z.string().refine(isGroupByKey);
 
 /**
  * Metadata key the results table is grouped by, stored in the `groupBy` URL search

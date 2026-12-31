@@ -53,6 +53,17 @@ it('shows the key from the URL before keys load and clears it with None', async 
   expect(new URLSearchParams(router.state.location.search).has('groupBy')).toBe(false);
 });
 
+it('uses the same key limits for the URL and the menu, including literal control names', async () => {
+  const key = '__promptfoo_no_grouping__';
+  useTableStore.setState({ metadataKeys: [key, 'x'.repeat(256), 'x'.repeat(257)] });
+  const router = renderSelector('/eval/current?groupBy=__promptfoo');
+  expect(trigger()).toHaveTextContent('None');
+  await userEvent.click(trigger());
+  expect(options()).toEqual(['None', key, 'x'.repeat(256)]);
+  await userEvent.click(screen.getByRole('option', { name: key }));
+  expect(new URLSearchParams(router.state.location.search).get('groupBy')).toBe(key);
+});
+
 it('explains when the eval has no metadata keys', async () => {
   request.mockResolvedValueOnce(Response.json({ keys: [] }));
   renderSelector();

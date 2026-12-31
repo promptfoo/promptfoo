@@ -86,7 +86,9 @@ export async function queryGroupedTestIndices(
   const db = await getDb();
   const cte = groupedTestsCte(opts);
 
-  const countRow = await db.get<{ count: number }>(sql`${cte} SELECT COUNT(*) AS count FROM tests`);
+  const countRow = await db.get<{ count: number }>(
+    sql`SELECT COUNT(DISTINCT test_idx) AS count FROM eval_results WHERE ${opts.whereSql}`,
+  );
   const rows = await db.all<GroupedTestRow>(sql`${cte}
     SELECT test_idx, group_value
     FROM tests
@@ -108,7 +110,7 @@ export async function queryGroupedTestIndices(
  * failure reason but counts as a pass.
  */
 export async function queryGroupSummaries(
-  opts: GroupQueryOptions & { numPrompts: number },
+  opts: GroupQueryOptions & { numPrompts: number; evalId?: string },
 ): Promise<GroupSummary[]> {
   const db = await getDb();
   const cte = groupedTestsCte(opts);
@@ -129,12 +131,27 @@ export async function queryGroupSummaries(
     JOIN tests ON tests.test_idx = filtered.test_idx
     GROUP BY tests.group_value, filtered.prompt_idx`);
 
-  // Older evals may lack prompt records; size by the results so no counts are dropped.
-  // Reduce instead of spreading into Math.max: the row count is unbounded.
-  const promptCount = promptRows.reduce(
-    (max, row) => Math.max(max, row.prompt_idx + 1),
-    opts.numPrompts,
-  );
+  // Filters can leave only a late column in an eval with no saved prompts.
+  // Bound inferred columns by the distinct indices in the whole eval, never
+  // by a single imported index, which could be arbitrarily large.
+  const indices = new Set(promptRows.map((row) => row.prompt_idx));
+  if (opts.evalId && !opts.numPrompts && indices.size) {
+    const all = await db.all<{ prompt_idx: number }>(
+      sql`SELECT DISTINCT prompt_idx FROM eval_results
+          WHERE eval_id = ${opts.evalId} AND typeof(prompt_idx) = 'integer' AND prompt_idx >= 0`,
+    );
+    for (const row of all) {
+      indices.add(row.prompt_idx);
+    }
+  }
+  let promptCount = opts.numPrompts;
+  // Allow sparse legacy columns, including a result saved only at index one.
+  const inferredLimit = Math.max(256, indices.size * 2);
+  for (const index of indices) {
+    if (Number.isSafeInteger(index) && index >= 0 && index < inferredLimit) {
+      promptCount = Math.max(promptCount, index + 1);
+    }
+  }
   const groups = countRows.map(
     (row): GroupSummary => ({
       value: row.group_value ?? null,
@@ -144,6 +161,13 @@ export async function queryGroupSummaries(
   );
   const groupsByValue = new Map(groups.map((group) => [group.value, group]));
   for (const row of promptRows) {
+    if (
+      !Number.isSafeInteger(row.prompt_idx) ||
+      row.prompt_idx < 0 ||
+      row.prompt_idx >= promptCount
+    ) {
+      continue;
+    }
     const prompt = groupsByValue.get(row.group_value ?? null)?.prompts[row.prompt_idx];
     if (prompt) {
       prompt.pass = Number(row.pass_count);

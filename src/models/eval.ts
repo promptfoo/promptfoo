@@ -239,6 +239,14 @@ export function combineFilterConditions(
   }, filterConditions[0].condition);
 }
 
+// Keep the reserved trace and repeat linkage out of metadata discovery and grouping.
+function isPublicMetadataKey(key: string) {
+  const name = key.trim();
+  return (
+    name !== '' && name !== PROMPTFOO_METADATA_KEY && !name.startsWith(`${PROMPTFOO_METADATA_KEY}.`)
+  );
+}
+
 export class EvalQueries {
   static async getVarsFromEvals(evals: readonly Pick<Eval, 'id'>[]) {
     // Imports can use arbitrary IDs, including names such as 'constructor'.
@@ -329,15 +337,7 @@ export class EvalQueries {
   static async getMetadataValuesFromEval(evalId: string, key: string): Promise<string[]> {
     const db = await getDb();
     const trimmedKey = key.trim();
-    if (!trimmedKey) {
-      return [];
-    }
-    // `__promptfoo` is a reserved internal namespace (e.g. trace linkage). Don't expose
-    // it through the metadata-values API even though it lives in the same JSON column.
-    if (
-      trimmedKey === PROMPTFOO_METADATA_KEY ||
-      trimmedKey.startsWith(`${PROMPTFOO_METADATA_KEY}.`)
-    ) {
+    if (!isPublicMetadataKey(trimmedKey)) {
       return [];
     }
 
@@ -1335,13 +1335,13 @@ export default class Eval {
     let testIndices: number[];
     let filteredCount: number;
     let grouping: EvalTableGrouping | undefined;
-    let groupByTestIdx: Map<number, string | null> | undefined;
+    let pageGroups: (string | null)[] = [];
 
     if (opts.testIndices && opts.testIndices.length > 0) {
       // Use the provided test indices directly
       testIndices = opts.testIndices;
       filteredCount = testIndices.length;
-    } else if (opts.groupBy) {
+    } else if (opts.groupBy && isPublicMetadataKey(opts.groupBy)) {
       // Select the same rows as the ungrouped paths below, ordered by group.
       const whereSql =
         opts.filters && opts.filters.length > 0
@@ -1355,11 +1355,16 @@ export default class Eval {
           offset: opts.offset ?? 0,
           limit: opts.limit ?? 50,
         }),
-        queryGroupSummaries({ whereSql, groupBy, numPrompts: this.prompts.length }),
+        queryGroupSummaries({
+          whereSql,
+          groupBy,
+          evalId: this.id,
+          numPrompts: this.prompts.length,
+        }),
       ]);
       testIndices = page.testIndices;
       filteredCount = page.filteredCount;
-      groupByTestIdx = new Map(testIndices.map((testIdx, i) => [testIdx, page.rowGroups[i]]));
+      pageGroups = page.rowGroups;
       grouping = { key: opts.groupBy, groups, rowGroups: [] };
     } else {
       // Use optimized query for simple cases, fall back to original for complex filters
@@ -1445,11 +1450,11 @@ export default class Eval {
     }
 
     // Create table rows in the same order as the original query
-    for (const testIdx of testIndices) {
+    for (const [index, testIdx] of testIndices.entries()) {
       const results = resultsByTestIdx.get(testIdx) || [];
       if (results.length > 0) {
         body.push(convertTestResultsToTableRow(results, vars));
-        grouping?.rowGroups.push(groupByTestIdx?.get(testIdx) ?? null);
+        grouping?.rowGroups.push(pageGroups[index]);
       }
     }
 

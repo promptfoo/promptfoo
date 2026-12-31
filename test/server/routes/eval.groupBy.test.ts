@@ -63,6 +63,14 @@ describe('GET /api/eval/:id/table groupBy', () => {
     });
   });
 
+  it('keeps internal trace metadata out of group summaries even for a direct request', async () => {
+    const evaluation = await EvalFactory.createEmpty();
+    await evaluation.addResult(createEvaluateResult({ traceId: 'internal-trace' }));
+    const { body } = await getTable(evaluation.id).query({ groupBy: '__promptfoo' }).expect(200);
+    expect(body.table.body).toHaveLength(1);
+    expect(body).not.toHaveProperty('grouping');
+  });
+
   it('rejects an oversized groupBy key', async () => {
     const evaluation = await createGroupedEval();
     const { body } = await getTable(evaluation.id)

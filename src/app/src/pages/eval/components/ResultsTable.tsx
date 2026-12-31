@@ -2223,13 +2223,13 @@ function ResultsTable({
     // - the hash keeps the stable test/prompt identity so stale rows do not open dialogs.
     //
     // The hash encodes the row's GLOBAL test index, not its position within the
-    // currently filtered/searched table. When a filter or search is active, that global
-    // index does not map to a filtered-table page, so paging by it would land on the
+    // displayed table. When filters, search or grouping change the order, that global
+    // index does not map to a page, so paging by it would land on the
     // wrong page. In that case require `rowId` (the explicit filtered position) for page
     // resolution; the dialog can still open via the hash if the target row happens to be
     // on the current page.
     const requestedRowIndex =
-      rowIndexFromQuery ?? (isFilteringActive ? undefined : detailsHashTarget?.rowIndex);
+      rowIndexFromQuery ?? (isFilteringActive || groupBy ? undefined : detailsHashTarget?.rowIndex);
 
     if (requestedRowIndex !== undefined && filteredResultsCount > 0) {
       const rowIndex = Math.max(0, Math.min(requestedRowIndex, filteredResultsCount - 1));
@@ -2307,6 +2307,7 @@ function ResultsTable({
     reactTable,
     filteredResultsCount,
     locationHash,
+    groupBy,
     debouncedSearchText,
     failureFilter,
     filterMode,
