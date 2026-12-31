@@ -44,8 +44,11 @@ function hasCredentialName(key: string) {
   return (
     isSecretEnvVarName(normalized) ||
     (words !== normalized && isSecretEnvVarName(words)) ||
-    // Fused names like CLIENTKEY and tenantCookie have no word separator.
-    /(?:key|cookie)s?(?:_|$)/i.test(words) ||
+    // Credentials may have fused or plural names (CLIENTKEY, accessTokens).
+    // Exclude generation limits such as MAX_TOKENS and maxOutputTokens.
+    /(?:key|cookie|secret|password|passwd|passphrase|bearer|token)s?(?:_|$)/i.test(
+      words.replace(/(^|_)max_(?:(?:input|output|completion|new)_)?tokens(?=_|$)/gi, '$1'),
+    ) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
     /^x_|jwt|authentication|authorization|signature|signed_?metadata/i.test(normalized)
   );

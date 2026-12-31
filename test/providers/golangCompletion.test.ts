@@ -308,6 +308,8 @@ describe('GolangProvider', () => {
       'PATH',
       ['/opt/node-gyp-bin', '/opt/tool.1.2.6-linux-amd64', '/usr/bin'].join(path.delimiter),
     );
+    vi.stubEnv('MAX_TOKENS', '512');
+    vi.stubEnv('MODEL_MAX_OUTPUT_TOKENS', '256');
     const ordinary = () => provider.callApi('https://example.com');
     await ordinary();
     expect((await ordinary()).cached).toBe(true);
@@ -328,6 +330,11 @@ describe('GolangProvider', () => {
       { config: { OAuthClientKey: 'opaque' } },
       { CLIENTKEY: 'opaque' },
       { apiKeys: 'opaque' },
+      { accessTokens: 'opaque' },
+      { openaiTokens: 'opaque' },
+      { tokens: 'opaque' },
+      { clientSecrets: 'opaque' },
+      { passwords: 'opaque' },
       { clientKeys: 'opaque' },
       { apiKey2: 'opaque' },
       { '3rdPartyApiKey': 'opaque' },
@@ -388,6 +395,11 @@ describe('GolangProvider', () => {
       'CLIENTKEY',
       'apiKey2',
       'API_KEYS',
+      'API_PASSWORDS',
+      'CLIENT_SECRETS',
+      'ACCESS_TOKENS',
+      'GITHUB_TOKENS',
+      'ACCESS_2_TOKENS',
       'CLIENTKEYS',
       'tenantCookie',
     ]) {
