@@ -695,9 +695,17 @@ export class GraderCalibrationCalculator {
         // component; it does not define the assertion context
         // for the path below it, matching the main traversal:
         // the leaf keeps the context from above the promoted
-        // node, not the promoted verdict's own assertion.
+        // node, not the promoted verdict's own assertion. The
+        // terminal segment is the selected occurrence itself,
+        // scored under its own assertion even when promoted:
+        // discarding it there compares the wrapper assertion
+        // against the selected classifier and misses the alias.
         inheritedContext =
-          current === node ? context : childAssertionContext(current, inheritedContext);
+          current === node
+            ? context
+            : index === promotedPath.length - 1
+              ? assertionContext(current, inheritedContext)
+              : childAssertionContext(current, inheritedContext);
         list = current.componentResults;
       }
       if (valid && current && current !== node) {

@@ -8658,6 +8658,11 @@ function nestedCopyEntryIndexes(
                 : !isWholeListRepeatCached(components));
             if (!seen) {
               seenCopies.set(resolved, { list: components, index });
+            } else if (supportedBesideOriginal && !repeat) {
+              // Accepting the supported nested occurrence takes
+              // the allowance: a second slot in this list is a
+              // genuine repeat, not another supported copy.
+              seenCopies.set(resolved, { list: components, index });
             }
             for (const candidateAncestor of candidateAncestors ?? []) {
               taintedCandidatePaths.add(candidateAncestor);

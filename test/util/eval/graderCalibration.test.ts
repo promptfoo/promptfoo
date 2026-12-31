@@ -5398,6 +5398,66 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5112587415 uses the terminal promoted node own context', () => {
+      const terminal: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'terminal promoted cat',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: { classification: distribution, promotedComponentResult: true },
+        componentResults: [classifier('cat'), classifier('dog')],
+      };
+      const wrapper: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'javascript wrapper',
+        assertion: { type: 'javascript', value: 'return true' },
+        componentResults: [terminal],
+      };
+      const promoted: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'outer promoted cat',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: {
+          classification: distribution,
+          promotedComponentResult: true,
+          promotedComponentPath: [0, 0],
+        },
+        componentResults: [wrapper],
+      };
+      const outer: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cat group',
+        componentResults: [promoted],
+      };
+      // Two wrappers deep: intermediate promoted dog discarded,
+      // terminal promoted cat own context settles.
+      const deep: GradingResult = JSON.parse(JSON.stringify(outer));
+      deep.componentResults![0].metadata!.promotedComponentPath = [0, 0, 0];
+      deep.componentResults![0].componentResults = [
+        {
+          pass: false,
+          score: 0,
+          reason: 'intermediate promoted dog',
+          assertion: { type: 'classifier', value: 'dog' },
+          metadata: { classification: distribution, promotedComponentResult: true },
+          componentResults: [wrapper],
+        },
+      ];
+      for (const candidate of [
+        outer,
+        JSON.parse(JSON.stringify(outer)),
+        deep,
+        JSON.parse(JSON.stringify(deep)),
+      ]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
     it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
       // An identical twin remains: the root is the surviving
       // occurrence of the selected evaluation and scores beside
@@ -9093,9 +9153,12 @@ describe('calculateGraderCalibration', () => {
         Array.prototype.some = originalSome;
       }
       expect(largeScans).toBeLessThan(10);
+      // 5112587423: only the first supported nested copy is
+      // skipped; the remaining slots in the wide list are
+      // genuine repeats and score.
       const wideSummary = calculateGraderCalibration([{ gradingResult: wideResult! }]);
-      expect(wideSummary!.scoredAssertions).toBe(3);
-      expect(wideSummary!.accuracy).toBeCloseTo(2 / 3);
+      expect(wideSummary!.scoredAssertions).toBe(copies + 2);
+      expect(wideSummary!.accuracy).toBeCloseTo((copies + 1) / (copies + 2));
       // Orphan: root copy first, nested copy with no original
       // beside it stays a genuine repeat, so both copies and
       // the incorrect classifier score.
@@ -12216,6 +12279,49 @@ describe('calculateGraderCalibration', () => {
           returned: (received) => [received[2], received[1], received[4]],
           scored: 3,
           accuracy: 2 / 3,
+        },
+        {
+          // 5112587423: first nested copy beside original is
+          // skipped and takes the allowance, second in same
+          // list is a genuine repeat: four at 3 / 4.
+          returned: (received) => [
+            received[1],
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [shared, received[1], received[1]],
+            },
+            received[4],
+          ],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          // Nested before root, same reading.
+          returned: (received) => [
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [shared, received[1], received[1]],
+            },
+            received[1],
+            received[4],
+          ],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          // Sibling wrapper after supported nested copy: repeat.
+          returned: (received) => [
+            received[1],
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared, received[1]] },
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [received[1]] },
+            received[4],
+          ],
+          scored: 4,
+          accuracy: 3 / 4,
         },
       ];
       // Re-aggregating the detached shape keeps two
