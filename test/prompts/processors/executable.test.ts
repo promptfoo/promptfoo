@@ -214,8 +214,10 @@ it.each(['', '"'])('keeps a checkout-independent label with %j quotes and argume
 
 it('relativizes a joined executable path without rewriting matching arguments', async () => {
   const file = path.join(directory, 'task.cjs');
-  const [prompt] = await load([`exec:"${directory}"${path.sep}task.cjs "${file}"`]);
+  const original = `"${directory}"${path.sep}task.cjs "${file}"`;
+  const [prompt] = await load([`exec:${original}`]);
   expect(prompt.label).toBe(`task.cjs "${file}"`);
+  expect((await readPrompts(`exec:${original}`))[0].label).toBe(original);
 });
 
 it('preserves quoted URLs and path segments in arguments to a relative command', async () => {
@@ -236,4 +238,13 @@ it('serializes prompt variables once per invocation', async () => {
     expect(await prompt.function!({ provider, vars: { n: { toJSON } } })).toBe('42');
   });
   expect(toJSON).toHaveBeenCalledTimes(1);
+});
+
+it('does not search PATH for an explicitly local executable', async () => {
+  const local = `.${path.sep}${path.basename(process.execPath)}`;
+  const [prompt] = await readPrompts([
+    { id: `exec:"${local}" --version`, config: { basePath: directory } },
+  ]);
+  await expect(prompt.function!(context)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(prompt.label).toBe(`"${local}" --version`);
 });

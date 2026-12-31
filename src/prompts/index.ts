@@ -112,11 +112,16 @@ async function processPrompt(
     invariant(command, 'No command found in script path');
     const { filePath, labelPath } = parsePathOrGlob(basePath, command, labelBasePath);
     if (!path.isAbsolute(command)) {
-      script.parts[0] = filePath;
+      // Path normalization can turn ./tool into tool, triggering a PATH lookup.
+      const local = path.basename(command) !== command && path.basename(filePath) === filePath;
+      script.parts[0] = local ? `.${path.sep}${filePath}` : filePath;
     }
     const token = reference.slice(0, script.commandEnd);
     const label = labelPath ?? script.parts[0];
-    const display = token.includes(command) ? token.replace(command, () => label) : label;
+    let display = token;
+    if (label !== command) {
+      display = token.includes(command) ? token.replace(command, () => label) : label;
+    }
     return processExecutableFile(
       filePath,
       prompt,
