@@ -337,6 +337,23 @@ describe('compare command', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('reports a failed JSON write even after the comparison succeeded', async () => {
+    const file = writeResultsFile('a.json', [result('t1', 'p', 'pass')]);
+    const stdout = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((_chunk, _encoding, done) => {
+        setImmediate(() => done?.(new Error('pipe closed')));
+        return false;
+      });
+    try {
+      await run(file, file, '--json');
+      expect(process.exitCode).toBe(1);
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('pipe closed'));
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it('keeps provider-local positions when another provider is inserted', async () => {
     // Both retained rows are the second prompt of p. Its first prompt has no row in B.
     const prompts = [{ provider: 'p' }, { provider: 'p' }];

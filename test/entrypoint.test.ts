@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { minVersion } from 'semver';
 import { expect, it } from 'vitest';
 import { engines } from '../package.json';
+import { requestsComparisonJson } from '../src/cliOutput';
 import { spoofedNodeVersionEnv } from './util/utils';
 
 const src = path.resolve(__dirname, '../src');
@@ -121,6 +122,16 @@ it('preserves host logging when the shipped launcher is imported', () => {
   );
   expect(status, stderr).toBe(0);
   expect(JSON.parse(stdout)).toEqual([path.join(src, 'main.js'), 'debug', null]);
+});
+
+it('reserves stdout only for a comparison with an active JSON flag', () => {
+  expect(requestsComparisonJson(['--env-file', 'dev.env', 'compare', 'a', 'b', '--json'])).toBe(
+    true,
+  );
+  expect(requestsComparisonJson(['--env-path', 'compare', 'eval', '--json'])).toBe(false);
+  expect(requestsComparisonJson(['eval', 'compare', '--json'])).toBe(false);
+  expect(requestsComparisonJson(['compare', 'a', '--', '--json'])).toBe(false);
+  expect(requestsComparisonJson(['compare', 'a', 'b'])).toBe(false);
 });
 
 it.each(launchers)('%s keeps verbose comparison logs off stdout', (entry, cli) => {
