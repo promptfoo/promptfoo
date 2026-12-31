@@ -47,6 +47,7 @@ describe('testing and comparing providers over MCP', () => {
   it.each([
     { output: { answer: 'Paris', length: 1 }, text: '{"answer":"Paris","length":1}' },
     { output: ['Paris', 'Lyon'], text: '["Paris","Lyon"]' },
+    { output: [], text: '[]' },
     { output: false, text: 'false' },
     { output: 0, text: '0' },
     { output: 'Paris', text: 'Paris' },
