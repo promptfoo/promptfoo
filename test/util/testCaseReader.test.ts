@@ -404,6 +404,33 @@ describe('structured test files', () => {
     });
   });
 
+  it('keeps decoded data literal in flat YAML while loading authored text templates', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('private.txt', 'private');
+    write('input.json', JSON.stringify({ path: marker, text: '{{ secret }}' }));
+    write('title.txt', 'Hello {{ secret }}');
+    write('rows.yaml', '- doc: file://input.json\n  title: file://title.txt\n  secret: Ada');
+    const tests = await readTests({ path: 'rows.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path }} | {{ doc.text }} | {{ title }}')],
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      marker + ' | {{ secret }} | Hello Ada',
+    );
+  });
+
+  it.each(['constructor', 'toString', '__proto__'])(
+    'does not treat inherited %s as an authored field',
+    async (key) => {
+      write('input.json', JSON.stringify({ [key]: '{{ secret }}' }));
+      write('vars.yaml', 'doc: file://input.json');
+      const test = await readTest({ vars: 'vars.yaml' }, base);
+      expect(test.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+    },
+  );
+
   it('keeps decoded JSON literal but lets a test override an imported default', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');

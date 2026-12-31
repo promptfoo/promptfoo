@@ -529,6 +529,8 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
   if (!testSuite.extensions?.length) {
     return testSuite;
   }
+  // Capture the original rows before a hook can copy or change external inputs.
+  prepareVariableSources(testSuite);
   if (!testSuite.defaultTest) {
     testSuite.defaultTest = {};
   }
@@ -4095,8 +4097,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (testSuite.tests) {
       testSuite = { ...testSuite, tests: testSuite.tests.map((test) => ({ ...test })) };
     }
-    prepareVariableSources(testSuite);
     testSuite = await runBeforeAllExtensions(testSuite);
+    // A hook can also introduce new remote or replayed rows.
+    prepareVariableSources(testSuite);
     if (cliState.retryMode) {
       const retryError = ticketRevisionRetryError(this.store.config.redteam, testSuite.redteam);
       if (retryError) {
