@@ -35,20 +35,33 @@ interface GolangProviderConfig {
 }
 
 function hasCredentialName(key: string) {
+  const normalized = key.replace(/[-\s]/g, '_');
   return (
-    isSecretEnvVarName(key) ||
-    /jwt|signature|signed[-_]?metadata/i.test(key) ||
+    isSecretEnvVarName(normalized) ||
+    /jwt|authorization|signature|signed_?metadata/i.test(normalized) ||
     hasCredentialValue(key)
   );
+}
+
+// Compact signed tokens have a base64url JSON header. Its whitespace can
+// vary, and the middle field can be empty for a detached payload.
+function hasSignedToken(value: string) {
+  for (const [, header] of value.matchAll(/(?:^|[^\w-])([\w-]+)\.(?=[\w-]*\.[\w-])/g)) {
+    if (/^\s*\{/.test(Buffer.from(header, 'base64url').toString())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasCredentialValue(value: string) {
   // A long absolute path can look like a base64 token. Still inspect URL credentials.
   const url = value.startsWith('//') ? 'https:' + value : value;
   return (
-    // Compact JWTs can appear in ordinary metadata fields or an inherited variable.
-    /(?:^|[^\w-])e[wy][\w-]*\.[\w-]+\.[\w-]+/.test(value) ||
-    /(?:^|\s)(?:Bearer|Basic)\s+\S+/i.test(value) ||
+    hasSignedToken(value) ||
+    /\b(?:Bearer|Basic)\s+\S+|(?:authorization|token|api[-_]?key|signature)\s*:\s*\S+/i.test(
+      value,
+    ) ||
     (!path.isAbsolute(value) && looksLikeSecret(value)) ||
     ((url.includes('://') || url.includes('?') || url.includes('#')) && sanitizeUrl(url) !== url)
   );

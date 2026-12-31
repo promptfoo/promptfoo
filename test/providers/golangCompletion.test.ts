@@ -304,6 +304,7 @@ describe('GolangProvider', () => {
   it('bypasses signed metadata and inline credentials without changing the Go input', async () => {
     const header = Buffer.from('{"alg":"HS256"}').toString('base64url');
     const jwt = `${header}.e30.synthetic`;
+    const spaced = Buffer.from(' {"alg":"HS256"}').toString('base64url');
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
     for (const metadata of [
@@ -312,6 +313,10 @@ describe('GolangProvider', () => {
       { [jwt]: 'active' },
       { jwt: 'opaque' },
       { note: 'Bearer short' },
+      { note: 'Authorization:Bearer short' },
+      { 'X-Tenant-Token': 'opaque' },
+      { assertion: `${spaced}.e30.synthetic` },
+      { assertion: `${header}..synthetic` },
     ]) {
       await provider.callApi('hello', {
         prompt: { raw: 'hello', label: 'test' },
