@@ -127,6 +127,15 @@ describe('CLI startup', () => {
     expect(cli.shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
   });
 
+  it('uses only the explicitly selected grading config for online workers', () => {
+    expect(cli.shouldSkipDefaultConfigLoading(['online', 'watch', '-c', 'grading.yaml'])).toBe(
+      true,
+    );
+    expect(cli.shouldSkipDefaultConfigLoading(['--env-file', 'judge.env', 'online', 'watch'])).toBe(
+      true,
+    );
+  });
+
   it('recognizes the executable through a relative chain of symlinks', () => {
     const module = path.join(dir, 'main file.mjs');
     const url = pathToFileURL(module).href;

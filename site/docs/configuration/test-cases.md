@@ -284,11 +284,7 @@ Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97
 The `#` after the workbook extension starts the sheet selector. For example, `file://cases#2.xlsx#Data#2026` selects the worksheet `Data#2026` in `cases#2.xlsx`.
 
 ```yaml title="promptfooconfig.yaml"
-# Use a specific sheet by name
 tests: file://test_cases.xlsx#DataSheet
-
-# Or by index (1-based)
-tests: file://test_cases.xlsx#2
 ```
 
 ### XLSX Example
@@ -806,7 +802,7 @@ When using `AZURE_STORAGE_CONNECTION_STRING`, the storage account comes from the
 
 SAS query strings and `DefaultAzureCredential` use the standard public Azure Blob endpoint for the named account. For Azure Government, Azure operated by 21Vianet, or custom blob endpoints, use `AZURE_STORAGE_CONNECTION_STRING` with the appropriate `EndpointSuffix` or explicit `BlobEndpoint`.
 
-Blob-hosted YAML, JSON, and JSONL files are treated as remote test-case data. Promptfoo does not expand local file references or provider references found inside those blob contents.
+The remote test-case reader does not expand local file or provider references while reading blob-hosted YAML, JSON, or JSONL. That is not an execution sandbox: later evaluator stages can still interpret variable values or executable assertion references. Treat remotely supplied test cases as untrusted and run them only in a contained environment without private files or real credentials.
 
 ### HuggingFace Datasets
 

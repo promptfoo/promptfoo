@@ -9,13 +9,13 @@ import {
   looksLikeSecret,
   sanitizeUrl,
 } from '../../util/sanitizer';
-import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
+import { getGatewayClaudeCapabilities } from '../anthropic/util';
 import { calculateCost, isSafeCost, isSafeTokenCount } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
-import { prepareOpenAiFunctions } from './prepare';
+import { prepareOpenAiFunctions, prepareRouterModels } from './prepare';
 import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 
-import type { TokenUsage, VarValue } from '../../types/index';
+import type { CallApiContextParams, TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
 
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
@@ -855,19 +855,37 @@ export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
   return !apiUrl || isOpenAiApiHost(URL.parse(apiUrl)?.hostname ?? '');
 }
 
-/** Apply Claude's wire-format restriction after prompt and passthrough overrides are merged. */
-export function omitDeprecatedClaudeSamplingParams(body: Record<string, unknown>): void {
-  if (typeof body.model !== 'string') {
-    return;
-  }
-  // Only the fine-tune base identifies the model; later fields are user-defined.
-  const fineTuneBase = /(?:^|\/)ft:([^:]+)(?::|$)/.exec(body.model)?.[1];
-  const model = fineTuneBase ?? body.model;
-  const leaf = model.slice(model.lastIndexOf('/') + 1);
-  if (isKnownClaudeModelWithDeprecatedSampling(leaf)) {
+/** Routing fields must be resolved before applying restrictions to the final request. */
+export function applyGatewayRequestRules(
+  body: Record<string, unknown>,
+  system: string,
+  config: object,
+  context?: CallApiContextParams,
+): void {
+  const models = prepareRouterModels(body, system, config, context);
+  const families = models.map((model) => {
+    if (typeof model !== 'string') {
+      return undefined;
+    }
+    // OpenRouter suffixes select routing variants. Keep the full ID on the wire.
+    const id =
+      system === 'openrouter' && model.startsWith('anthropic/') ? model.split(':', 1)[0] : model;
+    return getGatewayClaudeCapabilities(id);
+  });
+  if (families.some((family) => family?.samplingParamsDeprecated)) {
     delete body.temperature;
     delete body.top_p;
     delete body.top_k;
+  }
+  // A mixed route may satisfy a forced choice. Never relax its tool constraint.
+  if (
+    (body.tool_choice === 'required' || getRecord(body.tool_choice)?.type === 'function') &&
+    families.every((family) => family?.forcedToolChoiceUnsupported)
+  ) {
+    logger.warn(
+      'Forced tool choice is not supported on the selected Claude models. Omitting tool_choice.',
+    );
+    delete body.tool_choice;
   }
 }
 
@@ -1368,36 +1386,16 @@ export function calculateSafeOpenAICost(
   config: ProviderConfig,
   data: any,
 ): number | undefined {
-  const promptTokens = data?.usage?.prompt_tokens;
-  const completionTokens = data?.usage?.completion_tokens;
-  const localCost =
-    isSafeTokenCount(promptTokens) && isSafeTokenCount(completionTokens)
-      ? calculateOpenAICost(modelName, config, promptTokens, completionTokens)
-      : undefined;
   const hasLocalOverride =
     config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined;
-  if (hasLocalOverride) {
-    if (isSafeCost(localCost)) {
-      return localCost;
-    }
-    const inputCost = config.inputCost ?? config.cost;
-    const outputCost = config.outputCost ?? config.cost;
-    if (
-      isSafeTokenCount(promptTokens) &&
-      isSafeTokenCount(completionTokens) &&
-      isSafeCost(inputCost) &&
-      isSafeCost(outputCost)
-    ) {
-      const configuredCost = inputCost * promptTokens + outputCost * completionTokens;
-      return isSafeCost(configuredCost) ? configuredCost : undefined;
-    }
-    return undefined;
+  // Configured rates take precedence over a cost the endpoint reports.
+  if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
+    return data.usage.cost;
   }
-  return isSafeCost(data?.usage?.cost)
-    ? data.usage.cost
-    : isSafeCost(localCost)
-      ? localCost
-      : undefined;
+  const { prompt_tokens, completion_tokens } = data?.usage ?? {};
+  return isSafeTokenCount(prompt_tokens) && isSafeTokenCount(completion_tokens)
+    ? calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens)
+    : undefined;
 }
 
 export function failApiCall(err: any) {

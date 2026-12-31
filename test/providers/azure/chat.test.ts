@@ -307,6 +307,8 @@ describe('Azure deployment capabilities', () => {
     ['writer', { isClaudeOpus47OrLater: true }, 'auto', 'auto'],
     ['claude-fable-5-2', {}, 'required', undefined],
     ['claude-mythos-5-2', {}, 'required', undefined],
+    ['claude-opus-5-6', {}, 'required', undefined],
+    ['writer', { modelName: 'claude-sonnet-5-6' }, 'required', undefined],
     ['claude-sonnet-5-5', {}, 'required', undefined],
     ['claude-opus-5-5', {}, 'required', undefined],
     [
@@ -585,6 +587,56 @@ describe('Azure function calls', () => {
     },
   };
 
+  it.each([
+    ['tool_calls', 'Working…', '11'],
+    ['function_call', 'Working…', '11'],
+    ['tool_calls', '', '11'],
+    ['length', 'Partial', 'Partial'],
+    ['content_filter', 'Partial', 'Partial'],
+  ] as const)('handles %s with assistant text %j', async (reason, content, expected) => {
+    const callback = vi.fn(functionToolCallbacks.sum);
+    const calls =
+      reason === 'function_call' ? { function_call: sum } : { tool_calls: [tool_calls[0]] };
+    reply({ content, ...calls }, reason);
+    const result = await chat('writer', { functionToolCallbacks: { sum: callback } }).callApi(
+      'hello',
+    );
+    expect(result.output).toBe(expected);
+    expect(callback).toHaveBeenCalledTimes(expected === '11' ? 1 : 0);
+  });
+
+  it.each(['length', 'content_filter'])(
+    'preserves calls without executing them when %s ends a response with no text',
+    async (reason) => {
+      const callback = vi.fn(functionToolCallbacks.sum);
+      reply({ content: null, tool_calls }, reason);
+      const result = await chat('writer', { functionToolCallbacks: { sum: callback } }).callApi(
+        'hello',
+      );
+      expect(callback).not.toHaveBeenCalled();
+      expect(result.output).toEqual(tool_calls);
+    },
+  );
+
+  it('does not execute a tool call attached to a refusal', async () => {
+    const callback = vi.fn(functionToolCallbacks.sum);
+    reply({ refusal: 'Declined', tool_calls: [tool_calls[0]] }, 'tool_calls');
+
+    const result = await chat('writer', { functionToolCallbacks: { sum: callback } }).callApi(
+      'hello',
+    );
+    expect(result.output).toBe('Declined');
+    expect(callback).not.toHaveBeenCalled();
+  });
+  it('preserves assistant text when no callback is configured', async () => {
+    reply({ content: 'Working…', tool_calls }, 'tool_calls');
+    expect((await chat().callApi('hello')).output).toBe('Working…');
+  });
+  it('preserves text when no calls are present', async () => {
+    reply({ content: 'Done', tool_calls: [] }, 'tool_calls');
+    const result = await chat('writer', { functionToolCallbacks }).callApi('hello');
+    expect(result.output).toBe('Done');
+  });
   it('returns unhandled tool calls intact', async () => {
     reply({ tool_calls }, 'tool_calls');
     expect((await chat().callApi('hello')).output).toEqual(tool_calls);

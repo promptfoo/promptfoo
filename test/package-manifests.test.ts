@@ -252,7 +252,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['cacheable-request', '13.0.20'], // Shai-Hulud compromise (#10301)
   ['cross-spawn', '>=7.0.0 <7.1.1'], // GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
-  ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
+  // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j.
+  ['dompurify', '<3.5.2'], // 3.5.2 fixes SAFE_FOR_TEMPLATES bypass via table captions.
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
   // GHSA-hmqc-2jxx-4392, GHSA-mc5p-3gj7-h877, GHSA-2h47-xrv3-xpjm.
   ['es-toolkit', '>=1.19.0 <1.53.1'],
