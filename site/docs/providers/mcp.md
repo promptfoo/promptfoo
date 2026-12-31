@@ -112,6 +112,8 @@ providers:
           name: server-2
 ```
 
+If both servers offer a tool called `search`, `{"tool": "search"}` calls it on the first server and `{"tool": "server-2_search"}` calls it on the second. See [tool names with several servers](/docs/integrations/mcp/#example-one-provider-multiple-mcp-servers).
+
 ### Authentication
 
 For servers requiring authentication, use the `auth` configuration. The MCP provider supports multiple authentication methods.
