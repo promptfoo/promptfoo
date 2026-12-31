@@ -239,31 +239,119 @@ function getPrimaryRenderedImageSrc(text: string, inlineImageSrc?: string): stri
   return undefined;
 }
 
+// Only preview standalone tokens in prose. A URL in JSON or a Markdown link is content.
 const EMBEDDED_IMAGE_SOURCE_REGEX =
-  /\b(data:(?:image\/[a-z0-9.+-]+|application\/octet-stream)(?:;[a-z0-9=.+-]+)*,[^\s"'`)<]+|promptfoo:\/\/blob\/[a-f0-9]{32,64}|storageRef:\/?[^\s)'"`<]+)/i;
+  /(?<!\S)(?:data:(?:image\/[a-z0-9.+-]+|application\/octet-stream)(?:;[a-z0-9=.+-]+)*,(?:\r?\n)?\S+|promptfoo:\/\/blob\/[a-f0-9]{32,64}|storageRef:\/?[\w-]+\/[\w][\w.-]*)(?!\S)/i;
 
-function getEmbeddedImageSource(text: string): { src: string; remainingText: string } | undefined {
-  if (extractMarkdownImageSources(text).length > 0) {
+// A word like "FAIL" can be valid Base64. Without structured metadata, use
+// common image end markers to disambiguate unpadded, line-wrapped data.
+function hasImageEnd(tail: string, webpSize: number, length: number): boolean {
+  if (length % 4 !== 0) {
+    return false;
+  }
+  if (webpSize) {
+    return length === webpSize;
+  }
+  try {
+    const end = atob(tail);
+    return (
+      end.endsWith('\x00;') || // GIF
+      end.endsWith('IEND\xaeB\x60\x82') || // PNG
+      end.endsWith('\xff\xd9') || // JPEG
+      /(?:<\/svg>|\/>)\s*$/i.test(end)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// WebP has a RIFF length field instead of an end marker.
+function webpBase64Length(data: string) {
+  if (!/^UklGR[A-Za-z0-9+/]{11}/.test(data)) {
+    return 0;
+  }
+  const header = atob(data.slice(0, 16));
+  if (!header.endsWith('WEBP')) {
+    return 0;
+  }
+  const bytes = Uint8Array.from(header, (c) => c.charCodeAt(0));
+  return Math.ceil((new DataView(bytes.buffer).getUint32(4, true) + 8) / 3) * 4;
+}
+
+function readWrappedImage(text: string, source: string, images?: ImageOutput[]) {
+  const first = getImageDataUriComparisonKey(source);
+  if (!first || source.endsWith('=') || !/^[\r\n]/.test(text)) {
+    return source;
+  }
+  const known = (images ?? []).map((image) =>
+    getImageDataUriComparisonKey(resolveEvalImageOutputSource(image) ?? ''),
+  );
+  // Avoid comparing the entire growing payload on every line.
+  const lengths = new Set(known.map((key) => key?.length));
+  let matched = known.includes(first) ? source : undefined;
+  const line = /\r?\n([A-Za-z0-9+/]+={0,2})(?=\r?\n|$)/y;
+  let key = first;
+  const start = first.indexOf(',') + 1;
+  // Decode only a fixed-size suffix, never the entire growing image.
+  let webpSize = webpBase64Length(first.slice(start));
+  let tail = first.slice(start).slice(-24);
+  let inferred = hasImageEnd(tail, webpSize, key.length - start) ? source : undefined;
+  let part;
+  while ((part = line.exec(text))) {
+    const before = key.length - start;
+    key += part[1];
+    if (before < 16 && key.length - start >= 16) {
+      webpSize = webpBase64Length(key.slice(start, start + 16));
+    }
+    if (lengths.has(key.length) && known.includes(key)) {
+      matched = source + text.slice(0, line.lastIndex);
+    }
+    tail = (tail + part[1].slice(-24)).slice(-24);
+    const padded = part[1].endsWith('=');
+    if (
+      hasImageEnd(tail, webpSize, key.length - start) ||
+      (padded && !inferred && (key.length - start) % 4 === 0)
+    ) {
+      inferred = source + text.slice(0, line.lastIndex);
+    }
+    if (padded) {
+      break;
+    }
+  }
+  return matched ?? inferred ?? source;
+}
+
+function getEmbeddedImageSource(rawText: string, renderMarkdown: boolean, images?: ImageOutput[]) {
+  // Leave links, reference definitions, and code to the original Markdown parser.
+  if (renderMarkdown && /[`[<]|~~~|^(?: {4}|\t)/m.test(rawText)) {
     return undefined;
   }
 
-  // A leading storage key can contain spaces. A newline separates it from the diagnostic.
+  const text = rawText.trim();
+  // Storage keys on a line of their own can include spaces in the filename.
   const match =
-    text.match(/^(storageRef:[^\r\n]+)[\r\n]/) ?? text.match(EMBEDDED_IMAGE_SOURCE_REGEX);
-  const candidate = match?.[1];
-  if (!candidate || match.index === undefined) {
+    text.match(/^storageRef:\/?[\w-]+\/[\w][\w. -]*(?=[\r\n])/) ??
+    text.match(EMBEDDED_IMAGE_SOURCE_REGEX);
+  if (!match || match.index === undefined) {
     return undefined;
   }
-
-  const src = resolveImageSource(candidate);
+  if (/^[{["]/.test(text)) {
+    try {
+      JSON.parse(text);
+      return undefined;
+    } catch {
+      // Plain messages can start with labels such as [FAIL].
+    }
+  }
+  const token = /;base64,/i.test(match[0]) ? match[0].replace(/[.,!?;:]$/, '') : match[0];
+  const source = readWrappedImage(text.slice(match.index + token.length), token, images);
+  const src = resolveImageSource(source);
   if (!src) {
     return undefined;
   }
-
   return {
     src,
-    remainingText:
-      `${text.slice(0, match.index)}${text.slice(match.index + candidate.length)}`.trim(),
+    remainingText: (text.slice(0, match.index) + text.slice(match.index + source.length)).trim(),
   };
 }
 
@@ -448,54 +536,6 @@ function renderMediaNode({
   return undefined;
 }
 
-function renderEmbeddedImageNode({
-  output,
-  text,
-  renderMarkdown,
-  markdownComponents,
-  toggleLightbox,
-}: {
-  output: EvaluateTableOutput;
-  text: string;
-  renderMarkdown: boolean;
-  markdownComponents: React.ComponentProps<typeof ReactMarkdown>['components'];
-  toggleLightbox: (url?: string) => void;
-}): { node: React.ReactNode; src: string } | undefined {
-  const embeddedImage = getEmbeddedImageSource(text);
-  if (!embeddedImage) {
-    return undefined;
-  }
-
-  return {
-    src: embeddedImage.src,
-    node: (
-      <>
-        <img
-          src={embeddedImage.src}
-          alt={output.prompt}
-          style={{ width: '100%', cursor: 'pointer' }}
-          onClick={() => toggleLightbox(embeddedImage.src)}
-        />
-        {embeddedImage.remainingText && (
-          <div style={{ marginTop: '8px' }}>
-            {renderMarkdown ? (
-              <ReactMarkdown
-                remarkPlugins={REMARK_PLUGINS}
-                urlTransform={IDENTITY_URL_TRANSFORM}
-                components={markdownComponents}
-              >
-                {embeddedImage.remainingText}
-              </ReactMarkdown>
-            ) : (
-              embeddedImage.remainingText
-            )}
-          </div>
-        )}
-      </>
-    ),
-  };
-}
-
 function renderMarkdownOrJsonNode({
   text,
   normalizedText,
@@ -657,34 +697,43 @@ function renderOutputNode({
   }
 
   if (!node) {
-    const shouldPreserveFormattedRendering = extractMarkdownImageSources(normalizedText).length > 0;
-    if (searchText && shouldHighlightSearchText && !shouldPreserveFormattedRendering) {
-      node = renderHighlightedTextNode(text, searchText) ?? node;
+    const hasMarkdownImage = extractMarkdownImageSources(normalizedText).length > 0;
+    const embedded =
+      !showDiffs && !hasMarkdownImage
+        ? getEmbeddedImageSource(text, renderMarkdown, output.images)
+        : undefined;
+    const message = embedded?.remainingText ?? text;
+
+    if (searchText && shouldHighlightSearchText && !hasMarkdownImage) {
+      node = renderHighlightedTextNode(message, searchText);
     }
-  }
 
-  if (!node && !showDiffs) {
-    const embeddedImage = renderEmbeddedImageNode({
-      output,
-      text,
-      renderMarkdown,
-      markdownComponents,
-      toggleLightbox,
-    });
-    node = embeddedImage?.node;
-    renderedImageSrc = embeddedImage?.src ?? renderedImageSrc;
-  }
+    if (!node && !showDiffs) {
+      const formattedNode = renderMarkdownOrJsonNode({
+        text: message,
+        normalizedText: embedded ? message : normalizedText,
+        renderMarkdown,
+        prettifyJson,
+        markdownComponents,
+      });
+      node = formattedNode.node;
+      renderedMarkdownOutput = formattedNode.renderedMarkdownOutput;
+    }
 
-  if (!node && !showDiffs) {
-    const formattedNode = renderMarkdownOrJsonNode({
-      text,
-      normalizedText,
-      renderMarkdown,
-      prettifyJson,
-      markdownComponents,
-    });
-    node = formattedNode.node;
-    renderedMarkdownOutput = formattedNode.renderedMarkdownOutput;
+    if (embedded) {
+      renderedImageSrc = embedded.src;
+      node = (
+        <>
+          {renderMediaNode({
+            output,
+            outputAudioSource,
+            primaryRenderedImageSrc: embedded.src,
+            toggleLightbox,
+          })}
+          {message && <div className="mt-2">{node ?? message}</div>}
+        </>
+      );
+    }
   }
 
   return renderStructuredImages({
