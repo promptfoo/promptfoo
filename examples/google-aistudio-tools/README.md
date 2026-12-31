@@ -123,6 +123,6 @@ This example demonstrates three approaches to search:
 
 ## Further Resources
 
-- [Google AI Studio Function Calling documentation](https://ai.google.dev/docs/function_calling)
-- [Google AI Studio Search Grounding documentation](https://ai.google.dev/gemini-api/docs/google-search)
-- [promptfoo Google Provider documentation](/docs/providers/google)
+- [Function calling with the Gemini API](https://ai.google.dev/gemini-api/docs/function-calling)
+- [Grounding with Google Search](https://ai.google.dev/gemini-api/docs/google-search)
+- [Promptfoo Google provider](https://www.promptfoo.dev/docs/providers/google/)
