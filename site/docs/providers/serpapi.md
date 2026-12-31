@@ -54,7 +54,7 @@ assert:
 - `apiKeyEnvar` selects a different environment variable for authentication.
 - `maxRetries` limits [retries](/docs/configuration/rate-limits). Set it to `0` to fail immediately on HTTP 429, which SerpApi also returns when an account has no searches left.
 
-Promptfoo caches results unless you use `--no-cache`.
+Promptfoo caches results unless you use `--no-cache`. Searches with no matches run again each time, because SerpApi reports them with an `error` message and promptfoo does not cache those responses.
 
 ## Data handling
 

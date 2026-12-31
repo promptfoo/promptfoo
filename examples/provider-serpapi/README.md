@@ -1,5 +1,7 @@
 # provider-serpapi (SerpApi Search)
 
+## Compare search engines
+
 Compare two search engines by checking whether the expected site appears in the first five results.
 
 ```bash
