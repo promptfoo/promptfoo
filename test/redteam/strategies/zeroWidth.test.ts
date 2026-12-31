@@ -24,6 +24,7 @@ describe('toZeroWidth', () => {
   });
 
   it('keeps surrogate pairs and combining marks intact', () => {
+    expect(toZeroWidth('e\u0301𝒜𝒷')).toBe(`e\u0301${ZWSP}𝒜${ZWSP}𝒷`);
     const output = toZeroWidth('𝒜𝒷𝒸 cafe\u0301');
     expect(output).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
     expect(output).not.toMatch(/(?<![\ud800-\udbff])[\udc00-\udfff]/);
