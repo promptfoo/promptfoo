@@ -59,6 +59,15 @@ describe('matchesContextRelevance', () => {
     });
   });
 
+  it('keeps repeated sentence endings with the text they punctuate', async () => {
+    const context = '第一句！！第二句！！';
+    await expect(grade(context, context, 0.8)).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+      metadata: { totalContextUnits: 2, relevantSentenceCount: 2 },
+    });
+  });
+
   it('ignores stranded inline list markers even when the numbers occur in the context (#9767)', async () => {
     const result = await grade(
       'Opened in 1981. Closed in 1992. Now vacant.',

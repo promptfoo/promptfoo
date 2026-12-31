@@ -143,7 +143,8 @@ export function splitIntoSentences(text: string) {
  * that is only a list marker carries no content, so it is not a unit.
  */
 const ENUMERATION_MARKER_ONLY = /^\d+[.)]$/;
-const SENTENCE_BOUNDARY = /(?<=[.!?])\s+|(?<=[。！？])(?![」』）”’])\s*/;
+// Check for the end of a punctuation run before scanning back over any ASCII marks.
+const SENTENCE_BOUNDARY = /(?<=[.!?])\s+|(?![。！？!?」』）”’])(?<=[。！？][!?]*)\s*/;
 
 export function splitTextIntoSentences(text: string): string[] {
   const lines = text.split('\n').filter((line) => line.trim() !== '');

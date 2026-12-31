@@ -75,6 +75,11 @@ it('segments Chinese and Japanese prose at full-width sentence ends', () => {
     '法国在欧洲！',
     '比萨饼来自意大利？',
   ]);
+  expect(splitTextIntoSentences('本当！？「はい！！」と言った。')).toEqual([
+    '本当！？',
+    '「はい！！」と言った。',
+  ]);
+  expect(splitTextIntoSentences('甲！?乙。')).toEqual(['甲！?', '乙。']);
   // A full stop inside closing quotes does not end the sentence.
   expect(splitTextIntoSentences('彼は「はい。」と言った。 東京は晴れ。')).toEqual([
     '彼は「はい。」と言った。',
