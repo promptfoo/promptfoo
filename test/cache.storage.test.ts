@@ -97,6 +97,21 @@ describe('cache configuration and persistence', () => {
     expect(fs.existsSync(path.join(directory, 'claims'))).toBe(false);
   });
 
+  it('remembers a memory claim on disk and clears it even after switching back', async () => {
+    const first = await open();
+    const { default: cliState } = await import('../src/cliState');
+    const claim = () => first.claimCacheKeyOnce('billing');
+    expect(cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'memory' }, claim)).toBe(true);
+    expect(claim()).toBe(false);
+    const second = await open();
+    expect(second.claimCacheKeyOnce('billing')).toBe(false);
+
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    await first.clearCache();
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'disk');
+    expect(first.claimCacheKeyOnce('billing')).toBe(true);
+  });
+
   it('uses memory by default in tests and the config directory in production', async () => {
     vi.stubEnv('PROMPTFOO_CACHE_TYPE', undefined);
     vi.stubEnv('PROMPTFOO_CACHE_PATH', undefined);

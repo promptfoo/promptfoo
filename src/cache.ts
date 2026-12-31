@@ -36,6 +36,7 @@ type CacheBackend = 'memory' | 'disk';
 type CachePolicy = { enabled: boolean; memoryOnly?: boolean };
 
 const cacheInstances = new Map<CacheBackend, Cache>();
+let lastDiskDirectory: string | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
 let cacheClearGeneration = 0;
 
@@ -127,6 +128,7 @@ function getCacheInstance(backend = cacheBackend()) {
 
     if (backend === 'disk') {
       cachePath = getCacheDirectory();
+      lastDiskDirectory = cachePath;
 
       if (!fs.existsSync(cachePath)) {
         logger.info(`Creating cache folder at ${cachePath}.`);
@@ -364,7 +366,7 @@ type InflightFetchResponse = {
 };
 
 const inflightFetchResponses = new Map<string, InflightFetchResponse>();
-const claimedCacheKeys = new Set<string>();
+const claimedCacheKeys = new Map<string, CacheBackend>();
 const IGNORED_FETCH_CACHE_OPTION_KEYS = new Set(['method', 'signal']);
 const IGNORED_FETCH_CACHE_HEADERS = new Set(['traceparent', 'tracestate']);
 const FETCH_CACHE_SECRET_HMAC_CONTEXT = 'promptfoo:fetch-cache-secret-key';
@@ -657,12 +659,17 @@ export function getAbortSignalScopedKey(key: string, signal?: AbortSignal | null
  */
 export function claimCacheKeyOnce(cacheKey: string): boolean {
   const scopedCacheKey = getScopedCacheKey(cacheKey);
-  if (claimedCacheKeys.has(scopedCacheKey)) {
+  const previous = claimedCacheKeys.get(scopedCacheKey);
+  const backend = cacheBackend();
+  if (previous === 'disk' || previous === backend) {
     return false;
   }
 
-  if (cacheBackend() === 'disk') {
+  // A later disk-backed use must record a memory claim for other processes
+  // without attributing the same response twice.
+  if (backend === 'disk') {
     const cachePath = getCacheDirectory();
+    lastDiskDirectory = cachePath;
     const claimsPath = path.join(cachePath, 'claims');
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
@@ -670,7 +677,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
       fs.closeSync(handle);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        claimedCacheKeys.add(scopedCacheKey);
+        claimedCacheKeys.set(scopedCacheKey, 'disk');
         return false;
       }
       logger.warn(
@@ -680,8 +687,8 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
     }
   }
 
-  claimedCacheKeys.add(scopedCacheKey);
-  return true;
+  claimedCacheKeys.set(scopedCacheKey, backend);
+  return previous === undefined;
 }
 
 function getSanitizedResponse(
@@ -1252,8 +1259,8 @@ export async function clearCache() {
     }
   }
   claimedCacheKeys.clear();
-  if (hostUsesDiskCache()) {
-    const cachePath = getCacheDirectory();
+  const cachePath = getCacheDirectory();
+  if (hostUsesDiskCache() || lastDiskDirectory === cachePath) {
     // The active instance may be a memory cache when caching is disabled, so
     // its clear() does not touch persisted responses. Remove the disk file too.
     fs.rmSync(path.join(cachePath, 'cache.json'), { force: true });
