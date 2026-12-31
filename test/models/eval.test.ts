@@ -1038,6 +1038,18 @@ describe('evaluator', () => {
         { filters: Array.from({ length: 128 }, () => accuracy) },
         [0, 2],
       );
+      // A deeply mixed list must still apply the last AND to every earlier OR.
+      const alternating = Array.from({ length: 80 }, () => [metric('relevance', 'or'), accuracy]);
+      const deep = [metric('quality'), ...alternating.flat()];
+      await expectPage(evaluation, { filters: deep }, [0, 2]);
+      // A missing JSON key yields SQL NULL, which must not pass a trailing AND.
+      const missing = JSON.stringify({ type: 'strategy', operator: 'equals', value: 'other' });
+      await expectPage(evaluation, { filters: [...deep, missing] }, []);
+      await expectPage(
+        evaluation,
+        { filters: [...deep, missing, metric('quality', 'or')] },
+        [0, 1],
+      );
       await expectPage(evaluation, { filters: ['bad json'] }, [0, 1, 2, 3, 4, 5]);
       const invalid = JSON.stringify({
         type: 'metric',
