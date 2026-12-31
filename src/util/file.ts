@@ -26,6 +26,25 @@ import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types
 
 export { localFilePath };
 
+export function isFileContainer(value: unknown): value is object {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
+}
+
+export function containsFileReference(input: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof input === 'string') {
+    return input.startsWith('file://');
+  }
+  if (!isFileContainer(input) || seen.has(input)) {
+    return false;
+  }
+  seen.add(input);
+  return Object.values(input).some((child) => containsFileReference(child, seen));
+}
+
 /** Validate a saved variable choice against the current test. Expand each configured glob at most once. */
 export function configuredVariableChoices(basePath = cliState.basePath) {
   const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');

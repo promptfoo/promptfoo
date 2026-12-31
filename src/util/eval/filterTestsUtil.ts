@@ -1,10 +1,11 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { configuredVariableChoices, pathExists } from '../../util/file';
+import { configuredVariableChoices, containsFileReference, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -48,10 +49,13 @@ function matchConfiguredSource(
   // choices authorized by the current test. Keep all other report data literal.
   const saved = filterRuntimeVars(result.testCase?.vars) ?? {};
   // Some reports put loaded text in result.vars and the original file URI in testCase.
-  const hasFileSource = Object.values(saved).some(
-    (value) => typeof value === 'string' && value.startsWith('file://'),
-  );
+  const hasFileSource = containsFileReference(saved);
+  const strategy = result.testCase?.metadata?.strategyId || 'none';
+  const matches: TestCase[] = [];
   for (const test of tests) {
+    if ((test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none') !== strategy) {
+      continue;
+    }
     const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
     const choices = disabled
       ? {}
@@ -76,10 +80,24 @@ function matchConfiguredSource(
       if (expanded) {
         row.options = { ...test.options, disableVarExpansion: true };
       }
-      return row;
+      matches.push(row);
     }
   }
-  return undefined;
+  if (matches.every((row) => isDeepStrictEqual(row, matches[0]))) {
+    return matches[0];
+  }
+  // An expanded choice can occur in multiple rows. Compare the assertions the
+  // evaluator actually used, including inherited defaults. Never guess by order.
+  const sameAssertions = matches.filter((row) => {
+    const inherited = row.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
+    return isDeepStrictEqual([...inherited, ...(row.assert ?? [])], result.testCase?.assert ?? []);
+  });
+  if (sameAssertions.length === 1) {
+    return sameAssertions[0];
+  }
+  const candidates = sameAssertions.length ? sameAssertions : matches;
+  const described = candidates.filter((row) => row.description === result.testCase?.description);
+  return described.length === 1 ? described[0] : undefined;
 }
 
 /**
@@ -243,7 +261,6 @@ export async function filterTestsByResults(
   // This captures runtime-generated tests (e.g., from remote plugins like cipher-code, wordplay)
   // that exist in results but not in the config file.
   const extractedTests: TestCase[] = [];
-  const extractedTestKeys = new Set<string>();
   const matchedResultKeys = new Set<string>();
 
   // Track which results matched config tests
@@ -280,11 +297,6 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
-    if (extractedTestKeys.has(resultKey)) {
-      continue;
-    }
-
     // Distinct source files may have identical contents. Deduplicate by the
     // matched config variables below, not by the rendered result value.
     const configured = matchConfiguredSource(result, testSuite.tests, defaults, isChoice);
@@ -307,7 +319,6 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
   }
 
   if (extractedTests.length > 0) {

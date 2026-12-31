@@ -65,6 +65,8 @@ describe('resolveTestsWatchPaths', () => {
         generated: data,
         loaded: data,
         sessionId: data,
+        exported: { inputVars: { doc: data }, __promptfoo: { varsFileKeys: ['doc'] } },
+        dataset: { vars: { doc: data }, metadata: { __promptfoo: { remote: true } } },
       },
       metadata: { __promptfoo: { literalVars: ['generated'], varsFileKeys: ['loaded'] } },
     };

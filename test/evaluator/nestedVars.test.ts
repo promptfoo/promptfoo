@@ -578,3 +578,26 @@ it('keeps a file containing its own URL literal while rendering scalar alternati
     'file://self.txt|Other',
   ]);
 });
+
+it('respects nested literal markers during vars-file loading and inline rendering', async () => {
+  const vars = {
+    doc: { inputVars: { text: input }, __promptfoo: { literalVars: ['text'] } },
+    imported: { inputVars: { text: input, other: input }, __promptfoo: { varsFileKeys: ['text'] } },
+    generated: { vars: { text: input }, metadata: { __promptfoo: { literalVars: ['text'] } } },
+    remote: { vars: { text: input }, metadata: { __promptfoo: { remote: true } } },
+    ordinary: { text: input },
+  };
+  writeFileSync(path.join(dir, 'protected-row.yaml'), JSON.stringify(vars));
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [
+      toPrompt(
+        '{{doc.inputVars.text}}|{{imported.inputVars.text}}|{{imported.inputVars.other}}|{{generated.vars.text}}|{{remote.vars.text}}|{{ordinary.text}}',
+      ),
+    ],
+    tests: [await readTest({ vars: 'protected-row.yaml' }, dir), { vars }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  const expected = [input, input, 'fixture body', input, input, 'fixture body'].join('|');
+  expect(results.map((row) => row.response?.output)).toEqual([expected, expected]);
+});

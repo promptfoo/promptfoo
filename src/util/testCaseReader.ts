@@ -8,7 +8,11 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
-import { getLiteralVarNames } from '../contracts/literalVars';
+import {
+  getConfigLiteralKeys,
+  getLiteralVarNames,
+  processConfigField,
+} from '../contracts/literalVars';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -22,7 +26,12 @@ import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { isRuntimeVar } from './comparison';
-import { localFilePath, maybeLoadConfigFromExternalFile } from './file';
+import {
+  containsFileReference,
+  isFileContainer,
+  localFilePath,
+  maybeLoadConfigFromExternalFile,
+} from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
@@ -90,17 +99,22 @@ export async function readTestFiles(
         // A later vars file can replace a previously loaded variable. Only mark
         // values that actually contain file inputs, never plain package choices.
         loadedKeys?.delete(key);
-        const loaded =
-          isRuntimeVar(key) || literalKeys?.includes(key)
-            ? value
-            : mapVarsFileReferences(value, (ref) => {
-                loadedKeys?.add(key);
-                return maybeLoadConfigFromExternalFile(
+        // A protected reference still needs to stay inert on the later renderer pass.
+        const literal = isRuntimeVar(key) || literalKeys?.includes(key);
+        if (!literal && loadedKeys && containsFileReference(value)) {
+          loadedKeys.add(key);
+        }
+        const loaded = literal
+          ? value
+          : processConfigField(rawData as object, key, value, (child) =>
+              mapVarsFileReferences(child, (ref) =>
+                maybeLoadConfigFromExternalFile(
                   ref,
                   undefined,
                   varBasePath(value, path.dirname(p), cliState.basePath),
-                );
-              });
+                ),
+              ),
+            );
         Object.defineProperty(ret, key, {
           value: loaded,
           enumerable: true,
@@ -528,11 +542,6 @@ function isDecodedCell(source: unknown, value: unknown): boolean {
     return false;
   }
   // A file can contain its own relative URL. Its source still identifies it as data.
-  function containsFileReference(input: unknown): boolean {
-    return typeof input === 'string'
-      ? input.startsWith('file://')
-      : isFileContainer(input) && Object.values(input).some(containsFileReference);
-  }
   return containsFileReference(source);
 }
 
@@ -583,14 +592,6 @@ export async function readTestConfig(
   );
 }
 
-function isFileContainer(value: unknown): value is object {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
-}
-
 function mapVarsFileReferences(
   value: unknown,
   resolveReference: (reference: string) => unknown,
@@ -609,7 +610,9 @@ function mapVarsFileReferences(
   seen.set(value, result);
   for (const [key, item] of Object.entries(value)) {
     Object.defineProperty(result, key, {
-      value: mapVarsFileReferences(item, resolveReference, seen),
+      value: processConfigField(value, key, item, (child) =>
+        mapVarsFileReferences(child, resolveReference, seen),
+      ),
       writable: true,
       configurable: true,
       enumerable: true,
@@ -1192,8 +1195,11 @@ function collectConfigFileReferences(
   value: unknown,
   basePath: string,
   seen: WeakSet<object> = new WeakSet(),
-  literalKeys?: string[],
+  literalKeys?: string[] | true,
 ): string[] {
+  if (literalKeys === true) {
+    return [];
+  }
   if (typeof value === 'string') {
     return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
   }
@@ -1209,7 +1215,7 @@ function collectConfigFileReferences(
   return Object.entries(value).flatMap(([key, item]) =>
     literalKeys?.includes(key)
       ? []
-      : collectConfigFileReferences(item, basePath, seen, getLiteralVarNames(value, key)),
+      : collectConfigFileReferences(item, basePath, seen, getConfigLiteralKeys(value, key)),
   );
 }
 

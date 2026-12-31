@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import * as path from 'path';
 
 import cliState from './cliState';
-import { getLiteralVarNames } from './contracts/literalVars';
+import { getConfigLiteralKeys, getLiteralVarNames } from './contracts/literalVars';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
@@ -452,7 +452,11 @@ async function resolveNestedFiles(
   value: unknown,
   seen: WeakMap<object, unknown>,
   load: (filePath: string) => Promise<string>,
+  literalKeys?: string[] | true,
 ): Promise<unknown> {
+  if (literalKeys === true) {
+    return value;
+  }
   if (typeof value === 'string' && value.startsWith('file://')) {
     const { filePath } = parseFileUrl(value);
     const extension = path.extname(filePath).toLowerCase();
@@ -472,7 +476,7 @@ async function resolveNestedFiles(
     return value;
   }
   if (seen.has(value)) {
-    return seen.get(value);
+    return literalKeys?.length ? value : seen.get(value);
   }
   const proto = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
@@ -483,7 +487,9 @@ async function resolveNestedFiles(
   for (const [key, child] of Object.entries(value)) {
     // Define even __proto__ as an own property. Read sequentially to bound open files.
     Object.defineProperty(result, key, {
-      value: await resolveNestedFiles(child, seen, load),
+      value: literalKeys?.includes(key)
+        ? child
+        : await resolveNestedFiles(child, seen, load, getConfigLiteralKeys(value, key)),
       enumerable: true,
       configurable: true,
       writable: true,
