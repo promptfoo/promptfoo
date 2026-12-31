@@ -258,6 +258,11 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     '-u user:password https://example.test',
     '--user=user:password https://example.test',
     '--proxy-user user:password https://example.test',
+    'cut -b 1-10 | curl --user user:password https://example.test',
+    'sudo curl --user user:password https://example.test',
+    'Send {"\\u0061piKey":"opaque"} as the request body',
+    ['curl', '--user', 'user:password', 'https://example.test'],
+    ['--proxy-user', 'user:password'],
   ]) {
     expect(hasSensitiveCacheValue(request)).toBe(true);
   }
@@ -266,9 +271,13 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl -A "cache-test-agent" https://example.test',
     'curl -sS https://example.test',
     'curl -H "Content-Type: application/json" https://example.test',
+    'curl https://example.test | cut -b 1-10',
+    'curl https://example.test && echo --user ignored',
     '--user-agent curl https://example.test',
     '-based on the documentation',
     'sort -u names.txt',
+    'Send {"\\u0074emperature":1.0} as the request body',
+    ['curl', 'https://example.test'],
   ]) {
     expect(hasSensitiveCacheValue(request)).toBe(false);
   }

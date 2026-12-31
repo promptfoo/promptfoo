@@ -85,14 +85,191 @@ const CURL_HEADER_ARG_RE =
   /(?:^|[\s;|&])(?:--(?:proxy-)?header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
 // Curl options that take credentials or passphrases as an argument. Their
 // values must never reach a persistent cache key, even as a hash.
-const CURL_CREDENTIAL_OPTION_RE =
-  /(?:^|[\s;|&(])(?:--(?:proxy-)?user(?:[ \t]+|=)|--(?:oauth2-bearer|cookie|proxy-pass|pass)(?:[ \t]+|=)|-[uUb](?:[ \t]+|=|(?=[^\s=])))/;
+const CURL_CREDENTIAL_OPTION_TOKEN_RE =
+  /^(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass))(?:=|$)|^-[uUb]/;
 // Exec vars can hold only the argument fragment while the command lives in the
 // provider config, so also recognize a credential option at the start.
 const LEADING_CURL_CREDENTIAL_OPTION_RE =
   /^[ \t]*(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass)|-[uUb])(?:[ \t]+|=)/;
+const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_WRAPPER_COMMANDS = new Set([
+  'command',
+  'doas',
+  'env',
+  'exec',
+  'nohup',
+  'nice',
+  'sudo',
+  'time',
+  'xargs',
+]);
+
+function isShellSegmentSeparator(text: string, index: number): boolean {
+  const char = text[index];
+  if (char === '\n' || char === ';' || char === '|' || char === '(' || char === ')') {
+    return true;
+  }
+  if (char !== '&') {
+    return false;
+  }
+  const previous = text[index - 1];
+  return previous !== '>' && previous !== '<' && text[index + 1] !== '>';
+}
+
+function tokenizeShellSegments(text: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let current = '';
+  let tokenStarted = false;
+  let quote: '"' | "'" | null = null;
+
+  const pushToken = () => {
+    if (tokenStarted) {
+      tokens.push(current);
+      current = '';
+      tokenStarted = false;
+    }
+  };
+  const pushSegment = () => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null;
+      } else {
+        current += char;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '\\' && i + 1 < text.length) {
+        const next = text[++i];
+        if (next !== '\n') {
+          current += next;
+          tokenStarted = true;
+        }
+      } else if (char === '"') {
+        quote = null;
+      } else {
+        current += char;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      tokenStarted = true;
+      continue;
+    }
+    if (char === '\\' && i + 1 < text.length) {
+      const next = text[++i];
+      if (next === '\r' && text[i + 1] === '\n') {
+        i++;
+      } else if (next !== '\n') {
+        current += next;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (isShellSegmentSeparator(text, i)) {
+      pushSegment();
+      continue;
+    }
+    if (char === ' ' || char === '\t' || char === '\r') {
+      pushToken();
+      continue;
+    }
+    current += char;
+    tokenStarted = true;
+  }
+  pushSegment();
+  return segments;
+}
+
+function isCurlCommandToken(token: string): boolean {
+  const base = token.slice(token.lastIndexOf('/') + 1);
+  return base === 'curl' || base === 'curl.exe';
+}
+
+function hasCurlCredentialOption(text: string): boolean {
+  if (LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)) {
+    return true;
+  }
+  if (!text.includes('curl')) {
+    return false;
+  }
+  for (const tokens of tokenizeShellSegments(text)) {
+    let start = 0;
+    while (start < tokens.length && SHELL_ENV_ASSIGNMENT_RE.test(tokens[start])) {
+      start++;
+    }
+    if (start >= tokens.length) {
+      continue;
+    }
+    const command = tokens[start];
+    let curlIndex = -1;
+    if (isCurlCommandToken(command)) {
+      curlIndex = start;
+    } else if (SHELL_WRAPPER_COMMANDS.has(command.slice(command.lastIndexOf('/') + 1))) {
+      for (let i = start + 1; i < tokens.length; i++) {
+        if (isCurlCommandToken(tokens[i])) {
+          curlIndex = i;
+          break;
+        }
+      }
+    }
+    if (curlIndex < 0) {
+      continue;
+    }
+    for (let i = curlIndex + 1; i < tokens.length; i++) {
+      if (CURL_CREDENTIAL_OPTION_TOKEN_RE.test(tokens[i])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function decodeJsonUnicodeEscapes(text: string): string {
+  return text.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
 const HTTP_START_LINE_RE =
   /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
+
+function buildLineWhitespaceBoundaries(text: string) {
+  const starts: number[] = [];
+  const whitespaceEnds: number[] = [];
+  let start = 0;
+  while (true) {
+    const newline = text.indexOf('\n', start);
+    const end = newline < 0 ? text.length : newline;
+    let whitespaceEnd = start;
+    while (whitespaceEnd < end) {
+      const code = text.charCodeAt(whitespaceEnd);
+      if (code !== 32 && code !== 9) {
+        break;
+      }
+      whitespaceEnd++;
+    }
+    starts.push(start);
+    whitespaceEnds.push(whitespaceEnd);
+    if (newline < 0) {
+      break;
+    }
+    start = newline + 1;
+  }
+  return { starts, whitespaceEnds };
+}
 
 /**
  * Precomputes curl header argument spans and HTTP header-block offsets once
@@ -152,27 +329,8 @@ function createHeaderAssignmentContextChecker(text: string) {
   // header check is O(1) instead of rescanning the line's leading whitespace.
   const getLine = (index: number) => {
     if (!lineStarts || !lineWhitespaceEnds) {
-      lineStarts = [];
-      lineWhitespaceEnds = [];
-      let start = 0;
-      while (true) {
-        const newline = text.indexOf('\n', start);
-        const end = newline < 0 ? text.length : newline;
-        let whitespaceEnd = start;
-        while (whitespaceEnd < end) {
-          const code = text.charCodeAt(whitespaceEnd);
-          if (code !== 32 && code !== 9) {
-            break;
-          }
-          whitespaceEnd++;
-        }
-        lineStarts.push(start);
-        lineWhitespaceEnds.push(whitespaceEnd);
-        if (newline < 0) {
-          break;
-        }
-        start = newline + 1;
-      }
+      ({ starts: lineStarts, whitespaceEnds: lineWhitespaceEnds } =
+        buildLineWhitespaceBoundaries(text));
     }
     let low = 0;
     let high = lineStarts.length - 1;
@@ -633,10 +791,7 @@ function hasSensitiveCacheText(
   if (hasUrlUserinfo(text)) {
     return true;
   }
-  if (
-    (text.includes('curl') && CURL_CREDENTIAL_OPTION_RE.test(text)) ||
-    LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)
-  ) {
+  if (hasCurlCredentialOption(text)) {
     return true;
   }
   if (
@@ -828,6 +983,12 @@ export function hasSensitiveCacheValue(
         }
       }
     }
+    if (text.includes('\\u')) {
+      const decoded = decodeJsonUnicodeEscapes(text);
+      if (decoded !== text && hasSensitiveCacheValue(decoded, fieldName, depth + 1, skipForm)) {
+        return true;
+      }
+    }
     return headers || hasSensitiveCacheText(text, fieldName, depth, skipForm);
   }
   if (typeof value !== 'object') {
@@ -835,6 +996,12 @@ export function hasSensitiveCacheValue(
   }
 
   if (!headers && Array.isArray(value)) {
+    if (
+      value.every((item): item is string => typeof item === 'string') &&
+      hasCurlCredentialOption(value.join(' '))
+    ) {
+      return true;
+    }
     return value.some((item) => hasSensitiveCacheValue(item, '', depth + 1));
   }
 

@@ -190,6 +190,9 @@ it.each<CallApiContextParams['vars']>([
   { request: 'curl --proxy-header "X-Company-Header: opaque" https://example.test' },
   { request: '-u user:password https://example.test' },
   { request: '--proxy-user=user:password https://example.test' },
+  { request: ['curl', '--user', 'user:password', 'https://example.test'] },
+  { request: ['--proxy-user', 'user:password'] },
+  { request: 'Send {"\\u0061piKey":"opaque"} as the request body' },
   { request: 'X-Company-Header: opaque' },
   {
     request:
@@ -307,6 +310,9 @@ it.each<CallApiContextParams['vars']>([
   },
   { request: 'curl --user-agent "cache-test-agent" https://example.test' },
   { request: 'curl -sS https://example.test' },
+  { request: 'curl https://example.test | cut -b 1-10' },
+  { request: ['curl', 'https://example.test'] },
+  { request: 'Send {"\\u0074emperature":1.0} as the request body' },
   { request: 'HTTP/1.1 200 OK\r\n\r\nresponse_format: JSON' },
   { request: 'Request: https://example.test/docs' },
   { body: '=%7B%22temperature%22%3A1.0%7D' },
