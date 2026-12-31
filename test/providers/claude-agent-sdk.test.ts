@@ -11,6 +11,7 @@ import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import * as envars from '../../src/envars';
 import { getDirectory, importModule } from '../../src/esm';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -26,6 +27,7 @@ import { getTraceStore } from '../../src/tracing/store';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { message, streamed } from './anthropic/wireMessage';
 import { receiveHttp } from './http/receiver';
 import { installTracerSpy } from './openai/tracing';
 import type {
@@ -83,7 +85,11 @@ async function installEnvironmentCli(names: string[]) {
   `,
   );
   vi.mocked(importModule).mockResolvedValueOnce(await import('@anthropic-ai/claude-agent-sdk'));
-  return { path_to_claude_code_executable: cli };
+  return {
+    executable: 'node' as const,
+    executable_args: ['--max-old-space-size=4096'],
+    path_to_claude_code_executable: cli,
+  };
 }
 
 const testBasePath = path.resolve('/test/basePath');
@@ -156,12 +162,13 @@ type StreamFrame =
 
 function assistant(
   content: Array<{ type: string; id?: string; name?: string; input?: unknown; text?: string }>,
-  fields: Partial<SDKAssistantMessage> = {},
+  { messageId, ...fields }: Partial<SDKAssistantMessage> & { messageId?: string } = {},
 ): Partial<SDKAssistantMessage> {
   return {
     type: 'assistant',
     parent_tool_use_id: null,
     message: {
+      id: messageId,
       role: 'assistant',
       content,
       model: 'claude-sonnet-4-20250514',
@@ -222,6 +229,7 @@ async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
 type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
 interface CliTurn {
   exitCode?: number;
+  unterminated?: boolean;
   legacyMcpCli?: boolean;
   controls?: (init: Initialize) => SDKControlRequest['request'][];
   promptConfig?: ClaudeCodeOptions;
@@ -278,8 +286,13 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       send({ type: 'control_request', request_id: `control-${replies.length}`, request });
       return;
     }
-    for (const frame of turn.frames ?? [success('done')]) {
-      send(frame);
+    const frames = turn.frames ?? [success('done')];
+    for (const [index, frame] of frames.entries()) {
+      if (turn.unterminated && index === frames.length - 1) {
+        stdout.write(JSON.stringify(frame));
+      } else {
+        send(frame);
+      }
     }
     stdout.end();
     child.exitCode = turn.exitCode ?? 0;
@@ -387,6 +400,46 @@ describe('ClaudeCodeSDKProvider', () => {
     if (!cacheWasEnabled) {
       disableCache();
     }
+  });
+
+  describe('UserPromptSubmit hook metadata', () => {
+    it.each([
+      {
+        label: 'image and document attachments',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the attached files',
+          attachments: [
+            { type: 'image', media_type: 'image/png', file_path: '/synthetic/image.png' },
+            { type: 'document', media_type: 'application/pdf' },
+          ],
+        },
+      },
+      {
+        label: 'absent attachment metadata',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the prompt',
+        },
+      },
+    ] satisfies { label: string; input: HookInput }[])(
+      'forwards $label through the installed SDK control protocol',
+      async ({ input }) => {
+        const hook = vi.fn().mockResolvedValue({ continue: true });
+        const { replies, result } = await runCli(
+          { hooks: { UserPromptSubmit: [{ hooks: [hook] }] } },
+          invokeHooks(input),
+        );
+
+        expect(hook).toHaveBeenCalledOnce();
+        expect(hook.mock.calls[0][0]).toStrictEqual(input);
+        expect(replies).toEqual([{ continue: true }]);
+        expect(result.output).toBe('done');
+        expect(result.error).toBeUndefined();
+      },
+    );
   });
 
   describe('resumed-session accounting', () => {
@@ -1273,6 +1326,27 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.sessionId).toBe('sub-2');
       });
 
+      it('requires a newline after the final result from a custom subprocess', async () => {
+        const frames = [
+          assistant([{ type: 'text', text: 'partial' }]),
+          success('complete', {
+            total_cost_usd: 0.002,
+            usage: { input_tokens: 3, output_tokens: 4 },
+          }),
+        ];
+        const { result } = await runCli({}, { frames, unterminated: true });
+        expect(result.error).toBe("Claude Agent SDK call didn't return a result");
+        expect(result.output).toBeUndefined();
+        expect(result.cost).toBeUndefined();
+        expect(result.tokenUsage).toBeUndefined();
+        const complete = await runCli({}, { frames });
+        expect(complete.result).toMatchObject({
+          output: 'complete',
+          cost: 0.002,
+          tokenUsage: { prompt: 3, completion: 4, total: 7 },
+        });
+      });
+
       it('should return error when no result message arrives at all', async () => {
         // Locks the no-result early-return path when the stream closes
         // without emitting any `result` message (origin or otherwise).
@@ -2152,6 +2226,106 @@ describe('ClaudeCodeSDKProvider', () => {
       );
     });
 
+    describe.skipIf(process.platform === 'win32')('bundled Bash permissions', () => {
+      it.each([
+        ['acceptEdits', true],
+        ['default', false],
+        ['dontAsk', true],
+      ] as const)(
+        'checks Bash permissions in the bundled CLI in %s mode with callback %s',
+        async (mode, callback) => {
+          const approved = 'echo $((1+1))';
+          const denied =
+            mode === 'acceptEdits'
+              ? ['echo [review]', 'echo ok # note', 'A=1 echo ok', 'echo ok\necho ok', 'mkdir café']
+              : ['echo [review]'];
+          const commands =
+            mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
+          const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
+          const reply = message([
+            { type: 'text', text: 'Task' },
+            { type: 'text', text: '42' },
+            { type: 'text', text: 'done' },
+          ]);
+          let turns = 0;
+          const { origin } = await receiveHttp(async (req, res) => {
+            if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
+              res.writeHead(404).end();
+              return;
+            }
+            const frame = ++turns === 1 ? message(tools, 'tool_use') : reply;
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end(await streamed(frame).text());
+          });
+          const workspace = createWorkspace();
+          // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
+          vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
+            PATH: '/usr/bin:/bin',
+            SHELL: '/bin/bash',
+            HOME: workspace,
+            NODE_OPTIONS: process.env.NODE_OPTIONS,
+            TMPDIR: process.env.TMPDIR,
+            TMP: process.env.TMP,
+            TEMP: process.env.TEMP,
+            CLAUDE_CONFIG_DIR: workspace,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            ANTHROPIC_BASE_URL: origin,
+            HTTP_PROXY: origin,
+            HTTPS_PROXY: origin,
+            NO_PROXY: '127.0.0.1',
+          });
+          vi.mocked(importModule).mockResolvedValueOnce(
+            await import('@anthropic-ai/claude-agent-sdk'),
+          );
+          const canUseTool = vi.fn<NonNullable<ClaudeCodeOptions['can_use_tool']>>(
+            async (name, input) =>
+              name === 'Bash' && input.command === approved
+                ? { behavior: 'allow', updatedInput: input }
+                : { behavior: 'deny', message: 'Denied by the fixture' },
+          );
+          const result = await makeProvider({
+            working_dir: workspace,
+            tools: ['Bash'],
+            custom_allowed_tools: [],
+            permission_mode: mode,
+            can_use_tool: callback ? canUseTool : undefined,
+            persist_session: false,
+            max_turns: 2,
+          }).callApi('Run the tool');
+          expect(result.error).toBeUndefined();
+          // Promptfoo grades the CLI result, which used to contain only the last text block.
+          expect(result.output).toMatch(/^Task\s*42\s*done$/);
+          const calls = result.metadata?.toolCalls;
+          expect(calls).toHaveLength(commands.length);
+          expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
+          for (const command of denied) {
+            expect(calls).toContainEqual(
+              expect.objectContaining({
+                input: expect.objectContaining({ command }),
+                is_error: true,
+              }),
+            );
+          }
+          if (mode === 'acceptEdits') {
+            const asked = canUseTool.mock.calls.map(([name, input]) => {
+              expect(name).toBe('Bash');
+              return input.command;
+            });
+            expect(asked.sort()).toEqual([approved, ...denied].sort());
+            expect(calls).toContainEqual(
+              expect.objectContaining({ output: 'ok', is_error: false }),
+            );
+            expect(calls).toContainEqual(expect.objectContaining({ output: '2', is_error: false }));
+            expect(existsSync(path.join(workspace, 'plain'))).toBe(true);
+            expect(existsSync(path.join(workspace, 'café'))).toBe(false);
+          } else {
+            expect(canUseTool).not.toHaveBeenCalled();
+          }
+        },
+        30000,
+      );
+    });
+
     describe('AskUserQuestion automation', () => {
       const question = {
         question: 'Which option?',
@@ -2920,6 +3094,39 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
+      it('counts assistant frames that share a message ID as one turn', async () => {
+        const spans = installTracerSpy();
+        // Frame order recorded from a live run: both responses are split, and
+        // tool results and the other agent's frames arrive between the pieces.
+        const main = { messageId: 'msg_1' };
+        const child = { messageId: 'msg_2', parent_tool_use_id: 'task' };
+        await callWithMessages([
+          assistant([{ type: 'text', text: 'Checking files' }], main),
+          assistant([toolUse('task', 'Task', { prompt: 'Find tests' })], main),
+          assistant([toolUse('glob', 'Glob', { pattern: '*.test.ts' })], child),
+          assistant([toolUse('read', 'Read', { file_path: 'src.ts' })], main),
+          user([toolResult('glob', 'tests.ts')], { parent_tool_use_id: 'task' }),
+          assistant([toolUse('grep', 'Grep', { pattern: 'describe' })], child),
+          user([toolResult('grep', 'tests.ts:1')], { parent_tool_use_id: 'task' }),
+          user([toolResult('read', 'source'), toolResult('task', 'found')]),
+          assistant([{ type: 'text', text: 'Done' }], { messageId: 'msg_3' }),
+          success('Done'),
+        ]);
+
+        const turns = spans.filter((span) => span.name.startsWith('gen_ai.turn '));
+        expect(turns.map((span) => span.attributes['gen_ai.turn.index'])).toEqual([1, 2, 3]);
+        expect(turns[1].attributes['gen_ai.turn.parent_tool_use_id']).toBe('task');
+        const tools = spans.filter((span) => span.attributes['gen_ai.tool.call.id']);
+        expect(
+          Object.fromEntries(
+            tools.map(({ attributes }) => [
+              attributes['gen_ai.tool.call.id'],
+              attributes['gen_ai.turn.index'],
+            ]),
+          ),
+        ).toEqual({ task: 1, glob: 2, read: 1, grep: 2 });
+      });
+
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {
         const spans = installTracerSpy();
         const result = await callWithMessages([
@@ -3048,6 +3255,7 @@ describe('ClaudeCodeSDKProvider', () => {
         missingResult?: boolean;
         incompleteTool?: boolean;
         absent?: boolean;
+        throws?: 'before any turn' | 'mid-tool';
         active?: boolean;
         lease?: boolean;
         sibling?: boolean;
@@ -3074,6 +3282,17 @@ describe('ClaudeCodeSDKProvider', () => {
           synthetic,
         ],
         ['with a native sibling instead of a child', { sibling: true }, synthetic],
+        ['with native spans and a failed stream', { throws: 'mid-tool' }, []],
+        [
+          'without native spans after a failed stream',
+          { throws: 'mid-tool', absent: true },
+          synthetic,
+        ],
+        [
+          'for nothing when the stream fails first',
+          { throws: 'before any turn', absent: true },
+          [],
+        ],
         ['when the receiver failed to start', { active: false }, synthetic],
         ['when another evaluation owns the receiver', { lease: false }, synthetic],
         [
@@ -3107,6 +3326,7 @@ describe('ClaudeCodeSDKProvider', () => {
           missingResult,
           incompleteTool,
           absent,
+          throws,
         }, expected) => {
           const spans = installTracerSpy();
           const warn = vi.spyOn(logger, 'warn');
@@ -3132,7 +3352,13 @@ describe('ClaudeCodeSDKProvider', () => {
                 },
               ]);
             }
+            if (throws === 'before any turn') {
+              throw new Error('stream disconnected');
+            }
             yield assistant([createReadToolUse()]);
+            if (throws) {
+              throw new Error('stream disconnected');
+            }
             if (!incompleteTool) {
               yield createReadToolResultMessage();
             }
@@ -3165,7 +3391,14 @@ describe('ClaudeCodeSDKProvider', () => {
           if (useEvaluator) {
             expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBe(evaluatorParent);
           }
-          if (missingResult) {
+          if (throws) {
+            expect(result.error).toContain('stream disconnected');
+            // A stream that failed before any turn has no spans to wait for.
+            expect(lookup.mock.calls.length > 0).toBe(throws === 'mid-tool');
+            if (absent && throws === 'mid-tool') {
+              expect(spans[1].attributes['tool.incomplete']).toBe(true);
+            }
+          } else if (missingResult) {
             expect(result.error).toBe("Claude Agent SDK call didn't return a result");
             expect(lookup).toHaveBeenCalled();
             if (absent) {
@@ -3257,6 +3490,40 @@ describe('ClaudeCodeSDKProvider', () => {
           { attributes: { 'tool.output': 'found' }, status: { code: SpanStatusCode.OK } },
         ]);
       });
+
+      it.each([
+        ['aborts', new DOMException('cancelled', 'AbortError'), 'Claude Agent SDK call aborted'],
+        ['throws', new Error('stream disconnected'), 'stream disconnected'],
+      ])(
+        'keeps the span of a tool that was still running when the stream %s',
+        async (_how, failure, message) => {
+          const spans = installTracerSpy();
+          mockQuery.mockImplementation(async function* () {
+            yield assistant([toolUse('done', 'Read', { file_path: '/done.ts' })]);
+            yield user([toolResult('done', 'ok')]);
+            yield assistant([toolUse('running', 'Bash', { command: 'sleep 60' })]);
+            throw failure;
+          });
+
+          const result = await makeProvider().callApi('prompt');
+
+          expect(result.error).toContain(message);
+          const agent = spans.find((s) => s.name === 'invoke_agent Claude Code')!;
+          expect(spans.filter((s) => s.name.startsWith('tool '))).toMatchObject([
+            { name: 'tool Read', status: { code: SpanStatusCode.OK } },
+            {
+              name: 'tool Bash',
+              parentSpanContext: { spanId: agent.spanContext().spanId },
+              status: { code: SpanStatusCode.ERROR },
+              attributes: {
+                'gen_ai.tool.call.id': 'running',
+                'gen_ai.turn.index': 2,
+                'tool.incomplete': true,
+              },
+            },
+          ]);
+        },
+      );
 
       it('does not flip span status to ERROR when only an interleaved sub-agent has an aborted terminal_reason', async () => {
         const { result, status } = await callAndObserveStatus([
