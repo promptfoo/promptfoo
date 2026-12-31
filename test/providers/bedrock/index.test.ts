@@ -1032,6 +1032,15 @@ describe('Bedrock InvokeModel', () => {
       }
     });
 
+    it('preserves Command R chat history when a message omits its role', async () => {
+      const turns = [{ role: 'user', content: 'First' }, { content: 'Next' }];
+      await invoke('cohere.command-r-v1:0', { text: 'Hi' }, {}, JSON.stringify(turns));
+      expect(body()).toMatchObject({
+        message: 'Next',
+        chat_history: [{ role: 'USER', message: 'First' }],
+      });
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
@@ -2203,3 +2212,59 @@ it.each(['', 'Partial'])(
     }
   },
 );
+
+describe('InvokeModel finish reasons', () => {
+  const claudeReply = (stop_reason?: string) => ({
+    content: [{ type: 'text', text: 'ok' }],
+    stop_reason,
+  });
+  const novaReply = (stopReason: string) => ({
+    output: { message: { content: [{ text: 'ok' }] } },
+    stopReason,
+  });
+  const titanReply = (completionReason: string) => ({
+    results: [{ outputText: 'ok', completionReason }],
+  });
+  const message = { content: 'ok' };
+
+  it.each([
+    [claude, claudeReply('end_turn'), 'stop'],
+    [claude, claudeReply('max_tokens'), 'length'],
+    [claude, claudeReply(), undefined],
+    ['amazon.nova-lite-v1:0', novaReply('content_filtered'), 'content_filter'],
+    ['us.amazon.nova-2-lite-v1:0', novaReply('max_tokens'), 'length'],
+    ['meta.llama3-1-8b-instruct-v1:0', { generation: 'ok', stop_reason: 'length' }, 'length'],
+    ['deepseek.r1-v1:0', { choices: [{ text: 'ok', stop_reason: 'length' }] }, 'length'],
+    ['mistral.mistral-large-2407-v1:0', { choices: [{ message, stop_reason: 'stop' }] }, 'stop'],
+    [
+      'mistral.mistral-7b-instruct-v0:2',
+      { outputs: [{ text: 'ok', stop_reason: 'length' }] },
+      'length',
+    ],
+    [gptOss, { choices: [{ message, finish_reason: 'length', stop_reason: 'END' }] }, 'length'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'COMPLETE' }, 'stop'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'ERROR_LIMIT' }, 'length'],
+    [
+      'cohere.command-custom',
+      { generations: [{ text: 'ok', finish_reason: 'ERROR_TOXIC' }] },
+      'content_filter',
+    ],
+    [opaqueArn, titanReply('FINISH'), 'stop'],
+    [opaqueArn, titanReply('FINISHED'), 'stop'],
+    [opaqueArn, titanReply('STOP_CRITERIA_MET'), 'stop'],
+  ])('reports the reason from %s %j as %s', async (model, payload, finishReason) => {
+    useCache();
+    send.mockResolvedValueOnce(reply(payload));
+    const config: Record<string, unknown> =
+      model === opaqueArn ? { inferenceModelType: 'titan' } : {};
+    const client = provider(config, model);
+    const live = await client.callApi('Hi');
+    const cached = await client.callApi('Hi');
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result.output).toBe('ok');
+      expect(result.finishReason).toBe(finishReason);
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
+});

@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -955,6 +956,21 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
+    it('changes only the tool names that Claude refuses', async () => {
+      const longest = 'x'.repeat(128);
+      const inputSchema = { type: 'object' as const };
+      vi.spyOn(Client.prototype, 'listTools').mockResolvedValueOnce({
+        tools: ['find.company', longest, longest + 'x'].map((name) => ({ name, inputSchema })),
+      });
+      await mcpProvider().callApi('Find companies');
+      const [request] = await bodies();
+      expect(request.tools).toMatchObject([
+        { name: 'find_company' },
+        { name: longest },
+        { name: expect.stringMatching(/^x{55}_[0-9a-f]{8}$/) },
+      ]);
+    });
+
     it.each(['{"query":', '   ', '', 'null', '["solar"]', 42, null])(
       'continues after malformed MCP input %j without losing usage or executing the tool',
       async (input) => {
@@ -1681,12 +1697,18 @@ describe('AnthropicMessagesProvider', () => {
       expect(http).not.toHaveBeenCalled();
     });
 
-    it('replaces a cached pause from before automatic resumption with a complete reply', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
-      await getCache().set(
-        legacySearchKey,
+    it.each([
+      [
+        'pause from before automatic resumption',
         '{"stop_reason":"pause_turn","content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"solar"}}],"usage":{"input_tokens":33,"output_tokens":10}}',
-      );
+      ],
+      [
+        'schema failure from before it was reported as an error',
+        '{"stop_reason":"schema_enforcement_failed","content":[{"type":"text","text":"{"}],"usage":{"input_tokens":33,"output_tokens":10}}',
+      ],
+    ])('replaces a cached %s with a complete reply', async (_kind, cached) => {
+      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
+      await getCache().set(legacySearchKey, cached);
       reply(finishedTurn);
 
       const result = await provider.callApi('Search');
@@ -1798,6 +1820,20 @@ describe('AnthropicMessagesProvider', () => {
       }
       expect(cached.cached).toBe(true);
       expect(http).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a resumed turn unparsed when its final response has no text', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const draft = { type: 'text', text: '{"status":"draft"}' };
+      reply(
+        { ...pausedTurn, content: [draft, ...pausedTurn.content.slice(1)] },
+        { ...finishedTurn, content: [pythonResult], stop_reason: 'max_tokens' },
+      );
+
+      const { output } = await provider.callApi('Create a solar report');
+      expect(output).toEqual(expect.stringContaining(draft.text));
     });
 
     it('prices a cached resumed turn per request, like the fresh call', async () => {
@@ -2003,6 +2039,40 @@ describe('AnthropicMessagesProvider', () => {
         cached: true,
         output: { status: 'done' },
       });
+    });
+
+    it.each(['max_tokens', 'stop_sequence'])(
+      'parses structured JSON that is complete when the reply stops at %s',
+      async (stopReason) => {
+        const provider = createProvider('claude-sonnet-4-6', {
+          config: { output_format: statusFormat },
+        });
+        reply(message([{ type: 'text', text: '{"status":"done"}' }], stopReason));
+        expect((await provider.callApi('Extract status')).output).toEqual({ status: 'done' });
+      },
+    );
+
+    it('returns the whole text of a cut-off reply whose last block is valid JSON', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const blocks = ['{"items":[', '{"status":"partial"}'];
+      reply(
+        message(
+          blocks.map((text) => ({ type: 'text', text })),
+          'max_tokens',
+        ),
+      );
+      expect((await provider.callApi('Extract status')).output).toBe(blocks.join(''));
+    });
+
+    it('returns a lone tool call as an object when structured output is on', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const toolUse = createWeatherToolUse();
+      reply(message([toolUse], 'tool_use'));
+      expect((await provider.callApi('Check the weather')).output).toEqual(toolUse);
     });
 
     it('returns raw text when structured JSON parsing fails', async () => {

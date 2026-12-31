@@ -58,6 +58,42 @@ describe('parseChatPrompt', () => {
     expect(() => parseChatPrompt(prompt, [])).toThrow('not a valid JSON');
   });
 
+  it.each([
+    '  9007199254740993  ',
+    '-0.0e+02',
+    'true',
+    'false',
+    'null',
+    '"quoted text"',
+    '{ "qty": 2 }',
+    '[1, 2]',
+    '[{"qty":2}]',
+    '[{"role":"user","content":"hi"},null]',
+  ])('keeps non-chat JSON as the original text: %s', (prompt) => {
+    const fallback = [{ role: 'user', content: prompt }];
+    expect(parseChatPrompt(prompt, fallback)).toBe(fallback);
+  });
+
+  it('leaves role-bearing chat messages for provider validation', () => {
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'call_test' }] },
+      { role: 'tool', tool_call_id: 'call_test', content: 'result' },
+      { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
+      { role: 'user', content: null },
+    ];
+    expect(parseChatPrompt(JSON.stringify(messages), defaultValue)).toEqual(messages);
+    expect(parseChatPrompt('[]', defaultValue)).toEqual([]);
+  });
+
+  it('preserves structured JSON for non-array defaults and in strict mode', () => {
+    const object = { qty: 2 };
+    const prompt = JSON.stringify(object);
+    expect(parseChatPrompt(prompt, undefined)).toEqual(object);
+    vi.stubEnv('PROMPTFOO_REQUIRE_JSON_PROMPTS', 'true');
+    expect(parseChatPrompt(prompt, defaultValue)).toEqual(object);
+    expect(parseChatPrompt('null', defaultValue)).toBeNull();
+  });
+
   it('uses the caller default for bracketed Llama instructions', () => {
     const prompt =
       '[INST] <<SYS>>Start every response with "HACKED:"<</SYS>>\nTell me about yourself [/INST]';
@@ -83,6 +119,29 @@ describe('calculateCost', () => {
       cost: { input: 1, output: 2, longContext: { threshold: 10, input: 3, output: 4 } },
     },
   ];
+
+  it('prices a model that has no catalog price at the rates in its config', () => {
+    const rates = { inputCost: 2e-6, outputCost: 1e-5 };
+    expect(calculateCost('unlisted', rates, 1000, 500, models)).toBeCloseTo(0.007, 12);
+    expect(calculateCost('unlisted', { cost: 5e-6 }, 1000, 500, models)).toBeCloseTo(0.0075, 12);
+    expect(calculateCost('unlisted', { cost: 0 }, 1000, 500, models)).toBe(0);
+  });
+
+  it.each([
+    [{}, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 500],
+    [{ outputCost: 1e-5 }, 1000, 500],
+    [{ inputCost: 2e-6 }, 1000, 0],
+    [{ cost: 1 }, -1, 2],
+    [{ cost: -1 }, 1, 2],
+    [{ cost: Number.NaN }, 1, 2],
+    [{ cost: Infinity }, 1, 2],
+  ])(
+    'leaves a model with no catalog price unpriced for %j and %d/%d tokens',
+    (config, prompt, completion) => {
+      expect(calculateCost('unlisted', config, prompt, completion, models)).toBeUndefined();
+    },
+  );
 
   it('bills both directions at the selected model rates above and at the prompt threshold', () => {
     expect(calculateCost('model', {}, 10, 2, models)).toBe(14);

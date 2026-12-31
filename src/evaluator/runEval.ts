@@ -12,7 +12,11 @@ import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import {
+  collectFileMetadata,
+  promptFunctionUsesConversation,
+  renderPrompt,
+} from '../evaluatorHelpers';
 import logger from '../logger';
 import {
   type AgentWorkspace,
@@ -92,7 +96,11 @@ const promptUsesConversationVariableCache = new LRUCache<string, boolean>({
   max: PROMPT_CONVERSATION_CACHE_MAX,
 });
 
-export function promptUsesConversationVariable(prompt: Pick<Prompt, 'raw'>): boolean {
+export function promptUsesConversationVariable(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
+  if (prompt.function) {
+    return promptFunctionUsesConversation(prompt);
+  }
+
   const cached = promptUsesConversationVariableCache.get(prompt.raw);
   if (cached !== undefined) {
     return cached;

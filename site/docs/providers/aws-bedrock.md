@@ -30,6 +30,8 @@ Use the [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/m
 
 Some bare model IDs select a specialized provider automatically. Legacy `completion:` and `converse:` aliases for bare OpenAI frontier and Grok model IDs also use Mantle Responses. To select native Runtime Converse, supply a supported Runtime inference-profile ID to `bedrock:converse:<id>`. Consult the model-specific sections below for supported IDs, APIs, modalities, and parameters. Use a [custom provider](./custom-api.md) when your workflow needs additional AWS operations or response handling.
 
+InvokeModel, Converse, and Messages responses include the model's stop reason, so [`finish-reason` assertions](/docs/configuration/expected-outputs/deterministic/#finish-reason) work on these routes. For example, Claude's `max_tokens` becomes `length`.
+
 ### Discover current IDs and lifecycle state
 
 Query each region you intend to use, with the same AWS profile as your evaluation:
@@ -970,7 +972,7 @@ providers:
 
 Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
 
-Use a Runtime inference profile for Claude 5.6, such as `bedrock:global.anthropic.claude-opus-5-6` or `bedrock:global.anthropic.claude-sonnet-5-6`. The same profile IDs work with `bedrock:converse:` and `bedrock:messages:`. Check the [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html) model cards for regional profiles and data retention requirements.
+Use a Runtime inference profile for Claude 5.6, such as `bedrock:global.anthropic.claude-opus-5-6` or `bedrock:global.anthropic.claude-sonnet-5-6`. The same profile IDs work with `bedrock:converse:` and `bedrock:messages:`. The [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html) model cards list the geographic profiles, and the Opus card describes its data retention requirement.
 
 Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
 
