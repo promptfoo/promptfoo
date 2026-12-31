@@ -18,6 +18,10 @@ function getContributingAssertionCount(
   let count = 0;
   for (let index = 0; index < components.length; index++) {
     const component = components[index];
+    // Custom scoring can leave gaps in the component array.
+    if (!component) {
+      continue;
+    }
     const set = component.metadata?.assertionSet;
     const metric = component.assertion?.metric ?? set?.metric;
     if (renderMetricName(metric, testVars, nunjucksFilters) !== metricName) {

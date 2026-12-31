@@ -108,6 +108,28 @@ describe('evaluator metrics and scoring', () => {
     });
   });
 
+  it('counts filtered metrics when custom scoring leaves a hole in the grades', async () => {
+    const check = { type: 'equals' as const, metric: '{{ label | shout }}', value: 'ok' };
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'ok' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (label: string) => label.toUpperCase() },
+      tests: [
+        {
+          vars: { label: 'hi' },
+          assert: [check, check],
+          assertScoringFunction: (_scores, context) => {
+            if (context?.componentResults) {
+              context.componentResults.length++;
+            }
+            return { pass: true, score: 1, reason: 'custom' };
+          },
+        },
+      ],
+    });
+    expect(record.prompts[0].metrics?.namedScoresCount).toEqual({ HI: 2 });
+  });
+
   it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {
     const record = await evaluateSuite({
       providers: [createMockProvider()],
