@@ -37,6 +37,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     const resolved = await resolveConfigs(
       {
         config: [configPath],
+        cache: options.cache,
       },
       options.defaultConfig,
       'DatasetGeneration',

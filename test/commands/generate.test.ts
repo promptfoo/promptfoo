@@ -9,6 +9,7 @@ import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import * as testCaseReader from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
@@ -145,13 +146,35 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
     },
   );
 
-  it('honors the cache opt-out in the selected config', async () => {
-    onTestFinished(mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: undefined }));
-    onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
-    writeFileSync(configPath, dump({ ...config, env: { PROMPTFOO_CACHE_ENABLED: false } }));
-    await run(command, '-c', configPath, '-o', outputPath);
-    expect(cache.isCacheEnabled()).toBe(false);
-  });
+  it.each(['flag', 'config', 'environment', 'default'])(
+    'applies the %s cache policy before reading test sources',
+    async (source) => {
+      onTestFinished(
+        mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: source === 'environment' ? 'false' : undefined }),
+      );
+      onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
+      cache.enableCache();
+      if (source === 'config') {
+        writeFileSync(configPath, dump({ ...config, env: { PROMPTFOO_CACHE_ENABLED: false } }));
+      }
+      const states: boolean[] = [];
+      const read = testCaseReader.readTestConfigs;
+      using _reader = vi.spyOn(testCaseReader, 'readTestConfigs').mockImplementation((...args) => {
+        states.push(cache.isCacheEnabled());
+        return read(...args);
+      });
+      await run(
+        command,
+        '-c',
+        configPath,
+        '-o',
+        outputPath,
+        ...(source === 'flag' ? ['--no-cache'] : []),
+      );
+      expect(states).toEqual([source === 'default']);
+      expect(cache.isCacheEnabled()).toBe(source === 'default');
+    },
+  );
 
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');

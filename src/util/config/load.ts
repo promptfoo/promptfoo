@@ -9,6 +9,7 @@ import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
+import { withCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
@@ -953,19 +954,25 @@ export async function resolveConfigs(
     // The user has provided a config file, so we do not want to use the default config.
     defaultConfig = {};
   }
+  const load = () =>
+    resolveLoadedConfig(
+      cmdObj,
+      fileConfig,
+      defaultConfig,
+      promptReferenceSources,
+      type,
+      testSources,
+      promptBasePaths,
+    );
   const resolved = await cliState.withBasePath(undefined, () =>
     cliState.withEnv(fileConfig.env || defaultConfig.env || {}, () =>
-      cliState.withConfig({ ...defaultConfig, ...fileConfig }, () =>
-        resolveLoadedConfig(
-          cmdObj,
-          fileConfig,
-          defaultConfig,
-          promptReferenceSources,
-          type,
-          testSources,
-          promptBasePaths,
-        ),
-      ),
+      cliState.withConfig({ ...defaultConfig, ...fileConfig }, () => {
+        // Generators can fetch remote tests before the resolved config reaches the command.
+        if (type && (cmdObj.cache === false || !getEnvBool('PROMPTFOO_CACHE_ENABLED', true))) {
+          return withCacheEnabled(false, load);
+        }
+        return load();
+      }),
     ),
   );
   cliState.basePath = resolved.basePath;
