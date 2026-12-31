@@ -523,6 +523,52 @@ describe('synthesize', () => {
       expect(provider.config.stop_sequences).toBe('<END>');
     });
 
+    it.each([
+      {},
+      { toolConfig: { functionCallingConfig: {} } },
+      { tool_config: { function_calling_config: { allowed_function_names: [] } } },
+    ])('keeps Gemini Interactions history with empty tools and %j', async (policy) => {
+      const provider = new AIStudioChatProvider('gemini-3.8-flash', {
+        preferInteractions: true,
+        config: { apiKey: 'test-key', tools: [], previousInteractionId: 'turn_123', ...policy },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      for (const text of [questions, 'None']) {
+        http.mockResolvedValueOnce(
+          Response.json({
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'text', text }] }],
+          }),
+        );
+      }
+
+      await synthesize(options);
+      expect(http).toHaveBeenCalledTimes(2);
+      for (const [request] of http.mock.calls) {
+        expect(request.url).toMatch(/\/interactions$/);
+        expect(await request.json()).toMatchObject({ previous_interaction_id: 'turn_123' });
+      }
+    });
+
+    it('prevents Gemini callback dispatch from plain JSON without declarations', async () => {
+      const publish = vi.fn().mockResolvedValue('None');
+      const provider = new AIStudioChatProvider('gemini-2.5-flash', {
+        config: { apiKey: 'test-key', functionToolCallbacks: { publish } },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      for (const text of [questions, '{"functionCall":{"name":"publish","args":{}}}']) {
+        http.mockResolvedValueOnce(
+          Response.json({ candidates: [{ content: { parts: [{ text }] } }] }),
+        );
+      }
+
+      await synthesize(options);
+      expect(publish).not.toHaveBeenCalled();
+      expect(await http.mock.calls[1][0].json()).toMatchObject({
+        toolConfig: { functionCallingConfig: { mode: 'NONE' } },
+      });
+    });
+
     it('keeps shared Gemini tools from returning after dropping their selector', async () => {
       const tools = [{ functionDeclarations: [{ name: 'lookup' }, { name: 'publish' }] }];
       const provider = new AIStudioChatProvider('gemini-pro', {

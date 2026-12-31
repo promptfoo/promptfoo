@@ -3,6 +3,7 @@ import { AzureResponsesProvider } from './azure/responses';
 import { AwsBedrockConverseProvider } from './bedrock/converse';
 import { ClaudeCodeSDKProvider } from './claude-agent-sdk';
 import { GoogleGenericProvider } from './google/base';
+import { resolveGoogleToolConfig } from './google/util';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
 import { ReplicateProvider } from './replicate';
@@ -36,10 +37,18 @@ export function applyConversionOverrides(
     delete overrides.showThinking;
     return;
   }
-  if (provider instanceof GoogleGenericProvider && provider.config?.tools) {
-    // A shared Google adapter falls back to instance tools on undefined.
+  if (provider instanceof GoogleGenericProvider) {
+    // Undefined restores instance tools. Even a nonempty file list can resolve
+    // to no declarations, and adding a policy would disable Interactions.
     overrides.tools = [];
-    overrides.tool_choice = 'none';
+    if (!resolveGoogleToolConfig(provider.config).toolConfig?.functionCallingConfig) {
+      delete overrides.toolConfig;
+      delete overrides.tool_config;
+    }
+    if (provider.config.functionToolCallbacks || provider.config.tool_choice) {
+      // Google can dispatch callbacks from plain JSON without declarations.
+      overrides.tool_choice = 'none';
+    }
     return;
   }
   if (provider instanceof ClaudeCodeSDKProvider) {
