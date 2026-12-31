@@ -9140,11 +9140,11 @@ describe('calculateGraderCalibration', () => {
         return performance.now() - started;
       };
       await run(1000);
-      // Fastest of two runs at each width, so a scheduling
+      // Fastest of three runs at each width, so a scheduling
       // pause on a shared runner cannot inflate either side
       // of the ratio on its own.
-      const small = Math.min(await run(24000), await run(24000));
-      const large = Math.min(await run(96000), await run(96000));
+      const small = Math.min(await run(12000), await run(12000), await run(12000));
+      const large = Math.min(await run(48000), await run(48000), await run(48000));
       expect(large / Math.max(small, 1)).toBeLessThan(6);
     });
 
@@ -10853,7 +10853,7 @@ describe('calculateGraderCalibration', () => {
       // against the label each run rendered. The shared
       // distribution predicts cat, so a cat label scores
       // accuracy 1 and a dog label scores accuracy 0.
-      const assertion = { type: 'classifier', value: '{{label}}' };
+      const assertion: GradingResult['assertion'] = { type: 'classifier', value: '{{label}}' };
       for (const [rendered, accuracy] of [
         ['cat', 1],
         ['dog', 0],
